@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai.Utils;
+using PiWeft.Ai.Json;
 
 namespace PiWeft.Ai.Providers.Anthropic;
 
@@ -498,7 +499,7 @@ internal static class AnthropicWire
 		writer.WriteStartObject();
 		writer.WriteString("type", "base64");
 		writer.WriteString("media_type", image.MimeType);
-		writer.WriteString("data", image.Data);
+		PiJsonValue.WriteBase64(writer, "data", image);
 		writer.WriteEndObject();
 		if (cache && options is not null)
 		{

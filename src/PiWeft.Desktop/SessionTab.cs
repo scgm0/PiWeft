@@ -1459,7 +1459,7 @@ public sealed partial class SessionTab : IDisposable
 		_attachments.Clear();
 		foreach (var image in images)
 		{
-			AddImage(EditImagePrefix + _attachments.Count, new ImageContent { Data = image.Data, MimeType = image.MimeType });
+			AddImage(EditImagePrefix + _attachments.Count, image.Origin ?? image.ToContent());
 		}
 		RefreshAttachments();
 		_composer.Focus();
@@ -3077,7 +3077,7 @@ public sealed partial class SessionTab : IDisposable
 
 		if (queued.Message is UserMessage { Content.Blocks: { } blocks })
 		{
-			InsertAttachmentsFirst([.. blocks.OfType<ImageContent>().Select(static image => new ImageContent { Data = image.Data, MimeType = image.MimeType })]);
+			InsertAttachmentsFirst([.. blocks.OfType<ImageContent>()]);
 		}
 
 		Notify(Strings.QueuedRetracted);
@@ -3094,10 +3094,10 @@ public sealed partial class SessionTab : IDisposable
 		if (images.Count == 0) return;
 		var accepted = new List<(string Path, ImageContent Content)>(images.Count);
 		var count = _attachments.Count;
-		var total = _attachments.Sum(static item => item.Content.Data.Length * 3L / 4);
+		var total = _attachments.Sum(static item => item.Content.DataLength * 3L / 4);
 		foreach (var image in images)
 		{
-			var bytes = image.Data.Length * 3L / 4;
+			var bytes = image.DataLength * 3L / 4;
 			if (count >= ComposerDrop.MaxImages || total + bytes > ComposerDrop.MaxTotalBytes)
 			{
 				NotifyError(Strings.AttachmentLimit);
@@ -3758,7 +3758,7 @@ public sealed partial class SessionTab : IDisposable
 
 	private void PreviewAttachment(ImageContent image)
 	{
-		if (ChatImages.Source(new ChatImage(image.Data, image.MimeType)) is not { } source)
+		if (ChatImages.Source(ChatImage.From(image)) is not { } source)
 		{
 			NotifyError(Strings.BrokenImage);
 			return;

@@ -22,6 +22,7 @@
 | 45 MiB / 26,985 行会话打开 | 解析 0.84–0.88 s；建投影 0.27–0.36 s；标签页构造 0.35–0.73 s（冷）/ ~0.04 s（热） |
 | 常规会话打开合计 | 中位 ~5 ms、p90 80 ms、18 MiB 262 ms、45 MiB 1.7 s |
 | 堆占用 | 约为文件 3×（45.3 MiB → 137–172 MiB） |
+| 含图像会话 | 12 张 1 MiB 原图 / 16.0 MiB 文件：打开稳态堆 **32.0 → 12.0 MiB**（2.00× → 0.75×），打开中位 15 → 6.5–18 ms，写回 12.3 → 3.6–7.6 ms；请求体的图像字段从 32 MiB 分配降到 0（`SessionBench -- images`） |
 | 流式每帧分配（时间线 + Markdown） | ~0.7 KiB；`Entries()` 重建约 1.3 KB/帧（修复前 394 KB/帧） |
 | 流式每帧分配（`--ui-smoke stream`，诊断 `alloc/frame` 逐秒采样） | 文档最大时（末尾）299 KB/帧 → 174 KB/帧；全程均值 143 KB → 111 KB，中位 174 KB → 156 KB（同一脚本、Release、80 s，语料无上限地往同一条回复追加） |
 | 32 K 尾部追加 | 中位 0.7–2 ms，p90 1–4 ms，~0.1 MiB/帧 |
@@ -52,10 +53,11 @@
 | `Aprillz.MewUI.Automation.Enabled` 不写 vs 写 false | 84,830,160 B → 84,475,952 B，省 354,208 B：不写这一项时裁剪器拿不到 feature 值，ILLink 里 `featurevalue="false"` 的替换不生效，整条 automation 树留在产物里 |
 | 第三方包升级的产物体积代价（linux-x64，Release，NativeAOT） | ZLogger 2.6.2 / Markdig 1.6.0 / MiniPty 1.6.0 / Test.Sdk 18.12.0 / Jint 2428 / Sdcb.SimdCodecs 2.0.0：CLI +337,712 B（+1.08%），桌面 +433,544 B（+0.52%）；其中 Jint 单独占 +41,200 B |
 
-内存读法：工作集包含字体映射、GPU/驱动共享表面与保留合成；判断泄漏看趋势与 `runtime.window` 的 `rtext/rgeom/ratlas/rpersist/rscratch/rdecoded/rbitmap/rvector/rencoded` 台账，再用 `dotnet-counters`/`dotnet-trace` 与 `smaps_rollup` 对照。发布版已打开 NativeAOT 的 `EventSourceSupport`（实测 +1.6 MiB），`dotnet-counters collect` 已验证可附着；但 NativeAOT 仍不支持 `dotnet-gcdump` 的堆分析，托管堆趋势以自带窗口值为准。打开含大量截图的会话会一次性抬高工作集，不属于逐帧增长。
+内存读法：工作集包含字体映射、GPU/驱动共享表面与保留合成；判断泄漏看趋势与 `runtime.window` 的 `rtext/rgeom/ratlas/rpersist/rscratch/rdecoded/rbitmap/rvector/rencoded` 台账，再用 `dotnet-counters`/`dotnet-trace` 与 `smaps_rollup` 对照。发布版已打开 NativeAOT 的 `EventSourceSupport`（实测 +1.6 MiB），`dotnet-counters collect` 已验证可附着；但 NativeAOT 仍不支持 `dotnet-gcdump` 的堆分析，托管堆趋势以自带窗口值为准。打开含大量截图的会话会一次性抬高工作集，不属于逐帧增长；图像载荷按原始字节常驻，不再乘 base64 的 8/3。
 
 ## 已落地的热路径
 
+- 图像块按原始字节常驻：`ImageContent` 的 `Data` 每次访问重新生成 base64，会话读写与请求体都直接吃字节。读会话时规范 base64 走 `Utf8JsonReader.GetBytesFromBase64`，非规范写法（空白、缺填充）保留原字符串，写回逐字节不变；写会话用 `WriteBase64String`，Anthropic/Google/Bedrock 同一个调用，OpenAI 的 data URI 拼进池化 UTF-8 缓冲。请求体逐字段写入，不再为每张图造一份 UTF-16 base64。桌面 `ChatImage` 同样持字节，缩略图解码、预览复制与编辑回填都不经过 base64 中转；解码缓存以会话块为键，跨投影复用。12 张 1 MiB 原图 / 16.0 MiB 会话：稳态堆 32.0 → 12.0 MiB、打开分配 42.6 → 22.6 MiB、写回 12.3 → 3.6–7.6 ms；每轮请求的图像字段 32 MiB 分配 → 0。`dotnet run --project tools/PiWeft.SessionBench -c Release -- images` 复现。
 - 大段工具结果正文延迟物化：`TextContent` 超过 8 KiB 只留 UTF-8，`Text` 按需解码；桌面 `DeferredText` 在摘要与行高估算时只取前缀，展开才解全文。30.2 MiB / 600 条 50 KiB 工具结果的 v3 会话，打开后稳态堆 33.5 MiB（1.11× 文件，同形状此前 2.10×），打开中位 78 ms。`dotnet run --project tools/PiWeft.SessionBench -c Release -- memory` 复现。
 - `Truncate.Head`/`Tail` 改成按 span 扫行：不再 `Split` 出整份行列表，`Tail` 也从 `List.Insert(0)` 改为反向切片。3.79 MiB / 12 万行的 shell 尾部截断从 23–32 ms、12.3 MiB 分配降到 1.3–2.5 ms、100 KiB（同一进程 20 次均值，Release）。
 - 侧栏摘要持久化到 `<agentDir>/session-summaries.json`，键为长度 + mtime + 首行指纹；追加时用尾巴指纹续扫，原地重写则整扫。缓存损坏退化为全扫；删除会话的条目下次构建时清除。读写走 System.Text.Json 源生成（141 条 83 KB 的缓存：装载 1.08 MB 分配 → 0.38 MB，2.3 ms → 1.4 ms），落盘在后台线程单飞，关窗时同步补一次。

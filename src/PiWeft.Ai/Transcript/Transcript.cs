@@ -186,8 +186,7 @@ public static class Transcript
 		{
 			total += block switch
 			{
-				// base64 只含 ASCII，长度就是 UTF8 字节数。
-				ImageContent image => image.Data.Length + 64,
+				ImageContent image => image.DataLength + 64,
 				TextContent text => EstimateText(text.Text),
 				ThinkingContent thinking => EstimateText(thinking.Thinking),
 				ToolCall => 512,

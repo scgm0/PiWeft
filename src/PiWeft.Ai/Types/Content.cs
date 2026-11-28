@@ -211,11 +211,117 @@ internal static class ContentBlocks
 
 public sealed record ImageContent : ContentBlock
 {
+	private string? _data;
+	private byte[]? _bytes;
+
 	public override string Type => "image";
 
-	public string Data { get; init; } = string.Empty;
+	/// base64 编码的图像数据。字节表示时每次访问都重新编码，不做常驻缓存：
+	/// 一次读取就把整张图的 UTF-16（原始字节的 2×）留下来了。热路径用
+	/// <see cref="TryGetBytes"/>：会话读写、provider 请求体与桌面解码都直接吃字节。
+	public string Data
+	{
+		get => _data ?? (_bytes is null ? string.Empty : Convert.ToBase64String(_bytes));
+		init
+		{
+			_data = value ?? string.Empty;
+			_bytes = null;
+		}
+	}
+
+	/// base64 长度。字节表示时按 4/3 估算，不需要编码。
+	public int DataLength => _data?.Length ?? Base64Length(_bytes?.Length ?? 0);
+
+	/// 载荷是否以字节常驻。写回会话时按字节直接写 base64；字符串来源原样写出，
+	/// 不因为一次可解码的重编码改写用户文件里的写法。
+	public bool IsByteBacked => _bytes is not null;
+
+	/// 原始编码字节（PNG/JPEG 等）。构造时只给了 base64 字符串且解不开时返回 false。
+	/// 字符串来源的块每次调用都重新解码，不把第二份表示常驻下来。
+	public bool TryGetBytes(out ReadOnlyMemory<byte> bytes)
+	{
+		if (_bytes is not null)
+		{
+			bytes = _bytes;
+			return true;
+		}
+
+		if (!TryGetByteArray(out var decoded))
+		{
+			bytes = ReadOnlyMemory<byte>.Empty;
+			return false;
+		}
+
+		bytes = decoded;
+		return true;
+	}
+
+	/// 原始编码字节的数组。字节表示时就是块自己的数组；字符串来源时解码并返回新数组。
+	public bool TryGetByteArray(out byte[] bytes)
+	{
+		if (_bytes is not null)
+		{
+			bytes = _bytes;
+			return true;
+		}
+
+		if (string.IsNullOrEmpty(_data))
+		{
+			bytes = [];
+			return true;
+		}
+
+		try
+		{
+			bytes = Convert.FromBase64String(_data);
+			return true;
+		}
+		catch (FormatException)
+		{
+			// 外部写进来的 non-canonical base64（空白、缺填充）不认；保留原字符串，
+			// 写回会话时仍按原文输出，不替用户改写历史。
+			bytes = [];
+			return false;
+		}
+	}
 
 	public string MimeType { get; init; } = string.Empty;
+
+	/// 用原始编码字节建块。<paramref name="bytes"/> 会被复制。
+	public static ImageContent FromBytes(ReadOnlySpan<byte> bytes, string mimeType) =>
+		new() { _bytes = bytes.ToArray(), MimeType = mimeType };
+
+	/// 接管 <paramref name="bytes"/> 所有权，不再复制：解析路径上这份数组刚分配好。
+	internal static ImageContent FromOwnedBytes(byte[] bytes, string mimeType) =>
+		new() { _bytes = bytes, MimeType = mimeType };
+
+	// record 自动生成的相等性会看 _data/_bytes 字段：同一张图不能因为一份是字符串、
+	// 一份是字节而不等。字节对字节按内容比，混合表示才编码成 base64。
+	public bool Equals(ImageContent? other)
+	{
+		if (other is null || DataLength != other.DataLength || !string.Equals(MimeType, other.MimeType, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (ReferenceEquals(_bytes, other._bytes) && _bytes is not null)
+		{
+			return true;
+		}
+
+		if (_bytes is { } mine && other._bytes is { } theirs)
+		{
+			return mine.AsSpan().SequenceEqual(theirs);
+		}
+
+		return string.Equals(Data, other.Data, StringComparison.Ordinal);
+	}
+
+	// 只按长度与 MIME 散列，不为求哈希把整张图编成 base64。
+	// 图像块几乎不作字典键；真要作键，碰撞也只是多几次相等比较。
+	public override int GetHashCode() => HashCode.Combine(MimeType, DataLength);
+
+	private static int Base64Length(int byteCount) => (int)(((long)byteCount + 2) / 3 * 4);
 }
 
 public sealed record ToolCall : ContentBlock

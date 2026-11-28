@@ -78,8 +78,8 @@ public sealed partial class SessionTab
 	private void AddImage(string path, ImageContent content)
 	{
 		if (_disposed || _attachments.Any(item => item.Path == path)) return;
-		var total = _attachments.Sum(item => item.Content.Data.Length * 3L / 4);
-		if (_attachments.Count >= ComposerDrop.MaxImages || total + content.Data.Length * 3L / 4 > ComposerDrop.MaxTotalBytes)
+		var total = _attachments.Sum(item => item.Content.DataLength * 3L / 4);
+		if (_attachments.Count >= ComposerDrop.MaxImages || total + content.DataLength * 3L / 4 > ComposerDrop.MaxTotalBytes)
 		{
 			NotifyError(Strings.AttachmentLimit);
 			return;

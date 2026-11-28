@@ -519,6 +519,20 @@ public static class CodeModeTool
 			_ => string.Empty,
 		}).Where(static text => text.Length > 0));
 
+	/// 生成图像的载荷由扩展给出 base64：解码后就地接管，上下文里只留字节。
+	private static ImageContent ImageContentOf(CodeModeImageItem item)
+	{
+		try
+		{
+			return ImageContent.FromOwnedBytes(Convert.FromBase64String(item.Data), item.MimeType);
+		}
+		catch (FormatException)
+		{
+			// 扩展给的不是合法 base64：保留原字符串，让下游按坏图处理，不改写它的输出。
+			return new ImageContent { Data = item.Data, MimeType = item.MimeType };
+		}
+	}
+
 	private static List<ContentBlock> FormatOutput(IReadOnlyList<CodeModeOutputItem> output)
 	{
 		var items = new List<ContentBlock>();
@@ -530,7 +544,7 @@ public static class CodeModeTool
 			switch (item)
 			{
 				case CodeModeImageItem image:
-					items.Add(new ImageContent { Data = image.Data, MimeType = image.MimeType });
+					items.Add(ImageContentOf(image));
 					break;
 				case CodeModeTextItem { Console: true } console:
 					consoleLines.Add(console.Text);
@@ -630,7 +644,8 @@ public static class CodeModeTool
 	/// 但字节只有通过这个文件才可访问。同一张图重复出现只保存一次。
 	private static List<ContentBlock> SaveImages(List<ContentBlock> items)
 	{
-		var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+		// 按块引用去重：拿 base64 字符串当键会把整张图编码成 UTF-16，长会话里每张图就是 2× 原始字节。
+		var labels = new Dictionary<ImageContent, string>(ReferenceEqualityComparer.Instance);
 		var result = new List<ContentBlock>(items.Count);
 		foreach (var item in items)
 		{
@@ -640,10 +655,10 @@ public static class CodeModeTool
 				continue;
 			}
 
-			if (!labels.TryGetValue(image.Data, out var label))
+			if (!labels.TryGetValue(image, out var label))
 			{
 				label = SaveImage(image);
-				labels[image.Data] = label;
+				labels[image] = label;
 			}
 
 			result.Add(new TextContent { Text = label });
@@ -670,7 +685,11 @@ public static class CodeModeTool
 
 		try
 		{
-			var bytes = Convert.FromBase64String(image.Data);
+			if (!image.TryGetByteArray(out var bytes))
+			{
+				return $"[Image ({image.MimeType}) could not be saved: data is not valid base64]";
+			}
+
 			var kind = $"{image.MimeType}, {PiWeft.CodingAgent.Tools.Truncate.FormatSize(bytes.LongLength)}";
 			var path = Path.Combine(
 				Path.GetTempPath(),
@@ -678,7 +697,7 @@ public static class CodeModeTool
 			File.WriteAllBytes(path, bytes);
 			return $"[Image saved to {path} ({kind})]";
 		}
-		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
 			return $"[Image ({image.MimeType}) could not be saved: {ex.Message}]";
 		}

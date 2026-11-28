@@ -427,7 +427,7 @@ public class AnthropicProviderTests
 					Content =
 					[
 						new TextContent { Text = "failed" },
-						new ImageContent { Data = "aGVsbG8=", MimeType = "image/png" },
+						ImageContent.FromBytes("hello"u8.ToArray(), "image/png"),
 					],
 					Timestamp = 3,
 				},
@@ -450,6 +450,7 @@ public class AnthropicProviderTests
 		Assert.Equal("(image attached after the tool results)", result.GetProperty("content")[1].GetProperty("text").GetString());
 		Assert.Equal("text", content[1].GetProperty("type").GetString());
 		Assert.Equal("image", content[2].GetProperty("type").GetString());
+		Assert.Equal("aGVsbG8=", content[2].GetProperty("source").GetProperty("data").GetString());
 	}
 
 	[Fact]

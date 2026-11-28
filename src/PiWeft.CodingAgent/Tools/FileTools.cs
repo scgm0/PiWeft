@@ -61,7 +61,7 @@ public static class FileTools
 			var bytes = File.ReadAllBytes(absolutePath);
 			// pi 的 read 会按模型限制缩放/转码（autoResizeImages 默认开）：
 			// 超限的图片先应用 EXIF 方向、Lanczos3 缩小，再在 PNG/JPEG 里挑能进预算的那个。
-			var processed = ImagePipeline.Process(
+			var processed = ImagePipeline.ProcessBytes(
 				bytes,
 				mimeType,
 				ImageResizeOptions.FromInputLimits(currentModel?.InputLimits),
@@ -105,18 +105,21 @@ public static class FileTools
 				};
 			}
 
+			// 上下文里只留原始字节（会话里的 base64 由写路径生成）；details 的 base64
+			// 只服务这一轮事件，不常驻。
+			var image = ImageContent.FromOwnedBytes(processed.Bytes, processed.MimeType);
 			return new AgentToolResult
 			{
 				Content =
 				[
 					new TextContent { Text = note },
-					new ImageContent { Data = processed.Data, MimeType = processed.MimeType },
+					image,
 				],
 				Details = imageDetails,
 				StructuredContent = new JsonObject
 				{
 					["type"] = "image",
-					["data"] = processed.Data,
+					["data"] = image.Data,
 					["mimeType"] = processed.MimeType,
 					["note"] = note,
 				},

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai.Utils;
+using PiWeft.Ai.Json;
 
 namespace PiWeft.Ai.Providers.Google;
 
@@ -269,7 +270,7 @@ internal static class GoogleWire
 		writer.WritePropertyName("inlineData");
 		writer.WriteStartObject();
 		writer.WriteString("mimeType", image.MimeType);
-		writer.WriteString("data", image.Data);
+		PiJsonValue.WriteBase64(writer, "data", image);
 		writer.WriteEndObject();
 		writer.WriteEndObject();
 	}

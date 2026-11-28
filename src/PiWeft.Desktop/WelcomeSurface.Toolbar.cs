@@ -543,9 +543,9 @@ internal sealed partial class WelcomeSurface
 			return;
 		}
 
-		var total = _pendingImages.Sum(item => item.Content.Data.Length * 3L / 4);
+		var total = _pendingImages.Sum(item => item.Content.DataLength * 3L / 4);
 		if (_pendingImages.Count >= ComposerDrop.MaxImages ||
-			total + content.Data.Length * 3L / 4 > ComposerDrop.MaxTotalBytes)
+			total + content.DataLength * 3L / 4 > ComposerDrop.MaxTotalBytes)
 		{
 			NotifyError?.Invoke(Strings.AttachmentLimit);
 			return;

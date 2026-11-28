@@ -4,7 +4,7 @@ using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Session;
 
 // 第一个参数选模式：缺省跑原来的用量统计刷新，`memory` 跑大会话打开的稳态堆，
-// `parse` 对比逐行解析路径的分配。
+// `parse` 对比逐行解析路径的分配，`write` 跑写回成本，`images` 跑含图像会话的堆与请求体成本。
 if (args.Length > 0 && args[0] is "memory" or "large")
 {
 	return LargeSessionBenchmarks.Run(args.Length > 1 ? args[1] : null);
@@ -18,6 +18,11 @@ if (args.Length > 0 && args[0] == "parse")
 if (args.Length > 0 && args[0] == "write")
 {
 	return WriteBenchmarks.Run();
+}
+
+if (args.Length > 0 && args[0] == "images")
+{
+	return PiWeft.SessionBenchmarks.ImageSessionBenchmarks.Run(args.Length > 1 ? args[1] : null);
 }
 
 var manager = SessionManager.InMemory(Environment.CurrentDirectory);

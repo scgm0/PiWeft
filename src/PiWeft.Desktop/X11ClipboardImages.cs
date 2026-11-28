@@ -56,7 +56,7 @@ internal sealed class X11ClipboardImages : IClipboardImages
 			// owner 常常同时声明好几种类型：签名不符时继续试下一种，都不行才当作文本粘贴。
 			if (!ClipboardImages.LooksLike(mimeType, bytes)) continue;
 			attachments.Add(new ClipboardAttachment(ClipboardImages.PastedName(mimeType),
-				new ImageContent { Data = Convert.ToBase64String(bytes), MimeType = mimeType }));
+				ImageContent.FromBytes(bytes, mimeType)));
 			return attachments;
 		}
 

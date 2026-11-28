@@ -86,7 +86,7 @@ internal static class ComposerDrop
 			{
 				if (bytes.Length == 0 || bytes.Length > MaxImageBytes) throw new IOException(Strings.AttachmentLimit);
 				return ("dropped-" + Guid.NewGuid().ToString("N")[..8] + extension,
-					new ImageContent { Data = Convert.ToBase64String(bytes), MimeType = format });
+					ImageContent.FromBytes(bytes, format));
 			}
 		}
 		return null;
@@ -113,7 +113,7 @@ internal static class ComposerDrop
 			if (buffer.Length + count > MaxImageBytes) throw new IOException(Strings.AttachmentLimit);
 			buffer.Write(chunk, 0, count);
 		}
-		return new ImageContent { Data = Convert.ToBase64String(buffer.GetBuffer(), 0, (int)buffer.Length), MimeType = MimeType(path)! };
+		return ImageContent.FromBytes(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), MimeType(path)!);
 	}
 
 	private static void AddPaths(IReadOnlyList<string> sources, string cwd, List<string> paths, HashSet<string> seen)

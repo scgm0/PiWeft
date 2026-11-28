@@ -226,7 +226,8 @@ public class OpenAiCompletionsProviderTests
 					Content =
 					[
 						new TextContent { Text = "Read image file [image/png]" },
-						new ImageContent { Data = "AAAA", MimeType = "image/png" },
+						// 一张走字节，一张走字符串：两种表示写出的 data URI 必须相同。
+						ImageContent.FromBytes([0, 0, 0], "image/png"),
 					],
 					Timestamp = 3,
 				},

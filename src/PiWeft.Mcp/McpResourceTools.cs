@@ -400,7 +400,15 @@ public static class McpResourceTools
 		// 图片保持为图片，视觉模型才能查看。
 		if (mimeType is not null && mimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
 		{
-			return [new ImageContent { Data = content.Blob, MimeType = mimeType }];
+			try
+			{
+				return [ImageContent.FromBytes(Convert.FromBase64String(content.Blob), mimeType)];
+			}
+			catch (FormatException)
+			{
+				// 服务给的 blob 不是规范 base64：保留原文，让下游按坏图处理。
+				return [new ImageContent { Data = content.Blob, MimeType = mimeType }];
+			}
 		}
 
 		byte[] data;

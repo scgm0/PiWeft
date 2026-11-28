@@ -52,7 +52,7 @@ internal sealed partial class MacClipboardImages : IClipboardImages
 			IReadOnlyList<ClipboardAttachment> attachments =
 			[
 				new ClipboardAttachment(ClipboardImages.PastedName(mimeType),
-					new ImageContent { Data = Convert.ToBase64String(bytes), MimeType = mimeType }),
+					ImageContent.FromBytes(bytes, mimeType)),
 			];
 			return Task.FromResult(attachments);
 		}

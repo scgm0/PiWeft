@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai.Utils;
+using PiWeft.Ai.Json;
 
 namespace PiWeft.Ai.Providers.Bedrock;
 
@@ -386,7 +387,7 @@ internal static class BedrockWire
 		writer.WriteString("format", FormatOf(image.MimeType));
 		writer.WritePropertyName("source");
 		writer.WriteStartObject();
-		writer.WriteString("bytes", image.Data);
+		PiJsonValue.WriteBase64(writer, "bytes", image);
 		writer.WriteEndObject();
 		writer.WriteEndObject();
 		writer.WriteEndObject();

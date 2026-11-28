@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Buffers.Text;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -213,6 +215,66 @@ internal static class PiJsonValue
 		return result;
 	}
 
+	/// 写 base64 图像载荷：字节表示直接交给 writer 编码，不经过 UTF-16 中转。
+	public static void WriteBase64(Utf8JsonWriter writer, string propertyName, ImageContent image)
+	{
+		if (image.IsByteBacked && image.TryGetBytes(out var bytes))
+		{
+			writer.WriteBase64String(propertyName, bytes.Span);
+		}
+		else
+		{
+			writer.WriteString(propertyName, image.Data);
+		}
+	}
+
+	/// 写 <c>data:&lt;mime&gt;;base64,&lt;payload&gt;</c>。拼接放进池化 UTF-8 缓冲，
+	/// 不让每张图每轮请求都多一份与载荷等量的 UTF-16 字符串。
+	public static void WriteDataUri(Utf8JsonWriter writer, string propertyName, ImageContent image)
+	{
+		if (!image.IsByteBacked || !image.TryGetBytes(out var bytes))
+		{
+			writer.WriteString(propertyName, $"data:{image.MimeType};base64,{image.Data}");
+			return;
+		}
+
+		writer.WritePropertyName(propertyName);
+		WriteDataUriValue(writer, image.MimeType, bytes.Span);
+	}
+
+	/// 写一个 data URI JSON 字符串值（含引号）。
+	/// 每轮请求都重拼一次，缓冲从池里来，不进 LOH。
+	public static void WriteDataUriValue(Utf8JsonWriter writer, string mimeType, ReadOnlySpan<byte> bytes)
+	{
+		const int PrefixLength = 5;   // data:
+		const int SuffixLength = 8;   // ;base64,
+
+		var mime = JsonEncodedText.Encode(mimeType).EncodedUtf8Bytes;
+		var payloadLength = Base64.GetMaxEncodedToUtf8Length(bytes.Length);
+		var total = 2 + PrefixLength + mime.Length + SuffixLength + payloadLength;
+		var rented = ArrayPool<byte>.Shared.Rent(total);
+		try
+		{
+			var span = rented.AsSpan(0, total);
+			var offset = 0;
+			span[offset++] = (byte)'"';
+			"data:"u8.CopyTo(span[offset..]);
+			offset += PrefixLength;
+			mime.CopyTo(span[offset..]);
+			offset += mime.Length;
+			";base64,"u8.CopyTo(span[offset..]);
+			offset += SuffixLength;
+			Base64.EncodeToUtf8(bytes, span[offset..], out _, out var written);
+			offset += written;
+			span[offset++] = (byte)'"';
+			writer.WriteRawValue(span[..offset], skipInputValidation: true);
+		}
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(rented);
+		}
+	}
+
 	public static void WriteBlock(Utf8JsonWriter writer, ContentBlock block)
 	{
 		writer.WriteStartObject();
@@ -246,7 +308,7 @@ internal static class PiJsonValue
 				break;
 			case ImageContent image:
 				writer.WriteString("type", "image");
-				writer.WriteString("data", image.Data);
+				WriteBase64(writer, "data", image);
 				writer.WriteString("mimeType", image.MimeType);
 				break;
 			case ToolCall call:

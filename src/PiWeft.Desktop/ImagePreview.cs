@@ -1,10 +1,11 @@
 using System.Runtime.CompilerServices;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
+using PiWeft.Ai;
 
 namespace PiWeft.Desktop;
 
-internal sealed record PreviewPayload(string Base64, string MimeType);
+internal sealed record PreviewPayload(ChatImage Image);
 
 internal static class ChatImages
 {
@@ -21,7 +22,29 @@ internal static class ChatImages
 
 			try
 			{
-				if (!PngCompat.TryPrepare(Convert.FromBase64String(data), out var prepared))
+				return Load(Convert.FromBase64String(data));
+			}
+			catch (FormatException)
+			{
+				_failed = true;
+				return null;
+			}
+		}
+
+		public ImageSource? Get(byte[] data) => _source?.TryGetTarget(out var cached) == true ? cached : Load(data);
+
+		/// 字节来源走字节，字符串来源按原文解码；解不开时标记失败，不再每帧重试。
+		public ImageSource? Get(ImageContent image) =>
+			image.TryGetByteArray(out var bytes) ? Get(bytes) : Get(image.Data);
+
+		private ImageSource? Load(byte[] data)
+		{
+			if (_source?.TryGetTarget(out var source) == true) return source;
+			if (_failed) return null;
+
+			try
+			{
+				if (!PngCompat.TryPrepare(data, out var prepared))
 				{
 					_failed = true;
 					return null;
@@ -31,23 +54,32 @@ internal static class ChatImages
 				_source = new WeakReference<ImageSource>(source);
 				return source;
 			}
-			catch (Exception exception) when (exception is FormatException or ArgumentException)
+			catch (ArgumentException)
 			{
 				_failed = true;
 				return null;
 			}
 		}
 	}
-	private static readonly ConditionalWeakTable<string, CachedSource> Sources = new();
+
+	// 键是会话块（跨投影稳定），值只持弱引用：行回收后位图跟着回收。
+	private static readonly ConditionalWeakTable<ImageContent, CachedSource> ContentSources = new();
+	private static readonly ConditionalWeakTable<ChatImage, CachedSource> Sources = new();
+	private static readonly ConditionalWeakTable<string, CachedSource> StringSources = new();
 
 	private static readonly ConditionalWeakTable<ImageSource, PreviewPayload> Payloads = new();
 
-	internal static ImageSource? Source(string data) => Sources.GetOrCreateValue(data).Get(data);
+	internal static ImageSource? Source(string data) => StringSources.GetOrCreateValue(data).Get(data);
 
 	internal static ImageSource? Source(ChatImage image)
 	{
-		if (Source(image.Data) is not { } source) return null;
-		Payloads.AddOrUpdate(source, new PreviewPayload(image.Data, image.MimeType));
+		var source = image.Origin is { } origin
+			? ContentSources.GetOrCreateValue(origin).Get(origin)
+			: image.Bytes is { } bytes
+				? Sources.GetOrCreateValue(image).Get(bytes)
+				: StringSources.GetOrCreateValue(image.Data).Get(image.Data);
+		if (source is null) return null;
+		Payloads.AddOrUpdate(source, new PreviewPayload(image));
 		return source;
 	}
 
@@ -187,13 +219,20 @@ internal sealed class ImagePreview
 	private async Task CopyImageAsync(IClipboardImages service, PreviewPayload payload)
 	{
 		bool copied;
-		try
-		{
-			copied = await service.TrySetImageAsync(payload.MimeType, Convert.FromBase64String(payload.Base64)).ConfigureAwait(true);
-		}
-		catch (FormatException)
+		if (!payload.Image.TryGetBytes(out var bytes))
 		{
 			copied = false;
+		}
+		else
+		{
+			try
+			{
+				copied = await service.TrySetImageAsync(payload.Image.MimeType, bytes).ConfigureAwait(true);
+			}
+			catch (FormatException)
+			{
+				copied = false;
+			}
 		}
 
 		if (!IsOpen) return;

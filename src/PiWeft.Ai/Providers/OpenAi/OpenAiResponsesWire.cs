@@ -248,7 +248,7 @@ internal static class OpenAiResponsesWire
 					writer.WriteStartObject();
 					writer.WriteString("type", "input_image");
 					writer.WriteString("detail", "auto");
-					writer.WriteString("image_url", $"data:{image.MimeType};base64,{image.Data}");
+					PiJsonValue.WriteDataUri(writer, "image_url", image);
 					writer.WriteEndObject();
 					break;
 			}
@@ -338,7 +338,7 @@ internal static class OpenAiResponsesWire
 				writer.WriteStartObject();
 				writer.WriteString("type", "input_image");
 				writer.WriteString("detail", "auto");
-				writer.WriteString("image_url", $"data:{image.MimeType};base64,{image.Data}");
+				PiJsonValue.WriteDataUri(writer, "image_url", image);
 				writer.WriteEndObject();
 			}
 

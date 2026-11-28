@@ -82,7 +82,7 @@ internal static class CliInput
 			if (ImageMimeTypes.TryGetValue(Path.GetExtension(path), out var mimeType))
 			{
 				var bytes = File.ReadAllBytes(path);
-				images.Add(new ImageContent { Data = Convert.ToBase64String(bytes), MimeType = mimeType });
+				images.Add(ImageContent.FromBytes(bytes, mimeType));
 				text.Append("<file name=\"").Append(path).Append("\"></file>\n");
 				continue;
 			}

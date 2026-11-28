@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -681,6 +682,7 @@ internal static class SessionJsonReader
 		string? thinkingSignature = null;
 		bool? redacted = null;
 		string? data = null;
+		byte[]? dataBytes = null;
 		string? mimeType = null;
 		string? id = null;
 		string? name = null;
@@ -749,7 +751,23 @@ internal static class SessionJsonReader
 				case "thinking": thinking = Str(ref reader); break;
 				case "thinkingSignature": thinkingSignature = Str(ref reader); break;
 				case "redacted": redacted = Bool(ref reader); break;
-				case "data": data = Str(ref reader); break;
+				case "data":
+					// base64 只含 ASCII：直接从 token 字节解码，不建 UTF-16 字符串。
+					// 非规范写法（空白、缺填充）退回字符串：写回时保留原文，不替用户改写历史。
+					if (reader.TokenType == JsonTokenType.String && IsCanonicalBase64(reader.ValueSpan))
+					{
+						try
+						{
+							dataBytes = reader.GetBytesFromBase64();
+							break;
+						}
+						catch (FormatException)
+						{
+						}
+					}
+
+					data = Str(ref reader);
+					break;
 				case "mimeType": mimeType = Str(ref reader); break;
 				case "id": id = Str(ref reader); break;
 				case "name": name = Str(ref reader); break;
@@ -775,11 +793,13 @@ internal static class SessionJsonReader
 				ThinkingSignature = thinkingSignature,
 				Redacted = redacted,
 			},
-			"image" => new ImageContent
-			{
-				Data = data ?? string.Empty,
-				MimeType = mimeType ?? string.Empty,
-			},
+			"image" => dataBytes is not null
+				? ImageContent.FromOwnedBytes(dataBytes, mimeType ?? string.Empty)
+				: new ImageContent
+				{
+					Data = data ?? string.Empty,
+					MimeType = mimeType ?? string.Empty,
+				},
 			"toolCall" => new ToolCall
 			{
 				Id = id ?? string.Empty,
@@ -791,6 +811,40 @@ internal static class SessionJsonReader
 			},
 			_ => throw new JsonException($"unknown content block type '{type}'"),
 		};
+	}
+
+	// 图像载荷每次打开都要过一遍；逐字节分支太慢，用 SIMD 查找第一个例外字节。
+	private static readonly SearchValues<byte> Base64Alphabet =
+		SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"u8);
+
+	/// 规范 base64：标准字母表、长度是 4 的倍数、填充只在末尾。
+	/// 只有这种写法才能无损地转成字节再写回；带空白的写法会被 .NET 解码器接受，
+	/// 但重新编码会丢掉空白，文件就不再是原文。
+	private static bool IsCanonicalBase64(ReadOnlySpan<byte> value)
+	{
+		if (value.Length == 0)
+		{
+			return true;
+		}
+
+		if (value.Length % 4 != 0)
+		{
+			return false;
+		}
+
+		var firstPadding = value.IndexOf((byte)'=');
+		var dataLength = firstPadding < 0 ? value.Length : firstPadding;
+		if (value.Length - dataLength > 2)
+		{
+			return false;
+		}
+
+		if (dataLength > 0 && value[..dataLength].IndexOfAnyExcept(Base64Alphabet) >= 0)
+		{
+			return false;
+		}
+
+		return dataLength == value.Length || value[dataLength..].IndexOfAnyExcept((byte)'=') < 0;
 	}
 
 	private static Usage ReadUsage(ref Utf8JsonReader reader)

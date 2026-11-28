@@ -58,6 +58,39 @@ public sealed class SessionJsonReaderTests
 	}
 
 	[Fact]
+	public void LargeImageIsDecodedIntoBytesAndWritesBackUnchanged()
+	{
+		var payload = new byte[256 * 1024];
+		new Random(7).NextBytes(payload);
+		var base64 = Convert.ToBase64String(payload);
+		var line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"user","content":[{"type":"image","data":"__DATA__","mimeType":"image/png"}],"timestamp":1}}""".Replace("__DATA__", base64);
+
+		var parsed = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(line));
+		var message = Assert.IsType<UserMessage>(Assert.IsType<SessionMessageEntry>(parsed!.Value.Entry).Message);
+		var image = Assert.IsType<ImageContent>(Assert.Single(message.Content.Blocks!));
+
+		// 读入即字节表示：base64 的 UTF-16 不再常驻。
+		Assert.True(image.TryGetBytes(out var bytes));
+		Assert.Equal(payload, bytes.ToArray());
+		Assert.Equal(base64.Length, image.DataLength);
+		Assert.Equal(line, Serialize(parsed.Value));
+	}
+
+	[Fact]
+	public void NonCanonicalImageBase64KeepsTheOriginalString()
+	{
+		var line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"user","content":[{"type":"image","data":"aGVs bG8=","mimeType":"image/png"}],"timestamp":1}}""";
+
+		var parsed = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(line));
+		var message = Assert.IsType<UserMessage>(Assert.IsType<SessionMessageEntry>(parsed!.Value.Entry).Message);
+		var image = Assert.IsType<ImageContent>(Assert.Single(message.Content.Blocks!));
+
+		// 保留原字符串（规范字节路径会把空白丢掉）；解码仍能拿到内容。
+		Assert.Equal("aGVs bG8=", image.Data);
+		Assert.Equal(line, Serialize(parsed.Value));
+	}
+
+	[Fact]
 	public void LargeTextIsDeferredWithoutChangingTheBytes()
 	{
 		var body = new string('x', 20_000);

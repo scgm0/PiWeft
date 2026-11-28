@@ -46,7 +46,7 @@ internal sealed partial class Win32ClipboardImages : IClipboardImages
 		ClipboardPayload payload = ReadPayload();
 		if (payload.MimeType is { } mimeType && payload.Data is { } data &&
 			data.Length > 0 && data.Length <= ClipboardImages.MaxBytes && ClipboardImages.LooksLike(mimeType, data))
-			return [new ClipboardAttachment(ClipboardImages.PastedName(mimeType), new ImageContent { Data = Convert.ToBase64String(data), MimeType = mimeType })];
+			return [new ClipboardAttachment(ClipboardImages.PastedName(mimeType), ImageContent.FromBytes(data, mimeType))];
 
 		if (payload.Paths.Count == 0) return [];
 		List<ClipboardAttachment> attachments = [];

@@ -46,7 +46,74 @@ public static class ChatRoles
 		role is ChatRole.User or ChatRole.Notice;
 }
 
-public sealed record ChatImage(string Data, string MimeType);
+/// 会话里的一张图。字节可用时直接持有字节：base64 只在预览复制、导出这类冷路径上生成。
+public sealed record ChatImage
+{
+	private readonly string? _data;
+	private readonly byte[]? _bytes;
+
+	public ChatImage(string data, string mimeType)
+	{
+		_data = data;
+		MimeType = mimeType;
+	}
+
+	private ChatImage(byte[] bytes, string mimeType)
+	{
+		_bytes = bytes;
+		MimeType = mimeType;
+	}
+
+	/// base64 载荷。字节表示时每次访问重新编码，不把第二份表示常驻下来。
+	public string Data => _data ?? (_bytes is null ? string.Empty : Convert.ToBase64String(_bytes));
+
+	public string MimeType { get; init; }
+
+	/// 原始编码字节；字符串来源时为 null。
+	internal byte[]? Bytes => _bytes;
+
+	/// 会话里对应的块。同一张图在不同投影里换 <see cref="ChatImage"/> 实例时，
+	/// 解码缓存仍按这个稳定对象命中。
+	internal ImageContent? Origin { get; init; }
+
+	internal bool TryGetBytes(out byte[] bytes)
+	{
+		if (_bytes is not null)
+		{
+			bytes = _bytes;
+			return true;
+		}
+
+		if (string.IsNullOrEmpty(_data))
+		{
+			bytes = [];
+			return true;
+		}
+
+		try
+		{
+			bytes = Convert.FromBase64String(_data);
+			return true;
+		}
+		catch (FormatException)
+		{
+			bytes = [];
+			return false;
+		}
+	}
+
+	/// 从会话块建快照：字节来源共享数组，字符串来源保留原文，不产生第二份表示。
+	internal static ChatImage From(ImageContent image) =>
+		image.IsByteBacked && image.TryGetByteArray(out var bytes)
+			? new ChatImage(bytes, image.MimeType) { Origin = image }
+			: new ChatImage(image.Data, image.MimeType) { Origin = image };
+
+	/// 回到会话块；字节表示会被复制给不可变的 <see cref="ImageContent"/>。
+	internal ImageContent ToContent() =>
+		_bytes is not null
+			? ImageContent.FromBytes(_bytes, MimeType)
+			: new ImageContent { Data = Data, MimeType = MimeType };
+}
 
 /// 一次思考段的独立起止（Unix 毫秒）。只在当前进程的流式事件里可得：
 /// pi 的会话文件只保存 assistant 的请求起点与整条回复耗时，不落盘思考段起止。
@@ -1599,7 +1666,7 @@ public sealed class ChatViewModel : IDisposable
 		content.Blocks is { Count: > 0 } blocks ? ImagesOfBlocks(blocks) : [];
 
 	private static IReadOnlyList<ChatImage> ImagesOfBlocks(IReadOnlyList<ContentBlock> blocks) =>
-		[.. blocks.OfType<ImageContent>().Select(static image => new ChatImage(image.Data, image.MimeType))];
+		[.. blocks.OfType<ImageContent>().Select(static image => ChatImage.From(image))];
 
 	private sealed record ToolEntry(
 		string ToolCallId,

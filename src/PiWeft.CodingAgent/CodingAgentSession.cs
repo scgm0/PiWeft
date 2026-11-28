@@ -956,7 +956,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				continue;
 			}
 
-			if (!TryDecodeBase64(image.Data, out var bytes))
+			if (!image.TryGetByteArray(out var bytes))
 			{
 				hints.Add("[Image omitted: data is not valid base64.]");
 				changed = true;
@@ -977,7 +977,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			var unchanged = ReferenceEquals(processed.Bytes, bytes);
 			normalized.Add(unchanged
 				? image
-				: new ImageContent { Data = Convert.ToBase64String(processed.Bytes), MimeType = processed.MimeType });
+				: ImageContent.FromOwnedBytes(processed.Bytes, processed.MimeType));
 			changed |= !unchanged;
 			hints.AddRange(processed.Hints);
 		}
@@ -1422,7 +1422,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 
 			// 解不开/处理失败：保留原图块（与 pi 一致），不删工具产出。
-			if (!TryDecodeBase64(image.Data, out var bytes))
+			if (!image.TryGetByteArray(out var bytes))
 			{
 				normalized?.Add(image);
 				continue;
@@ -1445,7 +1445,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			normalized ??= [.. content.Take(index)];
 			normalized.Add(bytesUnchanged
 				? image
-				: new ImageContent { Data = Convert.ToBase64String(processed.Bytes), MimeType = processed.MimeType });
+				: ImageContent.FromOwnedBytes(processed.Bytes, processed.MimeType));
 			if (processed.Hints.Count > 0)
 			{
 				normalized.Add(new TextContent { Text = string.Join("\n", processed.Hints) });
@@ -1472,20 +1472,6 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		blocks.Insert(0, new TextContent { Text = text });
-	}
-
-	private static bool TryDecodeBase64(string data, out byte[] bytes)
-	{
-		try
-		{
-			bytes = Convert.FromBase64String(data);
-			return true;
-		}
-		catch (FormatException)
-		{
-			bytes = [];
-			return false;
-		}
 	}
 
 	private ValueTask<Message> NormalizeQueuedMessageAsync(Message message, CancellationToken cancellationToken) =>
