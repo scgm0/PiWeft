@@ -33,6 +33,25 @@ public sealed class SessionCatalogTests
 	}
 
 	[Fact]
+	public void MarkerNamesFallBackToThePreview()
+	{
+		var marker = new SessionListItem
+		{
+			Path = "/tmp/s.jsonl",
+			Id = "s",
+			Name = "📦 [ACP] acp_status result: no compressed blocks.",
+			Preview = "修一下登录流程",
+		};
+		Assert.Equal("修一下登录流程", marker.Display);
+
+		var real = new SessionListItem { Path = "/tmp/s.jsonl", Id = "s", Name = "修复登录流程" };
+		Assert.Equal("修复登录流程", real.Display);
+
+		var empty = new SessionListItem { Path = "/tmp/s.jsonl", Id = "s" };
+		Assert.Equal("未命名会话", empty.Display);
+	}
+
+	[Fact]
 	public void SessionHeaderCarriesTheParentSession()
 	{
 		var child = SessionCatalog.ScanLineForTest("""

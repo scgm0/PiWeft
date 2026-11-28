@@ -1573,6 +1573,7 @@ public sealed class SettingsView
 		ExtensionRules.CodemodeBuiltin => Strings.SettingsBuiltinCodemodeHint,
 		ExtensionRules.ToolSearchBuiltin => Strings.SettingsBuiltinToolSearchHint,
 		ExtensionRules.SubagentBuiltin => Strings.SettingsBuiltinSubagentHint,
+		ExtensionRules.ContextFoldBuiltin => Strings.SettingsBuiltinContextFoldHint,
 		_ => string.Empty,
 	};
 

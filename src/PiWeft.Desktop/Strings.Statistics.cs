@@ -65,6 +65,9 @@ public static partial class Strings
 	public const string StatisticsWeightedHit = "累计加权命中率";
 	public const string StatisticsCost = "累计费用";
 	public const string StatisticsCny = "约合人民币";
+	public const string StatisticsFold = "摘要块";
+	public const string StatisticsFoldHint = "模型看到的是摘要块；原文仍在会话里，decompress 可还原。";
+	public const string StatisticsFoldCompactHint = "手动压缩会让现有摘要块失效（上下文由 builtin:context-fold 接管）。";
 	public const string StatisticsTurns = "当前分支轮次";
 	public const string StatisticsMessages = "用户 / 助手消息";
 	public const string StatisticsTools = "工具执行 / 失败";

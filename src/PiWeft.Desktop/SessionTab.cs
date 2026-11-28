@@ -1016,7 +1016,7 @@ public sealed partial class SessionTab : IDisposable
 
 	public static string TitleFor(CodingAgentSession session)
 	{
-		if (session.SessionName is { Length: > 0 } name)
+		if (session.SessionName is { Length: > 0 } name && !PiWeft.CodingAgent.AutoTitle.IsPlaceholderName(name))
 		{
 			return name;
 		}

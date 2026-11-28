@@ -104,6 +104,9 @@ public sealed record CodingAgentSettings
 
 	public ImagesSettings Images { get; init; } = new();
 
+	/// <summary>上下文折叠策略，对应 <c>settings.contextFold</c>。</summary>
+	public ContextFoldSettings ContextFold { get; init; } = new();
+
 	/// 偏好的传输方式：<c>auto</c> / <c>sse</c> / <c>websocket</c> / <c>websocket-cached</c>。
 	/// 目前只有 Codex 的 responses 实现会读它（其它 provider 一律走 HTTP）。
 	public string Transport { get; init; } = "auto";
@@ -819,6 +822,38 @@ public sealed record CodingAgentSettings
 		};
 	}
 
+	private static ContextFoldSettings MergeContextFold(ContextFoldFile? global, ContextFoldFile? project)
+	{
+		var defaults = new ContextFoldSettings();
+		return new ContextFoldSettings
+		{
+			TiersEnabled = project?.TiersEnabled ?? global?.TiersEnabled ?? defaults.TiersEnabled,
+			Tier2Trigger = project?.Tier2Trigger ?? global?.Tier2Trigger ?? defaults.Tier2Trigger,
+			Tier3Trigger = project?.Tier3Trigger ?? global?.Tier3Trigger ?? defaults.Tier3Trigger,
+			PreserveRecentMessages = project?.PreserveRecentMessages ?? global?.PreserveRecentMessages ?? defaults.PreserveRecentMessages,
+			PreserveRecentTokens = project?.PreserveRecentTokens ?? global?.PreserveRecentTokens ?? defaults.PreserveRecentTokens,
+			MinCompressRange = project?.MinCompressRange ?? global?.MinCompressRange ?? defaults.MinCompressRange,
+			MaxSummaryLength = project?.MaxSummaryLength ?? global?.MaxSummaryLength ?? defaults.MaxSummaryLength,
+			MinSummaryLength = project?.MinSummaryLength ?? global?.MinSummaryLength ?? defaults.MinSummaryLength,
+			GrowthFloor = project?.GrowthFloor ?? global?.GrowthFloor ?? defaults.GrowthFloor,
+			GrowthCap = project?.GrowthCap ?? global?.GrowthCap ?? defaults.GrowthCap,
+			MinGrowthFloor = project?.MinGrowthFloor ?? global?.MinGrowthFloor ?? defaults.MinGrowthFloor,
+			GrowthRatio = project?.GrowthRatio ?? global?.GrowthRatio ?? defaults.GrowthRatio,
+			MinGrowthRatio = project?.MinGrowthRatio ?? global?.MinGrowthRatio ?? defaults.MinGrowthRatio,
+			MinContextLimitPct = project?.MinContextLimitPct ?? global?.MinContextLimitPct ?? defaults.MinContextLimitPct,
+			MaxContextLimitPct = project?.MaxContextLimitPct ?? global?.MaxContextLimitPct ?? defaults.MaxContextLimitPct,
+			EmergencyThresholdPct = project?.EmergencyThresholdPct ?? global?.EmergencyThresholdPct ?? defaults.EmergencyThresholdPct,
+			TruncateThreshold = project?.TruncateThreshold ?? global?.TruncateThreshold ?? defaults.TruncateThreshold,
+			PromotionThreshold = project?.PromotionThreshold ?? global?.PromotionThreshold ?? defaults.PromotionThreshold,
+			ProtectedTools = project?.ProtectedTools is { } projectTools
+				? [.. projectTools]
+				: global?.ProtectedTools is { } globalTools ? [.. globalTools] : defaults.ProtectedTools,
+			ProtectedLatestTools = project?.ProtectedLatestTools is { } projectLatest
+				? [.. projectLatest]
+				: global?.ProtectedLatestTools is { } globalLatest ? [.. globalLatest] : defaults.ProtectedLatestTools,
+		};
+	}
+
 	internal static CodingAgentSettings Merge(SettingsFile? global, SettingsFile? project) => new()
 	{
 		DefaultProvider = project?.DefaultProvider ?? global?.DefaultProvider,
@@ -838,6 +873,7 @@ public sealed record CodingAgentSettings
 			AutoResize = project?.Images?.AutoResize ?? global?.Images?.AutoResize ?? true,
 			BlockImages = project?.Images?.BlockImages ?? global?.Images?.BlockImages ?? false,
 		},
+		ContextFold = MergeContextFold(global?.ContextFold, project?.ContextFold),
 		Transport = NormalizeTransport(project?.Transport ?? global?.Transport),
 		Compaction = new CompactionSettings
 		{
@@ -1324,6 +1360,8 @@ public sealed record SettingsFile
 	public Dictionary<string, int>? ThinkingBudgets { get; init; }
 
 	public ImagesFile? Images { get; init; }
+
+	public ContextFoldFile? ContextFold { get; init; }
 
 	public string? Transport { get; init; }
 

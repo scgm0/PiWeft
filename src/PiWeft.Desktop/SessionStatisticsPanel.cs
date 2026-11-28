@@ -17,6 +17,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private readonly Border _usage = new Border().IsVisible(false);
 	private ProviderUsageSummary? _usageSummary;
 	private readonly List<TextBlock> _values = [];
+	private string? _rowSignature;
 	private readonly TextBlock _percent = new();
 	private readonly TextBlock _capacity = new();
 	private readonly ContextBreakdownBar _segments = new();
@@ -182,6 +183,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 	public void Update(SessionStatisticsDisplay display, bool busy)
 	{
 		_compact.IsEnabled = !busy && display.Turns > 0;
+		_compact.HoverTip(display.Fold is not null ? Strings.StatisticsFoldCompactHint : null);
 		if (ReferenceEquals(_display, display)) return;
 		_display = display;
 		_segments.Update(display);
@@ -195,6 +197,16 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private void UpdateRows(SessionStatisticsDisplay display)
 	{
 		var rows = _showDetails ? display.Rows() : display.OverviewRows();
+		// 行集合会变（例如上下文折叠第一次出现「摘要块」行）：按分组+标签判断，
+		// 变了整块重建，不能只往旧的 _values 里写字——多一行会越界，标签也会错位。
+		var signature = string.Join("\u001f", rows.Select(static row => row.Group + "\u001e" + row.Label));
+		if (_rowSignature != signature)
+		{
+			_rowSignature = signature;
+			_body.Clear();
+			_values.Clear();
+		}
+
 		if (_values.Count == 0)
 		{
 			string? group = null;

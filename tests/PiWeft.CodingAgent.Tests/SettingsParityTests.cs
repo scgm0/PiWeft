@@ -109,6 +109,35 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void ContextFoldSettingsAreReadMergedAndPreserved()
+	{
+		WriteGlobal("""
+			{"contextFold":{"preserveRecentMessages":5,"minCompressRange":8000,"protectedTools":["skill"],"growthFloor":40000}}
+			""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Equal(5, settings.ContextFold.PreserveRecentMessages);
+		Assert.Equal(8000, settings.ContextFold.MinCompressRange);
+		Assert.Equal(["skill"], settings.ContextFold.ProtectedTools);
+		Assert.Equal(40000, settings.ContextFold.GrowthFloor);
+		// 没写的键沿用默认值。
+		Assert.Equal(5000, settings.ContextFold.PreserveRecentTokens);
+		Assert.True(settings.ContextFold.TiersEnabled);
+
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"contextFold":{"minCompressRange":6000}}""");
+		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+		Assert.Equal(6000, merged.ContextFold.MinCompressRange);
+		Assert.Equal(5, merged.ContextFold.PreserveRecentMessages);
+
+		// 设置页保存不会抹掉手写的 contextFold 块。
+		CodingAgentSettings.SaveProject(Project, merged);
+		var written = System.Text.Json.Nodes.JsonNode.Parse(
+			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
+		Assert.Equal(6000, written["contextFold"]!["minCompressRange"]!.GetValue<int>());
+	}
+
+	[Fact]
 	public void ThinkingBudgetsAndImageBlockAreReadAndWritten()
 	{
 		WriteGlobal("""{"thinkingBudgets":{"low":1234,"high":4321},"images":{"blockImages":true}}""");

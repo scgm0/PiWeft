@@ -24,6 +24,9 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 {
 	public ContextBreakdown? Breakdown { get; init; }
 
+	/// <summary>上下文折叠状态；内置扩展停用或还没有摘要块时为 null。</summary>
+	public PiWeft.CodingAgent.ContextFold.FoldStatus? Fold { get; init; }
+
 	public double? ContextPercent => ContextWindow > 0 ? 100.0 * ContextTokens / ContextWindow : null;
 
 
@@ -68,7 +71,11 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 			Diagnostics.Record("stats.turns", turnsWatch, $"turns={turns}");
 		}
 
-		return new SessionStatisticsDisplay(totals, context, session.Model.ContextWindow, turns) { Breakdown = breakdown };
+		return new SessionStatisticsDisplay(totals, context, session.Model.ContextWindow, turns)
+		{
+			Breakdown = breakdown,
+			Fold = session.Fold?.Status(),
+		};
 	}
 
 	/// 拆分上下文占用（PiDeck 的三段口径）：系统提示词与工具 schema 是“固定开销”，
@@ -167,10 +174,13 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 
 	public IReadOnlyList<StatisticRow> OverviewRows() => Rows().Where(row => row.Label is
 		Strings.StatisticsInputOutput or Strings.StatisticsLatestHit or Strings.StatisticsCny or
-		Strings.StatisticsFirstToken or Strings.StatisticsReplyDuration or Strings.StatisticsSpeedHintLabel).ToArray();
+		Strings.StatisticsFirstToken or Strings.StatisticsReplyDuration or Strings.StatisticsSpeedHintLabel or
+		Strings.StatisticsFold).ToArray();
 
-	public IReadOnlyList<StatisticRow> Rows() =>
-	[
+	public IReadOnlyList<StatisticRow> Rows()
+	{
+		var rows = new List<StatisticRow>
+		{
 		new(Strings.StatisticsUsage, Strings.Context, $"{Percent(ContextPercent)} / {Compact(ContextTokens)} / {Compact(ContextWindow)}", Strings.StatisticsContextHint),
 		new(Strings.StatisticsUsage, Strings.StatisticsInputOutput, $"{Compact(Totals.Input)} / {Compact(Totals.Output)}", Strings.StatisticsUsageHint),
 		new(Strings.StatisticsUsage, Strings.StatisticsCacheIO, $"{Compact(Totals.CacheRead)} / {Compact(Totals.CacheWrite)}", Strings.StatisticsUsageHint),
@@ -192,7 +202,18 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 		new(Strings.StatisticsTiming, Strings.StatisticsLlmDuration, Duration(Totals.LlmDurationMs), Strings.StatisticsUsageHint),
 		new(Strings.StatisticsTiming, Strings.StatisticsToolDuration, Duration(Totals.ToolDurationMs), Strings.StatisticsToolTimingHint),
 		new(Strings.StatisticsTiming, Strings.StatisticsFirstTokenAverage, $"{Duration(Totals.AverageFirstTokenMs)} ({Strings.StatisticsSamples(Totals.FirstTokenSamples)})", Strings.StatisticsFirstTokenHint),
-	];
+		};
+
+		if (Fold is { } fold)
+		{
+			var value = fold.RawTokens > 0 && fold.ViewTokens > 0
+				? $"{fold.ActiveBlocks}/{fold.TotalBlocks} · {Compact(fold.RawTokens)}→{Compact(fold.ViewTokens)}"
+				: $"{fold.ActiveBlocks}/{fold.TotalBlocks} · {Compact(fold.TokensCompressed)}";
+			rows.Insert(1, new(Strings.StatisticsUsage, Strings.StatisticsFold, value, Strings.StatisticsFoldHint));
+		}
+
+		return rows;
+	}
 
 	public static string Compact(long value) => value switch
 	{

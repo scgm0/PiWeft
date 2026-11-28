@@ -41,6 +41,27 @@ public sealed class ExtensionRulesTests
 	}
 
 	[Fact]
+	public void ContextFoldIsOffUntilExplicitlyEnabled()
+	{
+		Assert.False(ExtensionRules.Empty.IsBuiltinEnabled(ExtensionRules.ContextFoldBuiltin));
+
+		var enabled = new ExtensionRules(["+builtin:context-fold"], []);
+		Assert.True(enabled.IsBuiltinEnabled(ExtensionRules.ContextFoldBuiltin));
+
+		// 关掉再打开：SetBuiltinEnabled 写入的正是 + 规则。
+		var disabled = new ExtensionRules(["-builtin:context-fold"], []);
+		Assert.False(disabled.IsBuiltinEnabled(ExtensionRules.ContextFoldBuiltin));
+		var reopened = new ExtensionRules(
+			ExtensionRules.SetBuiltinEnabled(["-builtin:context-fold"], ExtensionRules.ContextFoldBuiltin, enabled: true),
+			[]);
+		Assert.True(reopened.IsBuiltinEnabled(ExtensionRules.ContextFoldBuiltin));
+
+		// 项目层的普通条目也算显式启用。
+		var project = new ExtensionRules([], ["builtin:context-fold"]);
+		Assert.True(project.IsBuiltinEnabled(ExtensionRules.ContextFoldBuiltin));
+	}
+
+	[Fact]
 	public void ProjectRulesUseTheLastMatchingEntry()
 	{
 		var rules = new ExtensionRules([], ["!/ext/**", "+/ext/x.js", "-/ext/x.js", "+builtin:codemode"]);

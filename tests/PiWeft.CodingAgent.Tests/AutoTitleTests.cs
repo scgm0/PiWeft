@@ -138,6 +138,106 @@ public sealed class AutoTitleTests : IDisposable
 	}
 
 	[Fact]
+	public void PlaceholderNamesAreDetected()
+	{
+		Assert.True(AutoTitle.IsPlaceholderName(null));
+		Assert.True(AutoTitle.IsPlaceholderName("  "));
+		Assert.True(AutoTitle.IsPlaceholderName("新会话"));
+		Assert.True(AutoTitle.IsPlaceholderName("2026-08-08T10-47-19-239Z"));
+		Assert.True(AutoTitle.IsPlaceholderName("📦 [ACP] acp_status result: no compressed blocks."));
+		Assert.True(AutoTitle.IsPlaceholderName("<｜｜DSML｜｜ calls>"));
+		Assert.False(AutoTitle.IsPlaceholderName("修复登录流程"));
+		Assert.False(AutoTitle.IsPlaceholderName("<b>普通标题</b>"));
+		Assert.False(AutoTitle.IsPlaceholderName("[WIP] 重构商店页"));
+	}
+
+	[Fact]
+	public async Task MarkerSessionNameIsReplacedByAutomaticTitle()
+	{
+		Environment.SetEnvironmentVariable(CodingAgentSession.AutoTitleVariable, "1");
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("已经改好了。");
+		script.EnqueueText("修复登录流程");
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = script.Invoke,
+			Session = SessionManager.InMemory(_root),
+			Skills = [],
+			Settings = new CodingAgentSettings(),
+		});
+		session.Session.AppendSessionInfo("📦 [ACP] acp_status result: no compressed blocks.");
+
+		await session.PromptAsync("帮我修一下登录流程");
+		await WaitForNameAsync(session, "修复登录流程");
+
+		Assert.Equal("修复登录流程", session.SessionName);
+	}
+
+	[Fact]
+	public async Task UserChosenSessionNameIsRespected()
+	{
+		Environment.SetEnvironmentVariable(CodingAgentSession.AutoTitleVariable, "1");
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("已经改好了。");
+		script.EnqueueText("不该出现");
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = script.Invoke,
+			Session = SessionManager.InMemory(_root),
+			Skills = [],
+			Settings = new CodingAgentSettings(),
+		});
+		session.Session.AppendSessionInfo("我的会话名");
+
+		await session.PromptAsync("帮我修一下登录流程");
+		await Task.Delay(120);
+
+		Assert.Equal("我的会话名", session.SessionName);
+	}
+
+	[Fact]
+	public async Task InjectedUserMessagesDoNotBecomeTheTitleInput()
+	{
+		Environment.SetEnvironmentVariable(CodingAgentSession.AutoTitleVariable, "1");
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("已经改好了。");
+		script.EnqueueText("修复登录流程");
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = script.Invoke,
+			Session = SessionManager.InMemory(_root),
+			Skills = [],
+			Settings = new CodingAgentSettings(),
+		});
+
+		session.Session.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromText("📦 [ACP] acp_status result: no compressed blocks."),
+			CustomType = "acp-status",
+			Timestamp = 1,
+		});
+		await session.PromptAsync("帮我修一下登录流程");
+		await WaitForNameAsync(session);
+
+		var titleRequest = script.Requests
+			.SelectMany(static request => request)
+			.OfType<UserMessage>()
+			.FirstOrDefault(static message => message.Content.Text?.Contains("User's first request:", StringComparison.Ordinal) == true);
+		Assert.NotNull(titleRequest);
+		Assert.Contains("帮我修一下登录流程", titleRequest.Content.Text!, StringComparison.Ordinal);
+		Assert.DoesNotContain("acp_status", titleRequest.Content.Text!, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public async Task ManualRenameCancelsAutomaticNaming()
 	{
 		Environment.SetEnvironmentVariable(CodingAgentSession.AutoTitleVariable, "1");
@@ -190,9 +290,9 @@ public sealed class AutoTitleTests : IDisposable
 		Assert.Null(session.SessionName);
 	}
 
-	private static async Task WaitForNameAsync(CodingAgentSession session)
+	private static async Task WaitForNameAsync(CodingAgentSession session, string? expected = null)
 	{
-		for (var attempt = 0; attempt < 100 && session.SessionName is null; attempt++)
+		for (var attempt = 0; attempt < 100 && (expected is null ? session.SessionName is null : session.SessionName != expected); attempt++)
 		{
 			await Task.Delay(20);
 		}

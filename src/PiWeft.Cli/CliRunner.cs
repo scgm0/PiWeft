@@ -1866,6 +1866,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		  /logout [provider]        移除已存凭据
 		  /copy                     复制最近一条助手回复
 		  /todo [list|clear|restore] 查看/清空/恢复当前待办计划
+		  /acp [compressed|uncompressed|messages]  上下文折叠状态、块账本与可压缩区间
 		  /import <路径>            导入并切换到另一个 JSONL 会话
 		  /bug [描述]               生成脱敏诊断包（zip）
 		  /export、/exit            导出 / 退出
@@ -1942,6 +1943,60 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 						ToolCallId = Guid.NewGuid().ToString("N"),
 						ToolName = todo.Name,
 						Arguments = new JsonObject { ["action"] = action },
+						CancellationToken = cancellationToken,
+					}).ConfigureAwait(false);
+					var text = string.Join("\n", result.Content.OfType<TextContent>().Select(static content => content.Text));
+					if (result.IsError)
+					{
+						error.WriteLine(text);
+					}
+					else
+					{
+						output.WriteLine(text);
+					}
+				}
+				catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+				{
+					error.WriteLine($"pi: {exception.Message}");
+				}
+
+				return true;
+			}
+
+			case "/acp":
+			{
+				var status = session.Tools.FirstOrDefault(static tool => tool.Name == PiWeft.CodingAgent.ContextFold.FoldItems.StatusToolName);
+				if (status is null)
+				{
+					error.WriteLine("上下文折叠未开启：在 settings.json 的 extensions 里加 +builtin:context-fold。");
+					return true;
+				}
+
+				var request = new JsonObject();
+				switch (rest)
+				{
+					case "":
+						break;
+					case "compressed":
+					case "uncompressed":
+						request["scope"] = rest;
+						break;
+					case "messages":
+						request["scope"] = "uncompressed";
+						request["view"] = "messages";
+						break;
+					default:
+						error.WriteLine("用法：/acp [compressed|uncompressed|messages]");
+						return true;
+				}
+
+				try
+				{
+					var result = await status.Execute(new AgentToolInvocation
+					{
+						ToolCallId = Guid.NewGuid().ToString("N"),
+						ToolName = status.Name,
+						Arguments = request,
 						CancellationToken = cancellationToken,
 					}).ConfigureAwait(false);
 					var text = string.Join("\n", result.Content.OfType<TextContent>().Select(static content => content.Text));

@@ -1,0 +1,376 @@
+using System.Text;
+using PiWeft.Ai;
+
+namespace PiWeft.CodingAgent.ContextFold;
+
+/// <summary>引用标签与尺寸格式。</summary>
+public static class FoldText
+{
+	public const string TagOpen = "<acp ";
+
+	public const string TagClose = "</acp>";
+
+	/// <summary>与内核算一致：1K 以下原样，10K 以下一位小数，以上取整。</summary>
+	/// <summary>与内核一致的尺寸格式：1K 以下原样，10K 以下一位小数，以上取整。</summary>
+	public static string FormatTokens(long tokens)
+	{
+		if (tokens < 1000)
+		{
+			return tokens.ToString(System.Globalization.CultureInfo.InvariantCulture);
+		}
+
+		if (tokens < 10_000)
+		{
+			return (tokens / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "K";
+		}
+
+		return Math.Round(tokens / 1000.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "K";
+	}
+
+	/// <summary>nudge / 状态用的尺寸格式：1000 以上固定一位小数。</summary>
+	public static string FormatK(long tokens) =>
+		tokens >= 1000
+			? (tokens / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "K"
+			: tokens.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+	/// <summary>标签里的 type：正文用 text，工具结果用 tool:名字。</summary>
+	public static string TypeName(FoldItem item) => item.Kind switch
+	{
+		FoldKind.ToolResult => "tool:" + (string.IsNullOrEmpty(item.ToolName) ? "tool" : item.ToolName),
+		FoldKind.System => "system",
+		FoldKind.Reasoning => "reasoning",
+		_ => "text",
+	};
+
+	/// <summary>一条 <c>&lt;acp …&gt;mNNNNN&lt;/acp&gt;</c> 首行。</summary>
+	public static string Tag(string reference, long tokens, string type) =>
+		$"{TagOpen}tokens=\"{FormatTokens(tokens)}\" type=\"{type}\">{reference}{TagClose}\n";
+
+	/// <summary>去掉孤立的 UTF-16 代理项：序列化到 JSON 时会让整条请求被上游拒绝。</summary>
+	public static string ScrubLoneSurrogates(string text)
+	{
+		StringBuilder? builder = null;
+		for (var index = 0; index < text.Length; index++)
+		{
+			var character = text[index];
+			if (char.IsHighSurrogate(character))
+			{
+				if (index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
+				{
+					builder?.Append(character).Append(text[index + 1]);
+					index++;
+					continue;
+				}
+
+				(builder ??= new StringBuilder(text.Length).Append(text, 0, index)).Append('\uFFFD');
+				continue;
+			}
+
+			if (char.IsLowSurrogate(character))
+			{
+				(builder ??= new StringBuilder(text.Length).Append(text, 0, index)).Append('\uFFFD');
+				continue;
+			}
+
+			builder?.Append(character);
+		}
+
+		return builder?.ToString() ?? text;
+	}
+
+	/// <summary>把标签插到消息的第一段文本前。没有文本块的消息原样返回。</summary>
+	public static Message WithTag(Message message, string reference, long tokens, string type)
+	{
+		var prefix = Tag(reference, tokens, type);
+		switch (message)
+		{
+			case UserMessage user:
+				return user with { Content = Prepend(user.Content, prefix) };
+
+			case CustomMessage custom:
+				return custom with { Content = Prepend(custom.Content, prefix) };
+
+			case AssistantMessage assistant:
+			{
+				var index = FirstTextIndex(assistant.Content);
+				if (index < 0)
+				{
+					return message;
+				}
+
+				var blocks = assistant.Content.ToArray();
+				var text = (TextContent)blocks[index];
+				blocks[index] = text with { Text = prefix + text.Text };
+				return assistant with { Content = blocks };
+			}
+
+			case ToolResultMessage result:
+			{
+				var index = FirstTextIndex(result.Content);
+				if (index < 0)
+				{
+					return message;
+				}
+
+				var blocks = result.Content.ToArray();
+				var text = (TextContent)blocks[index];
+				blocks[index] = text with { Text = prefix + text.Text };
+				return result with { Content = blocks };
+			}
+
+			default:
+				return message;
+		}
+	}
+
+	private static MessageContent Prepend(MessageContent content, string prefix)
+	{
+		if (content.IsText)
+		{
+			return MessageContent.FromText(prefix + (content.Text ?? string.Empty));
+		}
+
+		var blocks = content.Blocks?.ToArray() ?? [];
+		var index = FirstTextIndex(blocks);
+		if (index < 0)
+		{
+			return content;
+		}
+
+		var text = (TextContent)blocks[index];
+		blocks[index] = text with { Text = prefix + text.Text };
+		return MessageContent.FromBlocks(blocks);
+	}
+
+	private static int FirstTextIndex(IReadOnlyList<ContentBlock> blocks)
+	{
+		for (var index = 0; index < blocks.Count; index++)
+		{
+			if (blocks[index] is TextContent)
+			{
+				return index;
+			}
+		}
+
+		return -1;
+	}
+
+	/// <summary>消息的可见文本：工具调用参数不算正文。</summary>
+	/// <summary>消息的可见文本：工具调用参数不算正文。</summary>
+	public static string VisibleText(Message message) => message switch
+	{
+		SystemMessage system => system.Text,
+		UserMessage user => ContentText(user.Content),
+		CustomMessage custom => ContentText(custom.Content),
+		AssistantMessage assistant => JoinText(assistant.Content),
+		ToolResultMessage result => JoinText(result.Content),
+		_ => string.Empty,
+	};
+
+	/// <summary>消息里全部文本（含思考），用于摘要与检索。</summary>
+	/// <summary>消息里全部文本（含思考），用于摘要与检索。</summary>
+	public static string FullText(Message message) => message switch
+	{
+		AssistantMessage assistant => JoinAll(assistant.Content),
+		ToolResultMessage result => JoinAll(result.Content),
+		_ => VisibleText(message),
+	};
+
+	/// <summary>可见文本的字符数：延迟存储的正文不解码。</summary>
+	public static int TextLength(Message message) => message switch
+	{
+		SystemMessage system => ContentLength(system.Content),
+		UserMessage user => ContentLength(user.Content),
+		CustomMessage custom => ContentLength(custom.Content),
+		AssistantMessage assistant => JoinLength(assistant.Content),
+		ToolResultMessage result => JoinLength(result.Content),
+		_ => 0,
+	};
+
+	/// <summary>只取开头一段文本，用于预览与标记判定；不物化整段大正文。</summary>
+	public static string Prefix(Message message, int maxChars) => message switch
+	{
+		SystemMessage system => ContentPrefix(system.Content, maxChars),
+		UserMessage user => ContentPrefix(user.Content, maxChars),
+		CustomMessage custom => ContentPrefix(custom.Content, maxChars),
+		AssistantMessage assistant => FirstTextPrefix(assistant.Content, maxChars),
+		ToolResultMessage result => FirstTextPrefix(result.Content, maxChars),
+		_ => string.Empty,
+	};
+
+	/// <summary>可见文本是否以指定前缀开头；只解码前缀所需的字节。</summary>
+	public static bool StartsWithText(Message message, string prefix)
+	{
+		if (prefix.Length == 0)
+		{
+			return true;
+		}
+
+		return message switch
+		{
+			SystemMessage system => ContentStartsWith(system.Content, prefix),
+			UserMessage user => ContentStartsWith(user.Content, prefix),
+			CustomMessage custom => ContentStartsWith(custom.Content, prefix),
+			AssistantMessage assistant => FirstTextStartsWith(assistant.Content, prefix),
+			ToolResultMessage result => FirstTextStartsWith(result.Content, prefix),
+			_ => false,
+		};
+	}
+
+	/// <summary>正文里是否出现代码围栏；只看每段文本的前 4K 字符，避免为分类解码整段输出。</summary>
+	public static bool ContainsCodeFence(Message message) => message switch
+	{
+		SystemMessage system => ContentContainsFence(system.Content),
+		UserMessage user => ContentContainsFence(user.Content),
+		CustomMessage custom => ContentContainsFence(custom.Content),
+		AssistantMessage assistant => BlocksContainFence(assistant.Content),
+		_ => false,
+	};
+
+	private static int ContentLength(MessageContent content) =>
+		content.IsText ? content.Text?.Length ?? 0 : JoinLength(content.Blocks ?? []);
+
+	private static int JoinLength(IReadOnlyList<ContentBlock> blocks)
+	{
+		var length = 0;
+		var count = 0;
+		foreach (var block in blocks)
+		{
+			if (block is TextContent text)
+			{
+				length += text.TextLength;
+				count++;
+			}
+		}
+
+		// VisibleText 用单个换行连接多个文本块。
+		return count > 1 ? length + count - 1 : length;
+	}
+
+	private static string ContentPrefix(MessageContent content, int maxChars)
+	{
+		if (content.IsText)
+		{
+			var text = content.Text ?? string.Empty;
+			return text.Length <= maxChars ? text : text[..maxChars];
+		}
+
+		return FirstTextPrefix(content.Blocks ?? [], maxChars);
+	}
+
+	private static string FirstTextPrefix(IReadOnlyList<ContentBlock> blocks, int maxChars)
+	{
+		foreach (var block in blocks)
+		{
+			if (block is TextContent text)
+			{
+				return text.Prefix(maxChars);
+			}
+		}
+
+		return string.Empty;
+	}
+
+	private static bool ContentStartsWith(MessageContent content, string prefix)
+	{
+		if (content.IsText)
+		{
+			return (content.Text ?? string.Empty).StartsWith(prefix, StringComparison.Ordinal);
+		}
+
+		return FirstTextStartsWith(content.Blocks ?? [], prefix);
+	}
+
+	private static bool FirstTextStartsWith(IReadOnlyList<ContentBlock> blocks, string prefix)
+	{
+		foreach (var block in blocks)
+		{
+			if (block is TextContent text)
+			{
+				return text.Prefix(prefix.Length + 4).StartsWith(prefix, StringComparison.Ordinal);
+			}
+		}
+
+		return false;
+	}
+
+	private static bool ContentContainsFence(MessageContent content)
+	{
+		if (content.IsText)
+		{
+			return (content.Text ?? string.Empty).Contains("```", StringComparison.Ordinal);
+		}
+
+		return BlocksContainFence(content.Blocks ?? []);
+	}
+
+	private static bool BlocksContainFence(IReadOnlyList<ContentBlock> blocks)
+	{
+		foreach (var block in blocks)
+		{
+			if (block is TextContent text && text.Prefix(4096).Contains("```", StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static string ContentText(MessageContent content)
+	{
+		if (content.IsText)
+		{
+			return content.Text ?? string.Empty;
+		}
+
+		return JoinText(content.Blocks ?? []);
+	}
+
+	private static string JoinText(IReadOnlyList<ContentBlock> blocks)
+	{
+		var builder = new StringBuilder();
+		foreach (var block in blocks)
+		{
+			if (block is TextContent text)
+			{
+				if (builder.Length > 0)
+				{
+					builder.Append('\n');
+				}
+
+				builder.Append(text.Text);
+			}
+		}
+
+		return builder.ToString();
+	}
+
+	private static string JoinAll(IReadOnlyList<ContentBlock> blocks)
+	{
+		var builder = new StringBuilder();
+		foreach (var block in blocks)
+		{
+			var text = block switch
+			{
+				TextContent value => value.Text,
+				ThinkingContent thinking => thinking.Thinking,
+				_ => null,
+			};
+
+			if (string.IsNullOrEmpty(text))
+			{
+				continue;
+			}
+
+			if (builder.Length > 0)
+			{
+				builder.Append('\n');
+			}
+
+			builder.Append(text);
+		}
+
+		return builder.ToString();
+	}
+}

@@ -10,6 +10,7 @@ using PiWeft.Ai.Json;
 using PiWeft.Ai.Utils;
 using PiWeft.CodingAgent.Compatibility;
 using PiWeft.CodingAgent.Compaction;
+using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Prompts;
 using PiWeft.CodingAgent.Resources;
 using PiWeft.CodingAgent.Security;
@@ -170,8 +171,10 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// <see cref="_refreshedSystemPrompt"/> 重新算，否则每轮都在上一轮结果上追加，提示词会无限变长。
 	private SystemMessage? _extensionSystemPrompt;
 	private IReadOnlyList<Message>? _projectedCache;
+	private IReadOnlyList<string?>? _projectedIdsCache;
 	private long _projectedCacheRevision = -1;
 	private SystemMessage? _projectedCachePrompt;
+	private FoldEngine? _contextFold;
 	private readonly IDisposable _persistence;
 	private readonly IDisposable _cacheWarmLifecycle;
 	private readonly IDisposable _modeLifecycle;
@@ -458,6 +461,29 @@ public sealed partial class CodingAgentSession : IDisposable
 			? new Lazy<AgentTool>(CreateToolSearchTool)
 			: null;
 
+		// builtin:context-fold：上下文折叠层与四个工具。工具不进 defaultTools，
+		// 由扩展开关整体启停；停用后即使调用方传入也不加载。
+		if (Settings.IsBuiltinExtensionEnabled(ExtensionRules.ContextFoldBuiltin))
+		{
+			_contextFold = new FoldEngine(() => Session, CurrentFoldConfig);
+			if (UsesExternalBillionContextProxy(options.Model))
+			{
+				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");
+			}
+
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled))
+			{
+				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
+				{
+					builtins.Add(tool);
+				}
+			}
+		}
+		else
+		{
+			builtins.RemoveAll(static tool => IsContextFoldTool(tool.Tool.Name));
+		}
+
 		// 把占位的 todo 工具换成绑定到本会话的版本，使其能读写当前分支的 PiDeck 兼容快照。
 		// 切换会话（SwitchSession/ForkAt）时闭包会读到新的 Session，无需重建工具。
 		for (var index = 0; index < builtins.Count; index++)
@@ -509,6 +535,11 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (_toolSearch is null)
 		{
 			builtins.RemoveAll(static tool => string.Equals(tool.Tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal));
+		}
+
+		if (_contextFold is null)
+		{
+			builtins.RemoveAll(static tool => IsContextFoldTool(tool.Tool.Name));
 		}
 
 		// 关联会话工具跟宿主能力走，不属于 pi 的内置工具集（与 PiDeck 的扩展工具同义）：
@@ -715,6 +746,9 @@ public sealed partial class CodingAgentSession : IDisposable
 	public bool ProjectTrusted { get; }
 
 	public SessionManager Session { get; private set; }
+
+	/// <summary>上下文折叠层；内置扩展 <c>context-fold</c> 停用时为 <see langword="null"/>。</summary>
+	public FoldEngine? Fold => _contextFold;
 
 	/// 关联会话：开出子会话、互相转发消息、把子会话的回合结果回报到本会话。
 	/// 只在宿主提供了 <see cref="ILinkedSessionHost"/> 时存在；纯 CLI 为 null。
@@ -1557,6 +1591,12 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var previousFile = Session.SessionFile;
 		Session = session;
+		// 投影缓存按修订号去重，两个会话的修订号可能相同；换会话必须清掉，
+		// 否则下一次请求会把旧分支的消息发出去。
+		_projectedCache = null;
+		_projectedIdsCache = null;
+		_projectedCacheRevision = -1;
+		_projectedCachePrompt = null;
 		_agent.SetMessages(Session.BuildProjectedMessages());
 
 		// 恢复会话记录的思考级别（模型仍由宿主当前选择决定）。
@@ -1884,6 +1924,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			throw new InvalidOperationException("Cannot compact while compaction is already in progress");
 		}
 
+		// 手动压缩会把检查点之前的条目整体挤出投影，折叠块随之失效；先记住数量，成功后告诉用户。
+		var foldedBlocks = _contextFold?.Status()?.ActiveBlocks ?? 0;
 		CompactionResult? result;
 		try
 		{
@@ -1910,6 +1952,12 @@ public sealed partial class CodingAgentSession : IDisposable
 			{
 				AppendTodoBriefAfterCompaction();
 				_agent.SetMessages(Session.BuildProjectedMessages());
+				if (foldedBlocks > 0)
+				{
+					UiHost?.Notify(new UiNotifyRequest(
+						$"手动压缩已生效；之前的 {foldedBlocks} 个上下文折叠块已失效（原文被压缩检查点取代）。",
+						"info"));
+				}
 			}
 		}
 		catch (OperationCanceledException)
@@ -2339,6 +2387,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (PlanExecutionSection() is { } planExecution) Merge()["plan_execution"] = planExecution;
 		if (GoalSection() is { } goal) Merge()["goal_mode"] = goal;
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
+		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt();
 
 		return _systemPromptSections with
 		{
@@ -3908,7 +3957,11 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		try
 		{
-			var messages = Project();
+			// 折叠开启时保温必须用折叠后的请求视图，否则预热的是另一条前缀。
+			var projection = ProjectWithIds();
+			var messages = _contextFold is { } fold
+				? fold.WarmView(projection.Messages, projection.EntryIds)
+				: projection.Messages;
 			_cacheWarmer?.Start(_agent.Model, messages, _streamOptions with { ThinkingLevel = _agent.ThinkingLevel });
 		}
 		catch (Exception)
@@ -3921,7 +3974,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		AgentTurnContext turn,
 		CancellationToken cancellationToken)
 	{
-		if (!AutoCompactionEnabled || !Settings.Compaction.Enabled || IsCompacting)
+		// 折叠层接管上下文管理时不再做破坏性检查点压缩：压缩条目会把块锚点整体挤出投影。
+		if (!AutoCompactionEnabled || !Settings.Compaction.Enabled || IsCompacting || _contextFold is not null)
 		{
 			return null;
 		}
@@ -3960,6 +4014,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
+		// 手动压缩会把检查点之前的条目整体挤出投影，折叠块随之失效；先记住数量，成功后告诉用户。
+		var foldedBlocks = _contextFold?.Status()?.ActiveBlocks ?? 0;
 		CompactionResult? result;
 		try
 		{
@@ -4308,7 +4364,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private async Task AutoCompactAsync(CancellationToken cancellationToken)
 	{
-		if (!AutoCompactionEnabled || !Settings.Compaction.Enabled || _agent.IsStreaming)
+		if (!AutoCompactionEnabled || !Settings.Compaction.Enabled || _agent.IsStreaming || _contextFold is not null)
 		{
 			return;
 		}
@@ -4683,8 +4739,17 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private ValueTask<IReadOnlyList<Message>> TransformContextAsync(
 		IReadOnlyList<Message> messages,
-		CancellationToken cancellationToken) =>
-		ValueTask.FromResult(LimitRequestImages(BlockRequestImages(Project())));
+		CancellationToken cancellationToken)
+	{
+		var projection = ProjectWithIds();
+		IReadOnlyList<Message> request = projection.Messages;
+		if (_contextFold is { } fold)
+		{
+			request = fold.Transform(projection.Messages, projection.EntryIds, out _);
+		}
+
+		return ValueTask.FromResult(LimitRequestImages(BlockRequestImages(request)));
+	}
 
 	/// <c>images.blockImages</c> 的请求层兜底，与 pi 在 <c>convertToLlm</c> 里的过滤同义：
 	/// 设置打开之前就写进历史的图片、扩展注入的 <see cref="CustomMessage"/> 图片，
@@ -4811,28 +4876,36 @@ public sealed partial class CodingAgentSession : IDisposable
 		return limited;
 	}
 
+	private IReadOnlyList<Message> Project() => ProjectWithIds().Messages;
+
+	/// <summary>
 	/// 分支投影，外加当前系统提示词。会话运行期间工具集可能变化（例如 MCP 服务器宣告了新工具），
 	/// 所以模型看到的提示词每次都按当前状态重建。
 	/// 会话文件里不存系统提示（与 pi 一致）：文件里若因历史原因残留了 role:system 的消息，用当前
 	/// 提示词替换它；否则插到最前面。压缩产生的 system 消息不在开头，保持原样。
-	private IReadOnlyList<Message> Project()
+	/// 第二条返回值是与消息逐项对齐的条目 id，供上下文折叠层按条目锚定块。
+	/// </summary>
+	private (IReadOnlyList<Message> Messages, IReadOnlyList<string?> EntryIds) ProjectWithIds()
 	{
 		// The prompt is built once and only replaced when tools/resources rebuild it. Reusing the
 		// projected list also keeps the historical Message instances stable for incremental views.
 		var prompt = CurrentPromptMessage;
 		var revision = Session.Revision;
-		if (_projectedCache is { } cached &&
+		if (_projectedCache is { } cached && _projectedIdsCache is { } cachedIds &&
 			_projectedCacheRevision == revision &&
 			ReferenceEquals(_projectedCachePrompt, prompt))
 		{
-			return cached;
+			return (cached, cachedIds);
 		}
 
 		var projected = Session.BuildProjectedMessages();
+		var projectedIds = Session.BuildProjectedMessageIds();
 		IReadOnlyList<Message> result;
+		IReadOnlyList<string?> ids;
 		if (projected.Count == 0)
 		{
 			result = [prompt];
+			ids = new string?[] { null };
 		}
 		else if (projected[0] is SystemMessage existing)
 		{
@@ -4845,19 +4918,75 @@ public sealed partial class CodingAgentSession : IDisposable
 					ToolsAdded = prompt.ToolsAdded,
 				},
 			};
+			ids = projectedIds;
 		}
 		else
 		{
 			// The prompt is the only new element; keep the projected list shared instead of
 			// copying thousands of message references on every revision.
 			result = new PromptedMessages(prompt, projected);
+			ids = new PromptedIds(projectedIds);
 		}
 
 		_projectedCache = result;
+		_projectedIdsCache = ids;
 		_projectedCacheRevision = revision;
 		_projectedCachePrompt = prompt;
-		return result;
+		return (result, ids);
 	}
+
+	/// <summary>折叠层按当前模型的窗口取策略；窗口为 0 时按 200K 兜底。</summary>
+	private FoldConfig CurrentFoldConfig()
+	{
+		var window = _agent?.Model.ContextWindow ?? 0;
+		if (window <= 0)
+		{
+			window = 200_000;
+		}
+
+		var fold = Settings.ContextFold;
+		var minPct = Clamp01(fold.MinContextLimitPct);
+		var maxPct = Math.Max(minPct, Clamp01(fold.MaxContextLimitPct));
+		var emergencyPct = Math.Max(maxPct, Clamp01(fold.EmergencyThresholdPct));
+		var maxSummary = Math.Max(0, fold.MaxSummaryLength);
+		var minSummary = Math.Min(Math.Max(0, fold.MinSummaryLength), maxSummary);
+		var growthFloor = Math.Max(1, fold.GrowthFloor);
+		return new FoldConfig
+		{
+			ModelContextLimit = window,
+			TiersEnabled = fold.TiersEnabled,
+			Tier2Trigger = Math.Max(1, fold.Tier2Trigger),
+			Tier3Trigger = Math.Max(1, fold.Tier3Trigger),
+			PreserveRecentMessages = Math.Max(0, fold.PreserveRecentMessages),
+			PreserveRecentTokens = Math.Max(0, fold.PreserveRecentTokens),
+			MinCompressRangeChars = Math.Max(0, fold.MinCompressRange),
+			MaxSummaryChars = maxSummary,
+			MinSummaryChars = minSummary,
+			GrowthFloor = growthFloor,
+			GrowthCap = Math.Max(growthFloor, fold.GrowthCap),
+			MinGrowthFloor = Math.Max(1, fold.MinGrowthFloor),
+			GrowthRatio = Math.Max(0, fold.GrowthRatio),
+			MinGrowthRatio = Math.Max(0, fold.MinGrowthRatio),
+			MinContextLimitPct = minPct,
+			MaxContextLimitPct = maxPct,
+			EmergencyThresholdPct = emergencyPct,
+			TruncateThreshold = Clamp01(fold.TruncateThreshold),
+			PromotionThreshold = Math.Max(1, fold.PromotionThreshold),
+			ProtectedTools = fold.ProtectedTools,
+			ProtectedLatestTools = fold.ProtectedLatestTools,
+		};
+	}
+
+	private static double Clamp01(double value) => double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
+
+	/// <summary>外部代理的两种可靠痕迹：baseUrl 里的 <c>/bili/</c> 前缀，或代理注入的环境变量。</summary>
+	private static bool UsesExternalBillionContextProxy(Model model) =>
+		model.BaseUrl.Contains("/bili/", StringComparison.OrdinalIgnoreCase) ||
+		!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BILLION_CONTEXT_PROXY"));
+
+	private static bool IsContextFoldTool(string name) =>
+		name is ContextFoldTools.Compress or ContextFoldTools.Decompress or
+			ContextFoldTools.SearchContext or ContextFoldTools.Status;
 
 	/// 替换生效的工具集，例如 MCP 服务器宣告 <c>tools/list_changed</c> 之后。系统提示词会
 	/// 用新的工具声明重建，未变动的工具沿用已有的措辞。
@@ -4894,6 +5023,22 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (_toolSearch is null)
 		{
 			tools = [.. tools.Where(static tool => !string.Equals(tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal))];
+		}
+
+		// 折叠工具不进调用方的工具列表，MCP 刷新后要补回来；停用时则剔除。
+		if (_contextFold is null)
+		{
+			tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
+		}
+		else
+		{
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled))
+			{
+				if (tools.All(existing => !string.Equals(existing.Name, tool.Tool.Name, StringComparison.Ordinal)))
+				{
+					tools = [.. tools, tool.Tool];
+				}
+			}
 		}
 
 		// 同样把占位 todo 工具换成绑定到本会话的版本，保持提示词与执行一致。
@@ -5063,6 +5208,24 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		return _persistedThinkingLevel;
+	}
+
+	private sealed class PromptedIds(IReadOnlyList<string?> projected) : IReadOnlyList<string?>
+	{
+		public int Count => projected.Count + 1;
+
+		public string? this[int index] => index == 0 ? null : projected[index - 1];
+
+		public IEnumerator<string?> GetEnumerator()
+		{
+			yield return null;
+			foreach (var id in projected)
+			{
+				yield return id;
+			}
+		}
+
+		System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 	}
 
 	private sealed class PromptedMessages(Message prompt, IReadOnlyList<Message> projected) : IReadOnlyList<Message>

@@ -1,0 +1,493 @@
+using System.Text;
+using PiWeft.Ai;
+using PiWeft.CodingAgent.Session;
+
+namespace PiWeft.CodingAgent.ContextFold;
+
+/// <summary>解压、检索与应急截断。</summary>
+public static class FoldActions
+{
+	public const string TruncationMarker = "[truncated for context space]";
+
+	public sealed record DecompressOutcome(string Text, bool Ok, FoldState? State);
+
+	/// <summary>恢复一个块：默认只解一层，<paramref name="full"/> 解到原文，<paramref name="toFile"/> 写到文件。</summary>
+	public static DecompressOutcome Decompress(
+		FoldState input,
+		IReadOnlyList<FoldItem> items,
+		string blockId,
+		bool full,
+		bool inline,
+		string? toFile,
+		string? cwd)
+	{
+		var block = input.BlockById(blockId);
+		if (block is null)
+		{
+			return new DecompressOutcome(
+				$"[decompress FAILED: block {blockId} does not exist in this session — run acp_status for the current block ids.]",
+				false,
+				null);
+		}
+
+		var body = CollectContent(input, items, block, full);
+		var header = $"[Block {blockId} content — {body.Count} item(s){(full ? ", full" : string.Empty)}]";
+		if (!string.IsNullOrWhiteSpace(toFile))
+		{
+			var path = ResolvePath(toFile, cwd);
+			try
+			{
+				var directory = Path.GetDirectoryName(path);
+				if (!string.IsNullOrEmpty(directory))
+				{
+					Directory.CreateDirectory(directory);
+				}
+
+				File.WriteAllText(path, body.Text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+				return new DecompressOutcome(
+					$"{header}\nContent ({body.Text.Length} chars) written to: {path}\nUse the read tool to access it.",
+					true,
+					null);
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
+			{
+				return new DecompressOutcome($"[decompress FAILED: could not write {path}: {exception.Message}]", false, null);
+			}
+		}
+
+		if (!inline)
+		{
+			return new DecompressOutcome($"{header}\n{body.Text}", true, null);
+		}
+
+		var state = Clone(input);
+		var target = state.BlockById(blockId);
+		if (target is null)
+		{
+			return new DecompressOutcome($"[decompress FAILED: block {blockId} disappeared while restoring.]", false, null);
+		}
+
+		// 被上级块消费的下级块直接解压时，先把覆盖它的祖先停用，否则内容仍被祖先遮住。
+		// 祖先的其它下级块要重新激活：它们没有被解压，摘要应当继续留在视图里。
+		var pathChild = target;
+		var ancestor = state.Blocks.FirstOrDefault(block =>
+			block.Active && block.DirectBlockIds.Contains(pathChild.BlockId, StringComparer.OrdinalIgnoreCase));
+		while (ancestor is not null)
+		{
+			ancestor.Active = false;
+			ancestor.Expanded = true;
+			foreach (var siblingId in ancestor.DirectBlockIds)
+			{
+				if (string.Equals(siblingId, pathChild.BlockId, StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				if (state.BlockById(siblingId) is { } sibling)
+				{
+					sibling.Active = true;
+					sibling.Expanded = false;
+				}
+			}
+
+			pathChild = ancestor;
+			ancestor = state.Blocks.FirstOrDefault(block =>
+				block.Active && block.DirectBlockIds.Contains(pathChild.BlockId, StringComparer.OrdinalIgnoreCase));
+		}
+
+		target.Active = false;
+		target.Expanded = true;
+		if (!full && target.Tier > FoldTier.Tier1)
+		{
+			foreach (var childId in target.DirectBlockIds)
+			{
+				if (state.BlockById(childId) is { } child)
+				{
+					child.Active = true;
+					child.Expanded = false;
+				}
+			}
+		}
+
+		var receipt = new StringBuilder();
+		receipt.Append(header).Append('\n');
+		receipt.Append(full
+			? "Original messages restored to the view."
+			: target.Tier > FoldTier.Tier1
+				? $"Tier-{(int)target.Tier - 1} summaries of {string.Join(", ", target.DirectBlockIds)} restored to the view."
+				: "Original messages restored to the view.");
+		if (body.Text.Length > 0)
+		{
+			receipt.Append("\n\n").Append(FoldReport.PreviewMultiline(body.Text, 2000));
+		}
+
+		return new DecompressOutcome(receipt.ToString(), true, state);
+	}
+
+	private static (string Text, int Count) CollectContent(
+		FoldState state,
+		IReadOnlyList<FoldItem> items,
+		FoldBlock block,
+		bool full)
+	{
+		var builder = new StringBuilder();
+		var count = 0;
+		if (!full && block.Tier > FoldTier.Tier1 && block.DirectBlockIds.Count > 0)
+		{
+			foreach (var childId in block.DirectBlockIds)
+			{
+				if (state.BlockById(childId) is not { } child)
+				{
+					continue;
+				}
+
+				count++;
+				builder.Append("\n\n[").Append(child.BlockId).Append(" (T").Append((int)child.Tier).Append(") ")
+					.Append(child.Topic ?? "summary").Append("]\n").Append(child.Summary);
+			}
+
+			return (builder.ToString().TrimStart(), count);
+		}
+
+		var covered = new HashSet<string>(block.EffectiveMessageIds, StringComparer.Ordinal);
+		foreach (var item in items)
+		{
+			if (!covered.Contains(item.Id))
+			{
+				continue;
+			}
+
+			var text = item.Message is null ? item.Text : FoldText.FullText(item.Message);
+			if (string.IsNullOrWhiteSpace(text))
+			{
+				continue;
+			}
+
+			count++;
+			builder.Append("\n\n[")
+				.Append(item.Ref ?? item.Id)
+				.Append(' ')
+				.Append(item.ToolName is { Length: > 0 } tool ? "tool:" + tool : item.Kind == FoldKind.ToolResult ? "tool" : "text")
+				.Append("]\n")
+				.Append(text);
+		}
+
+		return (builder.ToString().TrimStart(), count);
+	}
+
+	/// <summary>在摘要块与被折叠原文里做关键词检索。</summary>
+	public static string Search(
+		FoldState state,
+		IReadOnlyList<FoldItem> items,
+		string query,
+		int limit)
+	{
+		var terms = query.Split([' ', '\t', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+			.Distinct(StringComparer.OrdinalIgnoreCase)
+			.ToArray();
+		if (terms.Length == 0)
+		{
+			return "[search_context FAILED: query is empty]";
+		}
+
+		var blocks = new List<(FoldBlock Block, double Score)>();
+		foreach (var block in state.Blocks)
+		{
+			var haystack = (block.Topic ?? string.Empty) + "\n" + block.Summary;
+			var score = Score(haystack, terms) * 1.5;
+			if (score > 0)
+			{
+				blocks.Add((block, score));
+			}
+		}
+
+		blocks.Sort(static (left, right) => right.Score.CompareTo(left.Score));
+
+		var messages = new List<(FoldItem Item, double Score)>();
+		var covered = state.CoveredMessageIds();
+		foreach (var item in items)
+		{
+			if (!covered.Contains(item.Id))
+			{
+				continue;
+			}
+
+			var text = item.Message is null ? item.Text : FoldText.FullText(item.Message);
+			var score = Score(text, terms);
+			if (score > 0)
+			{
+				messages.Add((item, score));
+			}
+		}
+
+		messages.Sort(static (left, right) => right.Score.CompareTo(left.Score));
+
+		if (blocks.Count == 0 && messages.Count == 0)
+		{
+			return $"[No matches for \"{query}\" in compressed blocks or folded-away messages.]";
+		}
+
+		var builder = new StringBuilder();
+		builder.Append("[Search results for \"").Append(query).Append("\" — ")
+			.Append(blocks.Count).Append(" block(s), ").Append(messages.Count).Append(" folded message(s)]");
+		var shown = 0;
+		foreach (var (block, score) in blocks)
+		{
+			if (shown++ >= limit)
+			{
+				break;
+			}
+
+			builder.Append("\n\n").Append(block.BlockId).Append(" (T").Append((int)block.Tier)
+				.Append(", ").Append(block.Active ? "active" : "consumed").Append(")  ")
+				.Append(block.StartRef).Append('–').Append(block.EndRef)
+				.Append("  score ").Append(score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+			if (block.Topic is { Length: > 0 } topic)
+			{
+				builder.Append("  \"").Append(topic).Append('"');
+			}
+
+			builder.Append("\n  ").Append(FoldReport.Preview(block.Summary, 600));
+			builder.Append("\n  Use decompress({ blockId: \"").Append(block.BlockId).Append("\" }) for the full content.");
+		}
+
+		foreach (var (item, score) in messages)
+		{
+			if (shown++ >= limit)
+			{
+				break;
+			}
+
+			builder.Append("\n\n").Append(item.Ref ?? item.Id).Append("  ")
+				.Append(item.ToolName is { Length: > 0 } tool ? "tool:" + tool : "text")
+				.Append("  score ").Append(score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+				.Append("\n  ").Append(FoldReport.Preview(item.Text, 600));
+		}
+
+		return builder.ToString();
+	}
+
+	/// <summary>词频按文本长度归一：长块不应该只因为长就排在前面。</summary>
+	private static double Score(string haystack, IReadOnlyList<string> terms)
+	{
+		double hits = 0;
+		foreach (var term in terms)
+		{
+			var index = 0;
+			while ((index = haystack.IndexOf(term, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+			{
+				hits++;
+				index += term.Length;
+			}
+		}
+
+		if (hits == 0)
+		{
+			return 0;
+		}
+
+		return hits / Math.Sqrt(1 + haystack.Length / 400.0);
+	}
+
+	/// <summary>是否到了应急截断线；不到线时调用方不必复制视图。</summary>
+	public static bool ShouldTruncate(FoldConfig config, long tokenCount) =>
+		config.ModelContextLimit > 0 && tokenCount >= config.TruncateThreshold * config.ModelContextLimit;
+
+	/// <summary>应急截断：窗口到阈值后把最大的工具输出与正文裁成首尾两段。</summary>
+	public static List<FoldItem> Truncate(
+		IReadOnlyList<FoldItem> view,
+		FoldConfig config,
+		long tokenCount)
+	{
+		var limit = config.ModelContextLimit;
+		if (limit <= 0 || tokenCount < config.TruncateThreshold * limit)
+		{
+			return view as List<FoldItem> ?? [.. view];
+		}
+
+		var protectRecent = config.PreserveRecentMessages;
+		var protectedIndex = view.Count - protectRecent;
+		var target = config.TruncateThreshold * limit * 0.9;
+		var remaining = (double)tokenCount;
+		var result = new List<FoldItem>(view.Count);
+		for (var index = 0; index < view.Count; index++)
+		{
+			var item = view[index];
+			result.Add(item);
+		}
+
+		var candidates = new List<(int Index, FoldItem Item, long Tokens)>();
+		for (var index = 0; index < Math.Max(0, protectedIndex); index++)
+		{
+			var item = view[index];
+			if (item.IsSynthetic || item.Kind is FoldKind.System or FoldKind.Reasoning)
+			{
+				continue;
+			}
+
+			if (item.Kind != FoldKind.ToolResult && item.Kind != FoldKind.Text)
+			{
+				continue;
+			}
+
+			var text = item.Text;
+			if (text.Length <= 4000 || text.Contains(TruncationMarker, StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			candidates.Add((index, item, item.Tokens));
+		}
+
+		candidates.Sort(static (left, right) => right.Tokens.CompareTo(left.Tokens));
+		foreach (var (index, item, tokens) in candidates)
+		{
+			if (remaining <= target)
+			{
+				break;
+			}
+
+			var text = item.Text;
+			var marker = $"\n\n...{TruncationMarker} — original ~{tokens} tokens]...\n\n";
+			var maxKeep = text.Length - marker.Length - 4;
+			if (maxKeep < 64)
+			{
+				continue;
+			}
+
+			var keep = Math.Min(4000, maxKeep);
+			var prefixEnd = keep / 2;
+			var suffixStart = text.Length - (keep - prefixEnd);
+			// 切点落在代理对中间会留下孤立代理项：JSON 序列化后的请求会被上游整条拒绝。
+			if (prefixEnd > 0 && char.IsHighSurrogate(text[prefixEnd - 1]))
+			{
+				prefixEnd--;
+			}
+
+			if (suffixStart < text.Length && char.IsLowSurrogate(text[suffixStart]))
+			{
+				suffixStart++;
+			}
+
+			var clipped = text[..prefixEnd] + marker + text[suffixStart..];
+			if (clipped.Length >= text.Length)
+			{
+				continue;
+			}
+
+			var replacement = ReplaceText(item, clipped);
+			if (replacement is null)
+			{
+				continue;
+			}
+
+			result[index] = replacement;
+			remaining -= tokens - replacement.Tokens;
+		}
+
+		return result;
+	}
+
+	private static FoldItem? ReplaceText(FoldItem item, string text)
+	{
+		if (item.Message is null)
+		{
+			return null;
+		}
+
+		Message? replaced = item.Message switch
+		{
+			ToolResultMessage result => result with { Content = ReplaceTextBlocks(result.Content, text) },
+			UserMessage user => user with { Content = ReplaceTextContent(user.Content, text) },
+			CustomMessage custom => custom with { Content = ReplaceTextContent(custom.Content, text) },
+			AssistantMessage assistant => assistant with { Content = ReplaceTextBlocks(assistant.Content, text) },
+			_ => null,
+		};
+		if (replaced is null)
+		{
+			return null;
+		}
+
+		return new FoldItem
+		{
+			Id = item.Id,
+			Ref = item.Ref,
+			Message = replaced,
+			Kind = item.Kind,
+			Text = text,
+			ToolName = item.ToolName,
+			ToolCallId = item.ToolCallId,
+			ToolCallIds = item.ToolCallIds,
+			Tokens = Compaction.ContextTokens.EstimateTokens(replaced),
+			Index = item.Index,
+			IsAuthoredUser = item.IsAuthoredUser,
+			IsCompressTool = item.IsCompressTool,
+			IsCheckpoint = item.IsCheckpoint,
+			SummaryOfBlockId = item.SummaryOfBlockId,
+		};
+	}
+
+	private static MessageContent ReplaceTextContent(MessageContent content, string text) =>
+		content.IsText
+			? MessageContent.FromText(text)
+			: MessageContent.FromBlocks(ReplaceTextBlocks(content.Blocks ?? [], text));
+
+	/// <summary>把全部文本块换成一段裁剪后的正文，图片与工具调用块原样保留。</summary>
+	private static IReadOnlyList<ContentBlock> ReplaceTextBlocks(IReadOnlyList<ContentBlock> blocks, string text)
+	{
+		var replaced = new List<ContentBlock>(blocks.Count + 1);
+		var done = false;
+		foreach (var block in blocks)
+		{
+			if (block is TextContent)
+			{
+				if (!done)
+				{
+					replaced.Add(new TextContent { Text = text });
+					done = true;
+				}
+
+				continue;
+			}
+
+			replaced.Add(block);
+		}
+
+		if (!done)
+		{
+			replaced.Insert(0, new TextContent { Text = text });
+		}
+
+		return replaced;
+	}
+
+	private static string ResolvePath(string path, string? cwd)
+	{
+		var expanded = UserPath.ExpandTilde(path.Trim());
+		return Path.IsPathRooted(expanded)
+			? expanded
+			: Path.GetFullPath(Path.Combine(cwd ?? Directory.GetCurrentDirectory(), expanded));
+	}
+
+	private static FoldState Clone(FoldState source)
+	{
+		var clone = new FoldState
+		{
+			NextBlockId = source.NextBlockId,
+			NextRunId = source.NextRunId,
+			TokensCompressed = source.TokensCompressed,
+			CompressionCount = source.CompressionCount,
+		};
+		clone.Blocks.AddRange(source.Blocks.Select(static block => block.Clone()));
+		clone.Nudge.BaselineTokens = source.Nudge.BaselineTokens;
+		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
+		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;
+		clone.Nudge.EstimateHoldStreak = source.Nudge.EstimateHoldStreak;
+		foreach (var (tier, value) in source.Nudge.LastShownByTier)
+		{
+			clone.Nudge.LastShownByTier[tier] = value;
+		}
+
+		return clone;
+	}
+}

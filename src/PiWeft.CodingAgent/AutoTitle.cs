@@ -191,12 +191,55 @@ public static partial class AutoTitle
 		}
 
 		// 上下文代理接管的旁路响应是一段工具日志而不是标题：收下会永久污染会话名。
-		if (LooksLikeToolMarkerTitle(title) || SourceMarkerHead().IsMatch(title))
+		if (LooksLikeToolMarkerTitle(title) || LooksLikeControlToken(title) || SourceMarkerHead().IsMatch(title))
 		{
 			return null;
 		}
 
 		return title;
+	}
+
+	/// 占位名：空、通用词、pi 文件名时间戳、工具/上下文代理的确认标记行。
+	/// 这类名字由自动命名覆盖；用户自己起的名字不在此列。
+	public static bool IsPlaceholderName(string? name)
+	{
+		if (string.IsNullOrWhiteSpace(name))
+		{
+			return true;
+		}
+
+		// 侧栏每次重建都会调用这里：普通名字不要为判定跑空白折叠与标记正则。
+		var trimmed = name.Trim();
+		if (GenericTitles.Contains(trimmed) || GenericPattern().IsMatch(trimmed))
+		{
+			return true;
+		}
+
+		var markerCandidate = trimmed[0] == '[' ||
+			char.IsSurrogate(trimmed[0]) ||
+			System.Globalization.CharUnicodeInfo.GetUnicodeCategory(trimmed, 0) ==
+				System.Globalization.UnicodeCategory.OtherSymbol;
+		if (markerCandidate && LooksLikeToolMarkerTitle(trimmed))
+		{
+			return true;
+		}
+
+		return LooksLikeControlToken(trimmed) || SessionFileStem().IsMatch(trimmed);
+	}
+
+	/// 控制标记块（`<｜｜DSML｜｜ calls>`）：整条名字是一个协议标记，不是人起的标题。
+	public static bool LooksLikeControlToken(string title)
+	{
+		var trimmed = title.Trim();
+		if (trimmed.Length < 3 || trimmed[0] is not ('<' or '＜') || trimmed[^1] is not ('>' or '＞'))
+		{
+			return false;
+		}
+
+		return trimmed.Contains('|') || trimmed.Contains('｜') ||
+			trimmed.Contains("DSML", StringComparison.OrdinalIgnoreCase) ||
+			trimmed.Contains("tool_calls", StringComparison.OrdinalIgnoreCase) ||
+			trimmed.Contains("tool_use", StringComparison.OrdinalIgnoreCase);
 	}
 
 	/// 工具/上下文代理的确认标记行（`[ACP] acp_status result: …`）不是标题。
@@ -370,4 +413,7 @@ public static partial class AutoTitle
 
 	[GeneratedRegex(@"^\[[A-Z][A-Z0-9_-]{1,11}\][ \t]+[\x20-\x7E]+$")]
 	private static partial Regex SourceMarkerHead();
+
+	[GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}[-:]\d{2}[-:]\d{2}(?:[.,-]\d+)?Z(?:_[A-Za-z0-9-]+)?$", RegexOptions.CultureInvariant)]
+	private static partial Regex SessionFileStem();
 }

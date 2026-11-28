@@ -1,6 +1,7 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using PiWeft.CodingAgent;
+using PiWeft.CodingAgent.ContextFold;
 using Xunit;
 using static PiWeft.Desktop.Tests.VisualTree;
 
@@ -43,6 +44,33 @@ public sealed class SessionStatisticsPanelTests
 		Assert.False(overview.IsFocused);
 
 		window.OverlayLayer.Remove(panel.View);
+	}
+
+	[Fact]
+	public void FoldRowShowsBlockCountAndLastRequestShrink()
+	{
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(ActiveBlocks: 2, TotalBlocks: 3, TokensCompressed: 50_000, RawTokens: 12_000, ViewTokens: 4_000, Compressions: 3),
+		};
+
+		var row = display.Rows().Single(candidate => candidate.Label == Strings.StatisticsFold);
+		Assert.Equal("2/3 · 12K→4K", row.Value);
+		Assert.Contains(display.OverviewRows(), candidate => candidate.Label == Strings.StatisticsFold);
+	}
+
+	[Fact]
+	public void FoldRowAppearingLaterRebuildsTheRows()
+	{
+		using var panel = new SessionStatisticsPanel(static () => { });
+		panel.Update(new SessionStatisticsDisplay(new SessionStatistics(), 128_000, 1_000_000, 2), false);
+		panel.Update(new SessionStatisticsDisplay(new SessionStatistics(), 128_000, 1_000_000, 2)
+		{
+			Fold = new FoldStatus(1, 2, 10_000, 20_000, 5_000, 1),
+		}, false);
+
+		Assert.Contains(Find<TextBlock>(panel.View), text => text.Text == Strings.StatisticsFold);
+		Assert.Contains(Find<TextBlock>(panel.View), text => text.Text == "1/2 · 20K→5K");
 	}
 
 	[Fact]

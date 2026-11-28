@@ -25,9 +25,12 @@ public sealed class ExtensionRules
 	/// <summary>内置子代理扩展名。</summary>
 	public const string SubagentBuiltin = "subagent";
 
+	/// <summary>内置上下文折叠扩展名。</summary>
+	public const string ContextFoldBuiltin = "context-fold";
+
 	/// <summary>随 CLI 分发的内置扩展，顺序与 pi 的配置界面一致。</summary>
 	public static IReadOnlyList<string> BuiltinNames { get; } =
-		[McpBuiltin, LlamaCppBuiltin, CodemodeBuiltin, ToolSearchBuiltin, SubagentBuiltin];
+		[McpBuiltin, LlamaCppBuiltin, CodemodeBuiltin, ToolSearchBuiltin, SubagentBuiltin, ContextFoldBuiltin];
 
 	private static readonly StringComparison PathComparison =
 		OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -106,8 +109,42 @@ public sealed class ExtensionRules
 		return enabled;
 	}
 
-	/// <summary>判断一个内置扩展是否启用。</summary>
-	public bool IsBuiltinEnabled(string name) => IsEnabled("builtin:" + name);
+	/// <summary>默认关闭的内置扩展：需要显式的 <c>+builtin:name</c> 或项目条目才启用。</summary>
+	private static readonly string[] DefaultDisabledBuiltins = [ContextFoldBuiltin];
+
+	/// <summary>判断一个内置扩展是否启用。默认关闭的扩展只在显式启用时生效。</summary>
+	public bool IsBuiltinEnabled(string name)
+	{
+		var target = "builtin:" + name;
+		if (!IsEnabled(target))
+		{
+			return false;
+		}
+
+		return !DefaultDisabledBuiltins.Contains(name, StringComparer.Ordinal) || HasExplicitInclude(target);
+	}
+
+	/// <summary>有没有一条规则把这个目标显式打开；项目层的普通条目也算。</summary>
+	private bool HasExplicitInclude(string target)
+	{
+		foreach (var (rules, plainIncludes) in new[] { (_global, false), (_project, true) })
+		{
+			foreach (var rule in rules)
+			{
+				if (rule.Prefix == '+' && SamePath(rule.Value, target))
+				{
+					return true;
+				}
+
+				if (plainIncludes && rule.Prefix == '\0' && SamePath(rule.Value, target))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
 
 	/// <summary>
 	/// 在原始条目里启用或停用一个扩展：保留显式路径与其他规则，只清理精确指向目标的

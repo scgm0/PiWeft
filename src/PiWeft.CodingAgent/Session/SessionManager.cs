@@ -25,8 +25,11 @@ public sealed partial class SessionManager
 	private IReadOnlyDictionary<string, string>? _labelsSnapshot;
 	private ImmutableList<SessionEntry>? _branchSnapshot;
 	private IReadOnlyList<Message>? _projectedSnapshot;
+	private IReadOnlyList<string?>? _projectedIds;
 	private List<Message>? _incrementalBase;
 	private List<Message> _incrementalTail = [];
+	private List<string?>? _incrementalBaseIds;
+	private List<string?> _incrementalTailIds = [];
 	private IReadOnlyList<SessionEntry>? _incrementalBranch;
 
 	public long Revision { get { lock (_stateGate) return _revision; } }
@@ -42,10 +45,13 @@ public sealed partial class SessionManager
 		}
 
 		_projectedSnapshot = null;
+		_projectedIds = null;
 		if (!keepIncrementalProjection)
 		{
 			_incrementalBase = null;
 			_incrementalTail = [];
+			_incrementalBaseIds = null;
+			_incrementalTailIds = [];
 			_incrementalBranch = null;
 		}
 	}
@@ -1136,12 +1142,31 @@ public sealed partial class SessionManager
 
 	public IReadOnlyList<Message> BuildProjectedMessages()
 	{
+		EnsureProjection();
+		return _projectedSnapshot!;
+	}
+
+	/// <summary>与 <see cref="BuildProjectedMessages"/> 逐项对齐的条目 id；宿主注入的系统提示为 <see langword="null"/>。</summary>
+	public IReadOnlyList<string?> BuildProjectedMessageIds()
+	{
+		EnsureProjection();
+		return _projectedIds!;
+	}
+
+	private void EnsureProjection()
+	{
 		using var scope = _stateGate.EnterScope();
-		if (_projectedSnapshot is { } cached) return cached;
-		var branch = GetBranch();
-		if (TryExtendProjection(branch, out var extended))
+		if (_projectedSnapshot is not null && _projectedIds is not null)
 		{
-			return _projectedSnapshot = extended;
+			return;
+		}
+
+		var branch = GetBranch();
+		if (TryExtendProjection(branch, out var extended, out var extendedIds))
+		{
+			_projectedSnapshot = extended;
+			_projectedIds = extendedIds;
+			return;
 		}
 
 		var entries = BuildContextEntries(branch);
@@ -1157,6 +1182,7 @@ public sealed partial class SessionManager
 		}
 
 		var messages = new List<Message>(entries.Count);
+		var ids = new List<string?>(entries.Count);
 		foreach (var entry in entries)
 		{
 			if (edits.TryGetValue(entry.Id, out var edit))
@@ -1167,24 +1193,33 @@ public sealed partial class SessionManager
 				}
 
 				AddEntryMessages(messages, entry, edit.Replacement);
+				AddEntryIds(ids, entry);
 			}
 			else
 			{
 				AddEntryMessages(messages, entry, replacement: null);
+				AddEntryIds(ids, entry);
 			}
 		}
 
 		_incrementalBase = messages;
 		_incrementalTail = [];
+		_incrementalBaseIds = ids;
+		_incrementalTailIds = [];
 		_incrementalBranch = branch;
-		return _projectedSnapshot = messages.AsReadOnly();
+		_projectedIds = ids.AsReadOnly();
+		_projectedSnapshot = messages.AsReadOnly();
 	}
 
-	private bool TryExtendProjection(IReadOnlyList<SessionEntry> branch, out IReadOnlyList<Message> messages)
+	private bool TryExtendProjection(
+		IReadOnlyList<SessionEntry> branch,
+		out IReadOnlyList<Message> messages,
+		out IReadOnlyList<string?> ids)
 	{
 		messages = [];
-		if (_incrementalBase is not { } baseMessages || _incrementalBranch is not { } previousBranch ||
-			branch.Count < previousBranch.Count)
+		ids = [];
+		if (_incrementalBase is not { } baseMessages || _incrementalBaseIds is not { } baseIds ||
+			_incrementalBranch is not { } previousBranch || branch.Count < previousBranch.Count)
 		{
 			return false;
 		}
@@ -1206,13 +1241,16 @@ public sealed partial class SessionManager
 		}
 
 		var tail = new List<Message>(_incrementalTail);
+		var tailIds = new List<string?>(_incrementalTailIds);
 		for (var index = previousBranch.Count; index < branch.Count; index++)
 		{
 			// 新增的普通消息与 custom message 都是追加；其它条目类型对投影无贡献。
 			AddEntryMessages(tail, branch[index], replacement: null);
+			AddEntryIds(tailIds, branch[index]);
 		}
 
 		_incrementalTail = tail;
+		_incrementalTailIds = tailIds;
 		_incrementalBranch = branch;
 
 		// Fold a long tail back into the base occasionally; most appends add one or two messages,
@@ -1223,14 +1261,43 @@ public sealed partial class SessionManager
 			var merged = new List<Message>(baseMessages.Count + tail.Count);
 			merged.AddRange(baseMessages);
 			merged.AddRange(tail);
+			var mergedIds = new List<string?>(baseIds.Count + tailIds.Count);
+			mergedIds.AddRange(baseIds);
+			mergedIds.AddRange(tailIds);
 			_incrementalBase = merged;
+			_incrementalBaseIds = mergedIds;
 			_incrementalTail = [];
+			_incrementalTailIds = [];
 			messages = merged.AsReadOnly();
+			ids = mergedIds.AsReadOnly();
 			return true;
 		}
 
 		messages = tail.Count == 0 ? baseMessages.AsReadOnly() : new JoinedMessages(baseMessages, tail.ToArray());
+		ids = tailIds.Count == 0 ? baseIds.AsReadOnly() : new JoinedIds(baseIds, tailIds.ToArray());
 		return true;
+	}
+
+	private sealed class JoinedIds(IReadOnlyList<string?> prefix, string?[] tail) : IReadOnlyList<string?>
+	{
+		public int Count => prefix.Count + tail.Length;
+
+		public string? this[int index] => index < prefix.Count ? prefix[index] : tail[index - prefix.Count];
+
+		public IEnumerator<string?> GetEnumerator()
+		{
+			foreach (var id in prefix)
+			{
+				yield return id;
+			}
+
+			foreach (var id in tail)
+			{
+				yield return id;
+			}
+		}
+
+		System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 	}
 
 	private sealed class JoinedMessages(IReadOnlyList<Message> prefix, Message[] tail) : IReadOnlyList<Message>
@@ -1299,6 +1366,28 @@ public sealed partial class SessionManager
 					Display = custom.Display,
 				};
 				messages.Add(replacement is null ? customMessage : ReplaceContent(customMessage, replacement.Value));
+				break;
+		}
+	}
+
+	/// <summary>与 <see cref="AddEntryMessages"/> 产出的消息数量保持一致。</summary>
+	private static void AddEntryIds(List<string?> ids, SessionEntry entry)
+	{
+		switch (entry)
+		{
+			case SessionMessageEntry:
+			case BranchSummaryEntry:
+			case CustomMessageEntry:
+				ids.Add(entry.Id);
+				break;
+
+			case CompactionEntry compaction:
+				if (compaction.SystemMessage is not null)
+				{
+					ids.Add(entry.Id);
+				}
+
+				ids.Add(entry.Id);
 				break;
 		}
 	}

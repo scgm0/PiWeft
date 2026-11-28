@@ -37,6 +37,7 @@ public static partial class Strings
 	public const string SettingsBuiltinCodemodeHint = "codemode 脚本工具；MCP 默认 exposure 依赖它。";
 	public const string SettingsBuiltinToolSearchHint = "tool_search 工具；deferred exposure 的服务器依赖它。";
 	public const string SettingsBuiltinSubagentHint = "delegate 系列工具：把任务交给子代理，最终回复回到父会话。";
+	public const string SettingsBuiltinContextFoldHint = "上下文折叠：模型自己把已消费的区间压成可还原的摘要块，compress / decompress / search_context / acp_status 四个工具。";
 
 	public const string DesktopExtensionRequestSizeRecovery =
 		"请求体超限自动恢复：识别网关 413/请求体过大错误，允许临时切换大上限模型压缩，解除无法发送的死锁。";

@@ -1,0 +1,342 @@
+using PiWeft.Ai;
+
+namespace PiWeft.CodingAgent.ContextFold;
+
+/// <summary>摘要块层级：tier-1 压原文，tier-2 蒸馏 tier-1，tier-3 凝结 tier-2。</summary>
+public enum FoldTier
+{
+	Tier1 = 1,
+
+	Tier2 = 2,
+
+	Tier3 = 3,
+}
+
+/// <summary>请求视图里一条可寻址消息的类型。</summary>
+public enum FoldKind
+{
+	System,
+
+	Text,
+
+	Reasoning,
+
+	ToolResult,
+
+	Summary,
+
+	Nudge,
+}
+
+/// <summary>
+/// 一个压缩块。覆盖范围按会话条目 id 记录，引用号每轮按条目顺序重算。
+/// </summary>
+public sealed class FoldBlock
+{
+	public required string BlockId { get; init; }
+
+	public required string RunId { get; init; }
+
+	public FoldTier Tier { get; init; } = FoldTier.Tier1;
+
+	public string? Topic { get; init; }
+
+	public required string Summary { get; set; }
+
+	/// <summary>本块直接折叠的条目 id。</summary>
+	public List<string> DirectMessageIds { get; init; } = [];
+
+	/// <summary>传递覆盖的全部条目 id（含被消费块的覆盖）。</summary>
+	public List<string> EffectiveMessageIds { get; init; } = [];
+
+	/// <summary>被本块消费的下级块 id。</summary>
+	public List<string> DirectBlockIds { get; init; } = [];
+
+	public long CompressedTokens { get; set; }
+
+	public long CreatedAt { get; init; }
+
+	public int SurvivedCount { get; set; }
+
+	public bool OldGeneration { get; set; }
+
+	public bool Active { get; set; } = true;
+
+	/// <summary>用户显式解压过的块，sync 不得把它重新激活。</summary>
+	public bool Expanded { get; set; }
+
+	public string? StartRef { get; init; }
+
+	public string? EndRef { get; init; }
+
+	public string? CompressCallId { get; init; }
+
+	public FoldBlock Clone() => new()
+	{
+		BlockId = BlockId,
+		RunId = RunId,
+		Tier = Tier,
+		Topic = Topic,
+		Summary = Summary,
+		DirectMessageIds = [.. DirectMessageIds],
+		EffectiveMessageIds = [.. EffectiveMessageIds],
+		DirectBlockIds = [.. DirectBlockIds],
+		CompressedTokens = CompressedTokens,
+		CreatedAt = CreatedAt,
+		SurvivedCount = SurvivedCount,
+		OldGeneration = OldGeneration,
+		Active = Active,
+		Expanded = Expanded,
+		StartRef = StartRef,
+		EndRef = EndRef,
+		CompressCallId = CompressCallId,
+	};
+}
+
+/// <summary>nudge 的节流基线。只存跨轮需要的东西。</summary>
+public sealed class FoldNudgeState
+{
+	public long BaselineTokens { get; set; }
+
+	public long LastNudgeShownTokens { get; set; }
+
+	public long LastPerMessageNudgeTokens { get; set; }
+
+	public Dictionary<int, long> LastShownByTier { get; } = [];
+
+	public int EstimateHoldStreak { get; set; }
+}
+
+/// <summary>折叠状态：块账本 + 下一批 id + 累计统计。</summary>
+public sealed class FoldState
+{
+	public List<FoldBlock> Blocks { get; } = [];
+
+	public FoldNudgeState Nudge { get; } = new();
+
+	public int NextBlockId { get; set; } = 1;
+
+	public int NextRunId { get; set; } = 1;
+
+	public long TokensCompressed { get; set; }
+
+	public int CompressionCount { get; set; }
+
+	public IEnumerable<FoldBlock> ActiveBlocks => Blocks.Where(static block => block.Active);
+
+	public FoldBlock? BlockById(string blockId) =>
+		Blocks.FirstOrDefault(block => string.Equals(block.BlockId, blockId, StringComparison.OrdinalIgnoreCase));
+
+	public HashSet<string> CoveredMessageIds()
+	{
+		var covered = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var block in Blocks)
+		{
+			if (!block.Active)
+			{
+				continue;
+			}
+
+			foreach (var id in block.EffectiveMessageIds)
+			{
+				covered.Add(id);
+			}
+		}
+
+		return covered;
+	}
+}
+
+/// <summary>
+/// 请求视图里的一条消息。消息本体保留原对象，其余字段是折叠层的投影。
+/// </summary>
+public sealed class FoldItem
+{
+	public required string Id { get; init; }
+
+	public string? Ref { get; set; }
+
+	public Message? Message { get; init; }
+
+	public FoldKind Kind { get; init; }
+
+	private string? _text;
+
+	/// <summary>可见文本。首次读取时才物化整段正文，避免每轮为所有历史消息拼字符串。</summary>
+	public string Text
+	{
+		get => _text ??= Message is null ? string.Empty : FoldText.VisibleText(Message);
+		init => _text = value;
+	}
+
+	/// <summary>可见文本的字符数；未物化时按块长度计算，不解码延迟存储的正文。</summary>
+	public int TextLength => _text?.Length ?? (Message is null ? 0 : FoldText.TextLength(Message));
+
+	public string? ToolName { get; init; }
+
+	public string? ToolCallId { get; init; }
+
+	/// <summary>assistant 消息携带的工具调用 id（用于调用/结果配对）。</summary>
+	public IReadOnlyList<string> ToolCallIds { get; init; } = [];
+
+	public long Tokens { get; set; }
+
+	public int Index { get; set; }
+
+	public bool IsAuthoredUser { get; init; }
+
+	public bool IsCompressTool { get; init; }
+
+	public bool IsCheckpoint { get; init; }
+
+	public string? SummaryOfBlockId { get; init; }
+
+	public bool IsTool => Kind == FoldKind.ToolResult;
+
+	public bool IsSynthetic => Kind is FoldKind.Summary or FoldKind.Nudge;
+}
+
+/// <summary>折叠策略。默认值与 billion-context 的 <c>defaultConfig</c> 一致。</summary>
+public sealed record FoldConfig
+{
+	public long ModelContextLimit { get; init; }
+
+	public bool TiersEnabled { get; init; } = true;
+
+	/// <summary>tier-1 块数量触发 tier-2 蒸馏。默认 1000，等同于关闭计数触发。</summary>
+	public int Tier2Trigger { get; init; } = 1000;
+
+	public int Tier3Trigger { get; init; } = 2000;
+
+	public double MaxContextLimitPct { get; init; } = 0.75;
+
+	public double MinContextLimitPct { get; init; } = 0.45;
+
+	public double GrowthRatio { get; init; } = 0.05;
+
+	public long GrowthFloor { get; init; } = 50_000;
+
+	public long GrowthCap { get; init; } = 50_000;
+
+	public long MinGrowthFloor { get; init; } = 20_000;
+
+	public double MinGrowthRatio { get; init; } = 0.45;
+
+	public double EmergencyThresholdPct { get; init; } = 0.95;
+
+	public double Tier2GrowthMultiplier { get; init; } = 1.5;
+
+	public int PromotionThreshold { get; init; } = 5;
+
+	public double TruncateThreshold { get; init; } = 0.95;
+
+	public int MinCompressRangeChars { get; init; } = 5_000;
+
+	public int MaxSummaryChars { get; init; } = 20_000;
+
+	public int MinSummaryChars { get; init; } = 50;
+
+	public int PreserveRecentMessages { get; init; } = 3;
+
+	public int PreserveRecentTokens { get; init; } = 5_000;
+
+	/// <summary>硬保护的工具名，支持尾部 <c>*</c> 前缀匹配。</summary>
+	public IReadOnlyList<string> ProtectedTools { get; init; } = [];
+
+	/// <summary>只保护最新一次调用的工具名（累计快照型工具）。</summary>
+	public IReadOnlyList<string> ProtectedLatestTools { get; init; } = [];
+
+	/// <summary>不参与“最近区”保护的大输出工具；<see langword="null"/> 用内置名单。</summary>
+	public IReadOnlyList<string>? NeverPreserveRecentTools { get; init; }
+
+	/// <summary>从 <see cref="NeverPreserveRecentTools"/> 里减掉的名字。</summary>
+	public IReadOnlyList<string> PreserveRecentTools { get; init; } = [];
+
+	public static FoldConfig Default(long modelContextLimit) => new() { ModelContextLimit = modelContextLimit };
+
+	/// <summary>自适应增长门：窗口比例夹在 [floor, cap]。</summary>
+	public long ResolveGrowthTokens()
+	{
+		if (ModelContextLimit <= 0)
+		{
+			return GrowthFloor;
+		}
+
+		return Math.Min(GrowthCap, Math.Max(GrowthFloor, (long)Math.Round(ModelContextLimit * GrowthRatio)));
+	}
+
+	public long ResolveGrowthFloor(long growthTokens) =>
+		Math.Max(MinGrowthFloor, (long)(MinGrowthRatio * growthTokens));
+
+	public long ResolveMinPressureBenefit() =>
+		Math.Max(5_000, (long)Math.Round(ModelContextLimit * 0.01));
+}
+
+/// <summary>一条可压缩区间。</summary>
+public sealed record FoldRange(
+	string StartRef,
+	string EndRef,
+	int Count,
+	long Tokens,
+	long Chars,
+	int ToolPercent,
+	int UserMessages,
+	int StartIndex,
+	int EndIndex,
+	bool NoMergeBefore = false,
+	bool BridgeableGapBefore = false);
+
+/// <summary>一条受保护区间，只用于提示词展示。</summary>
+public sealed record FoldProtectedRange(
+	string StartRef,
+	string EndRef,
+	int Count,
+	long Tokens,
+	IReadOnlyList<string> Tools,
+	int StartIndex,
+	int EndIndex);
+
+/// <summary>已解析的请求区间：保留消息、消费块、目标层级。</summary>
+public sealed record FoldProjection(
+	IReadOnlyList<string> RangeMessageIds,
+	IReadOnlyList<string> DirectMessageIds,
+	IReadOnlyList<string> EffectiveMessageIds,
+	IReadOnlyList<string> ConsumedBlockIds,
+	int StartIndex,
+	int EndIndex,
+	FoldTier TargetTier,
+	bool IsBlockBoundary);
+
+/// <summary>nudge 判定结果。</summary>
+public sealed record FoldNudgeDecision(
+	bool ShouldInject,
+	FoldTier? Tier,
+	string Reason,
+	IReadOnlyList<FoldRange> Ranges,
+	IReadOnlyList<FoldProtectedRange> ProtectedRanges,
+	IReadOnlyList<FoldBlock> TierTargets,
+	long GrowthSinceReference,
+	long GrowthReference,
+	long PendingTier1,
+	long PendingTier2,
+	long PendingTier3);
+
+/// <summary>折叠状态的只读快照，供界面与统计读取。</summary>
+public sealed record FoldStatus(
+	int ActiveBlocks,
+	int TotalBlocks,
+	long TokensCompressed,
+	long RawTokens,
+	long ViewTokens,
+	int Compressions);
+
+/// <summary>一次 <c>compress</c> 的结果。</summary>
+public sealed record FoldCompressResult(
+	FoldState State,
+	int BlocksCreated,
+	long TokensCompressed,
+	IReadOnlyList<string> Errors,
+	IReadOnlyList<string> Warnings,
+	bool Noop,
+	IReadOnlyList<FoldBlock> Created,
+	IReadOnlyList<string> Consumed);

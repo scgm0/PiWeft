@@ -31,8 +31,8 @@ public sealed record SessionListItem
 	public string Origin { get; init; } = string.Empty;
 
 	/// 列表里的标题：会话名优先，其次第一条用户消息，最后退回「新会话」。
-	/// 文件名（时间戳 + id）对用户没有意义，不拿出来当标题。
-	public string Display => Name.Length > 0
+	/// 文件名（时间戳 + id）与上下文代理的确认标记不是有效名字，按没有名字处理。
+	public string Display => Name.Length > 0 && !PiWeft.CodingAgent.AutoTitle.IsPlaceholderName(Name)
 		? Name
 		: Preview.Length > 0
 			? Preview

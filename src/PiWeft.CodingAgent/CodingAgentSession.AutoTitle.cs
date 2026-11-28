@@ -52,7 +52,11 @@ public sealed partial class CodingAgentSession
 		}
 
 		_autoTitleCancellation = new CancellationTokenSource();
-		_autoTitleEligible = Session.CurrentName() is null && !HasConversation();
+		// 占位名（pi 文件名、上下文代理的确认标记）可以被自动命名覆盖；没有名字时只命名空白会话。
+		var currentName = Session.CurrentName();
+		_autoTitleEligible = currentName is { Length: > 0 } name
+			? AutoTitle.IsPlaceholderName(name)
+			: !HasConversation();
 		_autoTitleLifecycle = _agent.Subscribe(AutoTitleLifecycleAsync);
 	}
 
@@ -116,8 +120,13 @@ public sealed partial class CodingAgentSession
 			_autoTitleManual ||
 			_autoTitlePending ||
 			_autoTitleAttempts >= AutoTitle.MaxAttempts ||
-			_autoTitleAttemptedRun == _autoTitleRun ||
-			Session.CurrentName() is not null)
+			_autoTitleAttemptedRun == _autoTitleRun)
+		{
+			return;
+		}
+
+		// 已有一个不是占位符的名字就尊重它；占位名（pi 文件名、上下文代理的确认标记）可以覆盖。
+		if (Session.CurrentName() is { Length: > 0 } currentName && !AutoTitle.IsPlaceholderName(currentName))
 		{
 			return;
 		}
@@ -159,7 +168,10 @@ public sealed partial class CodingAgentSession
 	{
 		foreach (var entry in Session.GetBranch())
 		{
-			if (entry is SessionMessageEntry { Message: UserMessage user } && user.Content.Text is { Length: > 0 } text)
+			// 机器注入的 user 消息（子代理回报、上下文代理确认标记）不是用户的请求。
+			if (entry is SessionMessageEntry { Message: UserMessage user } &&
+				user.IsUserAuthored &&
+				user.Content.Text is { Length: > 0 } text)
 			{
 				return text;
 			}
@@ -267,7 +279,12 @@ public sealed partial class CodingAgentSession
 	/// 写标题：先发 status 标记，再改名。PiDeck 只认紧邻的那次 session_info_changed。
 	private void ApplyAutoTitle(string title)
 	{
-		if (_autoTitleManual || Session.CurrentName() is not null)
+		if (_autoTitleManual)
+		{
+			return;
+		}
+
+		if (Session.CurrentName() is { Length: > 0 } currentName && !AutoTitle.IsPlaceholderName(currentName))
 		{
 			return;
 		}

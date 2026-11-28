@@ -1,0 +1,185 @@
+using System.Text.Json.Nodes;
+using PiWeft.Agent;
+using PiWeft.Ai;
+using PiWeft.CodingAgent.ContextFold;
+using PiWeft.CodingAgent.Extensions;
+using PiWeft.CodingAgent.Session;
+using PiWeft.CodingAgent.Settings;
+using Xunit;
+
+namespace PiWeft.CodingAgent.Tests;
+
+/// 内置扩展接入：默认关闭，显式开启后注册工具、加提示词章节，并在请求前折叠。
+[Collection("process-environment")]
+public sealed class ContextFoldIntegrationTests : IDisposable
+{
+	private readonly string _root = Path.Combine(Path.GetTempPath(), "piweft-fold-int-" + Guid.NewGuid().ToString("N")[..8]);
+	private readonly string? _previousAgentDir;
+	private readonly ScriptedStreamFn _script = new();
+
+	public ContextFoldIntegrationTests()
+	{
+		Directory.CreateDirectory(_root);
+		_previousAgentDir = Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");
+		Environment.SetEnvironmentVariable("PI_CODING_AGENT_DIR", Path.Combine(_root, "agent"));
+	}
+
+	public void Dispose()
+	{
+		Environment.SetEnvironmentVariable("PI_CODING_AGENT_DIR", _previousAgentDir);
+		try
+		{
+			Directory.Delete(_root, recursive: true);
+		}
+		catch (IOException)
+		{
+		}
+	}
+
+	private static UserMessage User(string text, long timestamp = 1) =>
+		new() { Content = MessageContent.FromText(text), Timestamp = timestamp };
+
+	private static AssistantMessage Assistant(string text, long timestamp = 2) => new()
+	{
+		Api = "test",
+		Provider = "test",
+		Model = "m",
+		Content = [new TextContent { Text = text }],
+		StopReason = StopReason.Stop,
+		Timestamp = timestamp,
+	};
+
+	private CodingAgentSession CreateSession(
+		IReadOnlyList<string>? extensions = null,
+		ContextFoldSettings? foldSettings = null,
+		Model? model = null)
+	{
+		var session = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		session.AppendMessage(User("opening task " + new string('a', 3000)));
+		session.AppendMessage(Assistant("first answer " + new string('b', 3000)));
+		session.AppendMessage(User("small follow-up " + new string('c', 7000)));
+		session.AppendMessage(Assistant("second reply " + new string('d', 7000)));
+		session.AppendMessage(User("another question " + new string('e', 7000)));
+		session.AppendMessage(Assistant("last reply " + new string('f', 7000)));
+		return new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = model ?? ScriptedSessions.Model(),
+			StreamFn = _script.Invoke,
+			Session = session,
+			Skills = [],
+			Settings = new CodingAgentSettings
+			{
+				ExtensionRules = extensions is null
+					? ExtensionRules.Empty
+					: new ExtensionRules(extensions, []),
+				ContextFold = foldSettings ?? new ContextFoldSettings(),
+			},
+		});
+	}
+
+	[Fact]
+	public void Builtin_IsOffByDefault()
+	{
+		using var session = CreateSession();
+
+		Assert.Null(session.Fold);
+		Assert.DoesNotContain(session.Tools, static tool => tool.Name == "compress");
+		Assert.DoesNotContain("COMPRESSION SUMMARIES IN CONTEXT", session.CurrentSystemPrompt, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Builtin_RegistersToolsAndPromptWhenEnabled()
+	{
+		using var session = CreateSession(["+builtin:context-fold"]);
+
+		Assert.NotNull(session.Fold);
+		var names = session.Tools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
+		Assert.Contains("compress", names);
+		Assert.Contains("decompress", names);
+		Assert.Contains("search_context", names);
+		Assert.Contains("acp_status", names);
+		Assert.Contains("COMPRESSION SUMMARIES IN CONTEXT", session.CurrentSystemPrompt, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public async Task AgentLoop_CompressToolFoldsNextRequest()
+	{
+		using var session = CreateSession(["+builtin:context-fold"]);
+		_script.Enqueue(model => ScriptedSessions.ToolCall(model, "call-c1", "compress", new JsonObject
+		{
+			["content"] = "m00001–m00002 Opening exchange\nSummary of the opening exchange from the live loop: the task was opened and answered with a detailed setup walkthrough that now stands as the record.",
+		}));
+		_script.EnqueueText("folded");
+
+		await session.PromptAsync("fold the opening");
+
+		Assert.True(_script.Requests.Count >= 2);
+		var second = _script.Requests[^1];
+		var text = string.Join("\n---\n", second.Select(FoldText.VisibleText));
+		Assert.DoesNotContain(new string('b', 100), text, StringComparison.Ordinal);
+		var calls = second.OfType<AssistantMessage>()
+			.SelectMany(static message => message.Content)
+			.OfType<ToolCall>()
+			.Where(static call => call.Name == "compress")
+			.Select(static call => call.Arguments.ToJsonString())
+			.ToArray();
+		Assert.Contains(calls, static args => args.Contains("Summary of the opening exchange from the live loop", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public async Task SettingsControlCompressGate()
+	{
+		using var session = CreateSession(["+builtin:context-fold"], new ContextFoldSettings
+		{
+			MinCompressRange = 50_000,
+			MinSummaryLength = 1,
+			PreserveRecentMessages = 0,
+			PreserveRecentTokens = 0,
+		});
+		var compress = session.Tools.Single(static tool => tool.Name == "compress");
+		var outcome = await compress.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-c2",
+			ToolName = "compress",
+			Arguments = new JsonObject
+			{
+				["content"] = "m00001–m00002 Opening\nsummary that is long enough but the range is too small for the configured gate",
+			},
+		});
+
+		Assert.True(outcome.IsError);
+		var text = string.Join("\n", outcome.Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.Contains("too small", text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public async Task Enabled_FoldsRequestBeforeSending()
+	{
+		using var session = CreateSession(["+builtin:context-fold"]);
+		var compress = session.Tools.Single(static tool => tool.Name == "compress");
+		var outcome = await compress.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-compress",
+			ToolName = "compress",
+			Arguments = new JsonObject
+			{
+				["content"] = "m00001–m00002 Opening exchange\nSummary of the opening exchange: the user asked to open the task and the first answer explained the initial setup in enough detail to stand alone.",
+			},
+		});
+
+		Assert.False(outcome.IsError);
+
+		_script.EnqueueText("done");
+		await session.PromptAsync("next step");
+
+		var request = _script.Requests[^1];
+		var text = string.Join("\n---\n", request.Select(FoldText.VisibleText));
+		Assert.DoesNotContain(new string('b', 100), text, StringComparison.Ordinal);
+		Assert.Contains("small follow-up", text, StringComparison.Ordinal);
+
+		// 直接调用工具时没有真实的 compress 调用消息，块摘要按锚点渲染进视图。
+		Assert.Contains("Summary of the opening exchange", text, StringComparison.Ordinal);
+		Assert.Contains("[Compressed conversation section]", text, StringComparison.Ordinal);
+	}
+}
