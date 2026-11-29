@@ -681,7 +681,7 @@ public sealed partial class SessionManager
 					sink.Add(parsed);
 				}
 			}
-			catch (System.Text.Json.JsonException)
+			catch (Exception exception) when (exception is System.Text.Json.JsonException or FormatException)
 			{
 				// 跳过格式错误的行，不丢掉后面的会话内容。
 			}
@@ -1001,7 +1001,99 @@ public sealed partial class SessionManager
 
 		_persistBuffer.Clear();
 		SessionJson.WriteEntryLine(_persistBuffer, entry);
+		var lineStart = new FileInfo(SessionFile).Length;
 		File.AppendAllBytes(SessionFile, _persistBuffer.WrittenSpan);
+		ReleaseImageBytes(entry, lineStart);
+	}
+
+	/// <summary>
+	/// 追加成功后把本条消息里的图片改成就地按需读取，避免新图一直以原始字节留在内存里。
+	/// 先写文件再改内存：解析失败时保留字节，不能因为优化失败让追加回滚。
+	/// </summary>
+	private void ReleaseImageBytes(SessionEntry entry, long lineStart)
+	{
+		if (FindImages(entry) is not { } images)
+		{
+			return;
+		}
+
+		try
+		{
+			var reread = SessionJson.ParseLine(_persistBuffer.WrittenMemory, new SessionLineOrigin(SessionFile, lineStart))?.Entry;
+			if (reread is null || FindImages(reread) is not { } loaded || loaded.Count != images.Count)
+			{
+				return;
+			}
+
+			for (var index = 0; index < images.Count; index++)
+			{
+				images[index].AdoptLoader(loaded[index]);
+			}
+		}
+		catch (Exception exception) when (exception is System.Text.Json.JsonException or FormatException)
+		{
+			// 文件已写入，这里失败只意味着本轮没省下内存，不能让 Append 回滚。
+		}
+	}
+
+	private static List<ImageContent>? FindImages(SessionEntry entry)
+	{
+		List<ImageContent>? images = null;
+		switch (entry)
+		{
+			case SessionMessageEntry message:
+				AddImages(message.Message, ref images);
+				break;
+			case CustomMessageEntry custom:
+				AddImages(custom.Content, ref images);
+				break;
+			case ContextEditEntry { Replacement: { } replacement }:
+				AddImages(replacement, ref images);
+				break;
+		}
+
+		return images;
+	}
+
+	private static void AddImages(Message message, ref List<ImageContent>? images)
+	{
+		switch (message)
+		{
+			case SystemMessage system:
+				AddImages(system.Content, ref images);
+				break;
+			case UserMessage user:
+				AddImages(user.Content, ref images);
+				break;
+			case AssistantMessage assistant:
+				AddImages(assistant.Content, ref images);
+				break;
+			case ToolResultMessage toolResult:
+				AddImages(toolResult.Content, ref images);
+				break;
+			case CustomMessage custom:
+				AddImages(custom.Content, ref images);
+				break;
+		}
+	}
+
+	private static void AddImages(MessageContent content, ref List<ImageContent>? images) =>
+		AddImages(content.Blocks, ref images);
+
+	private static void AddImages(IReadOnlyList<ContentBlock>? blocks, ref List<ImageContent>? images)
+	{
+		if (blocks is null)
+		{
+			return;
+		}
+
+		foreach (var block in blocks)
+		{
+			if (block is ImageContent image)
+			{
+				(images ??= []).Add(image);
+			}
+		}
 	}
 
 	private string NextId()

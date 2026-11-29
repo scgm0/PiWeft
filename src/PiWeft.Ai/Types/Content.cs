@@ -330,6 +330,21 @@ public sealed record ImageContent : ContentBlock
 	internal static ImageContent FromLoader(Func<byte[]?> loader, int byteLength, string mimeType) =>
 		new() { _loader = loader, _byteLength = byteLength, MimeType = mimeType };
 
+	/// 把常驻载荷换成按需读取。会话追加完成后原消息仍被界面和 provider 引用，
+	/// 直接把它的字节或 base64 字符串摘掉，长会话不会因为新发的图片继续堆在托管堆里。
+	internal void AdoptLoader(ImageContent source)
+	{
+		if (source._loader is null || (_bytes is null && string.IsNullOrEmpty(_data)))
+		{
+			return;
+		}
+
+		_loader = source._loader;
+		_byteLength = source._byteLength;
+		_bytes = null;
+		_data = null;
+	}
+
 	// record 自动生成的相等性会看 _data/_bytes 字段：同一张图不能因为一份是字符串、
 	// 一份是字节而不等。字节对字节按内容比，混合表示才编码成 base64。
 	public bool Equals(ImageContent? other)

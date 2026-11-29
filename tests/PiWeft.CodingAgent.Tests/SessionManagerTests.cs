@@ -139,6 +139,30 @@ public class SessionManagerTests : IDisposable
 	}
 
 	[Fact]
+	public void Append_ReleasesImageBytesAfterPersist()
+	{
+		var payload = new byte[64 * 1024];
+		new Random(12).NextBytes(payload);
+		var manager = SessionManager.Create("/tmp/p", SessionDir);
+		var image = ImageContent.FromBytes(payload, "image/png");
+		var textImage = new ImageContent { Data = Convert.ToBase64String(payload), MimeType = "image/png" };
+		manager.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([image, textImage]),
+		});
+
+		Assert.True(image.TryGetByteArray(out var bytes));
+		Assert.Equal(payload, bytes);
+		Assert.True(textImage.TryGetByteArray(out bytes));
+		Assert.Equal(payload, bytes);
+
+		// 现场消息也改成按需读文件：文件挪走后原对象读不到字节，证明 append 后没有继续常驻。
+		File.Move(manager.SessionFile!, manager.SessionFile + ".bak");
+		Assert.False(image.TryGetByteArray(out _));
+		Assert.False(textImage.TryGetByteArray(out _));
+	}
+
+	[Fact]
 	public void Open_RoundTripsEveryEntryType()
 	{
 		var manager = SessionManager.Create("/tmp/p", SessionDir);
