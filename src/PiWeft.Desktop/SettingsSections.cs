@@ -34,6 +34,8 @@ internal static class SettingsSections
 		(Strings.SettingsGroupRuntime, [
 			new("extensions", false, Strings.SettingsExtensions, "package",
 				["扩展", "插件", "内置", "extension"]),
+			new("contextFold", false, Strings.SettingsContextFold, "package",
+				["上下文折叠", "折叠", "context fold", "billion-context", "compress", "摘要块"]),
 			new("resources", false, Strings.SettingsResources, "book-open",
 				["资源", "技能", "skill", "提示词", "主题", "包", "package"]),
 			new("session", false, Strings.SettingsSession, "message-square",

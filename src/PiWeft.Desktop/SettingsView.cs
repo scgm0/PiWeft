@@ -582,6 +582,12 @@ public sealed class SettingsView
 				case "git": _content.Children(GitSection()); break;
 				case "quickMessages": _content.Children(QuickMessagesSection()); break;
 				case "extensions": _content.Children(ExtensionsSection(snapshot)); break;
+				case "contextFold":
+					_content.Children(new ContextFoldSection(
+						() => snapshot.AgentDir,
+						() => _saved(ConfigFile.Settings),
+						Toast).View);
+					break;
 				case "resources": _content.Children(ResourcesSection()); break;
 				case "session": _content.Children(SessionSection(snapshot.Session)); break;
 				case "security": _content.Children(SecuritySection(snapshot.AgentDir)); break;

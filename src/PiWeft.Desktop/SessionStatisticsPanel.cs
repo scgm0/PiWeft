@@ -39,13 +39,15 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public SessionStatisticsPanel(Action compact, Action? fold = null)
 	{
-		_fold = AccentTextButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
+		_fold = AppIcons.PrimaryButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
 			.HoverTip(Strings.StatisticsFoldActionHint)
+			.Height(AppTheme.ControlHeightSm)
 			.IsVisible(false);
 		_foldShortcut = new TextBlock().Text(FoldShortcutText()).FontFamily(AppTheme.MonoFont)
 			.FontSize(AppTheme.FontSizeCaption).SubtleText().VerticalAlignment(VerticalAlignment.Center)
 			.IsVisible(false);
-		_compact = AppIcons.TextButton("arrow-up-to-line", Strings.CompactContext, compact)
+		_compact = AppIcons.TextButton("square-slash", Strings.CompactContext, compact)
+			.Height(AppTheme.ControlHeightSm)
 			.VerticalAlignment(VerticalAlignment.Center);
 		_overview = AppIcons.TextButton("eye", Strings.StatisticsOverview, () => SetDetails(false));
 		_details = AppIcons.TextButton("settings", Strings.StatisticsDetails, () => SetDetails(true));
@@ -71,9 +73,10 @@ public sealed class SessionStatisticsPanel : IDisposable
 			new DockPanel().LastChildFill().Children(_cost.FontSize(AppTheme.FontSizeTitle).FontWeight(FontWeight.Bold).PrimaryText().DockRight(),
 				_turns.FontSize(AppTheme.FontSizeControl).MutedText()),
 			new StackPanel().Orientation(Orientation.Horizontal).Spacing(4).Children(_overview, _details));
-		var buttons = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+		var buttons = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space1)
 			.VerticalAlignment(VerticalAlignment.Center).Children(_fold, _compact);
-		var actions = new DockPanel().LastChildFill().Children(_foldShortcut.DockRight(), buttons);
+		var actions = new DockPanel().LastChildFill().MinHeight(AppTheme.ControlHeightSm)
+			.Children(_foldShortcut.DockRight(), buttons);
 		var footer = new StackPanel().Spacing(6).Children(
 			new Border().StyleName(AppStyles.TitleBarSeparator).Height(1),
 			actions.Margin(new Thickness(0, 0, AppTheme.ScrollBarSlot, 0)));
@@ -179,14 +182,6 @@ public sealed class SessionStatisticsPanel : IDisposable
 	}
 
 	public void ShowDetails() => SetDetails(true);
-
-	private static Button AccentTextButton(string icon, string text, Action onClick) =>
-		new Button().Ghost()
-			.Content(new StackPanel().Orientation(Orientation.Horizontal).VerticalAlignment(VerticalAlignment.Center)
-				.Spacing(6).Children(AppIcons.Icon(icon, AppStyles.RoleAccent, 14),
-					new TextBlock().Text(text).FontSize(AppTheme.FontSizeControl).AccentText()
-						.VerticalAlignment(VerticalAlignment.Center)))
-			.OnClick(onClick);
 
 	private static string FoldShortcutText() =>
 		ShortcutMap.Shared.Get(ShortcutActions.FoldContext)?.ToString()
