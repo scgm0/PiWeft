@@ -60,6 +60,19 @@ public sealed class SessionStatisticsPanelTests
 	}
 
 	[Fact]
+	public void FoldRowShowsUnfoldedBeforeTheFirstBlock()
+	{
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			FoldAvailable = true,
+		};
+
+		var row = display.Rows().Single(candidate => candidate.Label == Strings.StatisticsFold);
+		Assert.Equal(Strings.StatisticsFoldNone, row.Value);
+		Assert.Contains(display.OverviewRows(), candidate => candidate.Label == Strings.StatisticsFold);
+	}
+
+	[Fact]
 	public void FoldRowAppearingLaterRebuildsTheRows()
 	{
 		using var panel = new SessionStatisticsPanel(static () => { });

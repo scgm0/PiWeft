@@ -215,6 +215,13 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 				: $"{fold.ActiveBlocks}/{fold.TotalBlocks} · {Compact(fold.TokensCompressed)}";
 			rows.Insert(1, new(Strings.StatisticsUsage, Strings.StatisticsFold, value, Strings.StatisticsFoldHint));
 		}
+		else if (FoldAvailable)
+		{
+			// 启用后到第一次折叠之间也要有行：否则弹层里既没有摘要块、也没有入口提示，
+			// 用户只能猜底部那个按钮和当前上下文有没有关系。
+			rows.Insert(1, new(Strings.StatisticsUsage, Strings.StatisticsFold, Strings.StatisticsFoldNone,
+				Strings.StatisticsFoldNoneHint));
+		}
 
 		return rows;
 	}

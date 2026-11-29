@@ -70,6 +70,11 @@ public static partial class Strings
 	public const string StatisticsFoldCompactHint = "手动压缩会让现有摘要块失效（上下文由 builtin:context-fold 接管）。";
 	public const string StatisticsFoldAction = "折叠上下文";
 	public const string StatisticsFoldActionHint = "让模型折叠已消费的区间；摘要由模型写，原文仍在会话里。";
+	public const string StatisticsFoldNone = "未折叠";
+	public const string StatisticsFoldNoneHint = "折叠已启用，还没有摘要块。用弹层底部的「折叠上下文」或命令面板让模型压缩旧区间。";
+	public const string FoldNoCandidates = "没有可折叠的区间：旧消息已在保护区或已被折叠。";
+	public static string FoldContextPromptWithRanges(string ranges) =>
+		$"折叠上下文：优先压缩这些已完成的区间：{ranges}。用 compress 工具一次调用可带多段；摘要保留结论、文件路径、错误原文和未完成事项，用中文。不要折最近三条、最后一条用户消息和当前问题。";
 	public const string FoldContextPrompt = "折叠上下文：先调用 acp_status 查看可压缩区间，把已完成的旧区间压缩；摘要保留结论、文件路径、错误原文和未完成事项，用中文。不要折最近三条、最后一条用户消息和当前问题。";
 	public const string StatisticsTurns = "当前分支轮次";
 	public const string StatisticsMessages = "用户 / 助手消息";

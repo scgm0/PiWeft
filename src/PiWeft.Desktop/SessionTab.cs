@@ -6,6 +6,7 @@ using Aprillz.MewUI.Input;
 using Aprillz.MewUI.Platform;
 using PiWeft.Ai;
 using PiWeft.CodingAgent;
+using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Prompts;
 using PiWeft.CodingAgent.Security;
 using PiWeft.CodingAgent.Tools;
@@ -3413,8 +3414,40 @@ public sealed partial class SessionTab : IDisposable
 	public void FoldContext()
 	{
 		if (!CanFoldContext) return;
+		// 先看一次推荐区间：没有候选时发指令只会白跑一轮模型；有候选时把区间写进
+		// 消息，模型不必再调一次 acp_status。快照只做一次区间扫描，通常不到一帧。
+		FoldRecommendation? recommendation = null;
+		var preflightFailed = false;
+		try
+		{
+			recommendation = Session.Fold?.Snapshot().Recommendation;
+		}
+		catch (Exception exception)
+		{
+			preflightFailed = true;
+			AppLog.Failure(AppLog.For<SessionTab>(), "Fold context preflight", exception);
+		}
+
+		var ranges = recommendation?.Compressible.Where(static range =>
+			range.StartRef.Length > 0 && range.EndRef.Length > 0).ToArray() ?? [];
+		if (!preflightFailed && ranges.Length == 0)
+		{
+			Notify(Strings.FoldNoCandidates);
+			return;
+		}
+
+		var prompt = Strings.FoldContextPrompt;
+		if (ranges.Length > 0)
+		{
+			const int promptRanges = 8;
+			var listed = string.Join("、", ranges.Take(promptRanges).Select(static range =>
+				$"{range.StartRef}–{range.EndRef}（{SessionStatisticsDisplay.Compact(range.Tokens)} tok）"));
+			if (ranges.Length > promptRanges) listed += $"；另有 {ranges.Length - promptRanges} 段";
+			prompt = Strings.FoldContextPromptWithRanges(listed);
+		}
+
 		_statisticsPanel.Hide();
-		_ = SendAsync(Strings.FoldContextPrompt);
+		_ = SendAsync(prompt);
 	}
 
 	private async Task CompactAsync()
