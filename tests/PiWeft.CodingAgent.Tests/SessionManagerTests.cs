@@ -155,6 +155,7 @@ public class SessionManagerTests : IDisposable
 		Assert.Equal(payload, bytes);
 		Assert.True(textImage.TryGetByteArray(out bytes));
 		Assert.Equal(payload, bytes);
+		Assert.True(manager.PersistBufferCapacity <= 64 * 1024);
 
 		// 现场消息也改成按需读文件：文件挪走后原对象读不到字节，证明 append 后没有继续常驻。
 		File.Move(manager.SessionFile!, manager.SessionFile + ".bak");

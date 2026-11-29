@@ -19,7 +19,7 @@ public sealed partial class SessionManager
 	private readonly Dictionary<string, SessionEntry> _byId = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, string> _labelsById = new(StringComparer.Ordinal);
 	private readonly bool _persist;
-	private readonly System.Buffers.ArrayBufferWriter<byte> _persistBuffer = new(1024);
+	private System.Buffers.ArrayBufferWriter<byte> _persistBuffer = new(1024);
 	private string? _leafId;
 	private IReadOnlyList<SessionEntry>? _entriesSnapshot;
 	private IReadOnlyDictionary<string, string>? _labelsSnapshot;
@@ -1082,8 +1082,26 @@ public sealed partial class SessionManager
 		_persistBuffer.Clear();
 		SessionJson.WriteEntryLine(_persistBuffer, entry);
 		var lineStart = new FileInfo(SessionFile).Length;
-		File.AppendAllBytes(SessionFile, _persistBuffer.WrittenSpan);
-		ReleaseImageBytes(entry, lineStart);
+		try
+		{
+			File.AppendAllBytes(SessionFile, _persistBuffer.WrittenSpan);
+			ReleaseImageBytes(entry, lineStart);
+		}
+		finally
+		{
+			TrimPersistBuffer();
+		}
+	}
+
+	/// <summary>追加完大消息后丢掉过大的写缓冲，避免 base64 行一直占着托管堆。</summary>
+	internal int PersistBufferCapacity => _persistBuffer.Capacity;
+
+	private void TrimPersistBuffer()
+	{
+		if (_persistBuffer.Capacity > 64 * 1024)
+		{
+			_persistBuffer = new System.Buffers.ArrayBufferWriter<byte>(1024);
+		}
 	}
 
 	/// <summary>
