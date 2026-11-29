@@ -346,7 +346,8 @@ public sealed record ImageContent : ContentBlock
 	}
 
 	// record 自动生成的相等性会看 _data/_bytes 字段：同一张图不能因为一份是字符串、
-	// 一份是字节而不等。字节对字节按内容比，混合表示才编码成 base64。
+	// 一份是字节而不等。字节对字节按内容比；有 lazy 来源时也读字节，不把两张图
+	// 分别编成 base64 字符串再比，大会话里一次比较就能多出两份完整编码。
 	public bool Equals(ImageContent? other)
 	{
 		if (other is null || DataLength != other.DataLength || !string.Equals(MimeType, other.MimeType, StringComparison.Ordinal))
@@ -362,6 +363,13 @@ public sealed record ImageContent : ContentBlock
 		if (_bytes is { } mine && other._bytes is { } theirs)
 		{
 			return mine.AsSpan().SequenceEqual(theirs);
+		}
+
+		if ((_loader is not null || other._loader is not null) &&
+			TryGetByteArray(out var loaded) &&
+			other.TryGetByteArray(out var otherLoaded))
+		{
+			return loaded.AsSpan().SequenceEqual(otherLoaded);
 		}
 
 		return string.Equals(Data, other.Data, StringComparison.Ordinal);

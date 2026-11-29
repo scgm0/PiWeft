@@ -86,6 +86,16 @@ public class ImageContentTests
 	}
 
 	[Fact]
+	public void EqualityComparesLazyImagesByBytes()
+	{
+		var bytes = ImageContent.FromBytes(Png, "image/png");
+		var lazy = ImageContent.FromLoader(() => Png, Png.Length, "image/png");
+
+		Assert.Equal(bytes, lazy);
+		Assert.Equal(bytes.GetHashCode(), lazy.GetHashCode());
+	}
+
+	[Fact]
 	public void LargePayloadSerializesToCanonicalBase64()
 	{
 		var payload = new byte[64 * 1024];
