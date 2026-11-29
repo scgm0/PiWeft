@@ -109,20 +109,56 @@ public static class JsonRepair
 		}
 	}
 
+	/// <summary>把 <see cref="JsonElement"/> 转成节点树；重复键取最后一个，与 <c>JSON.parse</c> 一致。</summary>
+	public static JsonNode? ToNode(JsonElement element) => element.ValueKind switch
+	{
+		JsonValueKind.Object => ToObject(element),
+		JsonValueKind.Array => ToArray(element),
+		JsonValueKind.String => JsonValue.Create(element.GetString()),
+		JsonValueKind.Number => JsonNode.Parse(element.GetRawText()),
+		JsonValueKind.True => JsonValue.Create(true),
+		JsonValueKind.False => JsonValue.Create(false),
+		_ => null,
+	};
+
 	private static JsonObject ParseObjectCore(string json)
 	{
-		var node = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions
+		using var document = JsonDocument.Parse(json, new JsonDocumentOptions
 		{
 			AllowTrailingCommas = true,
 			CommentHandling = JsonCommentHandling.Skip,
 		});
 
-		return node switch
+		return document.RootElement.ValueKind switch
 		{
-			JsonObject value => value,
-			null => new JsonObject(),
+			JsonValueKind.Object => ToObject(document.RootElement),
+			JsonValueKind.Null => new JsonObject(),
 			_ => throw new JsonException("Tool arguments must be a JSON object"),
 		};
+	}
+
+	private static JsonObject ToObject(JsonElement element)
+	{
+		var result = new JsonObject();
+		foreach (var property in element.EnumerateObject())
+		{
+			// JsonObject 的延迟字典遇到重复键会抛 ArgumentException；模型偶尔写两次
+			// 同一个键（实测 deepseek 给出 "timeout":10,"timeout":10），按 JS 语义收敛。
+			result[property.Name] = ToNode(property.Value);
+		}
+
+		return result;
+	}
+
+	private static JsonArray ToArray(JsonElement element)
+	{
+		var result = new JsonArray();
+		foreach (var item in element.EnumerateArray())
+		{
+			result.Add(ToNode(item));
+		}
+
+		return result;
 	}
 
 	private static bool IsControl(char value) => value is >= '\u0000' and <= '\u001f';

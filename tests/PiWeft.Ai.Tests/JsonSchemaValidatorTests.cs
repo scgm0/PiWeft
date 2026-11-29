@@ -32,6 +32,18 @@ public class JsonSchemaValidatorTests
 	}
 
 	[Fact]
+	public void DuplicatePropertyNamesBecomeAValidationError()
+	{
+		var arguments = JsonNode.Parse("""{"timeout":10,"timeout":20}""")!.AsObject();
+		var result = JsonSchemaValidator.ValidateToolArguments(
+			ToolWith(ObjectSchema(("timeout", new JsonObject { ["type"] = "number" }))),
+			arguments);
+
+		Assert.Null(result.Value);
+		Assert.Contains("duplicate property names", result.Error);
+	}
+
+	[Fact]
 	public void MissingRequiredPropertyReportsItsPath()
 	{
 		var tool = ToolWith(ObjectSchema(("path", new JsonObject { ["type"] = "string" })));

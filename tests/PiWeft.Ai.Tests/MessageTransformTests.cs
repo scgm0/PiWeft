@@ -219,6 +219,20 @@ public sealed class MessageTransformTests
 	}
 
 	[Fact]
+	public void JsonRepairKeepsTheLastDuplicateKey()
+	{
+		// 实测 deepseek 会写成 "timeout":10,"timeout":10。JSON.parse 取最后一个，
+		// JsonObject 延迟建字典时却会抛，两条路径都要收敛。
+		var (value, error) = JsonRepair.ParseObject(
+			"""{"command":"ls","timeout":10,"timeout":20,"edits":[{"oldText":"a","oldText":"b"}]}""");
+
+		Assert.Null(error);
+		Assert.Equal(20, value!["timeout"]!.GetValue<int>());
+		Assert.Equal("b", value["edits"]![0]!["oldText"]!.GetValue<string>());
+		Assert.Equal(3, value.Count);
+	}
+
+	[Fact]
 	public void InvalidArgumentsReturnAnErrorWithTheOriginalText()
 	{
 		var (value, error) = JsonRepair.ParseObject("""{"path": """);

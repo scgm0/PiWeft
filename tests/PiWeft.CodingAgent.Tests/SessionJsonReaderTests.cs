@@ -58,6 +58,24 @@ public sealed class SessionJsonReaderTests
 	}
 
 	[Fact]
+	public void DuplicateArgumentKeysKeepTheLastValueOnBothPaths()
+	{
+		var line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls","timeout":10,"timeout":20}}],"api":"openai-completions","provider":"test","model":"m","timestamp":1}}""";
+
+		var fromNode = Assert.IsType<SessionMessageEntry>(SessionLines.Entry(SessionJson.ParseLine(line)));
+		var fromReader = Assert.IsType<SessionMessageEntry>(SessionLines.Entry(SessionJsonReader.Parse(Encoding.UTF8.GetBytes(line))));
+
+		foreach (var entry in new[] { fromNode, fromReader })
+		{
+			var call = Assert.IsType<ToolCall>(Assert.Single(Assert.IsType<AssistantMessage>(entry.Message).Content));
+			Assert.Equal(20, call.Arguments["timeout"]!.GetValue<int>());
+			Assert.Equal(2, call.Arguments.Count);
+		}
+
+		Assert.Equal(Serialize(fromNode), Serialize(fromReader));
+	}
+
+	[Fact]
 	public void LargeImageIsDecodedIntoBytesAndWritesBackUnchanged()
 	{
 		var payload = new byte[256 * 1024];

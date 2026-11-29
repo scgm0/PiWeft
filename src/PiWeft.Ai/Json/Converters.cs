@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Unicode;
+using PiWeft.Ai.Utils;
 
 namespace PiWeft.Ai.Json;
 
@@ -158,13 +159,24 @@ internal static class PiJsonValue
 			{
 				Id = Str(obj, "id") ?? string.Empty,
 				Name = Str(obj, "name") ?? string.Empty,
-				Arguments = Object(obj, "arguments") ?? new JsonObject(),
+				Arguments = ReadToolArguments(obj),
 				ArgumentsError = Str(obj, "argumentsError"),
 				ThoughtSignature = Str(obj, "thoughtSignature"),
 				Namespace = Str(obj, "namespace"),
 			},
 			_ => throw new JsonException($"unknown content block type '{type}'"),
 		};
+	}
+
+	private static JsonObject ReadToolArguments(JsonObject obj)
+	{
+		if (Object(obj, "arguments") is not { } arguments)
+		{
+			return new JsonObject();
+		}
+
+		// 延迟的 JsonObject 碰到重复键会在枚举之外的地方抛；先序列化再按 JSON.parse 语义收敛。
+		return JsonRepair.ParseObject(arguments.ToJsonString()).Value ?? new JsonObject();
 	}
 
 	/// 大段正文（工具输出）先按字符串读出、立刻编码成 UTF-8 再丢掉字符串：稳态只留一份

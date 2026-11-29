@@ -16,6 +16,21 @@ public static class JsonSchemaValidator
 	{
 		ArgumentNullException.ThrowIfNull(tool);
 
+		try
+		{
+			return ValidateCore(tool, arguments);
+		}
+		catch (ArgumentException error) when (error.ParamName == "key")
+		{
+			// 延迟建字典的 JsonObject 碰到重复键会在这里抛。参数进校验前已经按 JSON.parse 语义收敛，
+			// 这里只兜住调用方自建的节点，把崩溃换成模型看得到的校验错误。
+			return new Result(null,
+				$"Validation failed for tool \"{tool.Name}\":\n  - Arguments contain duplicate property names.");
+		}
+	}
+
+	private static Result ValidateCore(Tool tool, JsonObject arguments)
+	{
 		var clone = (JsonObject)arguments.DeepClone();
 		NormalizeOptionalNulls(tool.Parameters, clone, tool.Parameters);
 

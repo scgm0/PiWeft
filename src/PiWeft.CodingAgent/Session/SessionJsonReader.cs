@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Json;
+using PiWeft.Ai.Utils;
 
 namespace PiWeft.CodingAgent.Session;
 
@@ -866,8 +867,18 @@ internal static class SessionJsonReader
 				case "id": id = Str(ref reader); break;
 				case "name": name = Str(ref reader); break;
 				case "arguments":
-					if (reader.TokenType == JsonTokenType.StartObject) arguments = JsonNode.Parse(ref reader) as JsonObject;
-					else reader.Skip();
+					if (reader.TokenType == JsonTokenType.StartObject)
+					{
+						// 会话里可能存着重复键（模型写两次同一字段）：JSON.parse 取最后一个，
+						// 这里同样收敛，免得延迟建字典的 JsonObject 在校验或取属性时抛。
+						using var argumentDocument = JsonDocument.ParseValue(ref reader);
+						arguments = JsonRepair.ToNode(argumentDocument.RootElement) as JsonObject;
+					}
+					else
+					{
+						reader.Skip();
+					}
+
 					break;
 				case "argumentsError": argumentsError = Str(ref reader); break;
 				case "thoughtSignature": thoughtSignature = Str(ref reader); break;
