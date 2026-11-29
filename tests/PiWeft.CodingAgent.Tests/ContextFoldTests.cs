@@ -396,6 +396,37 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void Nudge_GrowthBelowMinimumUsageDoesNotFire()
+	{
+		var recommendation = new FoldRecommendation
+		{
+			Compressible = [new FoldRange("m00001", "m00010", 10, 60_000, 60_000, 50, 0, 0, 9)],
+			Protected = [],
+			ZoneRefs = [],
+			ProtectedIds = [],
+		};
+		var config = new FoldConfig
+		{
+			ModelContextLimit = 1_000_000,
+			MinCompressRangeChars = 0,
+			GrowthFloor = 50_000,
+			GrowthCap = 50_000,
+			MinGrowthFloor = 0,
+			MinGrowthRatio = 0,
+			MinContextLimitPct = 0.45,
+		};
+		var low = new FoldState();
+		low.Nudge.LastPerMessageNudgeTokens = 10_000;
+		Assert.False(FoldNudge.Decide(low, config, [], recommendation, 80_000).ShouldInject);
+
+		var high = new FoldState();
+		high.Nudge.LastPerMessageNudgeTokens = 10_000;
+		var decision = FoldNudge.Decide(high, config, [], recommendation, 500_000);
+		Assert.True(decision.ShouldInject);
+		Assert.Equal(FoldTier.Tier1, decision.Tier);
+	}
+
+	[Fact]
 	public void Tier2_DistillsBlocksAndRestoresOneTierUp()
 	{
 		var session = NewSession(

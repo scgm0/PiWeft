@@ -79,7 +79,10 @@ public static class FoldNudge
 			baseline == 0 &&
 			usage >= config.MinContextLimitPct &&
 			maxPending >= growthTokens;
-		var growthReady = firstSightReady || growth >= growthFloor;
+		// 增长门也受最低占比约束：没有这个与条件，8% 的窗口只要增长 50K
+		// 就会触发压缩，和“45% 以后才提示”的契约不一致。
+		var growthReady = firstSightReady ||
+			(usage >= config.MinContextLimitPct && growth >= growthFloor);
 		var tier2Threshold = (long)Math.Round(growthTokens * config.Tier2GrowthMultiplier);
 
 		FoldTier? tier = null;
