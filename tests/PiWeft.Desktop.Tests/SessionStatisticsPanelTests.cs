@@ -74,6 +74,27 @@ public sealed class SessionStatisticsPanelTests
 	}
 
 	[Fact]
+	public void FoldActionAppearsOnlyWhenTheExtensionIsOn()
+	{
+		var folded = 0;
+		using var panel = new SessionStatisticsPanel(static () => { }, () => folded++);
+		panel.Update(new SessionStatisticsDisplay(new SessionStatistics(), 128_000, 1_000_000, 2), false);
+		var fold = Find<Button>(panel.View).Single(button =>
+			Find<TextBlock>(button).Any(text => text.Text == Strings.StatisticsFoldAction));
+		Assert.False(fold.IsVisible);
+
+		panel.Update(new SessionStatisticsDisplay(new SessionStatistics(), 128_000, 1_000_000, 2)
+		{
+			FoldAvailable = true,
+			Fold = new FoldStatus(1, 1, 10_000, 20_000, 5_000, 1),
+		}, false);
+
+		Assert.True(fold.IsVisible);
+		ImagePreviewTests.Click(fold);
+		Assert.Equal(1, folded);
+	}
+
+	[Fact]
 	public void PlacementKeepsTheCardAboveTheTriggerAndInsideTheWindow()
 	{
 		var (margin, maxHeight) = SessionStatisticsPanel.Placement(

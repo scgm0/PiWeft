@@ -353,7 +353,7 @@ public sealed partial class SessionTab : IDisposable
 
 		Session = session;
 		Title = title;
-		_statisticsPanel = new SessionStatisticsPanel(() => _ = CompactAsync());
+		_statisticsPanel = new SessionStatisticsPanel(() => _ = CompactAsync(), FoldContext);
 		_statisticsPanel.Closed += FocusComposer;
 		_usageSummary = new ProviderUsageSummary(() => Session.Model, () => Session.Cwd, ConfigureProviderUsage);
 		_statisticsPanel.SetUsage(_usageSummary);
@@ -3404,6 +3404,17 @@ public sealed partial class SessionTab : IDisposable
 		_quickMessages.CloseInstantly();
 		_securityMenu.CloseInstantly();
 		_usagePanel.Hide();
+	}
+
+	/// <summary>当前会话是否可发起手动折叠：折叠启用、不在流式回合中。</summary>
+	public bool CanFoldContext => Session.Fold is not null && !IsStreaming && !_disposed;
+
+	/// <summary>把固定的折叠指令发给模型。摘要由模型写，桌面只负责发起。</summary>
+	public void FoldContext()
+	{
+		if (!CanFoldContext) return;
+		_statisticsPanel.Hide();
+		_ = SendAsync(Strings.FoldContextPrompt);
 	}
 
 	private async Task CompactAsync()

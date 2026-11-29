@@ -323,6 +323,10 @@ public sealed partial class MainWindow : Window
 			case ShortcutActions.QuickMessages:
 				CurrentTab()?.ShowQuickMessages();
 				break;
+
+			case ShortcutActions.FoldContext:
+				CurrentTab()?.FoldContext();
+				break;
 		}
 	}
 
@@ -3578,6 +3582,12 @@ public sealed partial class MainWindow : Window
 				}
 			}),
 		};
+
+		// 手动折叠只在扩展启用且当前回合空闲时出现：禁用时给一个点了没反应的命令更让人困惑。
+		if (CurrentTab() is { CanFoldContext: true } foldTab)
+		{
+			commands.Add(new PaletteCommand(Strings.StatisticsFoldAction, Strings.ShortcutFoldContext, foldTab.FoldContext));
+		}
 
 		// 子代理：谁在跑、谁在等回答。排在内置命令之前，空查询也能看到等待项；
 		// 同名子代理可存在于不同父会话，标题带上父会话名才分得清。

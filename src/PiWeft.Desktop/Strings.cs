@@ -502,6 +502,7 @@ public static partial class Strings
 	public const string ReviewChanges = "审查当前改动";
 
 	public const string ShortcutReviewChanges = "把审查提示词放进输入框，按 P0-P3 给结论";
+	public const string ShortcutFoldContext = "让模型折叠已消费的上下文，生成可还原的摘要块";
 
 	public const string ChangeReviewPromptInserted = "已把审查提示词放进输入框。";
 

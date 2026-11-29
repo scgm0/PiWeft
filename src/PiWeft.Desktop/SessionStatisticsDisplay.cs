@@ -27,6 +27,9 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 	/// <summary>上下文折叠状态；内置扩展停用或还没有摘要块时为 null。</summary>
 	public PiWeft.CodingAgent.ContextFold.FoldStatus? Fold { get; init; }
 
+	/// <summary>折叠扩展是否启用。没有摘要块时 <see cref="Fold"/> 为 null，但手动折叠入口仍要可见。</summary>
+	public bool FoldAvailable { get; init; }
+
 	public double? ContextPercent => ContextWindow > 0 ? 100.0 * ContextTokens / ContextWindow : null;
 
 
@@ -75,6 +78,7 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 		{
 			Breakdown = breakdown,
 			Fold = session.Fold?.Status(),
+			FoldAvailable = session.Fold is not null,
 		};
 	}
 

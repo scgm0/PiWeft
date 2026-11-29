@@ -125,6 +125,7 @@ public sealed class ShortcutMap
 		new(ShortcutActions.Branches, "视图", "分支面板", "Ctrl+B"),
 		// 输入框聚焦时也要生效：这个键的用途就是「打字打到一半插一句」；Ctrl+Shift+M 在文本编辑里没有既有含义。
 		new(ShortcutActions.QuickMessages, "会话", "快捷消息", "Ctrl+Shift+M"),
+		new(ShortcutActions.FoldContext, "会话", "折叠上下文", "Ctrl+Alt+F"),
 	];
 
 	private readonly Dictionary<string, ShortcutBinding> _bindings = new(StringComparer.Ordinal);
@@ -249,4 +250,5 @@ public static class ShortcutActions
 	public const string Send = "send";
 	public const string Branches = "branches";
 	public const string QuickMessages = "quickMessages";
+	public const string FoldContext = "foldContext";
 }

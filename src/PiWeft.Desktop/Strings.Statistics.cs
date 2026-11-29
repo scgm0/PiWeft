@@ -68,6 +68,9 @@ public static partial class Strings
 	public const string StatisticsFold = "摘要块";
 	public const string StatisticsFoldHint = "模型看到的是摘要块；原文仍在会话里，decompress 可还原。";
 	public const string StatisticsFoldCompactHint = "手动压缩会让现有摘要块失效（上下文由 builtin:context-fold 接管）。";
+	public const string StatisticsFoldAction = "折叠上下文";
+	public const string StatisticsFoldActionHint = "让模型折叠已消费的区间；摘要由模型写，原文仍在会话里。";
+	public const string FoldContextPrompt = "折叠上下文：先调用 acp_status 查看可压缩区间，把已完成的旧区间压缩；摘要保留结论、文件路径、错误原文和未完成事项，用中文。不要折最近三条、最后一条用户消息和当前问题。";
 	public const string StatisticsTurns = "当前分支轮次";
 	public const string StatisticsMessages = "用户 / 助手消息";
 	public const string StatisticsTools = "工具执行 / 失败";

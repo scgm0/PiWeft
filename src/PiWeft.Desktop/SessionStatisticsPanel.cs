@@ -24,6 +24,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private readonly TextBlock _cost = new();
 	private readonly TextBlock _turns = new();
 	private readonly Button _compact;
+	private readonly Button _fold;
 	private readonly Button _overview;
 	private readonly Button _details;
 	private readonly ShadowDecorator _shadow;
@@ -35,10 +36,12 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private bool _showDetails;
 	private bool _open;
 
-	public SessionStatisticsPanel(Action compact)
+	public SessionStatisticsPanel(Action compact, Action? fold = null)
 	{
-		_compact = AppIcons.PrimaryButton("square-slash", Strings.CompactContext, compact)
-			.Margin(new Thickness(0, 0, AppTheme.ScrollBarSlot, 0));
+		_fold = AppIcons.PrimaryButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
+			.HoverTip(Strings.StatisticsFoldActionHint)
+			.IsVisible(false);
+		_compact = AppIcons.TextButton("square-slash", Strings.CompactContext, compact);
 		_overview = AppIcons.TextButton("eye", Strings.StatisticsOverview, () => SetDetails(false));
 		_details = AppIcons.TextButton("settings", Strings.StatisticsDetails, () => SetDetails(true));
 		_overview.StyleName(AppStyles.SelectedButton);
@@ -63,8 +66,10 @@ public sealed class SessionStatisticsPanel : IDisposable
 			new DockPanel().LastChildFill().Children(_cost.FontSize(AppTheme.FontSizeTitle).FontWeight(FontWeight.Bold).PrimaryText().DockRight(),
 				_turns.FontSize(AppTheme.FontSizeControl).MutedText()),
 			new StackPanel().Orientation(Orientation.Horizontal).Spacing(4).Children(_overview, _details));
+		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.Margin(new Thickness(0, 0, AppTheme.ScrollBarSlot, 0)).Children(_fold, _compact);
 		var content = new DockPanel().LastChildFill().Spacing(AppTheme.Space3)
-			.Children(heading.DockTop(), _compact.DockBottom(), scroll);
+			.Children(heading.DockTop(), actions.DockBottom(), scroll);
 		// 宽度定死：浮层按内容测量，行尾数值与标题才对得齐；高度交给滚动体，窗口矮时由浮层收口。
 		View = new Border().Width(CardWidth).MaxWidth(CardWidth)
 			.StyleName(AppStyles.PopupCard)
@@ -182,6 +187,8 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public void Update(SessionStatisticsDisplay display, bool busy)
 	{
+		_fold.IsVisible(display.FoldAvailable);
+		_fold.IsEnabled = !busy && display.FoldAvailable && display.Turns > 0;
 		_compact.IsEnabled = !busy && display.Turns > 0;
 		_compact.HoverTip(display.Fold is not null ? Strings.StatisticsFoldCompactHint : null);
 		if (ReferenceEquals(_display, display)) return;
