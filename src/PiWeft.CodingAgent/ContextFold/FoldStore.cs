@@ -16,7 +16,7 @@ namespace PiWeft.CodingAgent.ContextFold;
 /// </summary>
 public static class FoldStore
 {
-	public const string EntryType = "piweft-context-fold";
+	public const string EntryType = SessionFormat.ContextFoldEntryType;
 
 	private static readonly JsonWriterOptions PayloadJson = new()
 	{
@@ -232,6 +232,8 @@ public static class FoldStore
 				return false;
 			}
 
+			// 刚读过就留在条目上：下一次提交换快照要比对 payload，不必反复回读同一行。
+			custom.AttachData(loaded);
 			data = loaded;
 		}
 

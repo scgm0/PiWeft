@@ -60,6 +60,9 @@ internal sealed class TurnFileChanges
 		// 单次修改占多数：直接留住工具结果里的补丁字符串，不复制。
 		private string? _singlePatch;
 		private StringBuilder? _patches;
+		// 一轮里的每条助手行都会快照一次。拼接结果缓存下来，多次快照共享同一个字符串；
+		// 以前每次都 ToString()，一轮改十几次就是十几份整段补丁常驻。
+		private string? _cachedPatch;
 
 		public Entry(string path, int added, int removed, string patch)
 		{
@@ -74,6 +77,7 @@ internal sealed class TurnFileChanges
 			_count++;
 			_added += added;
 			_removed += removed;
+			_cachedPatch = null;
 			if (patch.Length == 0) return;
 			if (_singlePatch is null)
 			{
@@ -88,6 +92,6 @@ internal sealed class TurnFileChanges
 		}
 
 		public ChatFileChange ToChange() => new(
-			_path, _count, _added, _removed, _patches?.ToString() ?? _singlePatch ?? string.Empty);
+			_path, _count, _added, _removed, _cachedPatch ??= _patches?.ToString() ?? _singlePatch ?? string.Empty);
 	}
 }

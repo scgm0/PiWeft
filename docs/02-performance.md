@@ -23,6 +23,8 @@
 | 常规会话打开合计 | 中位 ~5 ms、p90 80 ms、18 MiB 262 ms、45 MiB 1.7 s |
 | 堆占用 | 约为文件 3×（45.3 MiB → 137–172 MiB） |
 | 含图像会话 | 12 张 1 MiB 原图 / 16.0 MiB 文件：打开稳态堆 **32.0 → 12.0 MiB**（2.00× → 0.75×），打开中位 15 → 6.5–18 ms，写回 12.3 → 3.6–7.6 ms；请求体的图像字段从 32 MiB 分配降到 0（`SessionBench -- images`） |
+| 269 MB / 174 份折叠快照的实时会话 | 折叠快照只留行偏移：`SessionBench -- memory` 稳态堆 **138.3 → 34.3 MiB**，每次打开分配 159.7 → 55.8 MiB，打开中位不变（I/O 占大头）。桌面同文件冷开后的托管堆 **390 → 100 MB**（字符串 217.6 → 44.7 MB，字节数组 126.9 → 15.6 MB），RSS **697 → 407 MB**；`--ui-smoke stream` 45 s 后 RSS 427 MB、gen2 碎片 4.6 MB |
+| 一轮内重复写同一文件 | 累计补丁串改为缓存拼接结果，且只挂在轮末助手行：该会话 177 次 `edit` 的 18,694 个 `ChatFileChange` 快照不再各持一份 5–30 KB 补丁 |
 | 流式每帧分配（时间线 + Markdown） | ~0.7 KiB；`Entries()` 重建约 1.3 KB/帧（修复前 394 KB/帧） |
 | 流式每帧分配（`--ui-smoke stream`，诊断 `alloc/frame` 逐秒采样） | 文档最大时（末尾）299 KB/帧 → 174 KB/帧；全程均值 143 KB → 111 KB，中位 174 KB → 156 KB（同一脚本、Release、80 s，语料无上限地往同一条回复追加） |
 | 32 K 尾部追加 | 中位 0.7–2 ms，p90 1–4 ms，~0.1 MiB/帧 |
@@ -59,6 +61,7 @@
 
 - 图像块按原始字节常驻：`ImageContent` 的 `Data` 每次访问重新生成 base64，会话读写与请求体都直接吃字节。读会话时规范 base64 走 `Utf8JsonReader.GetBytesFromBase64`，非规范写法（空白、缺填充）保留原字符串，写回逐字节不变；写会话用 `WriteBase64String`，Anthropic/Google/Bedrock 同一个调用，OpenAI 的 data URI 拼进池化 UTF-8 缓冲。请求体逐字段写入，不再为每张图造一份 UTF-16 base64。桌面 `ChatImage` 同样持字节，缩略图解码、预览复制与编辑回填都不经过 base64 中转；解码缓存以会话块为键，跨投影复用。12 张 1 MiB 原图 / 16.0 MiB 会话：稳态堆 32.0 → 12.0 MiB、打开分配 42.6 → 22.6 MiB、写回 12.3 → 3.6–7.6 ms；每轮请求的图像字段 32 MiB 分配 → 0。`dotnet run --project tools/PiWeft.SessionBench -c Release -- images` 复现。
 - 大段工具结果正文延迟物化：`TextContent` 超过 8 KiB 只留 UTF-8，`Text` 按需解码；桌面 `DeferredText` 在摘要与行高估算时只取前缀，展开才解全文。30.2 MiB / 600 条 50 KiB 工具结果的 v3 会话，打开后稳态堆 33.5 MiB（1.11× 文件，同形状此前 2.10×），打开中位 78 ms。`dotnet run --project tools/PiWeft.SessionBench -c Release -- memory` 复现。
+- `piweft-context-fold` 快照同理：每条 `custom` 条目带一份完整状态，会话里能积累上百份。`SessionJsonReader` 读到 `customType` 后不再解析 `data`，只留与图片同一种行偏移标记；`FoldStore.LoadWithMarker` 第一次要状态时读最后一行，旧快照始终不解析。`ReadCustomData` 关掉这条捷径，写回/分叉前仍能拿回全文。269 MB / 174 份快照 / 177 次 `edit` 的实时会话：`SessionBench -- memory` 稳态堆 138.3 → 34.3 MiB，每次打开分配 159.7 → 55.8 MiB；桌面 JIT 冷开后的托管堆 390 → 100 MB、RSS 697 → 407 MB。`--ui-smoke stream` 45 s 后 RSS 427 MB、gen2 碎片 4.6 MB。
 - `Truncate.Head`/`Tail` 改成按 span 扫行：不再 `Split` 出整份行列表，`Tail` 也从 `List.Insert(0)` 改为反向切片。3.79 MiB / 12 万行的 shell 尾部截断从 23–32 ms、12.3 MiB 分配降到 1.3–2.5 ms、100 KiB（同一进程 20 次均值，Release）。
 - 侧栏摘要持久化到 `<agentDir>/session-summaries.json`，键为长度 + mtime + 首行指纹；追加时用尾巴指纹续扫，原地重写则整扫。缓存损坏退化为全扫；删除会话的条目下次构建时清除。读写走 System.Text.Json 源生成（141 条 83 KB 的缓存：装载 1.08 MB 分配 → 0.38 MB，2.3 ms → 1.4 ms），落盘在后台线程单飞，关窗时同步补一次。
 - 会话搜索的正文扫描按 1 MB 分块扫全文，块间留关键字长度减一的重叠；比较在 UTF-8 字节上做：没有 ASCII 字母的关键字（中日韩）走向量化 `IndexOf`，带大小写的逐个 rune 折成大写，先用 `SearchValues<byte>` 筛候选首字节再比。只有命中行前后 8 KB 才解码，摘要仍从 JSON 里取字符串值。总读盘预算 512 MB，按列表顺序预先摊好每份读多少字节（额度不够的那份读尾部，再后面的整份跳过），命中范围不随线程调度变。实测 141 份会话 / 470 MB：命中 20–25 ms / 0.3 MB 分配，未命中 59 ms（无大小写、精确路径）到 80–173 ms（带大小写的折叠路径，要逐候选解 rune）/ 0.02–0.07 MB；此前的「只读尾部 512 KB」是 110–136 ms / 118 MB，覆盖范围反而只有全文的七分之一。
@@ -66,6 +69,7 @@
 - 全量扫描按文件并行（上限 8 线程，大文件先开始），增量场景（≤2 个文件）仍走串行：每个文件的聚合互相独立，合并顺序不影响结果。单线程口径下 20.3 万行里 9.3 万行带 `usage`，`Utf8JsonReader` 走一遍要 650 ms（约 10 µs/行，与纯 token 前进等价，正文 token 在 `usage` 之前所以省不掉），整条链路 850 ms 中 I/O 只占 160 ms；并行后稳态 280–420 ms，新进程首扫 0.50 s。实测过的两个方案都不划算：启动预热把热路径先跑 300 次只省 10 ms；手写跳过 `message.content` 只快 1.4 倍（含 `SearchValues` 向量化估计 2 倍），却要把 JSON 逐字节走一遍。
 - 会话解析用 `Utf8LineReader` + `SessionJson.ParseLine`；大文件按 2–3 段并行，顺序与单线程一致；进度按字节汇报。`Utf8LineReader` 对超大行缓冲（>256 KiB）交给 GC，不归还共享池。
 - 会话行改用 `Utf8JsonReader` 解析（`SessionJsonReader`），不再逐行建 `JsonNode` 树，也不走 `GetString()`：大文本块未转义时直接接管 `ValueSpan`，含转义（工具输出几乎都带换行）时用 `SessionJsonUnescape` 解到池化缓冲，最后只复制实际长度。30.2 MiB / 600 条 50 KiB 工具结果的会话，打开分配 125.84 → 31.78 MiB、中位 173 → 84 ms、稳态堆 33.52 → 30.28 MiB（1.00× 文件），gen2 从 1–4 次降到 0–1 次。`dotnet run --project tools/PiWeft.SessionBench -c Release -- memory` 复现；`-- parse` 对比逐行解析（`SessionJson` 14.4 ms / 31.4 MB vs `JsonDocument` + `GetString` 28.7 ms / 61.6 MB）。`SessionJsonReaderTests` 把 reader 路径与 JsonNode 路径的序列化结果逐字节对比，覆盖转义、代理对、未知字段与未知角色。
+- 轮末文件改动的补丁串按轮累计、只挂在最后一条助手行：`TurnFileChanges.Entry` 缓存拼接结果，同一轮里的多次快照共享同一个字符串；新助手行接手时把上一行的 `ChangedFiles` 置空。以前一轮几十条助手行各存一份累计补丁，`edit` 历史里实测约 172 MB 的 5–30 KB 字符串。
 - 写回也走 UTF-8：延迟存储的正文直接 `WriteRawValue` 写原始字节（`JsonUtf8String`），转义用 `SearchValues<byte>` 找下一个待转义字节、中间整段复制，不再解码成 UTF-16 再编码。600 条 50 KiB 工具结果写回 253.4 → 165.9 ms、分配 62.5 MB → 0.1 MB（`SessionBench -- write`）。
 - 请求体不再复制：`JsonPayload.Write` 直接把 `ArrayBufferWriter.WrittenMemory` 交给 `ReadOnlyMemoryContent`，省掉 `ToArray` 那一份与请求体等量的分配（长会话每轮几十 MB）。Bedrock 的 SigV4 与 Codex 的 WebSocket 也接受 `ReadOnlyMemory<byte>`，签名哈希与帧发送都直接取 span。
 - 流式正文与思考用 `TextContent.FromStreaming` / `ThinkingContent.FromStreaming`：provider 每个 delta 只往 `StringBuilder` 追加，快照共享同一个实例，文本第一次被读时物化并缓存。此前每 delta 一次 `ToString()`，一条 50 KiB 回复在 2000 个 delta 下是约 50 MB 的 O(n²) 分配。`ThinkingContent` 的相等性按正文比较，不比较 buffer 引用。

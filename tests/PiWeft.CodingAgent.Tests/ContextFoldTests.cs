@@ -334,6 +334,36 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void OpenKeepsEverySnapshotLazyUntilTheStateIsNeeded()
+	{
+		var directory = Path.Combine(_root, "sessions");
+		var session = SessionManager.Create(_root, directory);
+		session.AppendMessage(User("opening"));
+		var state = new FoldState();
+		FoldStore.Save(session, state);
+		state.CompressionCount = 1;
+		FoldStore.Save(session, state);
+
+		var reopened = SessionManager.Open(session.SessionFile!, directory);
+		var snapshots = reopened.GetBranch()
+			.OfType<CustomEntry>()
+			.Where(entry => entry.CustomType == FoldStore.EntryType)
+			.ToList();
+		Assert.Equal(2, snapshots.Count);
+
+		// 打开会话不该建出任何一份快照正文：只留行位置。
+		Assert.All(snapshots, snapshot => Assert.True(snapshot.IsLazyData));
+		Assert.All(snapshots, snapshot => Assert.Null(Assert.IsType<JsonObject>(snapshot.Data)["payload"]));
+
+		// 第一次真要状态时按偏移回读最后一份，旧快照仍然不用碰。
+		Assert.NotNull(FoldStore.LatestSnapshotId(reopened.GetBranch()));
+		Assert.Equal(1, FoldStore.Load(reopened.GetBranch()).CompressionCount);
+		Assert.True(snapshots[0].IsLazyData);
+		// 最新一份读完就留住：下一次提交换快照要比对 payload。
+		Assert.False(snapshots[1].IsLazyData);
+	}
+
+	[Fact]
 	public void LazySnapshotSurvivesReopenAndFork()
 	{
 		var directory = Path.Combine(_root, "sessions");

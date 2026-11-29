@@ -23,7 +23,13 @@ internal static class SessionJsonReader
 
 	public static SessionLine? Parse(ReadOnlyMemory<byte> utf8Line, SessionLineOrigin origin) => Parse(utf8Line.Span, origin);
 
-	public static SessionLine? Parse(ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin = default)
+	public static SessionLine? Parse(ReadOnlyMemory<byte> utf8Line, SessionLineOrigin origin, bool allowLazyFoldData) =>
+		Parse(utf8Line.Span, origin, allowLazyFoldData);
+
+	public static SessionLine? Parse(ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin = default) =>
+		Parse(utf8Line, origin, allowLazyFoldData: true);
+
+	public static SessionLine? Parse(ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin, bool allowLazyFoldData)
 	{
 		if (utf8Line.IsEmpty || SessionJson.IsWhiteSpace(utf8Line))
 		{
@@ -41,7 +47,7 @@ internal static class SessionJsonReader
 		{
 			"session" => ReadHeader(ref reader),
 			null => null,
-			_ => ReadEntry(ref reader, type, utf8Line, origin),
+			_ => ReadEntry(ref reader, type, utf8Line, origin, allowLazyFoldData),
 		};
 	}
 
@@ -131,7 +137,7 @@ internal static class SessionJsonReader
 		};
 	}
 
-	private static SessionEntry ReadEntry(ref Utf8JsonReader reader, string type, ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin)
+	private static SessionEntry ReadEntry(ref Utf8JsonReader reader, string type, ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin, bool allowLazyFoldData)
 	{
 		var id = string.Empty;
 		string? parentId = null;
@@ -243,8 +249,29 @@ internal static class SessionJsonReader
 
 					break;
 				case "fromId": fromId = Str(ref reader); break;
-				case "customType": customType = Str(ref reader); break;
-				case "data": data = JsonNode.Parse(ref reader); break;
+				case "customType":
+					customType = Str(ref reader);
+					// 字段顺序不固定：customType 落在 data 之后时补一次降级，别把整份快照挂在条目上。
+					if (allowLazyFoldData && origin.IsValid && customType == SessionFormat.ContextFoldEntryType && data is JsonObject)
+					{
+						data = CustomEntry.ContextFoldMarker();
+					}
+
+					break;
+				case "data":
+					// 折叠快照每次变更整份重写：存量会话里能积累上百份、几十 MB。
+					// 打开时只记行位置，FoldStore 真需要状态（或重写文件）时再按偏移回读。
+					if (allowLazyFoldData && origin.IsValid && customType == SessionFormat.ContextFoldEntryType)
+					{
+						reader.Skip();
+						data = CustomEntry.ContextFoldMarker();
+					}
+					else
+					{
+						data = JsonNode.Parse(ref reader);
+					}
+
+					break;
 				case "content": content = ReadMessageContent(ref reader, origin); break;
 				case "display": display = Bool(ref reader); break;
 				case "targetId": targetId = Str(ref reader); break;
@@ -673,7 +700,7 @@ internal static class SessionJsonReader
 				return null;
 			}
 
-			return SessionJson.ParseLine(reader.CurrentLineMemory, origin)?.Entry is CustomEntry custom
+			return Parse(reader.CurrentLineMemory, origin, allowLazyFoldData: false)?.Entry is CustomEntry custom
 				? custom.Data
 				: null;
 		}

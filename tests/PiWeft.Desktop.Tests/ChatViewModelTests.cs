@@ -448,6 +448,92 @@ public class ChatViewModelTests : IDisposable
 	}
 
 	[Fact]
+	public void OnlyTheLastAssistantRowCarriesTheTurnChanges()
+	{
+		var manager = SessionManager.InMemory(_root);
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("edit twice"), Timestamp = 1 });
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "anthropic-messages",
+			Provider = "test",
+			Model = "test-model",
+			Content = [new ToolCall { Id = "c1", Name = "edit", Arguments = new JsonObject { ["path"] = "src/app.cs" } }],
+			StopReason = StopReason.ToolUse,
+			Timestamp = 2,
+		});
+		manager.AppendMessage(new ToolResultMessage
+		{
+			ToolCallId = "c1",
+			ToolName = "edit",
+			Content = [new TextContent { Text = "ok" }],
+			Details = new JsonObject { ["patch"] = "--- src/app.cs\n+++ src/app.cs\n@@ -1,1 +1,2 @@\n-a\n+b\n+c\n" },
+			Timestamp = 3,
+		});
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "anthropic-messages",
+			Provider = "test",
+			Model = "test-model",
+			Content = [new TextContent { Text = "first" }],
+			StopReason = StopReason.ToolUse,
+			Timestamp = 4,
+		});
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "anthropic-messages",
+			Provider = "test",
+			Model = "test-model",
+			Content = [new ToolCall { Id = "c2", Name = "edit", Arguments = new JsonObject { ["path"] = "src/app.cs" } }],
+			StopReason = StopReason.ToolUse,
+			Timestamp = 5,
+		});
+		manager.AppendMessage(new ToolResultMessage
+		{
+			ToolCallId = "c2",
+			ToolName = "edit",
+			Content = [new TextContent { Text = "ok" }],
+			Details = new JsonObject { ["patch"] = "--- src/app.cs\n+++ src/app.cs\n@@ -5,2 +5,1 @@\n-x\n-y\n+z\n" },
+			Timestamp = 6,
+		});
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "anthropic-messages",
+			Provider = "test",
+			Model = "test-model",
+			Content = [new TextContent { Text = "done" }],
+			StopReason = StopReason.Stop,
+			Timestamp = 7,
+		});
+
+		using var session = NewSession(manager);
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+
+		var assistants = viewModel.Entries()
+			.Where(static entry => entry.Role == ChatRole.Assistant && entry.Text.Length > 0)
+			.ToList();
+		Assert.Equal(["first", "done"], assistants.Select(static entry => entry.Text));
+		Assert.Empty(assistants[0].ChangedFiles);
+		var change = Assert.Single(assistants[1].ChangedFiles);
+		Assert.Equal(2, change.Count);
+	}
+
+	[Fact]
+	public void TurnFileChangesReusesTheJoinedPatch()
+	{
+		var changes = new TurnFileChanges();
+		changes.Add("src/app.cs", 1, 0, "one");
+		var first = Assert.Single(changes.Snapshot());
+		changes.Add("src/app.cs", 1, 0, "two");
+		var second = Assert.Single(changes.Snapshot());
+		var third = Assert.Single(changes.Snapshot());
+
+		Assert.Equal("one", first.Patch);
+		Assert.Equal("one\ntwo", second.Patch);
+		Assert.Same(second.Patch, third.Patch);
+	}
+
+	[Fact]
 	public void AssistantRowCountsWholeFileWriteAsAdditions()
 	{
 		var manager = SessionManager.InMemory(_root);

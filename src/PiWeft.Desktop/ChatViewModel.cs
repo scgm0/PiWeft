@@ -324,6 +324,9 @@ public sealed class ChatViewModel : IDisposable
 	// 按结果实例缓存，避免流式期每个事件都重扫同一份补丁。弱键：分支切换或压缩丢掉的消息
 	// 不该被缓存按住（结果里还带着工具输出）。
 	private readonly ConditionalWeakTable<ToolResultMessage, FileChangeInfo> _fileChanges = new();
+	// 本轮改动只挂在最后一条助手行（轮末 chip）。中间行各带一份累计补丁，
+	// 一轮几十行就是几十份；这里记住当前主人，新助手行接手时把上一行的置空。
+	private int _turnChangeOwner = -1;
 	private long _thinkingTimingsRevision;
 	private bool _isThinking;
 	private bool _isStreaming;
@@ -455,6 +458,7 @@ public sealed class ChatViewModel : IDisposable
 			_rebuiltMessages = null;
 			_rebuiltLastUserIndex = -1;
 			_stableEntryCount = 0;
+			_turnChangeOwner = -1;
 			_entryIds = null;
 			_entryIdsBranch = null;
 			_entries.Clear();
@@ -490,6 +494,7 @@ public sealed class ChatViewModel : IDisposable
 			_rebuiltMessages = null;
 			_rebuiltLastUserIndex = -1;
 			_stableEntryCount = 0;
+			_turnChangeOwner = -1;
 			_entryIds = null;
 			_entryIdsBranch = null;
 			_tools.Clear();
@@ -1104,6 +1109,7 @@ public sealed class ChatViewModel : IDisposable
 
 		_entries.Clear();
 		_committedRows = [];
+		_turnChangeOwner = -1;
 		var entryIds = BuildEntryIds();
 		var results = BuildResults(messages, 0);
 		// 本轮（自上一条用户消息以来）成功修改过的文件，附在助手正文行下方。
@@ -1193,6 +1199,7 @@ public sealed class ChatViewModel : IDisposable
 		var entryIds = BuildEntryIds();
 		var results = BuildResults(messages, start);
 		var turnChanges = new TurnFileChanges();
+		_turnChangeOwner = -1;
 		for (var index = start; index < messages.Count; index++)
 		{
 			AppendMessage(messages[index], entryIds, results, turnChanges);
@@ -1273,6 +1280,7 @@ public sealed class ChatViewModel : IDisposable
 				// 扩展注入的内部上下文（目标模式 / 计划模式等 display:false）仍参与模型上下文，
 				// 也仍是一轮的边界，但不占用户气泡：和 PiDeck 一样不把这类注入铺在对话里。
 				turnChanges.Clear();
+				_turnChangeOwner = -1;
 				// 手动继续生成落一条空的自定义消息：它开一轮新请求，不该冒充用户提问，
 				// 只在时间线上留一行收据。
 				if (user.CustomType == PiWeftProtocol.ContinueGenerationRole)
@@ -1354,6 +1362,13 @@ public sealed class ChatViewModel : IDisposable
 				// 只有工具调用的助手轮没有正文行；带诊断时仍要建一行，否则提示无处可挂。
 				if (text.Length > 0 || thinking.Length > 0 || images.Count > 0 || diagnosticNotice is not null)
 				{
+					ChatFileChange[] changedFiles = turnChanges.Count > 0 ? turnChanges.Snapshot() : [];
+					if (changedFiles.Length > 0 && _turnChangeOwner >= 0 && _turnChangeOwner < _entries.Count &&
+						_entries[_turnChangeOwner].ChangedFiles.Count > 0)
+					{
+						_entries[_turnChangeOwner] = _entries[_turnChangeOwner] with { ChangedFiles = [] };
+					}
+
 					var hasThinkingTiming = _thinkingTimings.TryGetValue(assistant.Timestamp, out var thinkingTiming);
 					_entries.Add(new ChatEntry
 					{
@@ -1369,9 +1384,13 @@ public sealed class ChatViewModel : IDisposable
 						ModelLabel = assistant.Provider.Length > 0 && assistant.Model.Length > 0
 							? $"{assistant.Provider}/{assistant.Model}"
 							: null,
-						ChangedFiles = turnChanges.Count > 0 ? turnChanges.Snapshot() : [],
+						ChangedFiles = changedFiles,
 						DiagnosticNotice = diagnosticNotice,
 					});
+					if (changedFiles.Length > 0)
+					{
+						_turnChangeOwner = _entries.Count - 1;
+					}
 				}
 
 				foreach (var call in calls)

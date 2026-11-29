@@ -99,7 +99,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 ## 与上游实现的差异
 
 - 引用锚在会话条目 id 上，不是内容指纹；分支改写与编辑重发只影响可见性，不复用引用号。
-- 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放，旧快照不再解析成对象树，只在恢复分支时解压最后一份。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
+- 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放。打开会话时 `SessionJsonReader` 不为这类条目解析 `data`，只留行偏移；`FoldStore` 第一次要状态（统计、下一轮请求、恢复分支）时才回读最后一份，旧快照始终不解析。正文仍在文件里，格式与 pi 无关，写回或 fork 前会先按偏移读回。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
 - `search_context` 是按词频的关键词检索，没有上游的索引与词干化。
 - `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；没有 `ccr` / `absorb` / `crush`，也没有缓存账本和 terminal-escape 信号。

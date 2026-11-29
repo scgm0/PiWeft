@@ -155,6 +155,13 @@ public sealed record CustomEntry : SessionEntry
 		payload["lazy"] is System.Text.Json.Nodes.JsonValue lazy &&
 		lazy.TryGetValue<bool>(out var value) && value;
 
+	/// <summary>折叠快照只留文件位置的标记；正文由 <see cref="LoadData"/> 按行偏移回读。</summary>
+	internal static System.Text.Json.Nodes.JsonObject ContextFoldMarker() => new()
+	{
+		["kind"] = "state",
+		["lazy"] = true,
+	};
+
 	internal void AttachData(System.Text.Json.Nodes.JsonNode? data) => _data = data;
 
 	internal void AttachOrigin(SessionLineOrigin origin) => _origin = origin;
@@ -250,6 +257,9 @@ public static class SessionFormat
 {
 	public const int CurrentVersion = 3;
 	public const string Extension = ".jsonl";
+
+	/// <summary>桌面上下文折叠的快照条目类型。快照每次变更整份重写，正文可以很大。</summary>
+	public const string ContextFoldEntryType = "piweft-context-fold";
 }
 
 public sealed record SessionContext
