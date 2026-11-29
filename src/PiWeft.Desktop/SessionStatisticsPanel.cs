@@ -25,6 +25,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private readonly TextBlock _turns = new();
 	private readonly Button _compact;
 	private readonly Button _fold;
+	private readonly TextBlock _foldShortcut;
 	private readonly Button _overview;
 	private readonly Button _details;
 	private readonly ShadowDecorator _shadow;
@@ -38,10 +39,14 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public SessionStatisticsPanel(Action compact, Action? fold = null)
 	{
-		_fold = AppIcons.PrimaryButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
+		_fold = AccentTextButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
 			.HoverTip(Strings.StatisticsFoldActionHint)
 			.IsVisible(false);
-		_compact = AppIcons.TextButton("square-slash", Strings.CompactContext, compact);
+		_foldShortcut = new TextBlock().Text(FoldShortcutText()).FontFamily(AppTheme.MonoFont)
+			.FontSize(AppTheme.FontSizeCaption).SubtleText().VerticalAlignment(VerticalAlignment.Center)
+			.IsVisible(false);
+		_compact = AppIcons.TextButton("arrow-up-to-line", Strings.CompactContext, compact)
+			.VerticalAlignment(VerticalAlignment.Center);
 		_overview = AppIcons.TextButton("eye", Strings.StatisticsOverview, () => SetDetails(false));
 		_details = AppIcons.TextButton("settings", Strings.StatisticsDetails, () => SetDetails(true));
 		_overview.StyleName(AppStyles.SelectedButton);
@@ -66,10 +71,14 @@ public sealed class SessionStatisticsPanel : IDisposable
 			new DockPanel().LastChildFill().Children(_cost.FontSize(AppTheme.FontSizeTitle).FontWeight(FontWeight.Bold).PrimaryText().DockRight(),
 				_turns.FontSize(AppTheme.FontSizeControl).MutedText()),
 			new StackPanel().Orientation(Orientation.Horizontal).Spacing(4).Children(_overview, _details));
-		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
-			.Margin(new Thickness(0, 0, AppTheme.ScrollBarSlot, 0)).Children(_fold, _compact);
+		var buttons = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.VerticalAlignment(VerticalAlignment.Center).Children(_fold, _compact);
+		var actions = new DockPanel().LastChildFill().Children(_foldShortcut.DockRight(), buttons);
+		var footer = new StackPanel().Spacing(6).Children(
+			new Border().StyleName(AppStyles.TitleBarSeparator).Height(1),
+			actions.Margin(new Thickness(0, 0, AppTheme.ScrollBarSlot, 0)));
 		var content = new DockPanel().LastChildFill().Spacing(AppTheme.Space3)
-			.Children(heading.DockTop(), actions.DockBottom(), scroll);
+			.Children(heading.DockTop(), footer.DockBottom(), scroll);
 		// 宽度定死：浮层按内容测量，行尾数值与标题才对得齐；高度交给滚动体，窗口矮时由浮层收口。
 		View = new Border().Width(CardWidth).MaxWidth(CardWidth)
 			.StyleName(AppStyles.PopupCard)
@@ -171,6 +180,18 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public void ShowDetails() => SetDetails(true);
 
+	private static Button AccentTextButton(string icon, string text, Action onClick) =>
+		new Button().Ghost()
+			.Content(new StackPanel().Orientation(Orientation.Horizontal).VerticalAlignment(VerticalAlignment.Center)
+				.Spacing(6).Children(AppIcons.Icon(icon, AppStyles.RoleAccent, 14),
+					new TextBlock().Text(text).FontSize(AppTheme.FontSizeControl).AccentText()
+						.VerticalAlignment(VerticalAlignment.Center)))
+			.OnClick(onClick);
+
+	private static string FoldShortcutText() =>
+		ShortcutMap.Shared.Get(ShortcutActions.FoldContext)?.ToString()
+		?? ShortcutMap.Definitions.First(static definition => definition.Id == ShortcutActions.FoldContext).Default;
+
 	private void SetDetails(bool details)
 	{
 		if (_showDetails == details) return;
@@ -187,8 +208,12 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public void Update(SessionStatisticsDisplay display, bool busy)
 	{
+		var foldReady = display.FoldAvailable && display.Turns > 0;
 		_fold.IsVisible(display.FoldAvailable);
-		_fold.IsEnabled = !busy && display.FoldAvailable && display.Turns > 0;
+		_fold.IsEnabled = !busy && foldReady;
+		_fold.Opacity(_fold.IsEnabled ? 1.0 : 0.45);
+		_foldShortcut.IsVisible(foldReady);
+		_foldShortcut.Opacity(busy ? 0.45 : 1.0);
 		_compact.IsEnabled = !busy && display.Turns > 0;
 		_compact.HoverTip(display.Fold is not null ? Strings.StatisticsFoldCompactHint : null);
 		if (ReferenceEquals(_display, display)) return;
