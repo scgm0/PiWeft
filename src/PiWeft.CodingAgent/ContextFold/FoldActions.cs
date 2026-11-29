@@ -78,6 +78,7 @@ public static class FoldActions
 		{
 			ancestor.Active = false;
 			ancestor.Expanded = true;
+			ancestor.Retired = false;
 			foreach (var siblingId in ancestor.DirectBlockIds)
 			{
 				if (string.Equals(siblingId, pathChild.BlockId, StringComparison.OrdinalIgnoreCase))
@@ -89,6 +90,7 @@ public static class FoldActions
 				{
 					sibling.Active = true;
 					sibling.Expanded = false;
+					sibling.Retired = false;
 				}
 			}
 
@@ -99,6 +101,7 @@ public static class FoldActions
 
 		target.Active = false;
 		target.Expanded = true;
+		target.Retired = false;
 		if (!full && target.Tier > FoldTier.Tier1)
 		{
 			foreach (var childId in target.DirectBlockIds)
@@ -107,6 +110,7 @@ public static class FoldActions
 				{
 					child.Active = true;
 					child.Expanded = false;
+					child.Retired = false;
 				}
 			}
 		}
@@ -241,7 +245,7 @@ public static class FoldActions
 			}
 
 			builder.Append("\n\n").Append(block.BlockId).Append(" (T").Append((int)block.Tier)
-				.Append(", ").Append(block.Active ? "active" : "consumed").Append(")  ")
+				.Append(", ").Append(block.Retired ? "retired" : block.Active ? "active" : "consumed").Append(")  ")
 				.Append(block.StartRef).Append('–').Append(block.EndRef)
 				.Append("  score ").Append(score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
 			if (block.Topic is { Length: > 0 } topic)

@@ -191,6 +191,9 @@ public static class FoldApply
 				refold.Summary = entry.Spec.Summary.Trim();
 				refold.Active = true;
 				refold.Expanded = false;
+				refold.Retired = false;
+				refold.PreviousSummary = null;
+				refold.RewrittenAt = 0;
 				refold.SurvivedCount = 0;
 				refold.OldGeneration = false;
 				refold.CompressedTokens = compressedTokens;

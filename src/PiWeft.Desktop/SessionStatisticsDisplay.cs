@@ -210,9 +210,10 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 
 		if (Fold is { } fold)
 		{
+			var retired = fold.RetiredBlocks > 0 ? $" · {fold.RetiredBlocks} 已停用" : string.Empty;
 			var value = fold.RawTokens > 0 && fold.ViewTokens > 0
-				? $"{fold.ActiveBlocks}/{fold.TotalBlocks} · {Compact(fold.RawTokens)}→{Compact(fold.ViewTokens)}"
-				: $"{fold.ActiveBlocks}/{fold.TotalBlocks} · {Compact(fold.TokensCompressed)}";
+				? $"{fold.ActiveBlocks}/{fold.TotalBlocks}{retired} · {Compact(fold.RawTokens)}→{Compact(fold.ViewTokens)}"
+				: $"{fold.ActiveBlocks}/{fold.TotalBlocks}{retired} · {Compact(fold.TokensCompressed)}";
 			rows.Insert(1, new(Strings.StatisticsUsage, Strings.StatisticsFold, value, Strings.StatisticsFoldHint));
 		}
 		else if (FoldAvailable)

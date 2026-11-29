@@ -1083,4 +1083,45 @@ public sealed class ContextFoldTests : IDisposable
 		});
 		Assert.True(rejected.IsError);
 	}
+
+	[Fact]
+	public async Task RefoldAfterDecompressClearsRetired()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("answer one"),
+			User("current"));
+		var engine = Engine(session, new FoldConfig
+		{
+			ModelContextLimit = 10_000,
+			MinCompressRangeChars = 10,
+			MinSummaryChars = 1,
+			PreserveRecentMessages = 1,
+			PreserveRecentTokens = 1,
+		});
+		var tools = ContextFoldTools.Create(() => engine, () => _root, blockOps: true);
+		var compress = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Compress).Tool;
+		var retire = tools.Single(tool => tool.Tool.Name == ContextFoldTools.RetireBlock).Tool;
+		var decompress = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Decompress).Tool;
+
+		async Task Run(AgentTool tool, string id, JsonObject arguments) =>
+			Assert.False((await tool.Execute(new AgentToolInvocation
+			{
+				ToolCallId = id,
+				ToolName = tool.Name,
+				Arguments = arguments,
+			})).IsError);
+
+		var content = "m00001–m00002 First\nsummary of the first exchange";
+		await Run(compress, "call-1", new JsonObject { ["content"] = content });
+		await Run(retire, "call-2", new JsonObject { ["blockId"] = "b1" });
+		await Run(decompress, "call-3", new JsonObject { ["blockId"] = "b1", ["full"] = true });
+		Assert.False(engine.Snapshot().State.Blocks[0].Retired);
+		await Run(compress, "call-4", new JsonObject { ["content"] = content });
+
+		var block = Assert.Single(engine.Snapshot().State.Blocks);
+		Assert.True(block.Active);
+		Assert.False(block.Retired);
+		Assert.Null(block.PreviousSummary);
+	}
 }

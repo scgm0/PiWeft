@@ -72,8 +72,8 @@ public static class FoldReport
 		}
 		else
 		{
-			var summaryTokens = blocks.Sum(static block => SummaryTokens(block));
-			var originalTokens = blocks.Sum(static block => block.CompressedTokens);
+			var summaryTokens = blocks.Sum(static block => SummaryTokens(block)) + retired.Sum(static block => SummaryTokens(block));
+			var originalTokens = blocks.Sum(static block => block.CompressedTokens) + retired.Sum(static block => block.CompressedTokens);
 			var counts = retired.Count == 0
 				? $"{blocks.Count} resident"
 				: $"{blocks.Count} resident, {retired.Count} retired";
@@ -98,7 +98,8 @@ public static class FoldReport
 
 			if (retired.Count > 0)
 			{
-				var shown = string.Join(", ", retired.Take(limit).Select(static block => block.BlockId));
+				var shown = string.Join(", ", retired.Take(limit).Select(
+					static block => $"{block.BlockId} ({FoldText.FormatK(block.CompressedTokens)}→{FoldText.FormatK(SummaryTokens(block))})"));
 				var more = retired.Count > limit ? $" ... and {retired.Count - limit} more" : string.Empty;
 				lines.Add($"  Retired: {shown}{more}");
 			}
@@ -113,6 +114,11 @@ public static class FoldReport
 		}
 
 		lines.Add(string.Empty);
+		if (retired.Count > 0)
+		{
+			lines.Add("Tip: acp_restore({ blockId }) makes a retired block resident again; decompress still works on retired blocks.");
+		}
+
 		lines.Add("Tip: call again with scope:\"uncompressed\" for the compressible-ranges listing (view:\"messages\" drills into individual refs)");
 		return string.Join("\n", lines);
 	}

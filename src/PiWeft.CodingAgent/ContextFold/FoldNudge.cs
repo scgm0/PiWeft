@@ -329,7 +329,7 @@ public static class FoldNudge
 		}
 
 		var spans = new List<string>();
-		foreach (var block in state.ActiveBlocks)
+		foreach (var block in state.ActiveBlocks.Where(static block => !block.Retired))
 		{
 			var present = block.EffectiveMessageIds
 				.Where(indexById.ContainsKey)
@@ -346,7 +346,8 @@ public static class FoldNudge
 			spans.Add($"{block.BlockId}={start}–{end}{tier}");
 		}
 
-		if (spans.Count == 0)
+		var retiredCount = state.ActiveBlocks.Count(static block => block.Retired);
+		if (spans.Count == 0 && retiredCount == 0)
 		{
 			return string.Empty;
 		}
@@ -354,7 +355,10 @@ public static class FoldNudge
 		var hidden = Math.Max(0, spans.Count - MaxShown);
 		var shown = hidden > 0 ? spans.TakeLast(MaxShown) : spans;
 		var prefix = hidden > 0 ? $"…+{hidden} older · " : string.Empty;
-		return $"Active blocks ({spans.Count}): {prefix}{string.Join(" · ", shown)}";
+		var resident = spans.Count == 0
+			? "No resident blocks"
+			: $"Active blocks ({spans.Count}): {prefix}{string.Join(" · ", shown)}";
+		return retiredCount > 0 ? $"{resident} · {retiredCount} retired" : resident;
 	}
 
 	/// <summary>上下文构成：系统 / 工具 / 摘要 / 代码 / 正文。</summary>
