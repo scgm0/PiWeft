@@ -444,6 +444,42 @@ public class HeaderRepairTests : IDisposable
 	}
 
 	[Fact]
+	public void HeaderlessFileKeepsImagesReadableAfterHeaderRepair()
+	{
+		var source = SessionManager.Create(_root, _root);
+		var payload = new byte[64 * 1024];
+		Random.Shared.NextBytes(payload);
+		source.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([ImageContent.FromBytes(payload, "image/png")]),
+		});
+
+		// 去掉首行 header，模拟外部工具写出的无头会话。
+		var path = Path.Combine(_root, "headerless-image.jsonl");
+		File.WriteAllLines(path, File.ReadAllLines(source.SessionFile!).Skip(1));
+
+		var manager = SessionManager.Open(path, _root);
+		Assert.Null(manager.Header);
+		var image = manager.GetBranch()
+			.OfType<SessionMessageEntry>()
+			.Select(static entry => entry.Message)
+			.OfType<UserMessage>()
+			.SelectMany(static message => message.Content.Blocks ?? [])
+			.OfType<ImageContent>()
+			.Single();
+
+		Assert.True(image.IsByteBacked);
+		Assert.True(image.TryGetByteArray(out var before));
+		Assert.Equal(payload, before);
+
+		// 第一次追加会前插 header，所有行偏移后移；图片不能因此读错位置。
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("补头之后") });
+		Assert.True(image.TryGetByteArray(out var after));
+		Assert.Equal(payload, after);
+		Assert.NotNull(manager.Header);
+	}
+
+	[Fact]
 	public void AppendingToAHeaderlessFileWritesTheHeaderFirst()
 	{
 		var path = Path.Combine(_root, "headerless.jsonl");

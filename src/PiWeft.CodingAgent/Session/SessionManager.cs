@@ -201,6 +201,13 @@ public sealed partial class SessionManager
 			?? Environment.CurrentDirectory;
 		var dir = sessionDir ?? Path.GetDirectoryName(resolved) ?? Environment.CurrentDirectory;
 
+		// 无头文件第一次追加时会把头部前插，原有行整体后移；此时历史图片若按旧偏移
+		// 懒读就会读错位置。改存字节，代价只落在这种外部文件上。
+		if (header is null && upgradeFile && entries.Any(static line => line.Entry is { } entry && FindImages(entry) is not null))
+		{
+			entries = ReadFileEntries(resolved, cancellationToken: cancellationToken, allowLazyImages: false);
+		}
+
 		var manager = new SessionManager(cwd, dir, resolved, true);
 		manager.LoadEntries(entries, header);
 		manager.MigrateLegacyEntries(header, upgradeFile);
@@ -513,7 +520,8 @@ public sealed partial class SessionManager
 		string path,
 		IProgress<SessionReadProgress>? progress = null,
 		CancellationToken cancellationToken = default,
-		bool repairTrailingNewline = false)
+		bool repairTrailingNewline = false,
+		bool allowLazyImages = true)
 	{
 		var entries = new List<SessionLine>();
 		if (!File.Exists(path))
@@ -531,7 +539,7 @@ public sealed partial class SessionManager
 			var counted = 0;
 			long consumedTotal = 0;
 			long reported = 0;
-			ScanRange(target, 0, totalBytes, entries, cancellationToken, (delta, lines) =>
+			ScanRange(target, 0, totalBytes, entries, cancellationToken, allowLazyImages, (delta, lines) =>
 			{
 				consumedTotal += delta;
 				counted += lines;
@@ -607,7 +615,7 @@ public sealed partial class SessionManager
 				var from = (long)index * totalBytes / chunks;
 				var to = index + 1 < chunks ? (long)(index + 1) * totalBytes / chunks : totalBytes;
 				ScanRange(
-					target, from, to, parts[index]!, cancellationToken,
+					target, from, to, parts[index]!, cancellationToken, allowLazyImages,
 					(delta, lines) =>
 					{
 						Interlocked.Add(ref bytesRead, delta);
@@ -661,6 +669,7 @@ public sealed partial class SessionManager
 		long to,
 		List<SessionLine> sink,
 		CancellationToken cancellationToken,
+		bool allowLazyImages,
 		Action<int, int>? onLine = null)
 	{
 		// 段首的半行由 reader 自己跳掉：它归上一段，这里只消费整行。
@@ -676,7 +685,11 @@ public sealed partial class SessionManager
 			{
 				// 用 memory 重载：JsonDocument 直接从行缓冲解析，不复制整行。
 				// 带上行首偏移，图片块只记录位置，等真正需要时再回读文件。
-				if (SessionJson.ParseLine(reader.CurrentLineMemory, new SessionLineOrigin(path, reader.CurrentLineStart)) is { } parsed)
+				// 缺会话头的文件稍后会整体前插头部，行偏移集体后移，不能再用旧偏移。
+				var origin = allowLazyImages
+					? new SessionLineOrigin(path, reader.CurrentLineStart)
+					: default;
+				if (SessionJson.ParseLine(reader.CurrentLineMemory, origin) is { } parsed)
 				{
 					sink.Add(parsed);
 				}
