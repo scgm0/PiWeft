@@ -237,6 +237,10 @@ public static class SessionJson
 	/// 与 span 版同义，读取循环传行缓冲的 memory 时用这个重载。
 	public static SessionLine? ParseLine(ReadOnlyMemory<byte> utf8Line) => SessionJsonReader.Parse(utf8Line);
 
+	/// 带行来源的解析：图片块据此从会话文件按偏移延迟读取，不在条目里常驻字节。
+	internal static SessionLine? ParseLine(ReadOnlyMemory<byte> utf8Line, SessionLineOrigin origin) =>
+		SessionJsonReader.Parse(utf8Line, origin);
+
 	private static SessionLine? ParseNode(JsonNode? node) => node is JsonObject obj ? ParseObject(obj) : null;
 
 	/// 把 UTF-16 正文编成 UTF-8，并校验没有孤立代理项（编码后变成 U+FFFD 就不是同一段文字）。

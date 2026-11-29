@@ -50,7 +50,6 @@ public static class ChatRoles
 public sealed record ChatImage
 {
 	private readonly string? _data;
-	private readonly byte[]? _bytes;
 
 	public ChatImage(string data, string mimeType)
 	{
@@ -58,19 +57,16 @@ public sealed record ChatImage
 		MimeType = mimeType;
 	}
 
-	private ChatImage(byte[] bytes, string mimeType)
+	private ChatImage(ImageContent origin)
 	{
-		_bytes = bytes;
-		MimeType = mimeType;
+		Origin = origin;
+		MimeType = origin.MimeType;
 	}
 
 	/// base64 载荷。字节表示时每次访问重新编码，不把第二份表示常驻下来。
-	public string Data => _data ?? (_bytes is null ? string.Empty : Convert.ToBase64String(_bytes));
+	public string Data => _data ?? Origin?.Data ?? string.Empty;
 
 	public string MimeType { get; init; }
-
-	/// 原始编码字节；字符串来源时为 null。
-	internal byte[]? Bytes => _bytes;
 
 	/// 会话里对应的块。同一张图在不同投影里换 <see cref="ChatImage"/> 实例时，
 	/// 解码缓存仍按这个稳定对象命中。
@@ -78,40 +74,39 @@ public sealed record ChatImage
 
 	internal bool TryGetBytes(out byte[] bytes)
 	{
-		if (_bytes is not null)
+		if (!string.IsNullOrEmpty(_data))
 		{
-			bytes = _bytes;
-			return true;
+			try
+			{
+				bytes = Convert.FromBase64String(_data);
+				return true;
+			}
+			catch (FormatException)
+			{
+				bytes = [];
+				return false;
+			}
 		}
 
-		if (string.IsNullOrEmpty(_data))
+		if (Origin is { } origin)
 		{
-			bytes = [];
-			return true;
+			return origin.TryGetByteArray(out bytes);
 		}
 
-		try
-		{
-			bytes = Convert.FromBase64String(_data);
-			return true;
-		}
-		catch (FormatException)
-		{
-			bytes = [];
-			return false;
-		}
+		bytes = [];
+		return true;
 	}
 
-	/// 从会话块建快照：字节来源共享数组，字符串来源保留原文，不产生第二份表示。
+	/// 从会话块建快照：字节来源只保留 Origin，字符串来源保留原文，不产生第二份表示。
 	internal static ChatImage From(ImageContent image) =>
-		image.IsByteBacked && image.TryGetByteArray(out var bytes)
-			? new ChatImage(bytes, image.MimeType) { Origin = image }
+		image.IsByteBacked
+			? new ChatImage(image)
 			: new ChatImage(image.Data, image.MimeType) { Origin = image };
 
-	/// 回到会话块；字节表示会被复制给不可变的 <see cref="ImageContent"/>。
+	/// 回到会话块；没有本地副本时直接复用 Origin，避免再复制一份载荷。
 	internal ImageContent ToContent() =>
-		_bytes is not null
-			? ImageContent.FromBytes(_bytes, MimeType)
+		_data is null && Origin is { } origin
+			? origin
 			: new ImageContent { Data = Data, MimeType = MimeType };
 }
 

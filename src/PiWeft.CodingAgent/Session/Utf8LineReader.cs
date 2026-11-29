@@ -22,6 +22,8 @@ public sealed class Utf8LineReader : IDisposable
 	private int _lineLength;
 	private bool _discarding;
 	private ReadOnlyMemory<byte> _currentLine;
+	private long _lineStart;
+	private long _currentLineStart;
 	private bool _firstLine = true;
 	private bool _skipPartialLine;
 	private bool _disposed;
@@ -58,6 +60,9 @@ public sealed class Utf8LineReader : IDisposable
 	/// <summary>最近一次 <see cref="TryReadLine"/> 返回的整行字节，不含换行与 BOM；下次读取前有效。</summary>
 	public ReadOnlyMemory<byte> CurrentLineMemory => _currentLine;
 
+	/// <summary>最近一行的文件偏移（已跳过 BOM）。把行内 token 偏移加上它就能重新定位原文。</summary>
+	public long CurrentLineStart => _currentLineStart;
+
 	public bool TryReadLine(out ReadOnlySpan<byte> line)
 	{
 		while (TryReadRawLine(out line))
@@ -77,6 +82,7 @@ public sealed class Utf8LineReader : IDisposable
 	{
 		_lineLength = 0;
 		_discarding = false;
+		_lineStart = BytesRead;
 		while (true)
 		{
 			if (_readStart == _readEnd)
@@ -165,6 +171,7 @@ public sealed class Utf8LineReader : IDisposable
 	private ReadOnlySpan<byte> Finish(ReadOnlyMemory<byte> raw)
 	{
 		var result = raw;
+		var lineStart = _lineStart;
 		if (result.Length > 0 && result.Span[^1] == (byte)'\r')
 		{
 			result = result[..^1];
@@ -176,10 +183,12 @@ public sealed class Utf8LineReader : IDisposable
 			if (result.Span.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
 			{
 				result = result[3..];
+				lineStart += 3;
 			}
 		}
 
 		_currentLine = result;
+		_currentLineStart = lineStart;
 		return result.Span;
 	}
 

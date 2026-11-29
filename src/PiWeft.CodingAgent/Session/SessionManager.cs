@@ -675,7 +675,8 @@ public sealed partial class SessionManager
 			try
 			{
 				// 用 memory 重载：JsonDocument 直接从行缓冲解析，不复制整行。
-				if (SessionJson.ParseLine(reader.CurrentLineMemory) is { } parsed)
+				// 带上行首偏移，图片块只记录位置，等真正需要时再回读文件。
+				if (SessionJson.ParseLine(reader.CurrentLineMemory, new SessionLineOrigin(path, reader.CurrentLineStart)) is { } parsed)
 				{
 					sink.Add(parsed);
 				}

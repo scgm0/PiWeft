@@ -64,7 +64,6 @@ internal static class ChatImages
 
 	// 键是会话块（跨投影稳定），值只持弱引用：行回收后位图跟着回收。
 	private static readonly ConditionalWeakTable<ImageContent, CachedSource> ContentSources = new();
-	private static readonly ConditionalWeakTable<ChatImage, CachedSource> Sources = new();
 	private static readonly ConditionalWeakTable<string, CachedSource> StringSources = new();
 
 	private static readonly ConditionalWeakTable<ImageSource, PreviewPayload> Payloads = new();
@@ -75,9 +74,7 @@ internal static class ChatImages
 	{
 		var source = image.Origin is { } origin
 			? ContentSources.GetOrCreateValue(origin).Get(origin)
-			: image.Bytes is { } bytes
-				? Sources.GetOrCreateValue(image).Get(bytes)
-				: StringSources.GetOrCreateValue(image.Data).Get(image.Data);
+			: StringSources.GetOrCreateValue(image.Data).Get(image.Data);
 		if (source is null) return null;
 		Payloads.AddOrUpdate(source, new PreviewPayload(image));
 		return source;

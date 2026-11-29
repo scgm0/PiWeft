@@ -113,6 +113,32 @@ public class SessionManagerTests : IDisposable
 	}
 
 	[Fact]
+	public void Open_DefersImageBytesUntilRequested()
+	{
+		var payload = new byte[64 * 1024];
+		new Random(11).NextBytes(payload);
+		var manager = SessionManager.Create("/tmp/p", SessionDir);
+		manager.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([
+				new TextContent { Text = "look" },
+				ImageContent.FromBytes(payload, "image/png"),
+			]),
+		});
+
+		var reopened = SessionManager.Open(manager.SessionFile!);
+		var image = Assert.IsType<ImageContent>(Assert.Single(
+			Assert.IsType<UserMessage>(Assert.IsType<SessionMessageEntry>(reopened.Entries[0]).Message).Content.Blocks!.OfType<ImageContent>()));
+
+		// 解析时只记位置；删掉文件后读不到字节，证明没有被提前解出来常驻。
+		Assert.True(image.IsByteBacked);
+		Assert.True(image.TryGetByteArray(out var bytes));
+		Assert.Equal(payload, bytes);
+		File.Delete(manager.SessionFile!);
+		Assert.False(image.TryGetByteArray(out _));
+	}
+
+	[Fact]
 	public void Open_RoundTripsEveryEntryType()
 	{
 		var manager = SessionManager.Create("/tmp/p", SessionDir);

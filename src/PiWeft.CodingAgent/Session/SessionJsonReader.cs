@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -11,11 +12,18 @@ namespace PiWeft.CodingAgent.Session;
 /// 但不建 JsonNode 树，也不走 <c>JsonDocument.GetString()</c>：大文本块在未转义时直接接管
 /// <c>ValueSpan</c> 的 UTF-8 字节，省掉「UTF-8 → UTF-16 → UTF-8」的往返。
 /// 30.2 MiB / 600 条 50 KiB 工具结果的会话，打开分配从 ~125 MiB 降到 ~35 MiB。
+internal readonly record struct SessionLineOrigin(string? Path, long Start)
+{
+	public bool IsValid => !string.IsNullOrEmpty(Path) && Start >= 0;
+}
+
 internal static class SessionJsonReader
 {
 	public static SessionLine? Parse(ReadOnlyMemory<byte> utf8Line) => Parse(utf8Line.Span);
 
-	public static SessionLine? Parse(ReadOnlySpan<byte> utf8Line)
+	public static SessionLine? Parse(ReadOnlyMemory<byte> utf8Line, SessionLineOrigin origin) => Parse(utf8Line.Span, origin);
+
+	public static SessionLine? Parse(ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin = default)
 	{
 		if (utf8Line.IsEmpty || SessionJson.IsWhiteSpace(utf8Line))
 		{
@@ -33,7 +41,7 @@ internal static class SessionJsonReader
 		{
 			"session" => ReadHeader(ref reader),
 			null => null,
-			_ => ReadEntry(ref reader, type, utf8Line),
+			_ => ReadEntry(ref reader, type, utf8Line, origin),
 		};
 	}
 
@@ -123,7 +131,7 @@ internal static class SessionJsonReader
 		};
 	}
 
-	private static SessionEntry ReadEntry(ref Utf8JsonReader reader, string type, ReadOnlySpan<byte> utf8Line)
+	private static SessionEntry ReadEntry(ref Utf8JsonReader reader, string type, ReadOnlySpan<byte> utf8Line, SessionLineOrigin origin)
 	{
 		var id = string.Empty;
 		string? parentId = null;
@@ -193,7 +201,7 @@ internal static class SessionJsonReader
 					{
 						// 未知角色的消息要把原始对象整份留下：写回时直接输出，重新序列化会丢字段。
 						var start = (int)reader.TokenStartIndex;
-						message = ReadMessage(ref reader, utf8Line, start);
+						message = ReadMessage(ref reader, utf8Line, start, origin);
 						if (message is CustomMessage custom && custom.Raw is null or { Count: 0 })
 						{
 							message = custom with
@@ -226,7 +234,7 @@ internal static class SessionJsonReader
 				case "systemMessage":
 					if (reader.TokenType == JsonTokenType.StartObject)
 					{
-						systemMessage = ReadMessage(ref reader, utf8Line, (int)reader.TokenStartIndex) as SystemMessage;
+						systemMessage = ReadMessage(ref reader, utf8Line, (int)reader.TokenStartIndex, origin) as SystemMessage;
 					}
 					else
 					{
@@ -237,13 +245,13 @@ internal static class SessionJsonReader
 				case "fromId": fromId = Str(ref reader); break;
 				case "customType": customType = Str(ref reader); break;
 				case "data": data = JsonNode.Parse(ref reader); break;
-				case "content": content = ReadMessageContent(ref reader); break;
+				case "content": content = ReadMessageContent(ref reader, origin); break;
 				case "display": display = Bool(ref reader); break;
 				case "targetId": targetId = Str(ref reader); break;
 				case "replacement":
 					if (reader.TokenType == JsonTokenType.StartObject)
 					{
-						replacement = ReadReplacement(ref reader) ?? MessageContent.Empty;
+						replacement = ReadReplacement(ref reader, origin) ?? MessageContent.Empty;
 						hasReplacement = true;
 					}
 					else
@@ -347,7 +355,7 @@ internal static class SessionJsonReader
 			: entry with { Id = id, ParentId = parentId, Timestamp = timestamp, Extra = extra };
 	}
 
-	private static Message ReadMessage(ref Utf8JsonReader reader, ReadOnlySpan<byte> utf8Line, int start)
+	private static Message ReadMessage(ref Utf8JsonReader reader, ReadOnlySpan<byte> utf8Line, int start, SessionLineOrigin origin)
 	{
 		// 先定角色：房段（已知键名单）按角色选，别的角色的字段进 Extra 而不是被同名 case 吃掉。
 		var role = ReadRole(utf8Line[start..]);
@@ -406,7 +414,7 @@ internal static class SessionJsonReader
 			switch (name)
 			{
 				case "role": roleValue = Str(ref reader); break;
-				case "content": content = ReadMessageContent(ref reader); break;
+				case "content": content = ReadMessageContent(ref reader, origin); break;
 				case "sections":
 					if (reader.TokenType == JsonTokenType.StartObject) sections = ReadSections(ref reader);
 					else reader.Skip();
@@ -606,10 +614,10 @@ internal static class SessionJsonReader
 		return sections;
 	}
 
-	private static MessageContent ReadMessageContent(ref Utf8JsonReader reader) => reader.TokenType switch
+	private static MessageContent ReadMessageContent(ref Utf8JsonReader reader, SessionLineOrigin origin) => reader.TokenType switch
 	{
 		JsonTokenType.String => MessageContent.FromText(ReadString(ref reader) ?? string.Empty),
-		JsonTokenType.StartArray => MessageContent.FromBlocks(ReadBlocks(ref reader)),
+		JsonTokenType.StartArray => MessageContent.FromBlocks(ReadBlocks(ref reader, origin)),
 		_ => SkipAndEmpty(ref reader),
 	};
 
@@ -619,7 +627,7 @@ internal static class SessionJsonReader
 		return MessageContent.Empty;
 	}
 
-	private static MessageContent? ReadReplacement(ref Utf8JsonReader reader)
+	private static MessageContent? ReadReplacement(ref Utf8JsonReader reader, SessionLineOrigin origin)
 	{
 		MessageContent? content = null;
 		while (reader.Read())
@@ -637,7 +645,7 @@ internal static class SessionJsonReader
 
 			if (name == "content")
 			{
-				content = ReadMessageContent(ref reader);
+				content = ReadMessageContent(ref reader, origin);
 			}
 			else
 			{
@@ -648,7 +656,27 @@ internal static class SessionJsonReader
 		return content;
 	}
 
-	private static List<ContentBlock> ReadBlocks(ref Utf8JsonReader reader)
+	private static byte[] ReadBase64At(SessionLineOrigin origin, long tokenStart, int tokenLength)
+	{
+		var encoded = new byte[tokenLength];
+		using (var stream = new FileStream(origin.Path!, FileMode.Open, FileAccess.Read,
+			FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess))
+		{
+			stream.Seek(origin.Start + tokenStart + 1, SeekOrigin.Begin);
+			stream.ReadExactly(encoded);
+		}
+
+		var decoded = GC.AllocateUninitializedArray<byte>(Base64.GetMaxDecodedFromUtf8Length(tokenLength));
+		var status = Base64.DecodeFromUtf8(encoded, decoded, out _, out var written);
+		if (status != OperationStatus.Done)
+		{
+			throw new FormatException("image data is not valid base64");
+		}
+
+		return written == decoded.Length ? decoded : decoded[..written];
+	}
+
+	private static List<ContentBlock> ReadBlocks(ref Utf8JsonReader reader, SessionLineOrigin origin)
 	{
 		var blocks = new List<ContentBlock>();
 		while (reader.Read())
@@ -660,7 +688,7 @@ internal static class SessionJsonReader
 
 			if (reader.TokenType == JsonTokenType.StartObject)
 			{
-				blocks.Add(ReadBlock(ref reader));
+				blocks.Add(ReadBlock(ref reader, origin));
 			}
 			else
 			{
@@ -671,7 +699,7 @@ internal static class SessionJsonReader
 		return blocks;
 	}
 
-	private static ContentBlock ReadBlock(ref Utf8JsonReader reader)
+	private static ContentBlock ReadBlock(ref Utf8JsonReader reader, SessionLineOrigin origin)
 	{
 		var type = string.Empty;
 		string? text = null;
@@ -683,6 +711,7 @@ internal static class SessionJsonReader
 		bool? redacted = null;
 		string? data = null;
 		byte[]? dataBytes = null;
+		ImageContent? lazyImage = null;
 		string? mimeType = null;
 		string? id = null;
 		string? name = null;
@@ -756,6 +785,17 @@ internal static class SessionJsonReader
 					// 非规范写法（空白、缺填充）退回字符串：写回时保留原文，不替用户改写历史。
 					if (reader.TokenType == JsonTokenType.String && IsCanonicalBase64(reader.ValueSpan))
 					{
+						if (origin.IsValid)
+						{
+							var tokenStart = reader.TokenStartIndex;
+							var tokenLength = reader.ValueSpan.Length;
+							lazyImage = ImageContent.FromLoader(
+								() => ReadBase64At(origin, tokenStart, tokenLength),
+								Base64.GetMaxDecodedFromUtf8Length(tokenLength),
+								mimeType ?? string.Empty);
+							break;
+						}
+
 						try
 						{
 							dataBytes = reader.GetBytesFromBase64();
@@ -793,9 +833,11 @@ internal static class SessionJsonReader
 				ThinkingSignature = thinkingSignature,
 				Redacted = redacted,
 			},
-			"image" => dataBytes is not null
-				? ImageContent.FromOwnedBytes(dataBytes, mimeType ?? string.Empty)
-				: new ImageContent
+			"image" => lazyImage is not null
+				? lazyImage with { MimeType = mimeType ?? string.Empty }
+				: dataBytes is not null
+					? ImageContent.FromOwnedBytes(dataBytes, mimeType ?? string.Empty)
+					: new ImageContent
 				{
 					Data = data ?? string.Empty,
 					MimeType = mimeType ?? string.Empty,

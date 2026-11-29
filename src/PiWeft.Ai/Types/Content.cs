@@ -213,6 +213,8 @@ public sealed record ImageContent : ContentBlock
 {
 	private string? _data;
 	private byte[]? _bytes;
+	private Func<byte[]?>? _loader;
+	private int _byteLength;
 
 	public override string Type => "image";
 
@@ -221,20 +223,23 @@ public sealed record ImageContent : ContentBlock
 	/// <see cref="TryGetBytes"/>：会话读写、provider 请求体与桌面解码都直接吃字节。
 	public string Data
 	{
-		get => _data ?? (_bytes is null ? string.Empty : Convert.ToBase64String(_bytes));
+		get => _data ?? (_bytes is not null
+			? Convert.ToBase64String(_bytes)
+			: TryGetByteArray(out var loaded) ? Convert.ToBase64String(loaded) : string.Empty);
 		init
 		{
 			_data = value ?? string.Empty;
 			_bytes = null;
+			_loader = null;
+			_byteLength = 0;
 		}
 	}
 
 	/// base64 长度。字节表示时按 4/3 估算，不需要编码。
-	public int DataLength => _data?.Length ?? Base64Length(_bytes?.Length ?? 0);
+	public int DataLength => _data?.Length ?? Base64Length(_bytes?.Length ?? _byteLength);
 
-	/// 载荷是否以字节常驻。写回会话时按字节直接写 base64；字符串来源原样写出，
-	/// 不因为一次可解码的重编码改写用户文件里的写法。
-	public bool IsByteBacked => _bytes is not null;
+	/// 载荷是否以字节常驻。延迟来源也算：调用方应走 <see cref="TryGetByteArray"/>。
+	public bool IsByteBacked => _bytes is not null || _loader is not null;
 
 	/// 原始编码字节（PNG/JPEG 等）。构造时只给了 base64 字符串且解不开时返回 false。
 	/// 字符串来源的块每次调用都重新解码，不把第二份表示常驻下来。
@@ -265,6 +270,31 @@ public sealed record ImageContent : ContentBlock
 			return true;
 		}
 
+		if (_loader is not null)
+		{
+			try
+			{
+				bytes = _loader() ?? [];
+				return bytes.Length > 0;
+			}
+			catch (IOException)
+			{
+				bytes = [];
+				return false;
+			}
+			catch (UnauthorizedAccessException)
+			{
+				bytes = [];
+				return false;
+			}
+			catch (FormatException)
+			{
+				// 文件在加载后被改写或截断：位置读出来的不是 base64，当作读不到。
+				bytes = [];
+				return false;
+			}
+		}
+
 		if (string.IsNullOrEmpty(_data))
 		{
 			bytes = [];
@@ -289,11 +319,16 @@ public sealed record ImageContent : ContentBlock
 
 	/// 用原始编码字节建块。<paramref name="bytes"/> 会被复制。
 	public static ImageContent FromBytes(ReadOnlySpan<byte> bytes, string mimeType) =>
-		new() { _bytes = bytes.ToArray(), MimeType = mimeType };
+		new() { _bytes = bytes.ToArray(), _byteLength = bytes.Length, MimeType = mimeType };
 
 	/// 接管 <paramref name="bytes"/> 所有权，不再复制：解析路径上这份数组刚分配好。
 	internal static ImageContent FromOwnedBytes(byte[] bytes, string mimeType) =>
-		new() { _bytes = bytes, MimeType = mimeType };
+		new() { _bytes = bytes, _byteLength = bytes.Length, MimeType = mimeType };
+
+	/// 按需读取原始字节。<paramref name="loader"/> 每次调用都重新读，不在块上保留结果；
+	/// 大会话的历史图片因此不必常驻。字节长度用于在读取前估算 base64 长度。
+	internal static ImageContent FromLoader(Func<byte[]?> loader, int byteLength, string mimeType) =>
+		new() { _loader = loader, _byteLength = byteLength, MimeType = mimeType };
 
 	// record 自动生成的相等性会看 _data/_bytes 字段：同一张图不能因为一份是字符串、
 	// 一份是字节而不等。字节对字节按内容比，混合表示才编码成 base64。
