@@ -200,7 +200,7 @@ public static class ContextFoldTools
 			var turn = fold.Snapshot();
 			var config = fold.CurrentConfig;
 			var ranges = FoldParser.ParseArguments(invocation.Arguments, invocation.ToolCallId);
-			result = FoldApply.Apply(turn.Items, turn.State, config, ranges, turn.RawTokens);
+			result = FoldApply.Apply(turn.Items, turn.State, config, ranges, turn.ViewTokens);
 			if (result.BlocksCreated > 0)
 			{
 				fold.Commit(result.State);
@@ -293,7 +293,7 @@ public static class ContextFoldTools
 			turn.View,
 			turn.Items,
 			turn.Recommendation,
-			turn.RawTokens,
+			turn.ViewTokens,
 			Text(invocation.Arguments, "scope"),
 			Text(invocation.Arguments, "view"),
 			Text(invocation.Arguments, "tool"),

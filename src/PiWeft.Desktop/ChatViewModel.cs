@@ -619,9 +619,9 @@ public sealed class ChatViewModel : IDisposable
 			var stats = session.Statistics();
 			var tokens = stats.Tokens;
 			var cost = stats.Cost;
-			var (contextTokens, _) = session.ContextTokens();
+			var (contextTokens, usageIndex) = session.ContextTokens();
 			var window = session.Model.ContextWindow;
-			var effective = SessionStatisticsDisplay.EffectiveContextTokens(contextTokens, session.Fold?.Status());
+			var effective = SessionStatisticsDisplay.EffectiveContextTokens(contextTokens, session.Fold?.Status(), usageIndex is not null);
 			var percent = window > 0 ? 100.0 * effective / window : 0;
 			var cacheHit = stats.LatestCacheHitPercent ?? 0;
 

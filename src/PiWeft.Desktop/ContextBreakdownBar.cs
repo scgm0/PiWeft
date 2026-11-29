@@ -46,15 +46,15 @@ internal sealed class ContextBreakdownBar
 
 	public void Update(SessionStatisticsDisplay display)
 	{
-		if (display.Breakdown is not { IsEmpty: false } breakdown)
+		if (display.Breakdown is not { IsEmpty: false } breakdown || display.ContextWindow <= 0)
 		{
-			// 没有可用数据（会话尚未跑过模型）时整块不占位，不显示一条误导性的空条。
+			// 没有可用数据（会话尚未跑过模型）或窗口未知时整块不占位，不画一条误导性的满条。
 			_frame.IsVisible(false);
 			_legend.IsVisible(false);
 			return;
 		}
 
-		var window = Math.Max(1, display.ContextWindow);
+		var window = display.ContextWindow;
 		// 三段按窗口取份额，余量留空：占用 21% 时条只画 21%，一眼看得出还剩多少。
 		var system = Share(breakdown.SystemTokens, window);
 		var tools = Share(breakdown.ToolsTokens, window);

@@ -38,6 +38,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private SessionManager? _itemSession;
 	private FoldStatus? _status;
 	private bool _statusInitialized;
+	private long _statusRevision = -1;
 	private FoldTurn? _lastTurn;
 	private int _stateBranchCount;
 	private string? _stateLastEntryId;
@@ -158,16 +159,19 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 			var recommendation = FoldRanges.Build(items, _state, current, covered);
 			var rawTokens = FoldItems.SumTokens(items);
-			var nudge = FoldNudge.Decide(_state, current, items, recommendation, rawTokens);
 			var warnings = new List<string>();
 			var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
-			if (FoldActions.ShouldTruncate(current, rawTokens))
+			var viewTokens = FoldItems.SumTokens(view);
+			if (FoldActions.ShouldTruncate(current, viewTokens))
 			{
-				view = FoldActions.Truncate(view, current, rawTokens);
+				view = FoldActions.Truncate(view, current, viewTokens);
+				viewTokens = FoldItems.SumTokens(view);
 			}
 
-			nudgeText = FoldNudge.Render(nudge, _state, current, view, items, rawTokens);
-			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, FoldItems.SumTokens(view));
+			var nudge = FoldNudge.Decide(_state, current, view, recommendation, viewTokens);
+
+			nudgeText = FoldNudge.Render(nudge, _state, current, view, items, viewTokens);
+			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
 			_lastTurn = turn;
 			_lastTurnRevision = manager.Revision;
 			_status = StatusOf(_state, turn.RawTokens, turn.ViewTokens);
@@ -233,12 +237,14 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var warnings = new List<string>();
 			var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
 			var rawTokens = FoldItems.SumTokens(items);
-			if (FoldActions.ShouldTruncate(current, rawTokens))
+			var viewTokens = FoldItems.SumTokens(view);
+			if (FoldActions.ShouldTruncate(current, viewTokens))
 			{
-				view = FoldActions.Truncate(view, current, rawTokens);
+				view = FoldActions.Truncate(view, current, viewTokens);
+				viewTokens = FoldItems.SumTokens(view);
 			}
 
-			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, FoldItems.SumTokens(view));
+			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
 		}
 
 		var rendered = new List<Message>(turn.View.Count);
@@ -266,16 +272,19 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			return null;
 		}
 
-		// 请求路径每轮都会刷新这份快照，界面读取不抢 _gate；只有首次或换会话才回落到加载。
-		if (_statusInitialized && ReferenceEquals(_cachedSession, manager))
+		// 请求路径每轮刷新缓存；界面直接读，只有首次或换会话才进 _gate 重算。
+		lock (_gate)
 		{
+			if (_statusInitialized && ReferenceEquals(_cachedSession, manager) && _statusRevision == manager.Revision)
+			{
+				return _status;
+			}
+
+			// 重开或换会话时没有上一轮请求的数值：先按当前分支算一次完整快照，
+			// 但不能顺手改 nudge 节流，否则界面看一眼就会把该注入的提示吞掉。
+			_ = SnapshotLocked(manager, updateNudge: false);
 			return _status;
 		}
-
-		// 重开或换会话时没有上一轮请求的数值：先按当前分支算一次完整快照，
-		// 否则统计面板只能显示累计压缩量，上下文仍按未折叠的原文计算。
-		_ = Snapshot();
-		return _status;
 	}
 
 	private static FoldStatus? StatusOf(FoldState state, long rawTokens, long viewTokens) =>
@@ -301,36 +310,50 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 		lock (_gate)
 		{
-			if (_lastTurn is { } turn && ReferenceEquals(_cachedSession, manager) && _lastTurnRevision == manager.Revision)
-			{
-				return turn;
-			}
+			return SnapshotLocked(manager, updateNudge: true);
+		}
+	}
 
-			EnsureState(manager);
-			EnsureRefs(manager);
-			var current = config();
-			var projection = manager.BuildProjectedMessages();
-			var ids = manager.BuildProjectedMessageIds();
-			var items = ItemsFor(manager, projection, ids);
-			SyncBlocks(_state, items);
-			var covered = _state.CoveredMessageIds();
-			var recommendation = FoldRanges.Build(items, _state, current, covered);
-			var rawTokens = FoldItems.SumTokens(items);
-			var nudge = FoldNudge.Decide(_state, current, items, recommendation, rawTokens);
-			var warnings = new List<string>();
-			var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
-			if (FoldActions.ShouldTruncate(current, rawTokens))
-			{
-				view = FoldActions.Truncate(view, current, rawTokens);
-			}
+	private FoldTurn SnapshotLocked(SessionManager manager, bool updateNudge)
+	{
+		if (updateNudge && _lastTurn is { } turn && ReferenceEquals(_cachedSession, manager) && _lastTurnRevision == manager.Revision)
+		{
+			return turn;
+		}
 
-			var snapshot = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, FoldItems.SumTokens(view));
+		EnsureState(manager);
+		EnsureRefs(manager);
+		var current = config();
+		var projection = manager.BuildProjectedMessages();
+		var ids = manager.BuildProjectedMessageIds();
+		var items = ItemsFor(manager, projection, ids);
+		SyncBlocks(_state, items);
+		var covered = _state.CoveredMessageIds();
+		var recommendation = FoldRanges.Build(items, _state, current, covered);
+		var rawTokens = FoldItems.SumTokens(items);
+		var warnings = new List<string>();
+		var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
+		var viewTokens = FoldItems.SumTokens(view);
+		if (FoldActions.ShouldTruncate(current, viewTokens))
+		{
+			view = FoldActions.Truncate(view, current, viewTokens);
+			viewTokens = FoldItems.SumTokens(view);
+		}
+
+		var nudge = updateNudge
+			? FoldNudge.Decide(_state, current, view, recommendation, viewTokens)
+			: new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
+		var snapshot = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
+		if (updateNudge)
+		{
 			_lastTurn = snapshot;
 			_lastTurnRevision = manager.Revision;
-			_status = StatusOf(_state, rawTokens, snapshot.ViewTokens);
-			_statusInitialized = true;
-			return snapshot;
 		}
+
+		_status = StatusOf(_state, rawTokens, snapshot.ViewTokens);
+		_statusInitialized = true;
+		_statusRevision = manager.Revision;
+		return snapshot;
 	}
 
 	/// <summary>工具改完状态后落盘并刷新缓存。</summary>
@@ -345,10 +368,6 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var marker = FoldStore.Save(manager, state);
 		lock (_gate)
 		{
-			// 工具提交后还没有下一次请求；保留上一轮的真实 token 比，
-			// 统计面板不会在刚折完时把原文→折叠后的比值显示成 0。
-			var rawTokens = _lastTurn?.RawTokens ?? _status?.RawTokens ?? 0;
-			var viewTokens = _lastTurn?.ViewTokens ?? _status?.ViewTokens ?? 0;
 			_state = state;
 			_cachedSession = manager;
 			_foldMarker = marker;
@@ -357,8 +376,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			_stateLastEntryId = branch.Count > 0 ? branch[^1].Id : null;
 			_lastTurn = null;
 			_lastTurnRevision = -1;
-			_status = StatusOf(state, rawTokens, viewTokens);
-			_statusInitialized = true;
+			_statusInitialized = false;
+			// 提交改变了视图；按新状态重算一次 raw/view，别让统计面板继续显示提交前的比值。
+			_ = SnapshotLocked(manager, updateNudge: false);
 		}
 	}
 

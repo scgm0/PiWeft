@@ -25,15 +25,17 @@ public sealed class ContextBreakdownTests
 	};
 
 	[Fact]
-	public void FoldedViewReplacesRawContextOnlyWhenTheEstimateCoversRawHistory()
+	public void FoldedViewReplacesRawContextUnlessAUsageAnchorExists()
 	{
 		var fold = new FoldStatus(5, 84, 1_600_000, 1_600_000, 100_000, 84, 0);
 
 		// 原始投影估算包含被折掉的 1.6M：换算成实际请求视图。
-		Assert.Equal(100_000, SessionStatisticsDisplay.EffectiveContextTokens(1_600_000, fold));
-		// 用量锚点已经小于原文时不再减，否则会把真实 usage 重复扣掉。
-		Assert.Equal(50_000, SessionStatisticsDisplay.EffectiveContextTokens(50_000, fold));
-		Assert.Equal(42_000, SessionStatisticsDisplay.EffectiveContextTokens(42_000, null));
+		Assert.Equal(100_000, SessionStatisticsDisplay.EffectiveContextTokens(1_600_000, fold, hasUsageAnchor: false));
+		// 原始估算不含 system/tools，FoldStatus 含；按差值换算，不能要求 tokens >= RawTokens。
+		Assert.Equal(80_000, SessionStatisticsDisplay.EffectiveContextTokens(1_580_000, fold, hasUsageAnchor: false));
+		// 有真实 usage 锚点时不再减，否则会把真实用量重复扣掉。
+		Assert.Equal(50_000, SessionStatisticsDisplay.EffectiveContextTokens(50_000, fold, hasUsageAnchor: true));
+		Assert.Equal(42_000, SessionStatisticsDisplay.EffectiveContextTokens(42_000, null, hasUsageAnchor: false));
 	}
 
 	[Fact]

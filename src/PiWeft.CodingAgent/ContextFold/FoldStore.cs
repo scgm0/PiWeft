@@ -40,28 +40,38 @@ public static class FoldStore
 		return marker;
 	}
 
-	/// <summary>加载最后一份快照，同时返回它的条目 id（引擎用它判断状态是否过期）。</summary>
+	/// <summary>加载最后一份能读出的快照，同时返回它的条目 id（引擎用它判断状态是否过期）。</summary>
 	public static (FoldState State, string? Marker) LoadWithMarker(IReadOnlyList<SessionEntry> branch)
 	{
-		SessionEntry? latestEntry = null;
-		foreach (var entry in branch)
+		// 从后往前找：最后一份可能写到一半或被外部改坏，回退到上一份比整段折叠状态清零更安全。
+		for (var index = branch.Count - 1; index >= 0; index--)
 		{
-			if (TrySnapshot(entry, out _, readPayload: false))
+			if (!TrySnapshot(branch[index], out var snapshot) || !TryReadState(snapshot, out var state))
 			{
-				latestEntry = entry;
+				continue;
 			}
+
+			Compact(branch, snapshot.Marker);
+			return (state, snapshot.Marker);
 		}
 
-		if (latestEntry is null || !TrySnapshot(latestEntry, out var latest))
+		return (new FoldState(), null);
+	}
+
+	private static bool TryReadState(SnapshotRef snapshot, out FoldState state)
+	{
+		state = new FoldState();
+		try
 		{
-			return (new FoldState(), null);
+			state = snapshot.Compressed
+				? ReadState(Decompress(snapshot.Payload!, snapshot.Encoding))
+				: ReadState(snapshot.LegacyData!, snapshot.LegacyBlocks!);
+			return true;
 		}
-
-		var state = latest.Compressed
-			? ReadState(Decompress(latest.Payload!, latest.Encoding))
-			: ReadState(latest.LegacyData!, latest.LegacyBlocks!);
-		Compact(branch, latest.Marker);
-		return (state, latest.Marker);
+		catch (Exception exception) when (exception is JsonException or InvalidDataException or FormatException or ArgumentException or InvalidOperationException or IOException)
+		{
+			return false;
+		}
 	}
 
 	public static FoldState Load(IReadOnlyList<SessionEntry> branch) => LoadWithMarker(branch).State;

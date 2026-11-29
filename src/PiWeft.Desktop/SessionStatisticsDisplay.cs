@@ -34,11 +34,11 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 
 	/// <summary>
 	/// 显示用上下文：原文估算包含已被折叠覆盖的历史，折叠视图才是实际请求的大小。
-	/// 用量锚点小于原文估算时保留锚点，避免把最后一次真实 usage 再减一次。
+	/// 有真实用量锚点时不能换算，否则会把最后一次 usage 再减一次。
 	/// </summary>
-	public static long EffectiveContextTokens(long tokens, PiWeft.CodingAgent.ContextFold.FoldStatus? fold) =>
-		fold is { RawTokens: > 0, ViewTokens: > 0 } && tokens >= fold.RawTokens
-			? tokens - fold.RawTokens + fold.ViewTokens
+	public static long EffectiveContextTokens(long tokens, PiWeft.CodingAgent.ContextFold.FoldStatus? fold, bool hasUsageAnchor) =>
+		!hasUsageAnchor && fold is { RawTokens: > 0, ViewTokens: > 0 }
+			? Math.Max(0, tokens - Math.Max(0, fold.RawTokens - fold.ViewTokens))
 			: tokens;
 
 	public static SessionStatisticsDisplay Create(CodingAgentSession session)
@@ -62,7 +62,8 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 
 		var contextWatch = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 		var fold = session.Fold?.Status();
-		var context = EffectiveContextTokens(session.ContextTokens().Tokens, fold);
+		var (contextTokens, usageIndex) = session.ContextTokens();
+		var context = EffectiveContextTokens(contextTokens, fold, usageIndex is not null);
 		if (contextWatch is not null)
 		{
 			Diagnostics.Record("stats.context", contextWatch, $"tokens={context}");

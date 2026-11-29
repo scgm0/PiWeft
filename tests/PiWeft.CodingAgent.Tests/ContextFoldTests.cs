@@ -406,6 +406,44 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void UnreadableLatestSnapshotFallsBackToPrevious()
+	{
+		var branch = new List<SessionEntry>
+		{
+			new CustomEntry
+			{
+				CustomType = FoldStore.EntryType,
+				Data = new JsonObject
+				{
+					["kind"] = "state",
+					["blocks"] = new JsonArray(new JsonObject
+					{
+						["blockId"] = "b1",
+						["summary"] = "fallback",
+						["tier"] = 1,
+						["active"] = true,
+					}),
+					["nextBlockId"] = 2,
+				},
+			},
+			new CustomEntry
+			{
+				CustomType = FoldStore.EntryType,
+				Data = new JsonObject
+				{
+					["kind"] = "state",
+					["encoding"] = "br",
+					["payload"] = "not-base64",
+				},
+			},
+		};
+
+		var loaded = FoldStore.Load(branch);
+		Assert.Single(loaded.Blocks);
+		Assert.Equal("fallback", loaded.Blocks[0].Summary);
+	}
+
+	[Fact]
 	public void Decompress_RestoresOriginals()
 	{
 		var session = NewSession(
@@ -519,6 +557,30 @@ public sealed class ContextFoldTests : IDisposable
 		var decision = FoldNudge.Decide(high, config, [], recommendation, 500_000);
 		Assert.True(decision.ShouldInject);
 		Assert.Equal(FoldTier.Tier1, decision.Tier);
+	}
+
+	[Fact]
+	public void StatusDoesNotConsumeThePendingNudge()
+	{
+		var session = NewSession(
+			User(new string('a', 800)),
+			Assistant(new string('b', 800)),
+			User(new string('c', 800)),
+			Assistant(new string('d', 800)));
+		var engine = Engine(session, SmallConfig(2_000) with
+		{
+			GrowthFloor = 200,
+			GrowthCap = 200,
+			MinGrowthFloor = 50,
+			MinGrowthRatio = 0.1,
+		});
+
+		// 界面在请求前读状态，不能把这次 nudge 的节流时间戳写掉。
+		_ = engine.Status();
+		var (messages, ids) = Projection(session);
+		_ = engine.Transform(messages, ids, out var nudge);
+
+		Assert.Contains("Compressible ranges", nudge, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -688,9 +750,10 @@ public sealed class ContextFoldTests : IDisposable
 		Assert.Equal(1, status.ActiveBlocks);
 		Assert.Equal(1, status.TotalBlocks);
 		Assert.True(status.TokensCompressed > 0);
-		// 刚提交还没跑下一轮，保留上一轮请求的原文/视图 token，面板不显示 0。
+		// 提交后视图已经变小：状态必须按新状态重算，不能继续显示提交前的视图。
 		Assert.Equal(turn.RawTokens, status.RawTokens);
-		Assert.Equal(turn.ViewTokens, status.ViewTokens);
+		Assert.True(status.ViewTokens > 0);
+		Assert.NotEqual(turn.ViewTokens, status.ViewTokens);
 	}
 
 	[Fact]
@@ -844,6 +907,52 @@ public sealed class ContextFoldTests : IDisposable
 
 		Assert.Contains(FoldActions.TruncationMarker, text, StringComparison.Ordinal);
 		Assert.DoesNotContain(new string('z', 5000), text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void FoldedHistoryDoesNotTriggerNudgeOrTruncateOnTheView()
+	{
+		var old = new string('a', 1_000);
+		var big = new string('z', 20_000);
+		var session = NewSession(
+			User(old), Assistant(old), User(old), Assistant(old),
+			User(old), Assistant(old), User(old), Assistant(old),
+			User("run"), Call("call-1", "bash", "running"), Result("call-1", "bash", big), Assistant("done"));
+		var engine = Engine(session, SmallConfig(20_000) with
+		{
+			TruncateThreshold = 0.95,
+			MinContextLimitPct = 0.45,
+			PreserveRecentMessages = 1,
+		});
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00008 Old\nsummary"), turn.ViewTokens);
+		engine.Commit(applied.State);
+
+		var (messages, ids) = Projection(session);
+		var rendered = engine.Transform(messages, ids, out var nudge);
+		var text = string.Join("\n", rendered.Select(FoldText.VisibleText));
+
+		Assert.DoesNotContain(FoldActions.TruncationMarker, text, StringComparison.Ordinal);
+		Assert.Equal(string.Empty, nudge);
+	}
+
+	[Fact]
+	public void StatusRefreshesWhenTheBranchRevisionChanges()
+	{
+		var session = NewSession(User("opening"), Assistant("answer one"), User("current"), Assistant("next"), User("latest"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 First\nsummary"), turn.ViewTokens);
+		engine.Commit(applied.State);
+		var before = engine.Status();
+		Assert.NotNull(before);
+
+		session.AppendMessage(User("later"));
+		var after = engine.Status();
+		Assert.NotNull(after);
+		Assert.True(after.RawTokens > before.RawTokens);
 	}
 
 	[Fact]
