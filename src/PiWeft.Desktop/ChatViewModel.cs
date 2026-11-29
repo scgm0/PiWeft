@@ -97,11 +97,9 @@ public sealed record ChatImage
 		return true;
 	}
 
-	/// 从会话块建快照：字节来源只保留 Origin，字符串来源保留原文，不产生第二份表示。
-	internal static ChatImage From(ImageContent image) =>
-		image.IsByteBacked
-			? new ChatImage(image)
-			: new ChatImage(image.Data, image.MimeType) { Origin = image };
+	/// 从会话块建快照：只保留 Origin，不复制 base64。
+	/// 追加写盘后原块会被改成按需读取，界面若另存一份字符串就释放不掉。
+	internal static ChatImage From(ImageContent image) => new(image);
 
 	/// 回到会话块；没有本地副本时直接复用 Origin，避免再复制一份载荷。
 	internal ImageContent ToContent() =>

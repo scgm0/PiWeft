@@ -1,6 +1,7 @@
 using System.Reflection;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
+using PiWeft.Ai;
 using Xunit;
 using static PiWeft.Desktop.Tests.VisualTree;
 
@@ -97,6 +98,22 @@ public sealed class ImagePreviewTests
 		Assert.NotNull(PreviewImage(preview).Source);
 		preview.Hide();
 		Assert.Null(PreviewImage(preview).Source);
+	}
+
+	[Fact]
+	public void ChatImageTracksOriginAfterAdoption()
+	{
+		var origin = new ImageContent
+		{
+			Data = Convert.ToBase64String([1, 2, 3]),
+			MimeType = "image/png",
+		};
+		var image = ChatImage.From(origin);
+
+		// 只持 Origin 时，追加写盘后原块改成 lazy，界面不会还留着一份 base64 副本。
+		Assert.True(image.TryGetBytes(out var bytes));
+		Assert.Equal(new byte[] { 1, 2, 3 }, bytes);
+		Assert.Same(origin, image.ToContent());
 	}
 
 	[Fact]
