@@ -9,6 +9,9 @@ public sealed record ContextFoldSettings
 	/// <summary>是否启用 tier-2 / tier-3 蒸馏。</summary>
 	public bool TiersEnabled { get; init; } = true;
 
+	/// <summary>是否注册块生命周期工具（retire / restore / rewrite）。</summary>
+	public bool BlockOpsEnabled { get; init; }
+
 	/// <summary>tier-1 块数量触发 tier-2 蒸馏。</summary>
 	public int Tier2Trigger { get; init; } = 1000;
 
@@ -71,6 +74,8 @@ public sealed record ContextFoldSettings
 public sealed record ContextFoldFile
 {
 	public bool? TiersEnabled { get; init; }
+
+	public bool? BlockOpsEnabled { get; init; }
 
 	public int? Tier2Trigger { get; init; }
 

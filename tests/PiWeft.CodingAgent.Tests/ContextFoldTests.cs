@@ -943,4 +943,144 @@ public sealed class ContextFoldTests : IDisposable
 		});
 		Assert.False(restored.IsError);
 	}
+
+	[Fact]
+	public void BlockOps_RetireRestoreAndRewrite()
+	{
+		var state = new FoldState();
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Summary = "old summary",
+			Active = true,
+			CompressedTokens = 500,
+		});
+
+		var retired = FoldActions.Retire(state, "b1");
+		Assert.True(retired.Ok);
+		Assert.NotNull(retired.State);
+		Assert.True(retired.State!.BlockById("b1")!.Retired);
+		Assert.False(state.BlockById("b1")!.Retired);
+
+		var repeated = FoldActions.Retire(retired.State, "b1");
+		Assert.True(repeated.Ok);
+		Assert.Null(repeated.State);
+
+		var restored = FoldActions.Restore(retired.State, "b1");
+		Assert.True(restored.Ok);
+		Assert.False(restored.State!.BlockById("b1")!.Retired);
+
+		var rewritten = FoldActions.Rewrite(restored.State, "b1", "new summary", 100);
+		Assert.True(rewritten.Ok);
+		var block = rewritten.State!.BlockById("b1")!;
+		Assert.Equal("new summary", block.Summary);
+		Assert.Equal("old summary", block.PreviousSummary);
+		Assert.True(block.RewrittenAt > 0);
+		Assert.Equal(500, block.CompressedTokens);
+
+		var inactive = state.BlockById("b1")!;
+		inactive.Active = false;
+		var rejected = FoldActions.Retire(state, "b1");
+		Assert.False(rejected.Ok);
+		Assert.Contains("only active blocks can be operated on", rejected.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void SnapshotPersistsBlockLifecycleFields()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("answer one"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 One\nsummary one"), turn.RawTokens);
+		var block = Assert.Single(applied.State.Blocks);
+		block.Retired = true;
+		block.PreviousSummary = "earlier";
+		block.RewrittenAt = 1234;
+		engine.Commit(applied.State);
+
+		var loaded = FoldStore.Load(session.GetBranch());
+		var restored = Assert.Single(loaded.Blocks);
+		Assert.True(restored.Retired);
+		Assert.Equal("earlier", restored.PreviousSummary);
+		Assert.Equal(1234, restored.RewrittenAt);
+	}
+
+	[Fact]
+	public async Task Tools_BlockOpsOnlyWhenEnabledAndSurviveDecompress()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("answer one"),
+			User("current"));
+		var engine = Engine(session, new FoldConfig
+		{
+			ModelContextLimit = 10_000,
+			MinCompressRangeChars = 10,
+			MinSummaryChars = 1,
+			PreserveRecentMessages = 1,
+			PreserveRecentTokens = 1,
+		});
+		var disabled = ContextFoldTools.Create(() => engine, () => _root);
+		Assert.DoesNotContain(disabled, static tool => tool.Tool.Name == ContextFoldTools.RetireBlock);
+
+		var tools = ContextFoldTools.Create(() => engine, () => _root, blockOps: true);
+		var compress = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Compress).Tool;
+		var compressed = await compress.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-1",
+			ToolName = ContextFoldTools.Compress,
+			Arguments = new JsonObject { ["content"] = "m00001–m00002 First\nsummary of the first exchange" },
+		});
+		Assert.False(compressed.IsError);
+
+		var retire = tools.Single(tool => tool.Tool.Name == ContextFoldTools.RetireBlock).Tool;
+		var retired = await retire.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-2",
+			ToolName = ContextFoldTools.RetireBlock,
+			Arguments = new JsonObject { ["blockId"] = "b1" },
+		});
+		Assert.False(retired.IsError);
+
+		var status = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Status).Tool;
+		var report = await status.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-3",
+			ToolName = ContextFoldTools.Status,
+			Arguments = new JsonObject(),
+		});
+		var text = string.Join("\n", report.Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.Contains("0 resident, 1 retired", text, StringComparison.Ordinal);
+
+		var restore = tools.Single(tool => tool.Tool.Name == ContextFoldTools.RestoreBlock).Tool;
+		var resident = await restore.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-4",
+			ToolName = ContextFoldTools.RestoreBlock,
+			Arguments = new JsonObject { ["blockId"] = "b1" },
+		});
+		Assert.False(resident.IsError);
+
+		var decompress = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Decompress).Tool;
+		var restored = await decompress.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-5",
+			ToolName = ContextFoldTools.Decompress,
+			Arguments = new JsonObject { ["blockId"] = "b1", ["full"] = true },
+		});
+		Assert.False(restored.IsError);
+
+		var rejected = await restore.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-6",
+			ToolName = ContextFoldTools.RestoreBlock,
+			Arguments = new JsonObject { ["blockId"] = "b1" },
+		});
+		Assert.True(rejected.IsError);
+	}
 }

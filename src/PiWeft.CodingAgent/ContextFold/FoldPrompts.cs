@@ -135,7 +135,7 @@ public static class FoldPrompts
 	public const string ToolsSection = """
 		TOOLS
 
-		You have four context-management tools:
+		You have these context-management tools:
 
 		- compress — Replace consumed conversation ranges with self-contained summaries you write. ONE call carries EVERY range: compress({ content: "m00150–m00220 Auth\nsummary…\nm00300–m00350 Deploy\nsummary…" }) — one plain string, one block per range, each block starting with its 'mNNNNN–mNNNNN optional topic' header line followed by that block's summary. A single range is the same shape with one block. Never split a batch into one call per range.
 		- decompress — Restore a previously compressed block's content. By default restores one tier up (T2→T1 summaries, not raw messages); a leaf block has no lower tier, so the default already returns its content. Use full: true to restore all the way to original messages. Use toFile to write to file instead of inflating context. Example: decompress({ blockId: "b5" }) or decompress({ blockId: "b5", toFile: "path" }) or decompress({ blockId: "b5", full: true }).
@@ -167,11 +167,43 @@ public static class FoldPrompts
 	public const string StatusToolDescription =
 		"Show context usage and compressible ranges. No args = overview; pass scope/view/tool/sort/limit for targeted listings.";
 
+	public const string RetireToolDescription =
+		"Move an active block's summary out of the request view. Covered messages stay folded and remain searchable and decompressable. Use for active blocks only.";
+
+	public const string RestoreToolDescription =
+		"Bring a retired block's summary back into the request view. Use for active blocks only.";
+
+	public const string RewriteToolDescription =
+		"Replace an active block's summary. The previous summary is kept for one rollback; covered messages and token accounting do not change.";
+
+	public const string BlockLifecycleSection = """
+		BLOCK LIFECYCLE
+
+		An active block can be retired, restored, or rewritten:
+
+		- acp_retire — move a block's summary out of the request view without losing it. Covered messages stay folded, and decompress/search_context still work.
+		- acp_restore — bring a retired summary back into the request view.
+		- acp_rewrite — replace a block's summary; the previous summary is kept for one rollback, and token accounting does not change.
+
+		All three operate only on active blocks. Run acp_status for current block ids. Retire blocks whose details are unlikely to be needed soon; keep decisions, paths, and error text visible.
+		""";
+
 	/// <summary>真实工具形态的系统提示词章节。</summary>
-	public static string SystemPrompt() => string.Join("\n\n",
-		CompressPhilosophy,
-		HowToCompressRules,
-		AcpTags,
-		ToolsSection,
-		SummariesInContext);
+	public static string SystemPrompt(bool blockOps = false)
+	{
+		var sections = new List<string>
+		{
+			CompressPhilosophy,
+			HowToCompressRules,
+			AcpTags,
+			ToolsSection,
+		};
+		if (blockOps)
+		{
+			sections.Add(BlockLifecycleSection);
+		}
+
+		sections.Add(SummariesInContext);
+		return string.Join("\n\n", sections);
+	}
 }

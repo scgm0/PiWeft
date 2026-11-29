@@ -11,6 +11,8 @@ public static class FoldActions
 
 	public sealed record DecompressOutcome(string Text, bool Ok, FoldState? State);
 
+	public sealed record BlockOpOutcome(string Text, bool Ok, FoldState? State);
+
 	/// <summary>恢复一个块：默认只解一层，<paramref name="full"/> 解到原文，<paramref name="toFile"/> 写到文件。</summary>
 	public static DecompressOutcome Decompress(
 		FoldState input,
@@ -459,6 +461,126 @@ public static class FoldActions
 		}
 
 		return replaced;
+	}
+
+	/// <summary>把 active 块的摘要移出请求视图；覆盖的消息继续隐藏。<paramref name="blockId"/> 重复 retire 是无操作。</summary>
+	public static BlockOpOutcome Retire(FoldState input, string blockId)
+	{
+		if (input.BlockById(blockId) is not { } block)
+		{
+			return NotActive("retire", blockId, null);
+		}
+
+		if (!block.Active)
+		{
+			return NotActive("retire", blockId, block);
+		}
+
+		if (block.Retired)
+		{
+			return new BlockOpOutcome($"[block {blockId} is already retired — its summary is not in the view.]", true, null);
+		}
+
+		var state = Clone(input);
+		if (state.BlockById(blockId) is not { } target)
+		{
+			return new BlockOpOutcome($"[retire FAILED: block {blockId} disappeared while retiring.]", false, null);
+		}
+
+		target.Retired = true;
+		return new BlockOpOutcome(
+			$"[block {blockId} retired — summary left the view; its {block.EffectiveMessageIds.Count} covered message(s) stay folded. Use acp_restore to put the summary back.]",
+			true,
+			state);
+	}
+
+	/// <summary>让 retired 摘要重新进入请求视图；覆盖的消息保持折叠。</summary>
+	public static BlockOpOutcome Restore(FoldState input, string blockId)
+	{
+		if (input.BlockById(blockId) is not { } block)
+		{
+			return NotActive("restore", blockId, null);
+		}
+
+		if (!block.Active)
+		{
+			return NotActive("restore", blockId, block);
+		}
+
+		if (!block.Retired)
+		{
+			return new BlockOpOutcome($"[block {blockId} is already resident — its summary is in the view.]", true, null);
+		}
+
+		var state = Clone(input);
+		if (state.BlockById(blockId) is not { } target)
+		{
+			return new BlockOpOutcome($"[restore FAILED: block {blockId} disappeared while restoring.]", false, null);
+		}
+
+		target.Retired = false;
+		return new BlockOpOutcome(
+			$"[block {blockId} restored — summary is back in the view; its covered messages stay folded.]",
+			true,
+			state);
+	}
+
+	/// <summary>替换 active 块的摘要，保留上一版与改写时间；摘要 token 不变。</summary>
+	public static BlockOpOutcome Rewrite(FoldState input, string blockId, string summary, int maxSummaryChars)
+	{
+		if (string.IsNullOrWhiteSpace(summary))
+		{
+			return new BlockOpOutcome("[rewrite FAILED: summary is empty.]", false, null);
+		}
+
+		var rewritten = summary.Trim();
+		if (rewritten.Length > maxSummaryChars)
+		{
+			return new BlockOpOutcome(
+				$"[rewrite FAILED: summary is {rewritten.Length} chars; the limit is {maxSummaryChars}.]",
+				false,
+				null);
+		}
+
+		if (input.BlockById(blockId) is not { } block)
+		{
+			return NotActive("rewrite", blockId, null);
+		}
+
+		if (!block.Active)
+		{
+			return NotActive("rewrite", blockId, block);
+		}
+
+		if (string.Equals(block.Summary.Trim(), rewritten, StringComparison.Ordinal))
+		{
+			return new BlockOpOutcome($"[block {blockId} summary unchanged.]", true, null);
+		}
+
+		var state = Clone(input);
+		if (state.BlockById(blockId) is not { } target)
+		{
+			return new BlockOpOutcome($"[rewrite FAILED: block {blockId} disappeared while rewriting.]", false, null);
+		}
+
+		target.PreviousSummary = target.Summary;
+		target.Summary = rewritten;
+		target.RewrittenAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+		return new BlockOpOutcome(
+			$"[block {blockId} summary rewritten — {block.Summary.Length}→{rewritten.Length} chars; previous summary kept for one rollback.]",
+			true,
+			state);
+	}
+
+	private static BlockOpOutcome NotActive(string operation, string blockId, FoldBlock? block)
+	{
+		var reason = block is null
+			? $"block {blockId} does not exist in this session"
+			: $"block {blockId} is not active (distilled into a higher tier or consumed)";
+		return new BlockOpOutcome(
+			$"[{operation} FAILED: {reason} — only active blocks can be operated on. Run acp_status for current block ids.]",
+			false,
+			null);
 	}
 
 	private static string ResolvePath(string path, string? cwd)

@@ -290,12 +290,13 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		state.Blocks.Count == 0
 			? null
 			: new FoldStatus(
-				state.ActiveBlocks.Count(),
+				state.ActiveBlocks.Count(static block => !block.Retired),
 				state.Blocks.Count,
 				state.TokensCompressed,
 				rawTokens,
 				viewTokens,
-				state.CompressionCount);
+				state.CompressionCount,
+				state.ActiveBlocks.Count(static block => block.Retired));
 
 	/// <summary>工具侧使用：当前分支上的完整投影（未剪枝）与推荐。</summary>
 	public FoldTurn Snapshot()

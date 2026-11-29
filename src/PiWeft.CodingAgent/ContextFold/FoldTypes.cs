@@ -65,6 +65,15 @@ public sealed class FoldBlock
 	/// <summary>用户显式解压过的块，sync 不得把它重新激活。</summary>
 	public bool Expanded { get; set; }
 
+	/// <summary>摘要被 retire 后不再进入请求视图；覆盖的消息仍然隐藏。</summary>
+	public bool Retired { get; set; }
+
+	/// <summary>rewrite 前的摘要，保留一步回滚与审计。</summary>
+	public string? PreviousSummary { get; set; }
+
+	/// <summary>最近一次 rewrite 的时间（Unix 毫秒）。</summary>
+	public long RewrittenAt { get; set; }
+
 	public string? StartRef { get; init; }
 
 	public string? EndRef { get; init; }
@@ -87,6 +96,9 @@ public sealed class FoldBlock
 		OldGeneration = OldGeneration,
 		Active = Active,
 		Expanded = Expanded,
+		Retired = Retired,
+		PreviousSummary = PreviousSummary,
+		RewrittenAt = RewrittenAt,
 		StartRef = StartRef,
 		EndRef = EndRef,
 		CompressCallId = CompressCallId,
@@ -328,7 +340,8 @@ public sealed record FoldStatus(
 	long TokensCompressed,
 	long RawTokens,
 	long ViewTokens,
-	int Compressions);
+	int Compressions,
+	int RetiredBlocks = 0);
 
 /// <summary>一次 <c>compress</c> 的结果。</summary>
 public sealed record FoldCompressResult(

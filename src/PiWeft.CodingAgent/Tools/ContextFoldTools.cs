@@ -4,7 +4,7 @@ using PiWeft.CodingAgent.ContextFold;
 
 namespace PiWeft.CodingAgent.Tools;
 
-/// <summary>上下文折叠的四个工具：compress / decompress / search_context / acp_status。</summary>
+/// <summary>上下文折叠的四个基础工具：compress / decompress / search_context / acp_status；可选三个块操作工具。</summary>
 public static class ContextFoldTools
 {
 	public const string Compress = FoldItems.CompressToolName;
@@ -15,7 +15,13 @@ public static class ContextFoldTools
 
 	public const string Status = FoldItems.StatusToolName;
 
-	public static IReadOnlyList<BuiltinTool> Create(Func<FoldEngine?> fold, Func<string> cwd, Func<bool>? planMode = null) =>
+	public const string RetireBlock = "acp_retire";
+
+	public const string RestoreBlock = "acp_restore";
+
+	public const string RewriteBlock = "acp_rewrite";
+
+	public static IReadOnlyList<BuiltinTool> Create(Func<FoldEngine?> fold, Func<string> cwd, Func<bool>? planMode = null, bool blockOps = false) =>
 	[
 		new BuiltinTool(
 			new AgentTool
@@ -98,7 +104,75 @@ public static class ContextFoldTools
 			},
 			"Show context usage, active blocks and compressible ranges",
 			["Run acp_status before compressing when a ref is unknown or stale; it lists the current refs and block ids."]),
+		.. BlockOps(fold, blockOps),
 	];
+
+	private static IReadOnlyList<BuiltinTool> BlockOps(Func<FoldEngine?> fold, bool enabled)
+	{
+		if (!enabled)
+		{
+			return [];
+		}
+
+		return
+		[
+			new BuiltinTool(
+				new AgentTool
+				{
+					Name = RetireBlock,
+					Label = "Retire block",
+					PlanAccess = ToolPlanAccess.Allowed,
+					Description = FoldPrompts.RetireToolDescription,
+					Parameters = BlockIdParameters(),
+					Execute = invocation => Task.FromResult(Retire_Execute(fold(), invocation)),
+				},
+				"Move an active block's summary out of the view without losing it",
+				["Use acp_retire only for active blocks that no longer need to occupy context; its covered messages stay folded and remain searchable/decompressable."]),
+			new BuiltinTool(
+				new AgentTool
+				{
+					Name = RestoreBlock,
+					Label = "Restore block",
+					PlanAccess = ToolPlanAccess.Allowed,
+					Description = FoldPrompts.RestoreToolDescription,
+					Parameters = BlockIdParameters(),
+					Execute = invocation => Task.FromResult(Restore_Execute(fold(), invocation)),
+				},
+				"Bring a retired block's summary back into the view",
+				["Use acp_restore when a retired summary becomes relevant again; the block must still be active."]),
+			new BuiltinTool(
+				new AgentTool
+				{
+					Name = RewriteBlock,
+					Label = "Rewrite block summary",
+					PlanAccess = ToolPlanAccess.Allowed,
+					Description = FoldPrompts.RewriteToolDescription,
+					Parameters = new JsonObject
+					{
+						["type"] = "object",
+						["properties"] = new JsonObject
+						{
+							["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Active block ID (e.g. b5)" },
+							["summary"] = new JsonObject { ["type"] = "string", ["description"] = "Replacement summary; keeps the previous version for one rollback" },
+						},
+						["required"] = new JsonArray("blockId", "summary"),
+					},
+					Execute = invocation => Task.FromResult(Rewrite_Execute(fold(), invocation)),
+				},
+				"Replace an active block's summary",
+				["Use acp_rewrite when the stored summary is stale or wrong; the covered messages and token accounting do not change."]),
+		];
+	}
+
+	private static JsonObject BlockIdParameters() => new()
+	{
+		["type"] = "object",
+		["properties"] = new JsonObject
+		{
+			["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Active block ID (e.g. b5)" },
+		},
+		["required"] = new JsonArray("blockId"),
+	};
 
 	private static JsonObject CompressParameters() => new()
 	{
@@ -226,6 +300,93 @@ public static class ContextFoldTools
 			Text(invocation.Arguments, "sort"),
 			Math.Clamp(Number(invocation.Arguments, "limit", 30), 1, 500));
 		return AgentToolResult.Text(text);
+	}
+
+	private static AgentToolResult Retire_Execute(FoldEngine? fold, AgentToolInvocation invocation)
+	{
+		if (fold is null)
+		{
+			return AgentToolResult.Error("No active session for the acp_retire tool.");
+		}
+
+		var blockId = Text(invocation.Arguments, "blockId");
+		if (string.IsNullOrWhiteSpace(blockId))
+		{
+			return AgentToolResult.Error("[acp_retire FAILED: blockId is required]");
+		}
+
+		FoldActions.BlockOpOutcome outcome;
+		lock (fold.SyncRoot)
+		{
+			var turn = fold.Snapshot();
+			outcome = FoldActions.Retire(turn.State, blockId.Trim());
+			if (outcome.State is { } state)
+			{
+				fold.Commit(state);
+			}
+		}
+
+		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
+	}
+
+	private static AgentToolResult Restore_Execute(FoldEngine? fold, AgentToolInvocation invocation)
+	{
+		if (fold is null)
+		{
+			return AgentToolResult.Error("No active session for the acp_restore tool.");
+		}
+
+		var blockId = Text(invocation.Arguments, "blockId");
+		if (string.IsNullOrWhiteSpace(blockId))
+		{
+			return AgentToolResult.Error("[acp_restore FAILED: blockId is required]");
+		}
+
+		FoldActions.BlockOpOutcome outcome;
+		lock (fold.SyncRoot)
+		{
+			var turn = fold.Snapshot();
+			outcome = FoldActions.Restore(turn.State, blockId.Trim());
+			if (outcome.State is { } state)
+			{
+				fold.Commit(state);
+			}
+		}
+
+		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
+	}
+
+	private static AgentToolResult Rewrite_Execute(FoldEngine? fold, AgentToolInvocation invocation)
+	{
+		if (fold is null)
+		{
+			return AgentToolResult.Error("No active session for the acp_rewrite tool.");
+		}
+
+		var blockId = Text(invocation.Arguments, "blockId");
+		if (string.IsNullOrWhiteSpace(blockId))
+		{
+			return AgentToolResult.Error("[acp_rewrite FAILED: blockId is required]");
+		}
+
+		var summary = Text(invocation.Arguments, "summary");
+		if (string.IsNullOrWhiteSpace(summary))
+		{
+			return AgentToolResult.Error("[acp_rewrite FAILED: summary is required]");
+		}
+
+		FoldActions.BlockOpOutcome outcome;
+		lock (fold.SyncRoot)
+		{
+			var turn = fold.Snapshot();
+			outcome = FoldActions.Rewrite(turn.State, blockId.Trim(), summary, fold.CurrentConfig.MaxSummaryChars);
+			if (outcome.State is { } state)
+			{
+				fold.Commit(state);
+			}
+		}
+
+		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
 	}
 
 	private static string? Text(JsonObject arguments, string name) =>

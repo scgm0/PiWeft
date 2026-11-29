@@ -30,6 +30,18 @@
 | `search_context` | 在摘要块与被折叠的原文里按关键词检索。 |
 | `acp_status` | 上下文构成、块账本、可压缩区间；`scope:"uncompressed"` + `view:"messages"` 逐条列引用。CLI 里用 `/acp [compressed|uncompressed|messages]` 看同一份报告。 |
 
+## 块操作
+
+`blockOpsEnabled` 打开后多三个工具，只对仍 active 的块生效：
+
+| 工具 | 作用 |
+| --- | --- |
+| `acp_retire` | 摘要退出请求视图，覆盖的消息继续折叠；`decompress`、`search_context` 仍可访问。 |
+| `acp_restore` | 把 retired 摘要放回视图，覆盖范围不变。 |
+| `acp_rewrite` | 替换摘要，保留上一版与改写时间，块的 token 估计不变。 |
+
+`acp_status` 把块分成 resident 与 retired 两栏。`decompress` 后块变为 inactive，不能再 retire/restore/rewrite，需要重新 `compress`。默认关闭，避免模型在普通压缩里误操作。
+
 ## 触发
 
 不按固定轮次压缩。同时满足两个条件才注入 nudge：
@@ -58,6 +70,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 | `emergencyThresholdPct` | 0.95 | 紧急提醒线 |
 | `truncateThreshold` | 0.95 | 应急截断线 |
 | `promotionThreshold` | 5 | 块存活多少轮后算老世代 |
+| `blockOpsEnabled` | false | 启用 `acp_retire` / `acp_restore` / `acp_rewrite` |
 
 在 `settings.json` 的 `contextFold` 块里只写要改的键，项目层覆盖全局层：
 
@@ -87,11 +100,11 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 - 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放，旧快照不再解析成对象树，只在恢复分支时解压最后一份。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
 - `search_context` 是按词频的关键词检索，没有上游的索引与词干化。
-- 没有 `ccr` / `absorb` / `crush` / `acp_retire` / `acp_restore` / `acp_rewrite`，也没有缓存账本和 terminal-escape 信号。
+- `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；没有 `ccr` / `absorb` / `crush`，也没有缓存账本和 terminal-escape 信号。
 
 ## 没有移植的部分
 
-网络代理、MITM 证书、四套 wire 协议适配、会话 id 指纹与引用钉、统一存储与 index.db、增量轮次、缓存账本、自动更新、远程公告、web 面板、`absorb` / `retire` / `restore` / `rewrite`。这些是服务所有宿主的成本，内置到单一宿主里没有对应收益。
+网络代理、MITM 证书、四套 wire 协议适配、会话 id 指纹与引用钉、统一存储与 index.db、增量轮次、缓存账本、自动更新、远程公告、web 面板、`absorb`。这些是服务所有宿主的成本，内置到单一宿主里没有对应收益。
 
 ## 署名
 

@@ -30,7 +30,7 @@ public static class FoldStore
 		string? marker = null;
 		for (var index = start; index < branch.Count; index++)
 		{
-			if (TrySnapshot(branch[index], out var candidate))
+			if (TrySnapshot(branch[index], out var candidate, readPayload: false))
 			{
 				marker = candidate.Marker;
 			}
@@ -42,18 +42,16 @@ public static class FoldStore
 	/// <summary>加载最后一份快照，同时返回它的条目 id（引擎用它判断状态是否过期）。</summary>
 	public static (FoldState State, string? Marker) LoadWithMarker(IReadOnlyList<SessionEntry> branch)
 	{
-		SnapshotRef latest = default;
-		var found = false;
+		SessionEntry? latestEntry = null;
 		foreach (var entry in branch)
 		{
-			if (TrySnapshot(entry, out var candidate))
+			if (TrySnapshot(entry, out _, readPayload: false))
 			{
-				latest = candidate;
-				found = true;
+				latestEntry = entry;
 			}
 		}
 
-		if (!found)
+		if (latestEntry is null || !TrySnapshot(latestEntry, out var latest))
 		{
 			return (new FoldState(), null);
 		}
@@ -128,7 +126,7 @@ public static class FoldStore
 			?? throw new InvalidDataException("Context fold snapshot is not a JSON object.");
 	}
 
-	private static bool TrySnapshot(SessionEntry entry, out SnapshotRef snapshot)
+	private static bool TrySnapshot(SessionEntry entry, out SnapshotRef snapshot, bool readPayload = true)
 	{
 		snapshot = default;
 		if (entry is not CustomEntry custom ||
@@ -144,7 +142,12 @@ public static class FoldStore
 			payload["payload"] is JsonValue encoded &&
 			encoded.GetValueKind() == JsonValueKind.String)
 		{
-			snapshot = new SnapshotRef(custom.Id, null, null, encoded.GetValue<string>(), encoding!);
+			snapshot = new SnapshotRef(
+				custom.Id,
+				null,
+				null,
+				readPayload ? encoded.GetValue<string>() : null,
+				readPayload ? encoding! : string.Empty);
 			return true;
 		}
 
@@ -233,6 +236,9 @@ public static class FoldStore
 		["generation"] = block.OldGeneration ? "old" : "young",
 		["active"] = block.Active,
 		["expanded"] = block.Expanded,
+		["retired"] = block.Retired,
+		["previousSummary"] = block.PreviousSummary,
+		["rewrittenAt"] = block.RewrittenAt,
 		["startRef"] = block.StartRef,
 		["endRef"] = block.EndRef,
 		["compressCallId"] = block.CompressCallId,
@@ -254,6 +260,9 @@ public static class FoldStore
 		OldGeneration = string.Equals(Text(json, "generation"), "old", StringComparison.Ordinal),
 		Active = json["active"]?.GetValueKind() != System.Text.Json.JsonValueKind.False,
 		Expanded = Bool(json, "expanded"),
+		Retired = Bool(json, "retired"),
+		PreviousSummary = Text(json, "previousSummary"),
+		RewrittenAt = Number(json, "rewrittenAt", 0),
 		StartRef = Text(json, "startRef"),
 		EndRef = Text(json, "endRef"),
 		CompressCallId = Text(json, "compressCallId"),

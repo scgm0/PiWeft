@@ -76,6 +76,12 @@ public static class FoldPrune
 		var anchors = new List<Anchor>();
 		foreach (var block in state.ActiveBlocks)
 		{
+			// retired 摘要退出视图，但 covered 仍包含它，原文继续隐藏。
+			if (block.Retired)
+			{
+				continue;
+			}
+
 			if (block.CompressCallId is { Length: > 0 } originating &&
 				visibleCompressCalls.Contains(originating))
 			{

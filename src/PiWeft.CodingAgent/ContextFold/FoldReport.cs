@@ -62,8 +62,10 @@ public static class FoldReport
 		}
 
 		var blocks = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();
+		var retired = blocks.Where(static block => block.Retired).ToList();
+		blocks = blocks.Where(static block => !block.Retired).ToList();
 		lines.Add(string.Empty);
-		if (blocks.Count == 0)
+		if (blocks.Count == 0 && retired.Count == 0)
 		{
 			lines.Add("COMPRESSED BLOCKS");
 			lines.Add("  No compressed blocks.");
@@ -72,20 +74,33 @@ public static class FoldReport
 		{
 			var summaryTokens = blocks.Sum(static block => SummaryTokens(block));
 			var originalTokens = blocks.Sum(static block => block.CompressedTokens);
-			lines.Add($"COMPRESSED BLOCKS — {blocks.Count} active ({FoldText.FormatK(summaryTokens)} summary, {FoldText.FormatK(originalTokens)} original)");
-			var tier1 = blocks.Count(static block => block.Tier == FoldTier.Tier1);
-			var tier2 = blocks.Count(static block => block.Tier == FoldTier.Tier2);
-			var tier3 = blocks.Count(static block => block.Tier == FoldTier.Tier3);
-			lines.Add($"  Tier usage: T1 {tier1} | T2 {tier2} | T3 {tier3}");
-			lines.Add(string.Empty);
-			foreach (var block in blocks.Take(limit))
+			var counts = retired.Count == 0
+				? $"{blocks.Count} resident"
+				: $"{blocks.Count} resident, {retired.Count} retired";
+			lines.Add($"COMPRESSED BLOCKS — {counts} ({FoldText.FormatK(summaryTokens)} summary, {FoldText.FormatK(originalTokens)} original)");
+			if (blocks.Count > 0)
 			{
-				lines.Add($"  {block.BlockId} (T{(int)block.Tier})  {FoldText.FormatK(block.CompressedTokens)}→{FoldText.FormatK(SummaryTokens(block))}  {block.EffectiveMessageIds.Count} msgs  \"{block.Topic ?? "(no topic)"}\"");
+				var tier1 = blocks.Count(static block => block.Tier == FoldTier.Tier1);
+				var tier2 = blocks.Count(static block => block.Tier == FoldTier.Tier2);
+				var tier3 = blocks.Count(static block => block.Tier == FoldTier.Tier3);
+				lines.Add($"  Tier usage: T1 {tier1} | T2 {tier2} | T3 {tier3}");
+				lines.Add(string.Empty);
+				foreach (var block in blocks.Take(limit))
+				{
+					lines.Add($"  {block.BlockId} (T{(int)block.Tier})  {FoldText.FormatK(block.CompressedTokens)}→{FoldText.FormatK(SummaryTokens(block))}  {block.EffectiveMessageIds.Count} msgs  \"{block.Topic ?? "(no topic)"}\"");
+				}
+
+				if (blocks.Count > limit)
+				{
+					lines.Add($"  ... and {blocks.Count - limit} more blocks not shown (scope:\"compressed\", limit:{blocks.Count} for full list)");
+				}
 			}
 
-			if (blocks.Count > limit)
+			if (retired.Count > 0)
 			{
-				lines.Add($"  ... and {blocks.Count - limit} more blocks not shown (scope:\"compressed\", limit:{blocks.Count} for full list)");
+				var shown = string.Join(", ", retired.Take(limit).Select(static block => block.BlockId));
+				var more = retired.Count > limit ? $" ... and {retired.Count - limit} more" : string.Empty;
+				lines.Add($"  Retired: {shown}{more}");
 			}
 		}
 
@@ -265,9 +280,12 @@ public static class FoldReport
 		string? sort,
 		int limit)
 	{
+		var retiredCount = blocks.Count(static block => block.Retired);
+		var residentCount = blocks.Count - retiredCount;
+		var counts = retiredCount == 0 ? $"{residentCount} resident" : $"{residentCount} resident, {retiredCount} retired";
 		var lines = new List<string>
 		{
-			$"COMPRESSED BLOCKS — {blocks.Count} active ({FoldText.FormatK(state.TokensCompressed)} original folded, {state.CompressionCount} block(s) created)",
+			$"COMPRESSED BLOCKS — {counts} ({FoldText.FormatK(state.TokensCompressed)} original folded, {state.CompressionCount} block(s) created)",
 			string.Empty,
 		};
 		var ordered = string.Equals(sort, "time", StringComparison.OrdinalIgnoreCase)
@@ -275,7 +293,7 @@ public static class FoldReport
 			: blocks.OrderByDescending(static block => block.CompressedTokens).ToList();
 		foreach (var block in ordered.Take(limit))
 		{
-			var stateText = block.Active ? "active" : "consumed";
+			var stateText = block.Retired ? "retired" : block.Active ? "active" : "consumed";
 			lines.Add($"  {block.BlockId} (T{(int)block.Tier}, {stateText})  {block.StartRef}–{block.EndRef}  {FoldText.FormatK(block.CompressedTokens)}→{FoldText.FormatK(SummaryTokens(block))}  {block.EffectiveMessageIds.Count} msgs  \"{block.Topic ?? "(no topic)"}\"");
 			if (block.DirectBlockIds.Count > 0)
 			{

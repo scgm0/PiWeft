@@ -461,7 +461,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			? new Lazy<AgentTool>(CreateToolSearchTool)
 			: null;
 
-		// builtin:context-fold：上下文折叠层与四个工具。工具不进 defaultTools，
+		// builtin:context-fold：上下文折叠层与四个基础工具；blockOpsEnabled 再加三个块操作。
 		// 由扩展开关整体启停；停用后即使调用方传入也不加载。
 		if (Settings.IsBuiltinExtensionEnabled(ExtensionRules.ContextFoldBuiltin))
 		{
@@ -471,7 +471,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");
 			}
 
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled))
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled))
 			{
 				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
 				{
@@ -2387,7 +2387,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (PlanExecutionSection() is { } planExecution) Merge()["plan_execution"] = planExecution;
 		if (GoalSection() is { } goal) Merge()["goal_mode"] = goal;
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
-		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt();
+		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt(Settings.ContextFold.BlockOpsEnabled);
 
 		return _systemPromptSections with
 		{
@@ -4986,7 +4986,8 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private static bool IsContextFoldTool(string name) =>
 		name is ContextFoldTools.Compress or ContextFoldTools.Decompress or
-			ContextFoldTools.SearchContext or ContextFoldTools.Status;
+			ContextFoldTools.SearchContext or ContextFoldTools.Status or
+			ContextFoldTools.RetireBlock or ContextFoldTools.RestoreBlock or ContextFoldTools.RewriteBlock;
 
 	/// 替换生效的工具集，例如 MCP 服务器宣告 <c>tools/list_changed</c> 之后。系统提示词会
 	/// 用新的工具声明重建，未变动的工具沿用已有的措辞。
@@ -5025,14 +5026,12 @@ public sealed partial class CodingAgentSession : IDisposable
 			tools = [.. tools.Where(static tool => !string.Equals(tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal))];
 		}
 
-		// 折叠工具不进调用方的工具列表，MCP 刷新后要补回来；停用时则剔除。
-		if (_contextFold is null)
+		// 折叠工具不进调用方的工具列表，MCP 刷新后要补回来；停用时则剔除。先全部剔除再按当前设置重建，
+		// 这样运行中关闭块操作也不会留下旧工具。
+		tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
+		if (_contextFold is not null)
 		{
-			tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
-		}
-		else
-		{
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled))
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled))
 			{
 				if (tools.All(existing => !string.Equals(existing.Name, tool.Tool.Name, StringComparison.Ordinal)))
 				{
