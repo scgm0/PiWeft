@@ -1,5 +1,8 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using PiWeft.Ai.Json;
 
 namespace PiWeft.Ai;
 
@@ -10,6 +13,19 @@ public sealed record Tool
 	public string Description { get; init; } = string.Empty;
 
 	public JsonObject Parameters { get; init; } = new();
+
+	private static readonly ConditionalWeakTable<Tool, CachedText> ParametersJsonCache = new();
+
+	private sealed class CachedText
+	{
+		public required string Value { get; init; }
+	}
+
+	/// <summary>参数 schema 的 JSON 文本；首次访问时序列化并复用，工具声明通常跨轮不变。</summary>
+	[JsonIgnore]
+	public string ParametersJson => ParametersJsonCache
+		.GetValue(this, static tool => new CachedText { Value = tool.Parameters.ToJsonString(PiJson.NodeOptions) })
+		.Value;
 
 	public JsonNode? ConstrainedSampling { get; init; }
 }

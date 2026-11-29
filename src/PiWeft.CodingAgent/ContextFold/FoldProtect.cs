@@ -104,7 +104,8 @@ public static class FoldProtect
 		FoldConfig config,
 		HashSet<string> agedCompressCallIds,
 		HashSet<string> failedCompressCallIds,
-		IReadOnlyList<FoldItem> items)
+		IReadOnlyList<FoldItem> items,
+		HashSet<string>? compressCallIds = null)
 	{
 		if (item.Kind == FoldKind.System || item.IsCheckpoint)
 		{
@@ -118,8 +119,10 @@ public static class FoldProtect
 		}
 
 		// 只有最新几次压缩交换是承重元数据；更旧的折掉不影响解压与检索。
+		// 先按一次扫描建好的集合查 callId，不能对每个工具结果都重扫 items。
 		if (item.IsCompressTool ||
-			(item.ToolCallId is { Length: > 0 } callId && IsCompressCall(callId, items)))
+			(item.ToolCallId is { Length: > 0 } callId &&
+				(compressCallIds ?? CollectCompressCallIds(items)).Contains(callId)))
 		{
 			return !IsAgedCompressExchange(item, agedCompressCallIds);
 		}
@@ -144,8 +147,25 @@ public static class FoldProtect
 		return false;
 	}
 
-	private static bool IsCompressCall(string toolCallId, IReadOnlyList<FoldItem> items) =>
-		items.Any(item => item.IsCompressTool && item.ToolCallIds.Contains(toolCallId, StringComparer.Ordinal));
+	/// <summary>一次扫描收集 compress 交换的调用 id；结果侧按集合查，避免每个工具结果重扫全表。</summary>
+	public static HashSet<string> CollectCompressCallIds(IReadOnlyList<FoldItem> items)
+	{
+		var ids = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var item in items)
+		{
+			if (!item.IsCompressTool)
+			{
+				continue;
+			}
+
+			foreach (var id in item.ToolCallIds)
+			{
+				ids.Add(id);
+			}
+		}
+
+		return ids;
+	}
 
 	private static bool IsAgedCompressExchange(FoldItem item, HashSet<string> aged)
 	{
@@ -162,13 +182,15 @@ public static class FoldProtect
 		IReadOnlyList<FoldItem> items,
 		FoldConfig config,
 		HashSet<string> agedCompressCallIds,
-		HashSet<string> failedCompressCallIds)
+		HashSet<string> failedCompressCallIds,
+		HashSet<string>? compressCallIds = null)
 	{
+		compressCallIds ??= CollectCompressCallIds(items);
 		var ids = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var item in items)
 		{
 			if (item.ToolCallIds.Count == 0 ||
-				!IsMessageProtected(item, config, agedCompressCallIds, failedCompressCallIds, items))
+				!IsMessageProtected(item, config, agedCompressCallIds, failedCompressCallIds, items, compressCallIds))
 			{
 				continue;
 			}

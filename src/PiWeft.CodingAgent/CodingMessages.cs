@@ -118,10 +118,16 @@ public static class CodingMessages
 			builder.Append("\n\nCommand exited with code ").Append(exitCode.GetValue<int>());
 		}
 
-		if (raw?["truncated"]?.GetValue<bool>() == true &&
-			RawString(message, "fullOutputPath") is { Length: > 0 } fullOutputPath)
+		if (raw?["truncated"]?.GetValue<bool>() == true)
 		{
-			builder.Append("\n\n[Output truncated. Full output: ").Append(fullOutputPath).Append(']');
+			if (RawString(message, "fullOutputPath") is { Length: > 0 } fullOutputPath)
+			{
+				builder.Append("\n\n[Output truncated. Full output: ").Append(fullOutputPath).Append(']');
+			}
+			else if (RawString(message, "fullOutputError") is { Length: > 0 } fullOutputError)
+			{
+				builder.Append("\n\n[Output truncated. Full output could not be saved: ").Append(fullOutputError).Append(']');
+			}
 		}
 
 		return builder.ToString();
@@ -246,7 +252,8 @@ public static class CodingMessages
 		bool truncated,
 		string? fullOutputPath,
 		bool excludeFromContext,
-		long timestamp)
+		long timestamp,
+		string? fullOutputError = null)
 	{
 		var raw = new JsonObject
 		{
@@ -266,6 +273,10 @@ public static class CodingMessages
 		if (fullOutputPath is { Length: > 0 } path)
 		{
 			raw["fullOutputPath"] = path;
+		}
+		else if (fullOutputError is { Length: > 0 } error)
+		{
+			raw["fullOutputError"] = error;
 		}
 
 		if (excludeFromContext)

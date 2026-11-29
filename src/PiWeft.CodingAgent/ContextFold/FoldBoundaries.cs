@@ -172,7 +172,8 @@ public static class FoldBoundaries
 		covered ??= state.CoveredMessageIds();
 		var aged = FoldProtect.CollectAgedCompressCallIds(items);
 		var failed = FoldProtect.CollectFailedCompressCallIds(items);
-		var protectedCalls = FoldProtect.CollectProtectedCallIds(items, config, aged, failed);
+		var compressCalls = FoldProtect.CollectCompressCallIds(items);
+		var protectedCalls = FoldProtect.CollectProtectedCallIds(items, config, aged, failed, compressCalls);
 		var latestCalls = FoldProtect.CollectLatestProtectedCallIds(items, config);
 
 		var direct = new List<string>();
@@ -188,7 +189,7 @@ public static class FoldBoundaries
 				item.Kind == FoldKind.System ||
 				item.IsCheckpoint ||
 				zoneRefs.Contains(item.Ref ?? string.Empty) ||
-				FoldProtect.IsMessageProtected(item, config, aged, failed, items) ||
+				FoldProtect.IsMessageProtected(item, config, aged, failed, items, compressCalls) ||
 				FoldProtect.IsPairProtected(item, protectedCalls) ||
 				FoldProtect.IsLatestProtected(item, latestCalls))
 			{

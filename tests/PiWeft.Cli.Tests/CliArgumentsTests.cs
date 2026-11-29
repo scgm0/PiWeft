@@ -124,6 +124,7 @@ public class CliArgumentsTests
 			"--provider=anthropic",
 			"--thinking", "high",
 			"--session-dir", "/tmp/s",
+			"--agent-dir", "/tmp/agent",
 			"--name", "demo",
 			"-t", "read,edit",
 			"-xt", "bash",
@@ -140,6 +141,7 @@ public class CliArgumentsTests
 		Assert.Equal("anthropic", parsed.Provider);
 		Assert.Equal("high", parsed.ThinkingLevel);
 		Assert.Equal("/tmp/s", parsed.SessionDir);
+		Assert.Equal("/tmp/agent", parsed.AgentDir);
 		Assert.Equal("demo", parsed.SessionName);
 		Assert.Equal(["read", "edit"], parsed.Tools);
 		Assert.Equal(["bash"], parsed.ExcludeTools);

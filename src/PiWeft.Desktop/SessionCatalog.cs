@@ -527,10 +527,48 @@ public sealed class SessionCatalog
 		var targetDirectory = Path.GetDirectoryName(trashDirectory)
 			?? throw new InvalidOperationException($"归档目录没有父目录：{trashDirectory}");
 
+		// 父会话归档时关联子会话一起收走；先按清单把子会话搬回各自项目，再恢复父会话。
+		// 缺文件的子项（已被单独恢复或清理）跳过，不让一份旧清单挡住父会话。
+		foreach (var child in SessionArchive.Read(resolved))
+		{
+			var childTrash = SessionArchive.TrashPathFor(child);
+			if (!File.Exists(childTrash))
+			{
+				continue;
+			}
+
+			var childTarget = Path.GetFullPath(child);
+			var childDirectory = Path.GetDirectoryName(childTarget)
+				?? throw new InvalidOperationException($"子会话路径没有父目录：{child}");
+			Directory.CreateDirectory(childDirectory);
+			File.Move(childTrash, childTarget, overwrite: true);
+		}
+
 		Directory.CreateDirectory(targetDirectory);
 		var target = Path.Combine(targetDirectory, Path.GetFileName(resolved));
 		File.Move(resolved, target, overwrite: true);
+		SessionArchive.Delete(resolved);
 		return target;
+	}
+
+	private static bool TryDelete(string path)
+	{
+		try
+		{
+			if (!File.Exists(path))
+			{
+				return false;
+			}
+
+			File.Delete(path);
+			return true;
+		}
+		// 只读文件、权限不足都不能让剩下的归档停在原地：能删多少删多少。
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			AppLog.Failure(AppLog.For<SessionCatalog>(), "Delete archived session", ex);
+			return false;
+		}
 	}
 
 	public int PurgeDeleted()
@@ -540,16 +578,21 @@ public sealed class SessionCatalog
 
 		foreach (var item in deleted)
 		{
-			try
+			// 父会话的清单里还记着一起收走的子会话：清父会话时把子文件与清单一起清掉。
+			foreach (var child in SessionArchive.Read(item.Path))
 			{
-				File.Delete(item.Path);
+				if (TryDelete(SessionArchive.TrashPathFor(child)))
+				{
+					removed++;
+				}
+			}
+
+			if (TryDelete(item.Path))
+			{
 				removed++;
 			}
-			// 只读文件、权限不足都不能让剩下的归档停在原地：能删多少删多少。
-			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-			{
-				AppLog.Failure(AppLog.For<SessionCatalog>(), "Delete archived session", ex);
-			}
+
+			SessionArchive.Delete(item.Path);
 		}
 
 		return removed;

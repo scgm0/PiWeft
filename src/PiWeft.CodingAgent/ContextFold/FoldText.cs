@@ -10,7 +10,6 @@ public static class FoldText
 
 	public const string TagClose = "</acp>";
 
-	/// <summary>与内核算一致：1K 以下原样，10K 以下一位小数，以上取整。</summary>
 	/// <summary>与内核一致的尺寸格式：1K 以下原样，10K 以下一位小数，以上取整。</summary>
 	public static string FormatTokens(long tokens)
 	{
@@ -156,7 +155,6 @@ public static class FoldText
 	}
 
 	/// <summary>消息的可见文本：工具调用参数不算正文。</summary>
-	/// <summary>消息的可见文本：工具调用参数不算正文。</summary>
 	public static string VisibleText(Message message) => message switch
 	{
 		SystemMessage system => system.Text,
@@ -167,7 +165,6 @@ public static class FoldText
 		_ => string.Empty,
 	};
 
-	/// <summary>消息里全部文本（含思考），用于摘要与检索。</summary>
 	/// <summary>消息里全部文本（含思考），用于摘要与检索。</summary>
 	public static string FullText(Message message) => message switch
 	{
@@ -298,7 +295,9 @@ public static class FoldText
 	{
 		if (content.IsText)
 		{
-			return (content.Text ?? string.Empty).Contains("```", StringComparison.Ordinal);
+			var text = content.Text ?? string.Empty;
+			// 只看开头 4K，和块路径一致；正文再长也不该为一处围栏把整篇扫一遍。
+			return text.AsSpan(0, Math.Min(4096, text.Length)).Contains("```", StringComparison.Ordinal);
 		}
 
 		return BlocksContainFence(content.Blocks ?? []);
@@ -329,18 +328,46 @@ public static class FoldText
 
 	private static string JoinText(IReadOnlyList<ContentBlock> blocks)
 	{
-		var builder = new StringBuilder();
+		// 单文本块是最常见形状：直接返回原串，免掉 StringBuilder 的扩容与拷贝。
+		TextContent? only = null;
+		var count = 0;
+		var length = 0;
 		foreach (var block in blocks)
 		{
 			if (block is TextContent text)
 			{
-				if (builder.Length > 0)
-				{
-					builder.Append('\n');
-				}
-
-				builder.Append(text.Text);
+				only = text;
+				count++;
+				length += text.TextLength;
 			}
+		}
+
+		if (count == 0)
+		{
+			return string.Empty;
+		}
+
+		if (count == 1)
+		{
+			return only!.Text;
+		}
+
+		var builder = new StringBuilder(length + count - 1);
+		var first = true;
+		foreach (var block in blocks)
+		{
+			if (block is not TextContent text)
+			{
+				continue;
+			}
+
+			if (!first)
+			{
+				builder.Append('\n');
+			}
+
+			builder.Append(text.Text);
+			first = false;
 		}
 
 		return builder.ToString();
@@ -348,7 +375,40 @@ public static class FoldText
 
 	private static string JoinAll(IReadOnlyList<ContentBlock> blocks)
 	{
-		var builder = new StringBuilder();
+		if (blocks.Count == 1)
+		{
+			return blocks[0] switch
+			{
+				TextContent text => text.Text,
+				ThinkingContent thinking => thinking.Thinking,
+				_ => string.Empty,
+			};
+		}
+
+		var length = 0;
+		var count = 0;
+		foreach (var block in blocks)
+		{
+			switch (block)
+			{
+				case TextContent { TextLength: > 0 } text:
+					length += text.TextLength;
+					count++;
+					break;
+				case ThinkingContent { Thinking.Length: > 0 } thinking:
+					length += thinking.Thinking.Length;
+					count++;
+					break;
+			}
+		}
+
+		if (count == 0)
+		{
+			return string.Empty;
+		}
+
+		var builder = new StringBuilder(length + count - 1);
+		var first = true;
 		foreach (var block in blocks)
 		{
 			var text = block switch
@@ -363,12 +423,13 @@ public static class FoldText
 				continue;
 			}
 
-			if (builder.Length > 0)
+			if (!first)
 			{
 				builder.Append('\n');
 			}
 
 			builder.Append(text);
+			first = false;
 		}
 
 		return builder.ToString();

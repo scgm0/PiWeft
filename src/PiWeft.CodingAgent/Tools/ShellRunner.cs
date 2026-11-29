@@ -12,6 +12,9 @@ public sealed record ShellResult(string Output, int? ExitCode, bool Cancelled)
 	/// 超长命令的完整输出（落到临时文件）。未超过内存窗口时为 <c>null</c>，Output 本身就是全文。
 	public string? FullOutputPath { get; init; }
 
+	/// 完整输出落盘失败的原因；成功或不需要落盘时为 <c>null</c>。
+	public string? FullOutputError { get; init; }
+
 	/// 整条命令实际输出的字节数与行数（含已滚出内存窗口的部分）。
 	public long TotalBytes { get; init; }
 
@@ -1135,6 +1138,7 @@ public static partial class ShellRunner
 		private FileStream? _file;
 		private string? _path;
 		private bool _fileUnavailable;
+		private string? _fileError;
 		private bool _closed;
 		private bool _tailTruncated;
 		private bool _tailStartsAtLineBoundary = true;
@@ -1224,6 +1228,7 @@ public static partial class ShellRunner
 				return new ShellResult(SnapshotTextLocked(), exitCode, cancelled)
 				{
 					FullOutputPath = !_fileUnavailable ? _path : null,
+					FullOutputError = _fileError,
 					TotalBytes = _totalTextBytes,
 					TotalLines = _totalLines,
 					OutputTruncated = _tailTruncated,
@@ -1451,6 +1456,7 @@ public static partial class ShellRunner
 				// 临时目录不可写：退化成只有尾部窗口，不让 shell 因为落盘失败而失败。
 				_pendingBytes.Clear();
 				_fileUnavailable = true;
+				_fileError = exception.Message;
 				_file?.Dispose();
 				_file = null;
 				if (_path is not null)
@@ -1484,6 +1490,7 @@ public static partial class ShellRunner
 					// 字节数照旧算：文本已经产生了，TotalBytes 不能因为落盘失败变小。
 					_pendingBytes.Clear();
 					_fileUnavailable = true;
+					_fileError = exception.Message;
 					_file?.Dispose();
 					_file = null;
 					if (_path is not null)

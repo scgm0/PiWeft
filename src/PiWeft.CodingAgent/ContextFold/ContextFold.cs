@@ -297,9 +297,10 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 				rawTokens,
 				viewTokens,
 				state.CompressionCount,
-				state.ActiveBlocks.Count(static block => block.Retired));
+				state.ActiveBlocks.Count(static block => block.Retired),
+				[.. state.Blocks]);
 
-	/// <summary>工具侧使用：当前分支上的完整投影（未剪枝）与推荐。</summary>
+	/// <summary>工具侧使用：当前分支上的完整投影（未剪枝）与推荐。只读，不推进 nudge 节流。</summary>
 	public FoldTurn Snapshot()
 	{
 		var manager = CurrentSession();
@@ -310,7 +311,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 		lock (_gate)
 		{
-			return SnapshotLocked(manager, updateNudge: true);
+			// acp_status / search_context / decompress 都走这里。工具描述让模型压缩前先看状态，
+			// 若在这里推进 LastNudgeShownTokens，下一次请求的增长就从当前值算起，提示被吞掉一轮。
+			return SnapshotLocked(manager, updateNudge: false);
 		}
 	}
 

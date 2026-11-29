@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
@@ -94,6 +95,49 @@ public class CompactionTests : IDisposable
 
 		Assert.True(tokens > 10);
 		Assert.True(tokens < 100);
+	}
+
+	[Fact]
+	public void EstimateTokens_CountsCjkAtOneTokenPerCharacter()
+	{
+		var message = new UserMessage { Content = MessageContent.FromText(new string('界', 100)) };
+
+		Assert.Equal(100, ContextTokens.EstimateTokens(message));
+	}
+
+	[Fact]
+	public void EstimateTokens_CountsCjkAndAsciiSeparately()
+	{
+		var text = new string('界', 100) + new string('x', 400);
+		var message = new UserMessage { Content = MessageContent.FromText(text) };
+
+		Assert.Equal(200, ContextTokens.EstimateTokens(message));
+	}
+
+	[Fact]
+	public void EstimateTokens_CountsCjkInDeferredTextWithoutDecodingIt()
+	{
+		var text = new string('界', 10_000);
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		var message = new UserMessage { Content = MessageContent.FromBlocks([block]) };
+
+		Assert.True(block.IsTextDeferred);
+		Assert.Equal(10_000, ContextTokens.EstimateTokens(message));
+	}
+
+	[Fact]
+	public void EstimateTokens_DoesNotFreezeStreamingText()
+	{
+		var buffer = new StringBuilder(new string('界', 100));
+		var block = TextContent.FromStreaming(buffer);
+		var message = new UserMessage { Content = MessageContent.FromBlocks([block]) };
+
+		Assert.True(block.IsStreaming);
+		Assert.Equal(25, ContextTokens.EstimateTokens(message));
+
+		buffer.Append(new string('界', 100));
+		Assert.Equal(200, block.Text.Length);
+		Assert.Equal(50, ContextTokens.EstimateTokens(message));
 	}
 
 	[Fact]

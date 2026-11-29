@@ -1,5 +1,7 @@
 using System.Text;
 
+using PiWeft.CodingAgent.Compaction;
+
 namespace PiWeft.CodingAgent.ContextFold;
 
 /// <summary>增速门控的 nudge：决定是否提示、提示哪一层，并渲染提示文本。</summary>
@@ -85,6 +87,11 @@ public static class FoldNudge
 			(usage >= config.MinContextLimitPct && growth >= growthFloor);
 		var tier2Threshold = (long)Math.Round(growthTokens * config.Tier2GrowthMultiplier);
 
+		var tier2Ready = config.TiersEnabled && CadenceMet(state, FoldTier.Tier2, tokenCount, growthFloor) &&
+			(tier1Blocks.Count >= config.Tier2Trigger || (t2 >= tier2Threshold && t2 > t1));
+		var tier3Ready = config.TiersEnabled && CadenceMet(state, FoldTier.Tier3, tokenCount, growthFloor) &&
+			(tier2Blocks.Count >= config.Tier3Trigger || (t3 >= tier2Threshold && t3 > t2 && t3 > t1));
+
 		FoldTier? tier = null;
 		var reason = string.Empty;
 		if (pressure)
@@ -97,6 +104,19 @@ public static class FoldNudge
 			}
 
 			var best = candidates.OrderByDescending(static candidate => candidate.Pending).First();
+			// T1 上次只收了一小截：让攒够量的 T2/T3 先走，别在同一个空转通道上继续提示。
+			if (state.Nudge.T1HarvestStall)
+			{
+				var distill = candidates
+					.Where(candidate => candidate.Tier != FoldTier.Tier1 && candidate.Pending >= Math.Max(minBenefit, growthTokens))
+					.OrderByDescending(static candidate => candidate.Pending)
+					.FirstOrDefault();
+				if (distill.Pending > 0)
+				{
+					best = distill;
+				}
+			}
+
 			if (best.Pending >= minBenefit)
 			{
 				tier = best.Tier;
@@ -111,19 +131,18 @@ public static class FoldNudge
 		}
 		else if (growthReady)
 		{
-			if (t1 >= growthTokens)
+			var preferDistill = state.Nudge.T1HarvestStall && (tier2Ready || tier3Ready);
+			if (t1 >= growthTokens && !preferDistill)
 			{
 				tier = FoldTier.Tier1;
 				reason = $"T1 effective {t1} >= {growthTokens}, growth {growth}, usage {Math.Round(usage * 100)}%";
 			}
-			else if (config.TiersEnabled && CadenceMet(state, FoldTier.Tier2, tokenCount, growthFloor) &&
-				(tier1Blocks.Count >= config.Tier2Trigger || (t2 >= tier2Threshold && t2 > t1)))
+			else if (tier2Ready)
 			{
 				tier = FoldTier.Tier2;
 				reason = $"T2 distill ready: {tier1Blocks.Count} tier-1 blocks ({t2} tokens), usage {Math.Round(usage * 100)}%";
 			}
-			else if (config.TiersEnabled && CadenceMet(state, FoldTier.Tier3, tokenCount, growthFloor) &&
-				(tier2Blocks.Count >= config.Tier3Trigger || (t3 >= tier2Threshold && t3 > t2 && t3 > t1)))
+			else if (tier3Ready)
 			{
 				tier = FoldTier.Tier3;
 				reason = $"T3 condense ready: {tier2Blocks.Count} tier-2 blocks ({t3} tokens), usage {Math.Round(usage * 100)}%";
@@ -151,6 +170,16 @@ public static class FoldNudge
 		{
 			state.Nudge.LastNudgeShownTokens = tokenCount;
 			state.Nudge.LastShownByTier[(int)injected] = tokenCount;
+			if (injected == FoldTier.Tier1)
+			{
+				// 记下这次 T1 提示允许多大的一笔；下一次 apply 用它判断收成。
+				state.Nudge.LastT1FirePending = t1;
+			}
+			else
+			{
+				// 蒸馏本身就是对停滞通道的绕过；下一次 T1 重新从干净状态开始。
+				state.Nudge.T1HarvestStall = false;
+			}
 		}
 
 		var targets = tier switch
@@ -305,7 +334,7 @@ public static class FoldNudge
 			.Append(" blocks to distill (").Append(blocks.Count).Append("):");
 		foreach (var block in blocks)
 		{
-			var summaryTokens = (block.Summary.Length + 3) / 4;
+			var summaryTokens = ContextTokens.EstimateTextTokens(block.Summary);
 			builder.Append("\n  ").Append(block.BlockId).Append("  ")
 				.Append(block.EffectiveMessageIds.Count).Append(" msgs  ")
 				.Append(FoldText.FormatK(block.CompressedTokens)).Append('→')

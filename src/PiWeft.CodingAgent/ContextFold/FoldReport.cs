@@ -20,9 +20,9 @@ public static class FoldReport
 		string? sort,
 		int limit)
 	{
-		var active = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();
 		if (string.Equals(scope, "compressed", StringComparison.OrdinalIgnoreCase))
 		{
+			var active = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();
 			return CompressedDrilldown(active, state, sort, limit);
 		}
 
@@ -348,7 +348,7 @@ public static class FoldReport
 
 	private static long Percent(long part, long total) => total <= 0 ? 0 : (long)Math.Round(part * 100.0 / total);
 
-	public static long SummaryTokens(FoldBlock block) => (block.Summary.Length + 3) / 4;
+	public static long SummaryTokens(FoldBlock block) => Compaction.ContextTokens.EstimateTextTokens(block.Summary);
 
 	private static int NumericPart(string blockId) =>
 		blockId.Length > 1 && int.TryParse(blockId.AsSpan(1), out var value) ? value : 0;

@@ -24,6 +24,29 @@ public static class FoldActions
 		string? cwd)
 	{
 		var block = input.BlockById(blockId);
+		if (block is null && FoldRefs.TryParse(blockId, out var messageIndex))
+		{
+			// 消息 ref 也接受：找到它所属的块再解压，省得先 acp_status 查 blockId。
+			var reference = FoldRefs.IndexToRef(messageIndex);
+			var item = items.FirstOrDefault(candidate =>
+				string.Equals(candidate.Ref, reference, StringComparison.OrdinalIgnoreCase));
+			if (item is not null)
+			{
+				block = input.Blocks.FirstOrDefault(candidate =>
+						candidate.Active && candidate.EffectiveMessageIds.Contains(item.Id, StringComparer.Ordinal)) ??
+					input.Blocks.FirstOrDefault(candidate =>
+						candidate.EffectiveMessageIds.Contains(item.Id, StringComparer.Ordinal));
+			}
+
+			if (block is null)
+			{
+				return new DecompressOutcome(
+					$"[decompress FAILED: {reference} is not covered by a compressed block — it is already visible or was never folded.]",
+					false,
+					null);
+			}
+		}
+
 		if (block is null)
 		{
 			return new DecompressOutcome(
@@ -32,8 +55,9 @@ public static class FoldActions
 				null);
 		}
 
+		var targetId = block.BlockId;
 		var body = CollectContent(input, items, block, full);
-		var header = $"[Block {blockId} content — {body.Count} item(s){(full ? ", full" : string.Empty)}]";
+		var header = $"[Block {targetId} content — {body.Count} item(s){(full ? ", full" : string.Empty)}]";
 		if (!string.IsNullOrWhiteSpace(toFile))
 		{
 			var path = ResolvePath(toFile, cwd);
@@ -63,10 +87,10 @@ public static class FoldActions
 		}
 
 		var state = Clone(input);
-		var target = state.BlockById(blockId);
+		var target = state.BlockById(targetId);
 		if (target is null)
 		{
-			return new DecompressOutcome($"[decompress FAILED: block {blockId} disappeared while restoring.]", false, null);
+			return new DecompressOutcome($"[decompress FAILED: block {targetId} disappeared while restoring.]", false, null);
 		}
 
 		// 被上级块消费的下级块直接解压时，先把覆盖它的祖先停用，否则内容仍被祖先遮住。
@@ -200,7 +224,7 @@ public static class FoldActions
 		foreach (var block in state.Blocks)
 		{
 			var haystack = (block.Topic ?? string.Empty) + "\n" + block.Summary;
-			var score = Score(haystack, terms) * 1.5;
+			var score = Score(haystack, terms);
 			if (score > 0)
 			{
 				blocks.Add((block, score));
@@ -208,6 +232,21 @@ public static class FoldActions
 		}
 
 		blocks.Sort(static (left, right) => right.Score.CompareTo(left.Score));
+
+		// 被折叠消息的归属块：模型拿到命中行后可以直接 decompress 对应的块，不用再猜。
+		var owner = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var block in state.Blocks)
+		{
+			if (!block.Active)
+			{
+				continue;
+			}
+
+			foreach (var messageId in block.EffectiveMessageIds)
+			{
+				owner.TryAdd(messageId, block.BlockId);
+			}
+		}
 
 		var messages = new List<(FoldItem Item, double Score)>();
 		var covered = state.CoveredMessageIds();
@@ -219,9 +258,11 @@ public static class FoldActions
 			}
 
 			var text = item.Message is null ? item.Text : FoldText.FullText(item.Message);
-			var score = Score(text, terms);
+			var score = Score(text, terms) * RoleWeight(item.Message);
 			if (score > 0)
 			{
+				// 不把命中的大正文留在结果列表里：全篇命中时这会把整段会话的字符串
+				// 一起钉到函数返回；输出阶段只对排在前面的 limit 条重新取一次。
 				messages.Add((item, score));
 			}
 		}
@@ -253,7 +294,7 @@ public static class FoldActions
 				builder.Append("  \"").Append(topic).Append('"');
 			}
 
-			builder.Append("\n  ").Append(FoldReport.Preview(block.Summary, 600));
+			builder.Append("\n  ").Append(PreviewAround(block.Summary, terms, 600));
 			builder.Append("\n  Use decompress({ blockId: \"").Append(block.BlockId).Append("\" }) for the full content.");
 		}
 
@@ -264,13 +305,56 @@ public static class FoldActions
 				break;
 			}
 
+			var text = item.Message is null ? item.Text : FoldText.FullText(item.Message);
 			builder.Append("\n\n").Append(item.Ref ?? item.Id).Append("  ")
 				.Append(item.ToolName is { Length: > 0 } tool ? "tool:" + tool : "text")
+				.Append(owner.TryGetValue(item.Id, out var blockId) ? "  block " + blockId : string.Empty)
 				.Append("  score ").Append(score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
-				.Append("\n  ").Append(FoldReport.Preview(item.Text, 600));
+				.Append("\n  ").Append(PreviewAround(text, terms, 600));
 		}
 
 		return builder.ToString();
+	}
+
+	/// 上游默认权重：用户意图 1.5、助手 1.0、工具噪声 0.6、块 1.0。
+	private static double RoleWeight(Message? message) => message switch
+	{
+		UserMessage => 1.5,
+		AssistantMessage => 1.0,
+		ToolResultMessage => 0.6,
+		CustomMessage => 1.0,
+		_ => 1.0,
+	};
+
+	/// 与上游 makePreview 同口径：截窗包住第一个命中词，找不到才退回前缀。
+	private static string PreviewAround(string text, IReadOnlyList<string> terms, int max)
+	{
+		if (text.Length <= max)
+		{
+			return FoldReport.Preview(text, max);
+		}
+
+		var hit = -1;
+		foreach (var term in terms)
+		{
+			var index = text.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+			if (index >= 0 && (hit < 0 || index < hit))
+			{
+				hit = index;
+			}
+		}
+
+		if (hit < 0)
+		{
+			return FoldReport.Preview(text, max);
+		}
+
+		var half = Math.Max(0, (max / 2) - 10);
+		var start = Math.Max(0, hit - half);
+		var end = Math.Min(text.Length, start + max);
+		start = Math.Max(0, end - max);
+		var snippet = text[start..end].Replace('\n', ' ').Trim();
+		return (start > 0 ? "…" : string.Empty) + snippet + (end < text.Length ? "…" : string.Empty);
 	}
 
 	/// <summary>词频按文本长度归一：长块不应该只因为长就排在前面。</summary>
@@ -279,12 +363,25 @@ public static class FoldActions
 		double hits = 0;
 		foreach (var term in terms)
 		{
+			var occurrences = 0;
+			var wholeWords = 0;
 			var index = 0;
 			while ((index = haystack.IndexOf(term, index, StringComparison.OrdinalIgnoreCase)) >= 0)
 			{
-				hits++;
-				index += term.Length;
+				occurrences++;
+				if (HasWordBoundaries(haystack, index, term.Length))
+				{
+					wholeWords++;
+				}
+
+				index += Math.Max(1, term.Length);
 			}
+
+			// 拉丁词按整词优先计分，但保留一部分子串命中：'auth' 仍要能搜到 'authentication'，
+			// 同时 'the' 不再和 'theater' 一样值钱。CJK 没有词边界，按出现次数计。
+			hits += HasAsciiWord(term)
+				? wholeWords + ((occurrences - wholeWords) * 0.35)
+				: occurrences;
 		}
 
 		if (hits == 0)
@@ -293,6 +390,26 @@ public static class FoldActions
 		}
 
 		return hits / Math.Sqrt(1 + haystack.Length / 400.0);
+	}
+
+	private static bool HasAsciiWord(string term)
+	{
+		foreach (var character in term)
+		{
+			if (char.IsAsciiLetterOrDigit(character))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool HasWordBoundaries(string text, int index, int length)
+	{
+		var before = index == 0 || !char.IsLetterOrDigit(text[index - 1]);
+		var after = index + length >= text.Length || !char.IsLetterOrDigit(text[index + length]);
+		return before && after;
 	}
 
 	/// <summary>是否到了应急截断线；不到线时调用方不必复制视图。</summary>
@@ -558,7 +675,11 @@ public static class FoldActions
 
 		if (string.Equals(block.Summary.Trim(), rewritten, StringComparison.Ordinal))
 		{
-			return new BlockOpOutcome($"[block {blockId} summary unchanged.]", true, null);
+			// 同文重写不产生新内容，按失败报回去，避免模型把「调用成功」当成已压缩。
+			return new BlockOpOutcome(
+				$"[rewrite FAILED: block {blockId} already has this summary; nothing changed.]",
+				false,
+				null);
 		}
 
 		var state = Clone(input);
@@ -609,6 +730,8 @@ public static class FoldActions
 		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
 		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;
 		clone.Nudge.EstimateHoldStreak = source.Nudge.EstimateHoldStreak;
+		clone.Nudge.LastT1FirePending = source.Nudge.LastT1FirePending;
+		clone.Nudge.T1HarvestStall = source.Nudge.T1HarvestStall;
 		foreach (var (tier, value) in source.Nudge.LastShownByTier)
 		{
 			clone.Nudge.LastShownByTier[tier] = value;

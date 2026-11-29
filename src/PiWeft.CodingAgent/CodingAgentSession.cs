@@ -4605,6 +4605,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		public bool Truncated { get; init; }
 
 		public string? FullOutputPath { get; init; }
+
+		public string? FullOutputError { get; init; }
 	}
 
 	/// 立即执行一条 shell 命令，并记为 <c>bashExecution</c> 消息，下一次提示能看到它；
@@ -4640,9 +4642,25 @@ public sealed partial class CodingAgentSession : IDisposable
 			truncation = truncation with { TotalLines = result.TotalLines, TotalBytes = result.TotalBytes };
 		}
 
-		var fullOutputPath = truncation.Truncated
-			? result.FullOutputPath ?? ShellRunner.WriteFullOutput(result.Output)
-			: null;
+		string? fullOutputPath = null;
+		var fullOutputError = truncation.Truncated ? result.FullOutputError : null;
+		if (truncation.Truncated)
+		{
+			fullOutputPath = result.FullOutputPath;
+			if (fullOutputPath is null)
+			{
+				try
+				{
+					fullOutputPath = ShellRunner.WriteFullOutput(result.Output);
+					fullOutputError = null;
+				}
+				catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+				{
+					// 落盘失败不能把已经跑完的命令变成错误；把原因留给消息正文与诊断。
+					fullOutputError = exception.Message;
+				}
+			}
+		}
 
 		Session.AppendMessage(CodingMessages.BashExecution(
 			command,
@@ -4652,7 +4670,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			truncation.Truncated,
 			fullOutputPath,
 			excludeFromContext,
-			DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+			DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+			fullOutputError));
 
 		if (!_agent.IsStreaming)
 		{
@@ -4666,6 +4685,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			Cancelled = result.Cancelled,
 			Truncated = truncation.Truncated,
 			FullOutputPath = fullOutputPath,
+			FullOutputError = fullOutputError,
 		};
 	}
 

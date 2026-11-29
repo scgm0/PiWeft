@@ -3,13 +3,17 @@ namespace PiWeft.CodingAgent.ContextFold;
 /// <summary>压缩哲学与工具说明。文本取自 billion-context 内核的调优版本。</summary>
 public static class FoldPrompts
 {
+	/// 与上游同文：摘要必须沿用会话主语言，代码、命令与标识符原样保留。
+	public const string LanguagePreservationRule =
+		"Preserve the source conversation's primary language. Do not translate a monolingual conversation without a user request. For mixed-language source, preserve each segment's language. Keep code, commands, identifiers, and quoted text verbatim when the tier's fidelity rules retain them.";
+
 	public const string CompressPhilosophy = """
 		Compression Philosophy:
 		- All compression serves the primary task, but be frugal.
 		- Context capacity is precious. Save context by compressing consumed outputs, not by avoiding tools.
 		- Compress by need, not by percentage.
 		- Work from summaries, not raw tool outputs. All listed ranges (user prompts, tool outputs, code, logs, exploration, intermediate steps) should be compressed to summary format — the ONLY exceptions are protected content, content the current step is actively using, or critical content you cannot reconstruct.
-		""";
+		""" + "\n\n" + LanguagePreservationRule;
 
 	public const string HowToCompressRules = """
 		HOW TO COMPRESS
@@ -30,7 +34,7 @@ public static class FoldPrompts
 		- Purpose behind each significant action — preserve not just what was done but why: the hypothesis behind each experiment, the question behind each exploration, the task goal behind each work action. Without purpose, the summary reads as disconnected technical steps with no through-line.
 		- Open questions and unresolved TODOs — losing these changes what work appears to remain.
 		- Message refs of key anchors (`m00420`, `m00510–m00520`) — they let you or a later reader jump back via decompress to the exact original.
-		- Media re-access handles — URLs and file IDs attached to the range (images or files referenced rather than inlined) MUST appear verbatim in the summary: after folding they are the only way to re-access the payload (decompress restores the original message itself). Preserve any `MEDIA REFS` section verbatim — never alter, reorder, or drop its entries.
+		- Media re-access handles — URLs and file IDs attached to the range (images or files referenced rather than inlined) MUST appear verbatim in the summary: after folding they are the only way to re-access the payload (decompress restores the original message itself). Inline images are addressed by message refs (`[image: m00123]`); the host appends or inherits these mechanically. Preserve any `MEDIA REFS` section verbatim — never alter, reorder, or drop its entries.
 
 		DROP — extract the signal, discard the vessel:
 		- Verbose logs (build/test/`npm` output) once you have captured the error line or the result.
@@ -50,7 +54,8 @@ public static class FoldPrompts
 		5. Lessons learned: what failed and why.
 
 		Write dense, scannable bullets — not narrative prose. If the range spans distinct concerns (request → findings → decision), group bullets under short thematic headers so a reader can scan to the part they need. Every line must earn its place. Do not mimic the style of existing summaries in context; follow these rules.
-		""";
+
+		""" + "\n\n" + LanguagePreservationRule;
 
 	public const string Tier2DistillRules = """
 		TIER 2 COMPRESSION — DISTILLATION
@@ -86,7 +91,7 @@ public static class FoldPrompts
 		- Cross-block synthesis: if multiple source blocks cover the same topic (same PR, same feature, same bug), MERGE them into a single group of bullets. Do not repeat the same fact from different blocks — keep it once under the most relevant source header.
 
 		SIZE TARGET: 50-150 tokens per source block (excluding the header). If you can't fit it in 150 tokens, you're keeping too much process. If a block has nothing worth keeping (pure noise), output just the header followed by "[no actionable content]."
-		""";
+		""" + "\n\n" + LanguagePreservationRule;
 
 	public const string Tier3CondenseRules = """
 		TIER 3 COMPRESSION — ULTRA-CONDENSATION
@@ -124,7 +129,7 @@ public static class FoldPrompts
 		- Anything marked [OBSOLETE] or [SUPERSEDED] — drop entirely, note "[N blocks obsolete]" in the summary.
 
 		SIZE TARGET: 30-60 tokens per source block (including header). For a batch of N source blocks, total output ≈ N × 40 tokens. If a source block has only one trivial fact, output just the header + one line.
-		""";
+		""" + "\n\n" + LanguagePreservationRule;
 
 	public const string AcpTags = """
 		ACP TAGS
@@ -138,7 +143,7 @@ public static class FoldPrompts
 		You have these context-management tools:
 
 		- compress — Replace consumed conversation ranges with self-contained summaries you write. ONE call carries EVERY range: compress({ content: "m00150–m00220 Auth\nsummary…\nm00300–m00350 Deploy\nsummary…" }) — one plain string, one block per range, each block starting with its 'mNNNNN–mNNNNN optional topic' header line followed by that block's summary. A single range is the same shape with one block. Never split a batch into one call per range.
-		- decompress — Restore a previously compressed block's content. By default restores one tier up (T2→T1 summaries, not raw messages); a leaf block has no lower tier, so the default already returns its content. Use full: true to restore all the way to original messages. Use toFile to write to file instead of inflating context. Example: decompress({ blockId: "b5" }) or decompress({ blockId: "b5", toFile: "path" }) or decompress({ blockId: "b5", full: true }).
+		- decompress — Restore a previously compressed block's content. By default restores one tier up (T2→T1 summaries, not raw messages); a leaf block has no lower tier, so the default already returns its content. Use full: true to restore all the way to original messages. Use toFile to write to file instead of inflating context. Example: decompress({ blockId: "b5" }) or decompress({ blockId: "b5", toFile: "path" }) or decompress({ blockId: "b5", full: true }). A folded message ref works too: decompress({ blockId: "m00123" }).
 		- search_context — Search stored compressed-block summaries and folded-away originals by keyword — NOT your currently visible messages. Use BEFORE decompressing to find the right block. Example: search_context({ query: "auth token refresh" }).
 		- acp_status — Context status with compressible ranges. No args = overview + ranges. Use to find what to compress next.
 
@@ -159,7 +164,7 @@ public static class FoldPrompts
 		"Replace consumed conversation ranges with self-contained summaries you write, identified by their refs. content = ONE plain string holding ALL ranges — each block starts with its 'm00150–m00220 optional topic' header line followed by that block's summary. Batch multiple ranges into ONE call — do not split into one call per range. Use when content is genuinely consumed.";
 
 	public const string DecompressToolDescription =
-		"Restores previously compressed content. Use when you need exact details lost in compression. By default restores one tier up. Use full:true for all the way to original messages. Use toFile to write to file instead of inflating context.";
+		"Restores previously compressed content. Use when you need exact details lost in compression. By default restores one tier up. Use full:true for all the way to original messages. Use toFile to write to file instead of inflating context. blockId accepts a block id (b5) or a folded message ref (m00123).";
 
 	public const string SearchToolDescription =
 		"Search stored compressed-block summaries and folded-away originals by keyword. Use BEFORE decompressing to find the right block.";
@@ -168,13 +173,13 @@ public static class FoldPrompts
 		"Show context usage and compressible ranges. No args = overview; pass scope/view/tool/sort/limit for targeted listings.";
 
 	public const string RetireToolDescription =
-		"Move an active block's summary out of the request view. Covered messages stay folded and remain searchable and decompressable. Use for active blocks only.";
+		"Move an active block's summary out of the request view. Covered messages stay folded and remain searchable and decompressable. Accepts blockId or ids[]. Use for active blocks only.";
 
 	public const string RestoreToolDescription =
-		"Bring a retired block's summary back into the request view. Use for active blocks only.";
+		"Bring a retired block's summary back into the request view. Accepts blockId or ids[]. Use for active blocks only.";
 
 	public const string RewriteToolDescription =
-		"Replace an active block's summary. The previous summary is kept for one rollback; covered messages and token accounting do not change.";
+		"Replace an active block's summary. The previous summary is kept for one rollback; covered messages and token accounting do not change. Accepts blockId or ids[] with one summary.";
 
 	public const string BlockLifecycleSection = """
 		BLOCK LIFECYCLE

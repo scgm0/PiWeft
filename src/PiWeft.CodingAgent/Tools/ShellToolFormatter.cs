@@ -30,6 +30,7 @@ internal static class ShellToolFormatter
 
 		var text = truncation.Content.Length > 0 ? truncation.Content : emptyText;
 		string? fullOutputPath = result.FullOutputPath;
+		var fullOutputError = fullOutputPath is null ? result.FullOutputError : null;
 		JsonObject? truncationDetails = null;
 		if (truncation.Truncated)
 		{
@@ -43,13 +44,16 @@ internal static class ShellToolFormatter
 				}
 				catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 				{
+					fullOutputError = exception.Message;
 				}
 			}
 
 			truncationDetails = truncation.ToJson();
 			var fullHint = fullOutputPath is { Length: > 0 }
 				? $" Full output: {fullOutputPath}"
-				: " Full output could not be saved.";
+				: fullOutputError is { Length: > 0 }
+					? $" Full output could not be saved: {fullOutputError}."
+					: " Full output could not be saved.";
 			var startLine = truncation.TotalLines - truncation.OutputLines + 1;
 			var endLine = truncation.TotalLines;
 			if (truncation.LastLinePartial)
@@ -86,6 +90,10 @@ internal static class ShellToolFormatter
 		{
 			details["fullOutputPath"] = fullOutputPath;
 		}
+		else if (fullOutputError is { Length: > 0 })
+		{
+			details["fullOutputError"] = fullOutputError;
+		}
 
 		var structuredOutput = result.Output;
 		var structuredTruncated = false;
@@ -117,6 +125,10 @@ internal static class ShellToolFormatter
 		if (structuredTruncated && fullOutputPath is { Length: > 0 } outputPath)
 		{
 			structured["full_output_path"] = outputPath;
+		}
+		else if (structuredTruncated && fullOutputError is { Length: > 0 } error)
+		{
+			structured["full_output_error"] = error;
 		}
 
 		return new ShellToolOutput(text, details.Count > 0 ? details : null, structured, isError);

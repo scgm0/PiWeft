@@ -60,6 +60,93 @@ public sealed class SessionStatisticsPanelTests
 	}
 
 	[Fact]
+	public void FoldDetailsListBlocksButTheOverviewStaysOneLine()
+	{
+		var block = new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = "parser",
+			Summary = "summary text",
+			Active = true,
+			StartRef = "m00001",
+			EndRef = "m00010",
+			CompressedTokens = 5_000,
+		};
+		block.EffectiveMessageIds.AddRange(["m00001", "m00010"]);
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(1, 1, 5_000, 12_000, 4_000, 1, Blocks: [block]),
+		};
+
+		var row = display.Rows().Single(candidate => candidate.Label.Contains("b1", StringComparison.Ordinal));
+		Assert.Contains("T1", row.Label, StringComparison.Ordinal);
+		Assert.Contains("parser", row.Label, StringComparison.Ordinal);
+		Assert.Contains("active", row.Value, StringComparison.Ordinal);
+		Assert.Contains("5K→3", row.Value, StringComparison.Ordinal);
+		Assert.DoesNotContain(display.OverviewRows(), candidate => candidate.Label.Contains("b1", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void FoldBlockRowsExposeADecompressAction()
+	{
+		var clicked = string.Empty;
+		using var panel = new SessionStatisticsPanel(static () => { }, decompressBlock: id => clicked = id);
+		var block = new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = "parser",
+			Summary = "summary text",
+			Active = true,
+			StartRef = "m00001",
+			EndRef = "m00010",
+			CompressedTokens = 5_000,
+		};
+		block.EffectiveMessageIds.AddRange(["m00001", "m00010"]);
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(1, 1, 5_000, 12_000, 4_000, 1, Blocks: [block]),
+		};
+
+		panel.ShowDetails();
+		panel.Update(display, false);
+		var action = Assert.Single(panel.BlockActions);
+		ImagePreviewTests.Click(action);
+		Assert.Equal("b1", clicked);
+
+		panel.Update(display, true);
+		Assert.False(action.IsEnabled);
+	}
+
+	[Fact]
+	public void FoldDetailsMakesTheHundredBlockCapExplicit()
+	{
+		var blocks = Enumerable.Range(1, 101).Select(index => new FoldBlock
+		{
+			BlockId = $"b{index}",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = $"topic {index}",
+			Summary = "summary",
+			Active = true,
+			StartRef = "m00001",
+			EndRef = "m00002",
+			CompressedTokens = 1_000,
+		}).ToList();
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(101, 101, 101_000, 12_000, 4_000, 1, Blocks: blocks),
+		};
+
+		var row = display.Rows().Single(candidate => candidate.Label == Strings.StatisticsFoldMore);
+		Assert.Equal("另有 1 块未列出", row.Value);
+		Assert.DoesNotContain(display.OverviewRows(), candidate => candidate.Label == Strings.StatisticsFoldMore);
+	}
+
+	[Fact]
 	public void FoldRowShowsUnfoldedBeforeTheFirstBlock()
 	{
 		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
@@ -122,6 +209,29 @@ public sealed class SessionStatisticsPanelTests
 		Assert.Equal((600 - 12) - (500 - 6 + 12), margin.Bottom);
 		// 卡片只能长到标题栏下方：锚点上方的空间扣掉让位量与落影上下两圈。
 		Assert.Equal(500 - 6 - 48 - 4 + 16, maxHeight);
+	}
+
+	[Fact]
+	public void ReportTextIncludesTheVisibleRows()
+	{
+		using var panel = new SessionStatisticsPanel(static () => { });
+		panel.Update(new SessionStatisticsDisplay(new SessionStatistics { Input = 1_234 }, 128_000, 1_000_000, 2), false);
+
+		var report = panel.ReportText();
+
+		Assert.Contains(Strings.SessionStatistics, report, StringComparison.Ordinal);
+		Assert.Contains(Strings.StatisticsInputOutput, report, StringComparison.Ordinal);
+		Assert.Contains("1.2K / 0", report, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void CardWidthFitsANarrowWindow()
+	{
+		var inset = new Thickness(8, 48, 8, 12);
+		var shadow = new Thickness(8, 4, 8, 12);
+
+		Assert.Equal(420, SessionStatisticsPanel.CardWidthFor(new Size(800, 600), inset, shadow));
+		Assert.Equal(268, SessionStatisticsPanel.CardWidthFor(new Size(300, 600), inset, shadow));
 	}
 
 	[Fact]

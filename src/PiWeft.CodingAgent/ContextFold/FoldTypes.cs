@@ -117,6 +117,12 @@ public sealed class FoldNudgeState
 	public Dictionary<int, long> LastShownByTier { get; } = [];
 
 	public int EstimateHoldStreak { get; set; }
+
+	/// T1 提示发出时可折的 token 数；下一次 apply 用它判断收成是否达标。
+	public long LastT1FirePending { get; set; }
+
+	/// 上一次 T1 提示只折回不到一半的候选：T1 通道没在排水，仲裁可以让 T2/T3 先走。
+	public bool T1HarvestStall { get; set; }
 }
 
 /// <summary>折叠状态：块账本 + 下一批 id + 累计统计。</summary>
@@ -136,7 +142,37 @@ public sealed class FoldState
 
 	public IEnumerable<FoldBlock> ActiveBlocks => Blocks.Where(static block => block.Active);
 
-	public FoldBlock? BlockById(string blockId) =>
+	public FoldBlock? BlockById(string blockId)
+	{
+		var trimmed = blockId.Trim();
+		if (trimmed.Length == 0)
+		{
+			return null;
+		}
+
+		if (Find(trimmed) is { } exact)
+		{
+			return exact;
+		}
+
+		// 工具调用里的块 id 允许简写：5、b5、b005 都指向 b5（本端口的规范是 b1、b2，不补零）。
+		// 上游用 b001，这里两种写法都认，模型不必先复制 acp_status 里的编号。
+		var digits = trimmed[0] is 'b' or 'B' ? trimmed[1..] : trimmed;
+		if (digits.Length == 0 || digits.AsSpan().ContainsAnyExceptInRange('0', '9'))
+		{
+			return null;
+		}
+
+		var bare = digits.TrimStart('0');
+		if (bare.Length == 0)
+		{
+			bare = "0";
+		}
+
+		return Find("b" + bare) ?? Find("b" + digits.PadLeft(3, '0'));
+	}
+
+	private FoldBlock? Find(string blockId) =>
 		Blocks.FirstOrDefault(block => string.Equals(block.BlockId, blockId, StringComparison.OrdinalIgnoreCase));
 
 	public HashSet<string> CoveredMessageIds()
@@ -341,7 +377,8 @@ public sealed record FoldStatus(
 	long RawTokens,
 	long ViewTokens,
 	int Compressions,
-	int RetiredBlocks = 0);
+	int RetiredBlocks = 0,
+	IReadOnlyList<FoldBlock>? Blocks = null);
 
 /// <summary>一次 <c>compress</c> 的结果。</summary>
 public sealed record FoldCompressResult(

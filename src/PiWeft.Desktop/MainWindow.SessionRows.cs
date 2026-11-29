@@ -393,9 +393,33 @@ public sealed partial class MainWindow
 				_subagentStatus.RemoveParent(link.ChildSessionId);
 			}
 
+			string? parentTrash = null;
+			var childPaths = new List<string>();
 			foreach (var path in removedPaths)
 			{
-				_catalog.Delete(path);
+				var trash = _catalog.Delete(path);
+				if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(item.Path), StringComparison.OrdinalIgnoreCase))
+				{
+					parentTrash = trash;
+				}
+				else
+				{
+					childPaths.Add(path);
+				}
+			}
+
+			// 关系条目归档时清掉，靠这份清单把子会话一起恢复；清单不在会话目录里，不会被列出。
+			// 清单写失败只影响「一起恢复」，文件已经收走，不能把这次归档报成失败。
+			if (parentTrash is not null && childPaths.Count > 0)
+			{
+				try
+				{
+					SessionArchive.Write(parentTrash, childPaths);
+				}
+				catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+				{
+					AppLog.Failure(AppLog.For<MainWindow>(), "Write archive manifest", ex);
+				}
 			}
 
 			RefreshSessions(force: true);

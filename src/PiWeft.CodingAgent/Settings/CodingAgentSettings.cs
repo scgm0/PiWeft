@@ -10,6 +10,18 @@ using PiWeft.CodingAgent.Session;
 
 namespace PiWeft.CodingAgent.Settings;
 
+/// <summary>会话内提示开关，对应 <c>settings.notices.*</c>。</summary>
+public sealed record NoticeSettings
+{
+	public bool CacheMisses { get; init; }
+
+	public bool CacheWarming { get; init; }
+
+	public bool CompactionCosts { get; init; }
+
+	public bool ReasoningDrops { get; init; }
+}
+
 public sealed record ImagesSettings
 {
 	/// 对应 <c>settings.images.autoResize</c>：进上下文前按模型 <c>inputLimits.images.resize</c>
@@ -95,8 +107,8 @@ public sealed record CodingAgentSettings
 
 	public string CacheWarming { get; init; } = "idle";
 
-	/// <summary><c>settings.showCacheMissNotices</c>：在会话里提示被丢弃的思考块与昂贵的缓存未命中。</summary>
-	public bool ShowCacheMissNotices { get; init; }
+	/// <summary><c>settings.notices</c>：四类会话内提示，对应 pi 1.6.1。</summary>
+	public NoticeSettings Notices { get; init; } = new();
 
 	/// <c>settings.thinkingBudgets</c>：思考级别的自定义 token 预算。
 	public IReadOnlyDictionary<string, int> ThinkingBudgets { get; init; } =
@@ -528,14 +540,16 @@ public sealed record CodingAgentSettings
 		Write(root, "steeringMode", file.SteeringMode);
 		Write(root, "followUpMode", file.FollowUpMode);
 		Write(root, "cacheWarming", file.CacheWarming);
-		// null 表示「按默认关闭」：删掉旧键，否则保存一次「关闭」后文件里仍是 true。
-		if (file.ShowCacheMissNotices is { } showNotices)
+		// 旧键在读取时迁移到 notices.*；保存时删掉，避免两边各写一份。
+		root.Remove("showCacheMissNotices");
+		if (file.Notices is { } notices)
 		{
-			root["showCacheMissNotices"] = showNotices;
-		}
-		else
-		{
-			root.Remove("showCacheMissNotices");
+			var section = root["notices"] as JsonObject ?? new JsonObject();
+			section["cacheMisses"] = notices.CacheMisses;
+			section["cacheWarming"] = notices.CacheWarming;
+			section["compactionCosts"] = notices.CompactionCosts;
+			section["reasoningDrops"] = notices.ReasoningDrops;
+			root["notices"] = section;
 		}
 		if (file.ThinkingBudgets is { Count: > 0 } thinkingBudgets)
 		{
@@ -855,6 +869,23 @@ public sealed record CodingAgentSettings
 		};
 	}
 
+	private static NoticeSettings MergeNotices(SettingsFile? global, SettingsFile? project) => new()
+	{
+		CacheMisses = NoticeValue(global, project, static notices => notices.CacheMisses),
+		CacheWarming = NoticeValue(global, project, static notices => notices.CacheWarming),
+		CompactionCosts = NoticeValue(global, project, static notices => notices.CompactionCosts),
+		ReasoningDrops = NoticeValue(global, project, static notices => notices.ReasoningDrops),
+	};
+
+	/// 每个文件先看 notices.<key>，再看旧 showCacheMissNotices；项目层覆盖全局层。
+	/// 这样项目里显式关闭（旧键 false）能压过全局的新键 true，和 pi 的逐文件迁移一致。
+	private static bool NoticeValue(SettingsFile? global, SettingsFile? project, Func<NoticesFile, bool?> read) =>
+		(project?.Notices is { } projectNotices ? read(projectNotices) : null) ??
+		project?.ShowCacheMissNotices ??
+		(global?.Notices is { } globalNotices ? read(globalNotices) : null) ??
+		global?.ShowCacheMissNotices ??
+		false;
+
 	internal static CodingAgentSettings Merge(SettingsFile? global, SettingsFile? project) => new()
 	{
 		DefaultProvider = project?.DefaultProvider ?? global?.DefaultProvider,
@@ -867,7 +898,7 @@ public sealed record CodingAgentSettings
 		SteeringMode = project?.SteeringMode ?? global?.SteeringMode ?? "one-at-a-time",
 		FollowUpMode = project?.FollowUpMode ?? global?.FollowUpMode ?? "one-at-a-time",
 		CacheWarming = project?.CacheWarming ?? global?.CacheWarming ?? "idle",
-		ShowCacheMissNotices = project?.ShowCacheMissNotices ?? global?.ShowCacheMissNotices ?? false,
+		Notices = MergeNotices(global, project),
 		ThinkingBudgets = MergeIntDictionary(global?.ThinkingBudgets, project?.ThinkingBudgets),
 		Images = new ImagesSettings
 		{
@@ -1174,7 +1205,13 @@ public sealed record CodingAgentSettings
 		SteeringMode = settings.SteeringMode,
 		FollowUpMode = settings.FollowUpMode,
 		CacheWarming = settings.CacheWarming,
-		ShowCacheMissNotices = settings.ShowCacheMissNotices ? true : null,
+		Notices = new NoticesFile
+		{
+			CacheMisses = settings.Notices.CacheMisses,
+			CacheWarming = settings.Notices.CacheWarming,
+			CompactionCosts = settings.Notices.CompactionCosts,
+			ReasoningDrops = settings.Notices.ReasoningDrops,
+		},
 		ThinkingBudgets = settings.ThinkingBudgets.Count > 0
 			? new Dictionary<string, int>(settings.ThinkingBudgets, StringComparer.Ordinal)
 			: null,
@@ -1356,7 +1393,10 @@ public sealed record SettingsFile
 
 	public string? CacheWarming { get; init; }
 
+	/// 旧键，只用于迁移到 <see cref="Notices"/>。
 	public bool? ShowCacheMissNotices { get; init; }
+
+	public NoticesFile? Notices { get; init; }
 
 	public Dictionary<string, int>? ThinkingBudgets { get; init; }
 
@@ -1495,6 +1535,17 @@ public sealed record CompactionFile
 	public int? KeepRecentTokens { get; init; }
 
 	public Dictionary<string, CompactionModelOverrideFile>? ModelOverrides { get; init; }
+}
+
+public sealed record NoticesFile
+{
+	public bool? CacheMisses { get; init; }
+
+	public bool? CacheWarming { get; init; }
+
+	public bool? CompactionCosts { get; init; }
+
+	public bool? ReasoningDrops { get; init; }
 }
 
 public sealed record ImagesFile

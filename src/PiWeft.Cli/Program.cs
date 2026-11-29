@@ -8,6 +8,44 @@ using ZLogger;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
+// --agent-dir 要在日志、设置、认证与子命令分发之前生效：它等价于 PI_CODING_AGENT_DIR，
+// 但不改调用方的环境。先剥掉这个旗标，后面的通用解析就看不到它；缺值时留给解析器报错。
+static string[] ExtractAgentDir(string[] input)
+{
+	var remaining = new List<string>(input.Length);
+	const string flag = "--agent-dir";
+	for (var index = 0; index < input.Length; index++)
+	{
+		var argument = input[index];
+		// `--` 之后全是提示词，里面的同名文本不能被当成开关。
+		if (argument == "--")
+		{
+			remaining.AddRange(input[index..]);
+			break;
+		}
+
+		if (argument == flag)
+		{
+			if (index + 1 < input.Length)
+			{
+				Environment.SetEnvironmentVariable(PiWeft.CodingAgent.Session.SessionPaths.EnvAgentDir, input[++index]);
+				continue;
+			}
+		}
+		else if (argument.StartsWith(flag + "=", StringComparison.Ordinal))
+		{
+			Environment.SetEnvironmentVariable(PiWeft.CodingAgent.Session.SessionPaths.EnvAgentDir, argument[(flag.Length + 1)..]);
+			continue;
+		}
+
+		remaining.Add(argument);
+	}
+
+	return [.. remaining];
+}
+
+args = ExtractAgentDir(args);
+
 // 进程标记（与 pi 的 cli/rpc 入口一致）：子进程与扩展靠它识别「宿主是 pi」。
 // SDK 嵌入时由宿主决定是否设置，这里只在缺值时补默认。
 Environment.SetEnvironmentVariable("AI_AGENT", Environment.GetEnvironmentVariable("AI_AGENT") ?? "pi");

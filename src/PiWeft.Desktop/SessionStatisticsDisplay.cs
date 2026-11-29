@@ -8,7 +8,11 @@ using PiWeft.CodingAgent.Session;
 
 namespace PiWeft.Desktop;
 
-public sealed record StatisticRow(string Group, string Label, string Value, string Hint);
+public sealed record StatisticRow(string Group, string Label, string Value, string Hint)
+{
+	/// <summary>摘要块行对应的块 id；非块行为 null。</summary>
+	public string? BlockId { get; init; }
+}
 
 /// <param name="SystemTokens">系统提示词与上下文文件占的部分。</param>
 /// <param name="ToolsTokens">工具的 JSON Schema 声明占的部分。</param>
@@ -133,7 +137,7 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 			foreach (var tool in list)
 			{
 				chars += tool.Name.Length + tool.Description.Length;
-				chars += tool.Parameters.Count == 0 ? 2 : tool.Parameters.ToJsonString(PiJson.NodeOptions).Length;
+				chars += tool.Parameters.Count == 0 ? 2 : tool.ParametersJson.Length;
 			}
 
 			return new Box<long>((chars + 3) / 4);
@@ -186,12 +190,14 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 	public string LatestLatency => Duration(Totals.LatestReply?.FirstTokenMs);
 	public string LatestDuration => Duration(Totals.LatestReply?.DurationMs);
 
-	public IReadOnlyList<StatisticRow> OverviewRows() => Rows().Where(row => row.Label is
+	public IReadOnlyList<StatisticRow> OverviewRows() => Rows(includeBlocks: false).Where(row => row.Label is
 		Strings.StatisticsInputOutput or Strings.StatisticsLatestHit or Strings.StatisticsCny or
 		Strings.StatisticsFirstToken or Strings.StatisticsReplyDuration or Strings.StatisticsSpeedHintLabel or
 		Strings.StatisticsFold).ToArray();
 
-	public IReadOnlyList<StatisticRow> Rows()
+	public IReadOnlyList<StatisticRow> Rows() => Rows(includeBlocks: true);
+
+	private IReadOnlyList<StatisticRow> Rows(bool includeBlocks)
 	{
 		var rows = new List<StatisticRow>
 		{
@@ -225,6 +231,32 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 				? $"{fold.ActiveBlocks}/{fold.TotalBlocks}{retired} · {Compact(fold.RawTokens)}→{Compact(fold.ViewTokens)}"
 				: $"{fold.ActiveBlocks}/{fold.TotalBlocks}{retired} · {Compact(fold.TokensCompressed)}";
 			rows.Insert(1, new(Strings.StatisticsUsage, Strings.StatisticsFold, value, Strings.StatisticsFoldHint));
+			// 详情页只列最近 100 块：几百块的会话把每一行的摘要预览都建出来，
+			// 弹层的光是一次重排就够慢的；更早的块仍可用 acp_status 查。
+			if (includeBlocks && fold.Blocks is { Count: > 0 } blocks)
+			{
+				const int visibleBlocks = 100;
+				foreach (var block in blocks.TakeLast(visibleBlocks))
+				{
+					var state = block.Retired ? "retired" : block.Active ? "active" : "consumed";
+					var topic = block.Topic is { Length: > 0 } text ? text : "无主题";
+					var tokens = $"{Compact(block.CompressedTokens)}→{Compact(PiWeft.CodingAgent.ContextFold.FoldReport.SummaryTokens(block))}";
+					rows.Add(new(
+						Strings.StatisticsFold,
+						$"{block.BlockId} · T{(int)block.Tier} · {topic}",
+						$"{state} · {block.EffectiveMessageIds.Count} msgs · {tokens}",
+						$"{block.StartRef}–{block.EndRef}\n{PiWeft.CodingAgent.ContextFold.FoldReport.Preview(block.Summary, 400)}")
+					{
+						BlockId = block.Active ? block.BlockId : null,
+					});
+				}
+
+				if (blocks.Count > visibleBlocks)
+				{
+					rows.Add(new(Strings.StatisticsFold, Strings.StatisticsFoldMore,
+						Strings.StatisticsFoldMoreValue(blocks.Count - visibleBlocks), Strings.StatisticsFoldMoreHint));
+				}
+			}
 		}
 		else if (FoldAvailable)
 		{

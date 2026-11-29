@@ -235,10 +235,10 @@ public sealed record ChatEntry
 	/// 只在助手正文行有意义。
 	public IReadOnlyList<ChatFileChange> ChangedFiles { get; init; } = [];
 
-	/// 供应商报告的丢弃思考块提示（只在 <c>showCacheMissNotices</c> 开启时填充）。
+	/// 供应商报告的丢弃思考块提示（只在 <c>notices.reasoningDrops</c> 开启时填充）。
 	public string? DiagnosticNotice { get; init; }
 
-	/// 最后一次请求的缓存未命中提示（只在 <c>showCacheMissNotices</c> 开启时填充，只挂在最后一条助手行）。
+	/// 最后一次请求的缓存未命中提示（只在 <c>notices.cacheMisses</c> 开启时填充，只挂在最后一条助手行）。
 	public string? CacheMissNotice { get; init; }
 
 	public bool IsStreaming { get; init; }
@@ -1135,7 +1135,7 @@ public sealed class ChatViewModel : IDisposable
 	/// 缓存未命中提示只挂最后一条助手行：pi 也只在当轮插一行，历史行不重复报。
 	private void ApplyRuntimeNotices(IReadOnlyList<Message> messages)
 	{
-		if (_session?.Settings.ShowCacheMissNotices != true)
+		if (_session?.Settings.Notices.CacheMisses != true)
 		{
 			return;
 		}
@@ -1356,7 +1356,7 @@ public sealed class ChatViewModel : IDisposable
 					}
 				}
 
-				var diagnosticNotice = _session?.Settings.ShowCacheMissNotices == true
+				var diagnosticNotice = _session?.Settings.Notices.ReasoningDrops == true
 					? AssistantDiagnostics.DroppedReasoningOf(assistant.Diagnostics)?.Notice
 					: null;
 				// 只有工具调用的助手轮没有正文行；带诊断时仍要建一行，否则提示无处可挂。

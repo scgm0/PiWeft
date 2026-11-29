@@ -537,17 +537,16 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		}
 
 		// pi 的 transcript 提示：供应商剔掉了思考块、或本轮明显没命中提示词缓存时提醒一句。
-		if (session.Settings.ShowCacheMissNotices)
+		if (session.Settings.Notices.ReasoningDrops &&
+			AssistantDiagnostics.DroppedReasoningOf(lastAssistant?.Diagnostics) is { } dropped)
 		{
-			if (AssistantDiagnostics.DroppedReasoningOf(lastAssistant?.Diagnostics) is { } dropped)
-			{
-				error.WriteLine($"pi: {dropped.Notice}");
-			}
+			error.WriteLine($"pi: {dropped.Notice}");
+		}
 
-			if (CacheMissDetector.Detect(session.Messages, session.Registry) is { IsNoteworthy: true } miss)
-			{
-				error.WriteLine($"pi: {miss.Notice}");
-			}
+		if (session.Settings.Notices.CacheMisses &&
+			CacheMissDetector.Detect(session.Messages, session.Registry) is { IsNoteworthy: true } miss)
+		{
+			error.WriteLine($"pi: {miss.Notice}");
 		}
 	}
 

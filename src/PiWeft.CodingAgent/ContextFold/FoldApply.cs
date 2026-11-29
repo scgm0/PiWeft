@@ -156,15 +156,18 @@ public static class FoldApply
 		foreach (var entry in accepted)
 		{
 			var direct = new HashSet<string>(entry.Projection.DirectMessageIds, StringComparer.Ordinal);
+			var directItems = new List<FoldItem>();
 			var compressedTokens = 0L;
 			foreach (var item in items)
 			{
 				if (direct.Contains(item.Id))
 				{
+					directItems.Add(item);
 					compressedTokens += item.Tokens;
 				}
 			}
 
+			var consumedBlocks = new List<FoldBlock>();
 			foreach (var blockId in entry.Projection.ConsumedBlockIds)
 			{
 				if (state.BlockById(blockId) is not { } consumedBlock)
@@ -172,6 +175,7 @@ public static class FoldApply
 					continue;
 				}
 
+				consumedBlocks.Add(consumedBlock);
 				compressedTokens += consumedBlock.Summary.Length / 4 + 1;
 				consumedBlock.Active = false;
 				if (!consumed.Contains(blockId))
@@ -179,6 +183,11 @@ public static class FoldApply
 					consumed.Add(blockId);
 				}
 			}
+
+			// 图片引用由宿主机械补齐，不依赖模型照抄；蒸馏时从被消费块的摘要里继承。
+			var summary = FoldMediaRefs.Apply(
+				entry.Spec.Summary.Trim(),
+				FoldMediaRefs.Collect(directItems, consumedBlocks));
 
 			// 解压过的叶子块被同一段覆盖重新压回去时原地更新：块 id 不变，模型手里的引用继续有效。
 			var refold = state.Blocks.FirstOrDefault(candidate =>
@@ -188,7 +197,7 @@ public static class FoldApply
 				candidate.EffectiveMessageIds.All(direct.Contains));
 			if (refold is not null)
 			{
-				refold.Summary = entry.Spec.Summary.Trim();
+				refold.Summary = summary;
 				refold.Active = true;
 				refold.Expanded = false;
 				refold.Retired = false;
@@ -216,7 +225,7 @@ public static class FoldApply
 				RunId = run,
 				Tier = entry.Projection.TargetTier,
 				Topic = entry.Spec.Topic,
-				Summary = entry.Spec.Summary.Trim(),
+				Summary = summary,
 				DirectMessageIds = [.. entry.Projection.DirectMessageIds],
 				EffectiveMessageIds = [.. entry.Projection.EffectiveMessageIds],
 				DirectBlockIds = [.. entry.Projection.ConsumedBlockIds],
@@ -232,6 +241,19 @@ public static class FoldApply
 			covered.UnionWith(block.EffectiveMessageIds);
 			activeBlocks.Add(block);
 			tokensCompressed += compressedTokens;
+		}
+
+		// 上一次 T1 nudge 的收成：折回的 token 不到候选的一半，说明模型只折了零头；
+		// 记下 stall，下一次仲裁优先让攒够量的 T2/T3 走，避免 T1 反复空转。
+		if (state.Nudge.LastT1FirePending > 0)
+		{
+			state.Nudge.T1HarvestStall = tokensCompressed < state.Nudge.LastT1FirePending * 0.5;
+			state.Nudge.LastT1FirePending = 0;
+		}
+
+		if (created.Any(static block => block.Tier >= FoldTier.Tier2))
+		{
+			state.Nudge.T1HarvestStall = false;
 		}
 
 		state.TokensCompressed += tokensCompressed;
@@ -297,6 +319,8 @@ public static class FoldApply
 		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
 		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;
 		clone.Nudge.EstimateHoldStreak = source.Nudge.EstimateHoldStreak;
+		clone.Nudge.LastT1FirePending = source.Nudge.LastT1FirePending;
+		clone.Nudge.T1HarvestStall = source.Nudge.T1HarvestStall;
 		foreach (var (tier, value) in source.Nudge.LastShownByTier)
 		{
 			clone.Nudge.LastShownByTier[tier] = value;

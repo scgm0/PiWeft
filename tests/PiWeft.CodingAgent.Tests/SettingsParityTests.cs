@@ -68,16 +68,57 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
-	public void ShowCacheMissNoticesIsReadWrittenAndOnlyWhenEnabled()
+	public void NoticesMigrateFromTheLegacyKeyAndWriteUnderTheNewKeys()
 	{
 		WriteGlobal("""{"showCacheMissNotices":true}""");
 
 		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
-		Assert.True(settings.ShowCacheMissNotices);
+		Assert.True(settings.Notices.CacheMisses);
+		Assert.True(settings.Notices.CacheWarming);
+		Assert.True(settings.Notices.CompactionCosts);
+		Assert.True(settings.Notices.ReasoningDrops);
 
-		// 默认关闭时不写这个键：配置文件里只留用户改过的值。
-		Assert.Equal(true, CodingAgentSettings.ToFile(settings).ShowCacheMissNotices);
-		Assert.Null(CodingAgentSettings.ToFile(settings with { ShowCacheMissNotices = false }).ShowCacheMissNotices);
+		var file = CodingAgentSettings.ToFile(settings);
+		Assert.Null(file.ShowCacheMissNotices);
+		Assert.True(file.Notices!.CacheMisses);
+		Assert.True(file.Notices.CacheWarming);
+		Assert.True(file.Notices.CompactionCosts);
+		Assert.True(file.Notices.ReasoningDrops);
+
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		CodingAgentSettings.SaveProject(Project, settings);
+		var written = System.Text.Json.Nodes.JsonNode.Parse(
+			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
+		Assert.Null(written["showCacheMissNotices"]);
+		Assert.True(written["notices"]!["cacheMisses"]!.GetValue<bool>());
+		Assert.True(written["notices"]!["cacheWarming"]!.GetValue<bool>());
+	}
+
+	[Fact]
+	public void NoticesNewKeysWinOverTheLegacyValue()
+	{
+		WriteGlobal("""{"showCacheMissNotices":true,"notices":{"cacheMisses":false,"reasoningDrops":false}}""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.False(settings.Notices.CacheMisses);
+		Assert.True(settings.Notices.CacheWarming);
+		Assert.True(settings.Notices.CompactionCosts);
+		Assert.False(settings.Notices.ReasoningDrops);
+	}
+
+	[Fact]
+	public void ProjectLegacyNoticeValueOverridesGlobalNotices()
+	{
+		WriteGlobal("""{"notices":{"cacheMisses":true,"reasoningDrops":true}}""");
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"showCacheMissNotices":false}""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+
+		Assert.False(settings.Notices.CacheMisses);
+		Assert.False(settings.Notices.ReasoningDrops);
 	}
 
 	[Fact]

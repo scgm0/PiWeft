@@ -42,7 +42,7 @@ internal static class OpenAiContextBudget
 					{
 						foreach (var tool in tools)
 						{
-							chars += tool.Name.Length + tool.Description.Length + JsonSize(tool.Parameters);
+							chars += tool.Name.Length + tool.Description.Length + tool.ParametersJson.Length;
 						}
 					}
 

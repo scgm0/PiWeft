@@ -93,6 +93,15 @@ public sealed class ContextFoldTests : IDisposable
 		[.. messages.Select(FoldText.VisibleText)];
 
 	[Fact]
+	public void FoldPromptsKeepTheConversationLanguage()
+	{
+		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.CompressPhilosophy, StringComparison.Ordinal);
+		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.HowToCompressRules, StringComparison.Ordinal);
+		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.Tier2DistillRules, StringComparison.Ordinal);
+		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.Tier3CondenseRules, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void FoldTextLengthAndPrefixMatchTheVisibleText()
 	{
 		var result = new ToolResultMessage
@@ -501,6 +510,29 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void Decompress_AcceptsAMessageRef()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("answer one"),
+			User("question two"),
+			Assistant("answer two"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var ranges = FoldParser.Parse("m00001–m00002 One\nsummary one");
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig, ranges, turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var compressed = engine.Snapshot();
+		var outcome = FoldActions.Decompress(compressed.State, compressed.Items, "m00001", full: true, inline: true, toFile: null, cwd: _root);
+
+		Assert.True(outcome.Ok, outcome.Text);
+		Assert.Contains("Block b1", outcome.Text, StringComparison.Ordinal);
+		Assert.Contains("opening", outcome.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void Parser_LineForm()
 	{
 		var ranges = FoldParser.Parse("m00150–m00220 Auth\nfirst summary\nline two\nm00300—m00350 Deploy\nsecond summary");
@@ -607,6 +639,30 @@ public sealed class ContextFoldTests : IDisposable
 
 		// 界面在请求前读状态，不能把这次 nudge 的节流时间戳写掉。
 		_ = engine.Status();
+		var (messages, ids) = Projection(session);
+		_ = engine.Transform(messages, ids, out var nudge);
+
+		Assert.Contains("Compressible ranges", nudge, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void ToolSnapshotDoesNotConsumeThePendingNudge()
+	{
+		var session = NewSession(
+			User(new string('a', 800)),
+			Assistant(new string('b', 800)),
+			User(new string('c', 800)),
+			Assistant(new string('d', 800)));
+		var engine = Engine(session, SmallConfig(2_000) with
+		{
+			GrowthFloor = 200,
+			GrowthCap = 200,
+			MinGrowthFloor = 50,
+			MinGrowthRatio = 0.1,
+		});
+
+		// 模型按工具描述先看状态再压缩；这次读取不能把 nudge 的节流基线推到当前值。
+		_ = engine.Snapshot();
 		var (messages, ids) = Projection(session);
 		_ = engine.Transform(messages, ids, out var nudge);
 
@@ -761,6 +817,42 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void Nudge_PrefersDistillationWhenT1Stalls()
+	{
+		var session = NewSession(
+			User(new string('a', 800)),
+			Assistant(new string('b', 800)),
+			User(new string('c', 800)),
+			Assistant(new string('d', 800)),
+			User(new string('e', 800)),
+			Assistant(new string('f', 800)));
+		var engine = Engine(session, SmallConfig(2_000) with
+		{
+			GrowthFloor = 1,
+			GrowthCap = 1,
+			MinGrowthFloor = 1,
+			MinGrowthRatio = 0.01,
+			Tier2Trigger = 2,
+			Tier3Trigger = 4,
+		});
+
+		var first = engine.Snapshot();
+		engine.Commit(FoldApply.Apply(first.Items, first.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Alpha\nsummary alpha"), first.RawTokens).State);
+		var second = engine.Snapshot();
+		engine.Commit(FoldApply.Apply(second.Items, second.State, engine.CurrentConfig,
+			FoldParser.Parse("m00003–m00004 Beta\nsummary beta"), second.RawTokens).State);
+		var stalled = engine.Snapshot();
+		stalled.State.Nudge.T1HarvestStall = true;
+		engine.Commit(stalled.State);
+
+		var (messages, ids) = Projection(session);
+		_ = engine.Transform(messages, ids, out var nudge);
+
+		Assert.Contains("TIER 2 DISTILLATION", nudge, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void StatusReportsBlocksForTheUi()
 	{
 		var session = NewSession(
@@ -896,6 +988,46 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void ApplyDetectsAStalledT1Harvest()
+	{
+		var session = NewSession(User("opening"), Assistant("answer one"), User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		turn.State.Nudge.LastT1FirePending = 1_000_000;
+
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Fold\nsummary"), turn.RawTokens);
+
+		Assert.True(applied.State.Nudge.T1HarvestStall);
+		Assert.Equal(0, applied.State.Nudge.LastT1FirePending);
+	}
+
+	[Fact]
+	public void Fold_AppendsImageRefsAndCarriesThemThroughDistillation()
+	{
+		var image = new ImageContent { Data = "aGk=" };
+		var withImage = new UserMessage
+		{
+			Content = MessageContent.FromBlocks([new TextContent { Text = "look at this" }, image]),
+			Timestamp = 1,
+		};
+		var session = NewSession(withImage, Assistant("answer"), User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Image\nsummary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var block = Assert.Single(applied.State.Blocks);
+		Assert.Contains(FoldMediaRefs.Marker, block.Summary, StringComparison.Ordinal);
+		Assert.Contains("[image: m00001]", block.Summary, StringComparison.Ordinal);
+
+		var carried = FoldMediaRefs.Collect([], [block]);
+		var distilled = FoldMediaRefs.Apply("condensed", carried);
+		Assert.Contains("[image: m00001]", distilled, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void Search_FindsFoldedContent()
 	{
 		var session = NewSession(
@@ -914,6 +1046,76 @@ public sealed class ContextFoldTests : IDisposable
 		var results = FoldActions.Search(snapshot.State, snapshot.Items, "needle-xyz", 5);
 		Assert.Contains("b1", results, StringComparison.Ordinal);
 		Assert.Contains("needle-xyz", results, StringComparison.Ordinal);
+		// 命中行带归属块，模型可以直接 decompress b1。
+		Assert.Contains("block b1", results, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Search_PrefersWholeWordsOverSubstrings()
+	{
+		var session = NewSession(
+			User("theater"),
+			Assistant("answer"),
+			User("the"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00003 Noise\nnoise summary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "the", 5);
+
+		var wholeWord = results.IndexOf("m00003", StringComparison.Ordinal);
+		var substring = results.IndexOf("m00001", StringComparison.Ordinal);
+		Assert.True(wholeWord >= 0, results);
+		Assert.True(substring >= 0, results);
+		Assert.True(wholeWord < substring, results);
+	}
+
+	[Fact]
+	public void Search_ShowsTheMatchedMessageText()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("needle-xyz lives here"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Unrelated\nunrelated summary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "needle-xyz", 5);
+
+		Assert.Contains("m00002", results, StringComparison.Ordinal);
+		Assert.Contains("needle-xyz lives here", results, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Search_RanksUserIntentAboveToolNoise()
+	{
+		const string phrase = "alpha beta gamma delta epsilon zeta";
+		var session = NewSession(
+			User(phrase),
+			Call("call-1", "bash", "running"),
+			Result("call-1", "bash", phrase),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00003 Search\nfolded"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "alpha", 10);
+
+		var user = results.IndexOf("m00001", StringComparison.Ordinal);
+		var tool = results.IndexOf("m00003", StringComparison.Ordinal);
+		Assert.True(user >= 0 && tool >= 0, results);
+		Assert.True(user < tool, results);
 	}
 
 	[Fact]
@@ -1283,6 +1485,33 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void BlockOps_AcceptShortBlockIdsAndRejectAnIdenticalRewrite()
+	{
+		var state = new FoldState();
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b001",
+			RunId = "r1",
+			Summary = "old summary",
+			Active = true,
+			CompressedTokens = 500,
+		});
+
+		Assert.Same(state.Blocks[0], state.BlockById("1"));
+		Assert.Same(state.Blocks[0], state.BlockById("001"));
+		Assert.Same(state.Blocks[0], state.BlockById("b1"));
+
+		var rewritten = FoldActions.Rewrite(state, "1", "new summary", 100);
+		Assert.True(rewritten.Ok);
+		Assert.Equal("new summary", rewritten.State!.BlockById("b001")!.Summary);
+
+		var identical = FoldActions.Rewrite(rewritten.State, "b1", "new summary", 100);
+		Assert.False(identical.Ok);
+		Assert.Contains("already has this summary", identical.Text, StringComparison.Ordinal);
+		Assert.Null(identical.State);
+	}
+
+	[Fact]
 	public void SnapshotPersistsBlockLifecycleFields()
 	{
 		var session = NewSession(
@@ -1378,6 +1607,51 @@ public sealed class ContextFoldTests : IDisposable
 			Arguments = new JsonObject { ["blockId"] = "b1" },
 		});
 		Assert.True(rejected.IsError);
+	}
+
+	[Fact]
+	public async Task Tools_RetireAndRestoreABatch()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("answer one"),
+			User("question two"),
+			Assistant("answer two"),
+			User("current"));
+		var engine = Engine(session, new FoldConfig
+		{
+			ModelContextLimit = 10_000,
+			MinCompressRangeChars = 10,
+			MinSummaryChars = 1,
+			PreserveRecentMessages = 1,
+			PreserveRecentTokens = 1,
+		});
+		var tools = ContextFoldTools.Create(() => engine, () => _root, blockOps: true);
+		var compress = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Compress).Tool;
+		var retire = tools.Single(tool => tool.Tool.Name == ContextFoldTools.RetireBlock).Tool;
+		var restore = tools.Single(tool => tool.Tool.Name == ContextFoldTools.RestoreBlock).Tool;
+		var status = tools.Single(tool => tool.Tool.Name == ContextFoldTools.Status).Tool;
+
+		async Task<string> Run(AgentTool tool, string callId, JsonObject arguments)
+		{
+			var result = await tool.Execute(new AgentToolInvocation
+			{
+				ToolCallId = callId,
+				ToolName = tool.Name,
+				Arguments = arguments,
+			});
+			Assert.False(result.IsError);
+			return string.Join("\n", result.Content.OfType<TextContent>().Select(static block => block.Text));
+		}
+
+		await Run(compress, "call-1", new JsonObject
+		{
+			["content"] = "m00001–m00002 First\nsummary one\nm00003–m00004 Second\nsummary two",
+		});
+		await Run(retire, "call-2", new JsonObject { ["ids"] = new JsonArray("b1", "b2") });
+		Assert.Contains("0 resident, 2 retired", await Run(status, "call-3", new JsonObject()), StringComparison.Ordinal);
+		await Run(restore, "call-4", new JsonObject { ["ids"] = new JsonArray("b1", "b2") });
+		Assert.Contains("2 resident", await Run(status, "call-5", new JsonObject()), StringComparison.Ordinal);
 	}
 
 	[Fact]

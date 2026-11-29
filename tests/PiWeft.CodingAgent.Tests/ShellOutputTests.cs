@@ -610,6 +610,43 @@ public sealed class ShellOutputTests : IDisposable
 	}
 
 	[Fact]
+	public void BashExecutionReportsWhyFullOutputCouldNotBeSaved()
+	{
+		var message = CodingMessages.BashExecution(
+			command: "echo hi",
+			output: "tail",
+			exitCode: 0,
+			cancelled: false,
+			truncated: true,
+			fullOutputPath: null,
+			excludeFromContext: false,
+			timestamp: 1,
+			fullOutputError: "disk full");
+
+		var converted = CodingMessages.ConvertToLlm([message], CancellationToken.None);
+		var user = Assert.IsType<UserMessage>(Assert.Single(converted));
+
+		Assert.Contains("Full output could not be saved: disk full", user.Content.Text);
+	}
+
+	[Fact]
+	public void ShellFormatterReportsWhyFullOutputCouldNotBeSaved()
+	{
+		var result = new ShellResult(new string('x', 200_000), 0, false)
+		{
+			OutputTruncated = true,
+			TotalBytes = 200_000,
+			TotalLines = 1,
+		};
+
+		var formatted = ShellToolFormatter.Format(result, "no-such-dir/pi-bash", 1.0);
+
+		Assert.Contains("Full output could not be saved:", formatted.Text);
+		Assert.NotNull(formatted.Details);
+		Assert.True(formatted.Details!["fullOutputError"]!.GetValue<string>().Length > 0);
+	}
+
+	[Fact]
 	public async Task FullOutputFileIsOnlyReadableByTheCurrentUser()
 	{
 		if (OperatingSystem.IsWindows())

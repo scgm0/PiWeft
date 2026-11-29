@@ -1,3 +1,4 @@
+using System.Text;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 
@@ -17,7 +18,10 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private readonly Border _usage = new Border().IsVisible(false);
 	private ProviderUsageSummary? _usageSummary;
 	private readonly List<TextBlock> _values = [];
+	private readonly List<Button> _blockActions = [];
+	private readonly Action<string>? _decompressBlock;
 	private string? _rowSignature;
+	private bool _busy;
 	private readonly TextBlock _percent = new();
 	private readonly TextBlock _capacity = new();
 	private readonly ContextBreakdownBar _segments = new();
@@ -28,6 +32,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private readonly TextBlock _foldShortcut;
 	private readonly Button _overview;
 	private readonly Button _details;
+	private readonly Button _copy;
 	private readonly ShadowDecorator _shadow;
 	private readonly Grid _overlay;
 	private readonly OverlayFade _fade;
@@ -37,8 +42,9 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private bool _showDetails;
 	private bool _open;
 
-	public SessionStatisticsPanel(Action compact, Action? fold = null)
+	public SessionStatisticsPanel(Action compact, Action? fold = null, Action<string>? decompressBlock = null)
 	{
+		_decompressBlock = decompressBlock;
 		_fold = AppIcons.PrimaryButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
 			.HoverTip(Strings.StatisticsFoldActionHint)
 			.Height(AppTheme.ControlHeightSm)
@@ -52,6 +58,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 		_overview = AppIcons.TextButton("eye", Strings.StatisticsOverview, () => SetDetails(false));
 		_details = AppIcons.TextButton("settings", Strings.StatisticsDetails, () => SetDetails(true));
 		_overview.StyleName(AppStyles.SelectedButton);
+		_copy = AppIcons.Button("copy", Strings.StatisticsCopyHint, CopyReport);
 		var scroll = new ScrollViewer().SmoothScrolling().Content(new StackPanel().Spacing(AppTheme.Space2).Children(_body, _usage))
 			.AutoVerticalScroll().NoHorizontalScroll()
 			// 滚动条覆盖在内容上，贴着视口右缘画。卡片右内边距只留 6，滚动体自己补一格命中区：
@@ -65,6 +72,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 			.Margin(new Thickness(0, 0, AppTheme.ScrollBarSlot, 0)).Children(
 			new DockPanel().LastChildFill().Children(
 				AppIcons.Button("x", Strings.Cancel, Hide).DockRight(),
+				_copy.DockRight(),
 				new TextBlock().Text(Strings.SessionStatistics).FontSize(AppTheme.FontSizeTitle).FontWeight(FontWeight.Bold).PrimaryText()),
 			new DockPanel().LastChildFill().Children(
 				_capacity.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeCaption).MutedText().DockRight(),
@@ -112,6 +120,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public UIElement View { get; }
 	public bool IsOpen => _open;
+	internal IReadOnlyList<Button> BlockActions => _blockActions;
 	public event Action? Closed;
 
 	/// 打开在锚点上方。无后端（单测、诊断脚本未 Run）时只更新内容，不弹窗，与「+」菜单一致。
@@ -153,15 +162,22 @@ public sealed class SessionStatisticsPanel : IDisposable
 	// 用右/下边距定位：窗口尺寸变化时卡片跟着右缘与底边，和输入区一起走。
 	private void Place(UIElement anchor, Window window)
 	{
-		var (margin, maxHeight) = Placement(anchor.Bounds, window.ClientSize,
-			OverlayInsetFollower.InsetFor(window), _shadow.ShadowPadding);
+		var inset = OverlayInsetFollower.InsetFor(window);
+		var (margin, maxHeight) = Placement(anchor.Bounds, window.ClientSize, inset, _shadow.ShadowPadding);
 		_shadow.Margin(margin);
 		_shadow.MaxHeight(maxHeight);
+		// 窄窗口里 420 的固定卡宽会顶出左缘；按可见区收窄，行尾数值仍然右对齐。
+		var width = CardWidthFor(window.ClientSize, inset, _shadow.ShadowPadding);
+		((Border)View).Width(width).MaxWidth(width);
 	}
 
 	/// 窗口内浮层的摆放尺寸：返回卡片容器的外边距与最大高度。
 	/// 边距以窗口级浮层的可见区（窗口减去标题栏与阴影边）的右/下缘为基准，
 	/// 锚点随输入区贴着这两条边时卡片就能跟着走。
+	internal static double CardWidthFor(Size client, Thickness inset, Thickness shadowPadding) =>
+		Math.Min(CardWidth, Math.Max(0,
+			client.Width - inset.Left - inset.Right - shadowPadding.HorizontalThickness));
+
 	internal static (Thickness Margin, double MaxHeight) Placement(
 		Rect anchor, Size client, Thickness inset, Thickness shadowPadding)
 	{
@@ -183,6 +199,39 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public void ShowDetails() => SetDetails(true);
 
+	internal string ReportText()
+	{
+		if (_display is not { } display)
+		{
+			return string.Empty;
+		}
+
+		var rows = _showDetails ? display.Rows() : display.OverviewRows();
+		var text = new StringBuilder()
+			.Append(Strings.SessionStatistics).Append('\n')
+			.Append(display.ContextUsedLabel).Append(" / ").Append(display.ContextCapacity).Append('\n')
+			.Append(display.CostValue).Append(" · ").Append(Strings.StatisticsTurnCount(display.Turns)).Append('\n');
+		foreach (var row in rows)
+		{
+			text.Append(row.Group).Append(" | ").Append(row.Label).Append(": ").Append(row.Value).Append('\n');
+		}
+
+		return text.ToString();
+	}
+
+	private void CopyReport()
+	{
+		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
+		if (clipboard?.TrySetText(ReportText()) == true)
+		{
+			Toasts.Success(View, Strings.StatisticsCopied);
+		}
+		else
+		{
+			Toasts.Error(View, Strings.ClipboardUnavailable);
+		}
+	}
+
 	private static string FoldShortcutText() =>
 		ShortcutMap.Shared.Get(ShortcutActions.FoldContext)?.ToString()
 		?? ShortcutMap.Definitions.First(static definition => definition.Id == ShortcutActions.FoldContext).Default;
@@ -196,6 +245,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 		foreach (var child in _body.Children.ToArray()) UiLifetime.Release(child);
 		_body.Clear();
 		_values.Clear();
+		_blockActions.Clear();
 		if (_display is { } display) UpdateRows(display);
 		// 键盘焦点也交给新页签，键盘操作从当前页签继续。
 		if (IsOpen) FocusActiveTab();
@@ -203,6 +253,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 
 	public void Update(SessionStatisticsDisplay display, bool busy)
 	{
+		_busy = busy;
 		var foldReady = display.FoldAvailable && display.Turns > 0;
 		_fold.IsVisible(display.FoldAvailable);
 		_fold.IsEnabled = !busy && foldReady;
@@ -211,6 +262,12 @@ public sealed class SessionStatisticsPanel : IDisposable
 		_foldShortcut.Opacity(busy ? 0.45 : 1.0);
 		_compact.IsEnabled = !busy && display.Turns > 0;
 		_compact.HoverTip(display.Fold is not null ? Strings.StatisticsFoldCompactHint : null);
+		foreach (var action in _blockActions)
+		{
+			action.IsEnabled = !busy;
+			action.Opacity(busy ? 0.45 : 1.0);
+		}
+
 		if (ReferenceEquals(_display, display)) return;
 		_display = display;
 		_segments.Update(display);
@@ -226,12 +283,15 @@ public sealed class SessionStatisticsPanel : IDisposable
 		var rows = _showDetails ? display.Rows() : display.OverviewRows();
 		// 行集合会变（例如上下文折叠第一次出现「摘要块」行）：按分组+标签判断，
 		// 变了整块重建，不能只往旧的 _values 里写字——多一行会越界，标签也会错位。
-		var signature = string.Join("\u001f", rows.Select(static row => row.Group + "\u001e" + row.Label));
+		// BlockId 也进签名：解压后块从 active 变成 consumed，行标签不变但操作按钮要撤掉。
+		var signature = string.Join("\u001f", rows.Select(static row => row.Group + "\u001e" + row.Label + "\u001e" + (row.BlockId ?? string.Empty)));
 		if (_rowSignature != signature)
 		{
 			_rowSignature = signature;
+			foreach (var child in _body.Children.ToArray()) UiLifetime.Release(child);
 			_body.Clear();
 			_values.Clear();
+			_blockActions.Clear();
 		}
 
 		if (_values.Count == 0)
@@ -247,8 +307,23 @@ public sealed class SessionStatisticsPanel : IDisposable
 				}
 				var value = new TextBlock().FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeCaption).PrimaryText();
 				_values.Add(value);
+				var right = new StackPanel().Orientation(Orientation.Horizontal).Spacing(4)
+					.VerticalAlignment(VerticalAlignment.Center).Children(value);
+				if (row.BlockId is { } blockId && _decompressBlock is not null)
+				{
+					var action = AppIcons.Button("rotate-ccw", Strings.StatisticsDecompressBlockHint,
+							() => _decompressBlock(blockId))
+						.Width(22).Height(22).MinWidth(22).MinHeight(22).Padding(0)
+						.Focusable(false);
+					action.IsEnabled = !_busy;
+					action.Opacity(_busy ? 0.45 : 1.0);
+					_blockActions.Add(action);
+					right.Children(action);
+				}
+
 				_body.Children(new DockPanel().LastChildFill().Margin(new Thickness(0, 4, 0, 4)).HoverTip(row.Hint)
-					.Children(value.DockRight(), new TextBlock().Text(row.Label).FontSize(AppTheme.FontSizeCaption).MutedText()));
+					.Children(right.DockRight(), new TextBlock().Text(row.Label).FontSize(AppTheme.FontSizeCaption).MutedText()
+						.TextWrapping(TextWrapping.NoWrap).TextTrimming(TextTrimming.CharacterEllipsis)));
 			}
 		}
 		for (var index = 0; index < rows.Count; index++) _values[index].Text(rows[index].Value);

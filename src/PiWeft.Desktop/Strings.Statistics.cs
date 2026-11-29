@@ -72,6 +72,14 @@ public static partial class Strings
 	public const string StatisticsFoldActionHint = "让模型折叠已消费的区间；摘要由模型写，原文仍在会话里。";
 	public const string StatisticsFoldNone = "未折叠";
 	public const string StatisticsFoldNoneHint = "折叠已启用，还没有摘要块。用弹层底部的「折叠上下文」或命令面板让模型压缩旧区间。";
+	public const string StatisticsDecompressBlockHint = "把这块覆盖的原文恢复到请求视图；原文很大时，下一次请求会占用更多上下文。";
+	public const string StatisticsCopy = "复制统计";
+	public const string StatisticsCopyHint = "复制当前弹层里的统计行";
+	public const string StatisticsCopied = "统计已复制";
+	public const string StatisticsFoldMore = "更早的摘要块";
+	public const string StatisticsFoldMoreHint = "详情只列最近 100 块；更早的块仍可用 acp_status 查看。";
+	public static string StatisticsFoldMoreValue(int count) => $"另有 {count} 块未列出";
+	public static string StatisticsDecompressed(string blockId) => $"已解压 {blockId}，原文回到请求视图。";
 	public const string FoldNoCandidates = "没有可折叠的区间：旧消息已在保护区或已被折叠。";
 	public static string FoldContextPromptWithRanges(string ranges) =>
 		$"折叠上下文：优先压缩这些已完成的区间：{ranges}。用 compress 工具一次调用可带多段；摘要保留结论、文件路径、错误原文和未完成事项，用中文。不要折最近三条、最后一条用户消息和当前问题。";

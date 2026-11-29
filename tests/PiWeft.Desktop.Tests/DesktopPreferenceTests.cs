@@ -733,6 +733,19 @@ public sealed class ProjectListPreferenceTests : IDisposable
 	}
 
 	[Fact]
+	public void SaveLeavesAnUnreadablePreferenceFileAlone()
+	{
+		var path = DesktopPreference.Path(_agentDir);
+		var broken = """{"pinned":["keep-me"],""";
+		File.WriteAllText(path, broken);
+
+		// 读失败时 Load 回默认值；Save 不能拿这份默认值把旧文件整份覆盖。
+		DesktopPreference.Load(_agentDir).TogglePinned("new").Save(_agentDir);
+
+		Assert.Equal(broken, File.ReadAllText(path));
+	}
+
+	[Fact]
 	public void LegacyDuplicatesAndBadEntriesAreCleanedOnLoad()
 	{
 		var other = Path.Combine(Path.GetTempPath(), "piweft-project-other");

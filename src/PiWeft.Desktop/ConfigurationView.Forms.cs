@@ -567,10 +567,16 @@ internal sealed partial class ConfigurationView
 		var retry = SettingsUi.SwitchRow(Strings.ConfigAutoRetry, null,
 			ReadEnabled(_root, "retry", ReadEnabled(global, "retry", true)),
 			_ => SetDirty(true), out var retrySwitch);
-		var showNoticesChanged = false;
-		var showNotices = SettingsUi.SwitchRow(Strings.ConfigShowCacheMissNotices, Strings.ConfigShowCacheMissNoticesHint,
-			ReadFlag(_root, "showCacheMissNotices", ReadFlag(global, "showCacheMissNotices", false)),
-			_ => { showNoticesChanged = true; SetDirty(true); }, out var showNoticesSwitch);
+		var noticesChanged = false;
+		var noticeMisses = SettingsUi.SwitchRow(Strings.ConfigNoticeCacheMisses, Strings.ConfigNoticeCacheMissesHint,
+			ReadNotice(_root, global, "cacheMisses"),
+			_ => { noticesChanged = true; SetDirty(true); }, out var noticeMissesSwitch);
+		var noticeDrops = SettingsUi.SwitchRow(Strings.ConfigNoticeReasoningDrops, Strings.ConfigNoticeReasoningDropsHint,
+			ReadNotice(_root, global, "reasoningDrops"),
+			_ => { noticesChanged = true; SetDirty(true); }, out var noticeDropsSwitch);
+		// 另两类提示本端口还没渲染，但保存时要把它们的值原样写回，不能因为界面上没有就丢掉。
+		var noticeWarming = ReadNotice(_root, global, "cacheWarming");
+		var noticeCompaction = ReadNotice(_root, global, "compactionCosts");
 		var retryMaxInput = Input(ReadInt(_root, "retry", "maxRetries", ReadInt(global, "retry", "maxRetries", 3))
 			.ToString(CultureInfo.InvariantCulture)).Width(160);
 		var retryDelayInput = Input(ReadInt(_root, "retry", "baseDelayMs", ReadInt(global, "retry", "baseDelayMs", 2000))
@@ -761,7 +767,7 @@ internal sealed partial class ConfigurationView
 					Field(Strings.ConfigRetryBaseDelay, retryDelayInput, 200)),
 				Hint(Strings.ConfigRetryHint),
 				SubLabel(Strings.ConfigBehaviorNotices),
-				showNotices),
+				noticeMisses, noticeDrops),
 			FormCard("wrench", Strings.ConfigToolsTitle, Strings.ConfigToolsHint,
 				SubLabel(Strings.ConfigToolsDefaults),
 				Hint(Strings.ConfigDefaultToolsHint),
@@ -803,7 +809,16 @@ internal sealed partial class ConfigurationView
 			SetOptional(next, "defaultProvider", provider.Text.Trim());
 			SetOptional(next, "defaultModel", model.Text.Trim());
 			if (thinkingChanged) SetOptional(next, "defaultThinkingLevel", levels[Math.Max(0, thinking.SelectedIndex)]);
-			if (showNoticesChanged) next["showCacheMissNotices"] = showNoticesSwitch.IsChecked == true;
+			if (noticesChanged)
+			{
+				var section = next["notices"] as JsonObject ?? new JsonObject();
+				section["cacheMisses"] = noticeMissesSwitch.IsChecked == true;
+				section["cacheWarming"] = noticeWarming;
+				section["compactionCosts"] = noticeCompaction;
+				section["reasoningDrops"] = noticeDropsSwitch.IsChecked == true;
+				next["notices"] = section;
+				next.Remove("showCacheMissNotices");
+			}
 			if (compactChanged) SetEnabled(next, "compaction", compactSwitch.IsChecked == true);
 			var retryOn = retrySwitch.IsChecked == true;
 			// 自动重试关闭时，次数/延迟不参与保存与校验；否则先输错再取消勾选会卡在禁用输入上。
@@ -971,6 +986,29 @@ internal sealed partial class ConfigurationView
 
 	private static bool ReadBool(JsonObject root, string sectionKey, string key, bool fallback) =>
 		root[sectionKey] is JsonObject obj && obj[key] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : fallback;
+
+	private static bool ReadNotice(JsonObject root, JsonObject global, string key) =>
+		TryReadNotice(root, key, out var value) ? value :
+		TryReadNotice(global, key, out value) ? value : false;
+
+	private static bool TryReadNotice(JsonObject source, string key, out bool value)
+	{
+		if (source["notices"] is JsonObject notices &&
+			notices[key] is JsonValue notice &&
+			notice.TryGetValue<bool>(out value))
+		{
+			return true;
+		}
+
+		if (source["showCacheMissNotices"] is JsonValue legacy &&
+			legacy.TryGetValue<bool>(out value))
+		{
+			return true;
+		}
+
+		value = false;
+		return false;
+	}
 
 	private static int ReadInt(JsonObject root, string sectionKey, string key, int fallback) =>
 		root[sectionKey] is JsonObject obj && obj[key] is JsonValue value && value.TryGetValue<int>(out var number) ? number : fallback;

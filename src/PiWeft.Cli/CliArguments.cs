@@ -39,6 +39,9 @@ public sealed record CliArguments
 
 	public string? SessionDir { get; init; }
 
+	/// <c>--agent-dir</c>：命令行形式的 <c>PI_CODING_AGENT_DIR</c>（pi 1.7.0）。
+	public string? AgentDir { get; init; }
+
 	public bool NoSession { get; init; }
 
 	public string? SessionName { get; init; }
@@ -218,6 +221,9 @@ public sealed record CliArguments
 						break;
 					case "--session-dir":
 						result = result with { SessionDir = Value() };
+						break;
+					case "--agent-dir":
+						result = result with { AgentDir = Value() };
 						break;
 					case "--no-session":
 						result = result with { NoSession = true };
@@ -411,6 +417,7 @@ public sealed record CliArguments
 		  --session-id <id>              Use exact project session ID, creating it if missing
 		  --fork <path|id>               Fork a session file or partial UUID into a new session
 		  --session-dir <dir>            Directory for session storage and lookup
+		  --agent-dir <dir>              Agent config directory (same as PI_CODING_AGENT_DIR)
 		  --no-session                   Don't save session (ephemeral)
 		  --name, -n <name>              Set session display name
 		  --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max

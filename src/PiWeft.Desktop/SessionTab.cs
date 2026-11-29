@@ -354,7 +354,7 @@ public sealed partial class SessionTab : IDisposable
 
 		Session = session;
 		Title = title;
-		_statisticsPanel = new SessionStatisticsPanel(() => _ = CompactAsync(), FoldContext);
+		_statisticsPanel = new SessionStatisticsPanel(() => _ = CompactAsync(), FoldContext, DecompressBlock);
 		_statisticsPanel.Closed += FocusComposer;
 		_usageSummary = new ProviderUsageSummary(() => Session.Model, () => Session.Cwd, ConfigureProviderUsage);
 		_statisticsPanel.SetUsage(_usageSummary);
@@ -3409,6 +3409,47 @@ public sealed partial class SessionTab : IDisposable
 
 	/// <summary>当前会话是否可发起手动折叠：折叠启用、不在流式回合中。</summary>
 	public bool CanFoldContext => Session.Fold is not null && !IsStreaming && !_disposed;
+
+	/// <summary>把摘要块覆盖的原文恢复到请求视图，下一次请求重新带上这些消息。</summary>
+	public void DecompressBlock(string blockId)
+	{
+		if (_disposed || IsStreaming || Session.IsCompacting || Session.Fold is not { } fold || string.IsNullOrWhiteSpace(blockId))
+		{
+			return;
+		}
+
+		FoldActions.DecompressOutcome outcome;
+		try
+		{
+			lock (fold.SyncRoot)
+			{
+				var turn = fold.Snapshot();
+				outcome = FoldActions.Decompress(turn.State, turn.Items, blockId, full: true, inline: true, toFile: null, cwd: Session.Cwd);
+				if (outcome.State is { } state)
+				{
+					fold.Commit(state);
+				}
+			}
+		}
+		catch (Exception exception)
+		{
+			// 这是 UI 边界：折叠存储损坏或写盘失败只该给用户一条提示，不能把点击变成进程级异常。
+			AppLog.Failure(AppLog.For<SessionTab>(), "Decompress fold block", exception);
+			Notify(exception.Message);
+			return;
+		}
+
+		if (!outcome.Ok)
+		{
+			Notify(outcome.Text);
+			return;
+		}
+
+		// 统计快照按会话修订缓存；提交折叠状态后必须丢掉它，弹层才会显示新的块状态。
+		_statisticsDisplay = null;
+		ShowStatistics();
+		Notify(Strings.StatisticsDecompressed(blockId));
+	}
 
 	/// <summary>把固定的折叠指令发给模型。摘要由模型写，桌面只负责发起。</summary>
 	public void FoldContext()

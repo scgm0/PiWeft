@@ -305,14 +305,24 @@ public sealed record DesktopPreference
 		}
 
 		JsonObject root;
-		try
+		if (!File.Exists(path))
 		{
-			root = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject() : new JsonObject();
-		}
-		catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException)
-		{
-			AppLog.Failure(AppLog.For<DesktopPreference>(), "Preserve desktop preferences", ex);
 			root = new JsonObject();
+		}
+		else
+		{
+			try
+			{
+				root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
+			}
+			catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException or
+				ArgumentException or NotSupportedException)
+			{
+				// 读不出旧文件时整份放弃：用默认值覆盖会把置顶、项目、快捷键一起清掉。
+				// 文件损坏或暂时没有权限都留给下一次启动重试，宁可不保存。
+				AppLog.Failure(AppLog.For<DesktopPreference>(), "Preserve desktop preferences", ex);
+				return;
+			}
 		}
 
 		root["theme"] = Theme;

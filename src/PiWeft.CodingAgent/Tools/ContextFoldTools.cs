@@ -50,7 +50,7 @@ public static class ContextFoldTools
 					["type"] = "object",
 					["properties"] = new JsonObject
 					{
-						["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Block ID to decompress (e.g. b5)" },
+						["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Block ID to decompress (e.g. b5), or a folded message ref (e.g. m00123)" },
 						["toFile"] = new JsonObject { ["type"] = "string", ["description"] = "Optional: write content to file instead of context" },
 						["full"] = new JsonObject { ["type"] = "boolean", ["description"] = "Restore all the way to original messages" },
 					},
@@ -153,9 +153,15 @@ public static class ContextFoldTools
 						["properties"] = new JsonObject
 						{
 							["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Active block ID (e.g. b5)" },
+							["ids"] = new JsonObject
+							{
+								["type"] = "array",
+								["items"] = new JsonObject { ["type"] = "string" },
+								["description"] = "Rewrite this batch with the same summary (e.g. [\"b1\", \"b2\"])",
+							},
 							["summary"] = new JsonObject { ["type"] = "string", ["description"] = "Replacement summary; keeps the previous version for one rollback" },
 						},
-						["required"] = new JsonArray("blockId", "summary"),
+						["required"] = new JsonArray("summary"),
 					},
 					Execute = invocation => Task.FromResult(Rewrite_Execute(fold(), invocation)),
 				},
@@ -170,8 +176,13 @@ public static class ContextFoldTools
 		["properties"] = new JsonObject
 		{
 			["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Active block ID (e.g. b5)" },
+			["ids"] = new JsonObject
+			{
+				["type"] = "array",
+				["items"] = new JsonObject { ["type"] = "string" },
+				["description"] = "Batch of active block IDs (e.g. [\"b1\", \"b2\"]); same as calling once per id",
+			},
 		},
-		["required"] = new JsonArray("blockId"),
 	};
 
 	private static JsonObject CompressParameters() => new()
@@ -302,59 +313,15 @@ public static class ContextFoldTools
 		return AgentToolResult.Text(text);
 	}
 
-	private static AgentToolResult Retire_Execute(FoldEngine? fold, AgentToolInvocation invocation)
-	{
-		if (fold is null)
-		{
-			return AgentToolResult.Error("No active session for the acp_retire tool.");
-		}
+	private const int MaxBlockOpBatch = 50;
 
-		var blockId = Text(invocation.Arguments, "blockId");
-		if (string.IsNullOrWhiteSpace(blockId))
-		{
-			return AgentToolResult.Error("[acp_retire FAILED: blockId is required]");
-		}
+	private static AgentToolResult Retire_Execute(FoldEngine? fold, AgentToolInvocation invocation) =>
+		BlockOp_Execute(fold, invocation, "acp_retire",
+			static (state, blockId) => FoldActions.Retire(state, blockId));
 
-		FoldActions.BlockOpOutcome outcome;
-		lock (fold.SyncRoot)
-		{
-			var turn = fold.Snapshot();
-			outcome = FoldActions.Retire(turn.State, blockId.Trim());
-			if (outcome.State is { } state)
-			{
-				fold.Commit(state);
-			}
-		}
-
-		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
-	}
-
-	private static AgentToolResult Restore_Execute(FoldEngine? fold, AgentToolInvocation invocation)
-	{
-		if (fold is null)
-		{
-			return AgentToolResult.Error("No active session for the acp_restore tool.");
-		}
-
-		var blockId = Text(invocation.Arguments, "blockId");
-		if (string.IsNullOrWhiteSpace(blockId))
-		{
-			return AgentToolResult.Error("[acp_restore FAILED: blockId is required]");
-		}
-
-		FoldActions.BlockOpOutcome outcome;
-		lock (fold.SyncRoot)
-		{
-			var turn = fold.Snapshot();
-			outcome = FoldActions.Restore(turn.State, blockId.Trim());
-			if (outcome.State is { } state)
-			{
-				fold.Commit(state);
-			}
-		}
-
-		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
-	}
+	private static AgentToolResult Restore_Execute(FoldEngine? fold, AgentToolInvocation invocation) =>
+		BlockOp_Execute(fold, invocation, "acp_restore",
+			static (state, blockId) => FoldActions.Restore(state, blockId));
 
 	private static AgentToolResult Rewrite_Execute(FoldEngine? fold, AgentToolInvocation invocation)
 	{
@@ -363,30 +330,94 @@ public static class ContextFoldTools
 			return AgentToolResult.Error("No active session for the acp_rewrite tool.");
 		}
 
-		var blockId = Text(invocation.Arguments, "blockId");
-		if (string.IsNullOrWhiteSpace(blockId))
-		{
-			return AgentToolResult.Error("[acp_rewrite FAILED: blockId is required]");
-		}
-
 		var summary = Text(invocation.Arguments, "summary");
 		if (string.IsNullOrWhiteSpace(summary))
 		{
 			return AgentToolResult.Error("[acp_rewrite FAILED: summary is required]");
 		}
 
-		FoldActions.BlockOpOutcome outcome;
+		return BlockOp_Execute(fold, invocation, "acp_rewrite",
+			(state, blockId) => FoldActions.Rewrite(state, blockId, summary, fold.CurrentConfig.MaxSummaryChars));
+	}
+
+	private static AgentToolResult BlockOp_Execute(
+		FoldEngine? fold,
+		AgentToolInvocation invocation,
+		string toolName,
+		Func<FoldState, string, FoldActions.BlockOpOutcome> operation)
+	{
+		if (fold is null)
+		{
+			return AgentToolResult.Error($"No active session for the {toolName} tool.");
+		}
+
+		var ids = BlockIds(invocation.Arguments);
+		if (ids.Count == 0)
+		{
+			return AgentToolResult.Error($"[{toolName} FAILED: blockId or ids is required]");
+		}
+
+		if (ids.Count > MaxBlockOpBatch)
+		{
+			return AgentToolResult.Error($"[{toolName} FAILED: at most {MaxBlockOpBatch} block ids per call; split the batch.]");
+		}
+
+		List<string> lines = [];
+		var allOk = true;
 		lock (fold.SyncRoot)
 		{
-			var turn = fold.Snapshot();
-			outcome = FoldActions.Rewrite(turn.State, blockId.Trim(), summary, fold.CurrentConfig.MaxSummaryChars);
-			if (outcome.State is { } state)
+			var state = fold.Snapshot().State;
+			var changed = false;
+			foreach (var blockId in ids)
+			{
+				var outcome = operation(state, blockId);
+				lines.Add(outcome.Text);
+				allOk &= outcome.Ok;
+				if (outcome.State is { } next)
+				{
+					state = next;
+					changed = true;
+				}
+			}
+
+			if (changed)
 			{
 				fold.Commit(state);
 			}
 		}
 
-		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
+		var text = string.Join("\n", lines);
+		return allOk ? AgentToolResult.Text(text) : AgentToolResult.Error(text);
+	}
+
+	private static IReadOnlyList<string> BlockIds(JsonObject arguments)
+	{
+		List<string> ids = [];
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		void Add(JsonNode? node)
+		{
+			if (node is not JsonValue value || !value.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
+			{
+				return;
+			}
+
+			var id = text.Trim();
+			if (seen.Add(id))
+			{
+				ids.Add(id);
+			}
+		}
+
+		Add(arguments["blockId"]);
+		if (arguments["ids"] is JsonArray array)
+		{
+			foreach (var node in array)
+			{
+				Add(node);
+			}
+		}
+
+		return ids;
 	}
 
 	private static string? Text(JsonObject arguments, string name) =>

@@ -37,7 +37,8 @@ public static class FoldRanges
 		var zoneRefs = FoldProtect.ComputeProtectedRefs(items, state, config, covered);
 		var aged = FoldProtect.CollectAgedCompressCallIds(items);
 		var failed = FoldProtect.CollectFailedCompressCallIds(items);
-		var protectedCalls = FoldProtect.CollectProtectedCallIds(items, config, aged, failed);
+		var compressCalls = FoldProtect.CollectCompressCallIds(items);
+		var protectedCalls = FoldProtect.CollectProtectedCallIds(items, config, aged, failed, compressCalls);
 		var latestCalls = FoldProtect.CollectLatestProtectedCallIds(items, config);
 
 		var candidates = new List<Candidate>();
@@ -74,7 +75,7 @@ public static class FoldRanges
 			}
 
 			var protectedTool =
-				FoldProtect.IsMessageProtected(item, config, aged, failed, items) ||
+				FoldProtect.IsMessageProtected(item, config, aged, failed, items, compressCalls) ||
 				FoldProtect.IsPairProtected(item, protectedCalls) ||
 				FoldProtect.IsLatestProtected(item, latestCalls);
 			if (protectedTool)

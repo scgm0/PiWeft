@@ -31,19 +31,45 @@ public static class ContextTokens
 		return null;
 	}
 
+	/// 单段文本的估计：CJK 字按 1 token，其余按 4 字符 1 token。
+	public static long EstimateTextTokens(string? text)
+	{
+		var meter = new TextMeter();
+		meter.Add(text);
+		return meter.Tokens;
+	}
+
 	public static long EstimateTokens(Message message)
 	{
-		long chars = message switch
+		var meter = new TextMeter();
+		switch (message)
 		{
-			SystemMessage system => SystemChars(system),
-			UserMessage user => ContentChars(user.Content),
-			AssistantMessage assistant => AssistantChars(assistant),
-			ToolResultMessage result => BlocksChars(result.Content),
-			CustomMessage custom => custom.Raw is { } raw ? RawChars(raw) : ContentChars(custom.Content),
-			_ => 0,
-		};
+			case SystemMessage system:
+				AddSystem(system, ref meter);
+				break;
+			case UserMessage user:
+				AddContent(user.Content, ref meter);
+				break;
+			case AssistantMessage assistant:
+				AddAssistant(assistant, ref meter);
+				break;
+			case ToolResultMessage result:
+				AddBlocks(result.Content, ref meter);
+				break;
+			case CustomMessage custom:
+				if (custom.Raw is { } raw)
+				{
+					AddRaw(raw, ref meter);
+				}
+				else
+				{
+					AddContent(custom.Content, ref meter);
+				}
 
-		return (chars + 3) / 4; // 即 ceil(chars / 4)
+				break;
+		}
+
+		return meter.Tokens;
 	}
 
 	/// 估算的上下文大小：以最后一次可用用量为基准，其后的内容按估算累加；pi 也这么做，
@@ -74,99 +100,227 @@ public static class ContextTokens
 	public static bool ShouldCompact(long contextTokens, int contextWindow, CompactionSettings settings) =>
 		settings.Enabled && contextTokens > contextWindow - settings.ReserveTokens;
 
-	private static long SystemChars(SystemMessage system)
+	// CJK 字按 1 token、其余按 4 字符 1 token（billion-context 的 defaultCountTokens）。
+	// 延迟正文直接从 UTF-8 数 CJK 码点，不为了计量把整篇解码回 UTF-16。
+	private struct TextMeter
 	{
-		long chars = ContentChars(system.Content);
+		public long Chars;
+		public long Cjk;
+
+		public readonly long Tokens => Cjk + (Chars - Cjk + 3) / 4;
+
+		public void Add(string? text)
+		{
+			if (string.IsNullOrEmpty(text))
+			{
+				return;
+			}
+
+			Chars += text.Length;
+			Cjk += CountCjkChars(text);
+		}
+
+		public void Add(TextContent text)
+		{
+			// 流式缓冲还在增长：读 Text 会把当前前缀缓存成快照，后面的增量就再也数不到。
+			// 这一拍按纯 ASCII 估，回合结束后 Materialize 过再按 CJK 精确计。
+			if (text.IsStreaming)
+			{
+				Chars += text.TextLength;
+				return;
+			}
+
+			if (text.IsTextDeferred && text.TryGetUtf8(out var utf8))
+			{
+				Chars += text.TextLength;
+				Cjk += CountCjkUtf8(utf8);
+			}
+			else
+			{
+				Add(text.Text);
+			}
+		}
+
+		public void AddImage() => Chars += EstimatedImageChars;
+	}
+
+	private static bool IsCjk(int codepoint) =>
+		codepoint is (>= 0x4E00 and <= 0x9FFF) or (>= 0x3040 and <= 0x30FF) or (>= 0xAC00 and <= 0xD7AF);
+
+	// 跳过 ASCII 段，再按 64 字符小块走托管循环：纯英文工具输出不逐字符走托管码，
+	// 中文正文也不会为每个字付一次 IndexOfAny 调用。
+	private static long CountCjkChars(string text)
+	{
+		long count = 0;
+		var span = text.AsSpan();
+		while (!span.IsEmpty)
+		{
+			var offset = span.IndexOfAnyExceptInRange('\0', '\x7F');
+			if (offset < 0)
+			{
+				break;
+			}
+
+			span = span[offset..];
+			var take = Math.Min(64, span.Length);
+			for (var index = 0; index < take; index++)
+			{
+				if (IsCjk(span[index]))
+				{
+					count++;
+				}
+			}
+
+			span = span[take..];
+		}
+
+		return count;
+	}
+
+	private static long CountCjkUtf8(ReadOnlySpan<byte> utf8)
+	{
+		long count = 0;
+		var index = 0;
+		while (index < utf8.Length)
+		{
+			// 先向量化跳过 ASCII 段：工具输出大多是大段英文，逐字节扫浪费在不可能命中的字节上。
+			var offset = utf8[index..].IndexOfAnyInRange((byte)0x80, (byte)0xFF);
+			if (offset < 0)
+			{
+				break;
+			}
+
+			index += offset;
+			var lead = utf8[index];
+			if (lead < 0xE0)
+			{
+				// ASCII 与两字节序列都不是 CJK；两字节再跳一个续字节。
+				index += lead >= 0xC0 ? 2 : 1;
+				continue;
+			}
+
+			if (lead < 0xF0)
+			{
+				if (index + 2 >= utf8.Length)
+				{
+					break;
+				}
+
+				var codepoint = ((lead & 0x0F) << 12) | ((utf8[index + 1] & 0x3F) << 6) | (utf8[index + 2] & 0x3F);
+				if (IsCjk(codepoint))
+				{
+					count++;
+				}
+
+				index += 3;
+			}
+			else
+			{
+				// 四字节序列（emoji、少见文字）每个占两个 UTF-16 单元，直接跳过。
+				index += 4;
+			}
+		}
+
+		return count;
+	}
+
+	private static void AddSystem(SystemMessage system, ref TextMeter meter)
+	{
+		AddContent(system.Content, ref meter);
 		if (system.Sections is { Count: > 0 } sections)
 		{
 			foreach (var section in sections.Values)
 			{
-				chars += section?.Length ?? 0;
+				meter.Add(section);
 			}
 		}
 
 		if (system.ToolsAdded is { Count: > 0 } tools)
 		{
-			chars += ToolsChars(tools);
+			foreach (var tool in tools)
+			{
+				meter.Add(tool.Name);
+				meter.Add(tool.Description);
+				meter.Add(tool.ParametersJson);
+			}
 		}
-
-		return chars;
 	}
 
-	private static long ToolsChars(IReadOnlyList<Tool> tools)
+	private static void AddAssistant(AssistantMessage assistant, ref TextMeter meter)
 	{
-		long chars = 0;
-		foreach (var tool in tools)
-		{
-			chars += tool.Name.Length + tool.Description.Length + tool.Parameters.ToJsonString(PiJson.NodeOptions).Length;
-		}
-
-		return chars;
-	}
-
-	private static long AssistantChars(AssistantMessage assistant)
-	{
-		long chars = 0;
 		foreach (var block in assistant.Content)
 		{
-			chars += block switch
+			switch (block)
 			{
-				TextContent text => text.TextLength,
-				ThinkingContent thinking => thinking.Thinking.Length,
-				ToolCall call => call.Name.Length + call.Arguments.ToJsonString(PiJson.NodeOptions).Length,
-				ImageContent => 0,
-			};
+				case TextContent text:
+					meter.Add(text);
+					break;
+				case ThinkingContent thinking:
+					meter.Add(thinking.Thinking);
+					break;
+				case ToolCall call:
+					meter.Add(call.Name);
+					meter.Add(call.Arguments.ToJsonString(PiJson.NodeOptions));
+					break;
+			}
 		}
-
-		return chars;
 	}
 
-	private static long ContentChars(MessageContent content)
+	private static void AddContent(MessageContent content, ref TextMeter meter)
 	{
 		if (content.IsText)
 		{
-			return content.Text?.Length ?? 0;
+			meter.Add(content.Text);
+			return;
 		}
 
-		return BlocksChars(content.Blocks ?? []);
+		AddBlocks(content.Blocks ?? [], ref meter);
 	}
 
-	private static long BlocksChars(IReadOnlyList<ContentBlock> blocks)
+	private static void AddBlocks(IReadOnlyList<ContentBlock> blocks, ref TextMeter meter)
 	{
-		long chars = 0;
 		foreach (var block in blocks)
 		{
-			chars += block switch
+			switch (block)
 			{
-				TextContent text => text.TextLength,
-				ImageContent => EstimatedImageChars,
-				ThinkingContent thinking => thinking.Thinking.Length,
-				ToolCall => 0,
-			};
+				case TextContent text:
+					meter.Add(text);
+					break;
+				case ImageContent:
+					meter.AddImage();
+					break;
+				case ThinkingContent thinking:
+					meter.Add(thinking.Thinking);
+					break;
+			}
 		}
-
-		return chars;
 	}
 
-	private static long RawChars(JsonObject raw)
+	private static void AddRaw(JsonObject raw, ref TextMeter meter)
 	{
-		long chars = 0;
-		chars += StringLength(raw, "output");
-		chars += StringLength(raw, "command");
-		chars += StringLength(raw, "summary");
+		var start = meter.Chars;
+		AddRawString(raw, "output", ref meter);
+		AddRawString(raw, "command", ref meter);
+		AddRawString(raw, "summary", ref meter);
 
-		if (chars == 0 && raw["content"] is { } content)
+		if (meter.Chars == start && raw["content"] is { } content)
 		{
-			chars += content.GetValueKind() == System.Text.Json.JsonValueKind.String
-				? content.GetValue<string>().Length
-				: content.ToJsonString(PiJson.NodeOptions).Length;
+			if (content.GetValueKind() == System.Text.Json.JsonValueKind.String)
+			{
+				meter.Add(content.GetValue<string>());
+			}
+			else
+			{
+				meter.Add(content.ToJsonString(PiJson.NodeOptions));
+			}
 		}
-
-		return chars;
 	}
 
-	private static long StringLength(JsonObject raw, string name) =>
-		raw[name]?.GetValueKind() == System.Text.Json.JsonValueKind.String
-			? raw[name]!.GetValue<string>().Length
-			: 0;
+	private static void AddRawString(JsonObject raw, string name, ref TextMeter meter)
+	{
+		if (raw[name]?.GetValueKind() == System.Text.Json.JsonValueKind.String)
+		{
+			meter.Add(raw[name]!.GetValue<string>());
+		}
+	}
 }

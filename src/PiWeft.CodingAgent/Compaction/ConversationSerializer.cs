@@ -215,7 +215,34 @@ public static class ConversationSerializer
 
 	internal static string ContentText(IReadOnlyList<ContentBlock> blocks)
 	{
-		var builder = new StringBuilder();
+		if (blocks.Count == 0)
+		{
+			return string.Empty;
+		}
+
+		if (blocks.Count == 1)
+		{
+			return blocks[0] is TextContent only ? only.Text : string.Empty;
+		}
+
+		var length = 0;
+		var count = 0;
+		foreach (var block in blocks)
+		{
+			if (block is TextContent { TextLength: > 0 } text)
+			{
+				length += text.TextLength;
+				count++;
+			}
+		}
+
+		if (count == 0)
+		{
+			return string.Empty;
+		}
+
+		var builder = new StringBuilder(length + count - 1);
+		var first = true;
 		foreach (var block in blocks)
 		{
 			if (block is not TextContent text || text.Text.Length == 0)
@@ -223,12 +250,13 @@ public static class ConversationSerializer
 				continue;
 			}
 
-			if (builder.Length > 0)
+			if (!first)
 			{
 				builder.Append('\n');
 			}
 
 			builder.Append(text.Text);
+			first = false;
 		}
 
 		return builder.ToString();
