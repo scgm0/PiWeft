@@ -351,6 +351,10 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var marker = FoldStore.Save(manager, state);
 		lock (_gate)
 		{
+			// 工具提交后还没有下一次请求；保留上一轮的真实 token 比，
+			// 统计面板不会在刚折完时把原文→折叠后的比值显示成 0。
+			var rawTokens = _lastTurn?.RawTokens ?? _status?.RawTokens ?? 0;
+			var viewTokens = _lastTurn?.ViewTokens ?? _status?.ViewTokens ?? 0;
 			_state = state;
 			_cachedSession = manager;
 			_foldMarker = marker;
@@ -359,7 +363,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			_stateLastEntryId = branch.Count > 0 ? branch[^1].Id : null;
 			_lastTurn = null;
 			_lastTurnRevision = -1;
-			_status = StatusOf(state, rawTokens: 0, viewTokens: 0);
+			_status = StatusOf(state, rawTokens, viewTokens);
 			_statusInitialized = true;
 		}
 	}

@@ -593,6 +593,9 @@ public sealed class ContextFoldTests : IDisposable
 		Assert.Equal(1, status.ActiveBlocks);
 		Assert.Equal(1, status.TotalBlocks);
 		Assert.True(status.TokensCompressed > 0);
+		// 刚提交还没跑下一轮，保留上一轮请求的原文/视图 token，面板不显示 0。
+		Assert.Equal(turn.RawTokens, status.RawTokens);
+		Assert.Equal(turn.ViewTokens, status.ViewTokens);
 	}
 
 	[Fact]
