@@ -162,7 +162,7 @@ public static class FoldPrompts
 		"Restores previously compressed content. Use when you need exact details lost in compression. By default restores one tier up. Use full:true for all the way to original messages. Use toFile to write to file instead of inflating context.";
 
 	public const string SearchToolDescription =
-		"Search through compressed block summaries by keyword. Use BEFORE decompressing to find the right block.";
+		"Search stored compressed-block summaries and folded-away originals by keyword. Use BEFORE decompressing to find the right block.";
 
 	public const string StatusToolDescription =
 		"Show context usage and compressible ranges. No args = overview; pass scope/view/tool/sort/limit for targeted listings.";
