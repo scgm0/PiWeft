@@ -5031,13 +5031,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
 		if (_contextFold is not null)
 		{
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled))
-			{
-				if (tools.All(existing => !string.Equals(existing.Name, tool.Tool.Name, StringComparison.Ordinal)))
-				{
-					tools = [.. tools, tool.Tool];
-				}
-			}
+			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled)
+				.Select(static tool => tool.Tool)];
 		}
 
 		// 同样把占位 todo 工具换成绑定到本会话的版本，保持提示词与执行一致。

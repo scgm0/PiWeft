@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -17,10 +18,10 @@ public static class FoldStore
 {
 	public const string EntryType = "piweft-context-fold";
 
-	private static readonly JsonSerializerOptions PayloadJson = new()
+	private static readonly JsonWriterOptions PayloadJson = new()
 	{
 		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-		WriteIndented = false,
+		Indented = false,
 	};
 
 	/// <summary>分支上最后一份快照的条目 id；没有快照时为 <see langword="null"/>。</summary>
@@ -67,44 +68,92 @@ public static class FoldStore
 	/// <summary>把完整状态写成一条 <c>custom</c> 条目。</summary>
 	public static string Save(SessionManager session, FoldState state)
 	{
-		var blocks = new JsonArray();
-		foreach (var block in state.Blocks)
+		// 直接写 UTF-8 字节，省掉 JsonObject 树和中间字符串；快照可达数百 KB，
+		// 每次工具提交都走这里，峰值分配会直接反映在大会话的驻留上。
+		var raw = new ArrayBufferWriter<byte>(16 * 1024);
+		using (var json = new Utf8JsonWriter(raw, PayloadJson))
 		{
-			blocks.Add((JsonNode)WriteBlock(block));
-		}
-
-		var nudge = new JsonObject();
-		foreach (var (tier, value) in state.Nudge.LastShownByTier)
-		{
-			nudge[tier.ToString(System.Globalization.CultureInfo.InvariantCulture)] = value;
+			WriteState(json, state);
 		}
 
 		return session.AppendCustom(EntryType, new JsonObject
 		{
 			["kind"] = "state",
 			["encoding"] = "br",
-			["payload"] = Compress(new JsonObject
-			{
-				["blocks"] = blocks,
-				["nextBlockId"] = state.NextBlockId,
-				["nextRunId"] = state.NextRunId,
-				["tokensCompressed"] = state.TokensCompressed,
-				["compressionCount"] = state.CompressionCount,
-				["nudge"] = new JsonObject
-				{
-					["baselineTokens"] = state.Nudge.BaselineTokens,
-					["lastNudgeShownTokens"] = state.Nudge.LastNudgeShownTokens,
-					["lastPerMessageNudgeTokens"] = state.Nudge.LastPerMessageNudgeTokens,
-					["estimateHoldStreak"] = state.Nudge.EstimateHoldStreak,
-					["lastShownByTier"] = nudge,
-				},
-			}),
+			["payload"] = Compress(raw.WrittenSpan),
 		});
 	}
 
-	private static string Compress(JsonObject state)
+	private static void WriteState(Utf8JsonWriter json, FoldState state)
 	{
-		var raw = System.Text.Encoding.UTF8.GetBytes(state.ToJsonString(PayloadJson));
+		json.WriteStartObject();
+		json.WriteStartArray("blocks");
+		foreach (var block in state.Blocks)
+		{
+			WriteBlock(json, block);
+		}
+
+		json.WriteEndArray();
+		json.WriteNumber("nextBlockId", state.NextBlockId);
+		json.WriteNumber("nextRunId", state.NextRunId);
+		json.WriteNumber("tokensCompressed", state.TokensCompressed);
+		json.WriteNumber("compressionCount", state.CompressionCount);
+		json.WriteStartObject("nudge");
+		json.WriteNumber("baselineTokens", state.Nudge.BaselineTokens);
+		json.WriteNumber("lastNudgeShownTokens", state.Nudge.LastNudgeShownTokens);
+		json.WriteNumber("lastPerMessageNudgeTokens", state.Nudge.LastPerMessageNudgeTokens);
+		json.WriteNumber("estimateHoldStreak", state.Nudge.EstimateHoldStreak);
+		json.WriteStartObject("lastShownByTier");
+		foreach (var (tier, value) in state.Nudge.LastShownByTier)
+		{
+			json.WriteNumber(tier.ToString(System.Globalization.CultureInfo.InvariantCulture), value);
+		}
+
+		json.WriteEndObject();
+		json.WriteEndObject();
+		json.WriteEndObject();
+		json.Flush();
+	}
+
+	private static void WriteBlock(Utf8JsonWriter json, FoldBlock block)
+	{
+		json.WriteStartObject();
+		json.WriteString("blockId", block.BlockId);
+		json.WriteString("runId", block.RunId);
+		json.WriteNumber("tier", (int)block.Tier);
+		json.WriteString("topic", block.Topic);
+		json.WriteString("summary", block.Summary);
+		WriteArray(json, "directMessageIds", block.DirectMessageIds);
+		WriteArray(json, "effectiveMessageIds", block.EffectiveMessageIds);
+		WriteArray(json, "directBlockIds", block.DirectBlockIds);
+		json.WriteNumber("compressedTokens", block.CompressedTokens);
+		json.WriteNumber("createdAt", block.CreatedAt);
+		json.WriteNumber("survivedCount", block.SurvivedCount);
+		json.WriteString("generation", block.OldGeneration ? "old" : "young");
+		json.WriteBoolean("active", block.Active);
+		json.WriteBoolean("expanded", block.Expanded);
+		json.WriteBoolean("retired", block.Retired);
+		json.WriteString("previousSummary", block.PreviousSummary);
+		json.WriteNumber("rewrittenAt", block.RewrittenAt);
+		json.WriteString("startRef", block.StartRef);
+		json.WriteString("endRef", block.EndRef);
+		json.WriteString("compressCallId", block.CompressCallId);
+		json.WriteEndObject();
+	}
+
+	private static void WriteArray(Utf8JsonWriter json, string name, IEnumerable<string> values)
+	{
+		json.WriteStartArray(name);
+		foreach (var value in values)
+		{
+			json.WriteStringValue(value);
+		}
+
+		json.WriteEndArray();
+	}
+
+	private static string Compress(ReadOnlySpan<byte> raw)
+	{
 		using var output = new MemoryStream();
 		using (var brotli = new BrotliStream(output, CompressionLevel.Optimal, leaveOpen: true))
 		{
@@ -220,30 +269,6 @@ public static class FoldStore
 		return state;
 	}
 
-	private static JsonObject WriteBlock(FoldBlock block) => new()
-	{
-		["blockId"] = block.BlockId,
-		["runId"] = block.RunId,
-		["tier"] = (int)block.Tier,
-		["topic"] = block.Topic,
-		["summary"] = block.Summary,
-		["directMessageIds"] = ToArray(block.DirectMessageIds),
-		["effectiveMessageIds"] = ToArray(block.EffectiveMessageIds),
-		["directBlockIds"] = ToArray(block.DirectBlockIds),
-		["compressedTokens"] = block.CompressedTokens,
-		["createdAt"] = block.CreatedAt,
-		["survivedCount"] = block.SurvivedCount,
-		["generation"] = block.OldGeneration ? "old" : "young",
-		["active"] = block.Active,
-		["expanded"] = block.Expanded,
-		["retired"] = block.Retired,
-		["previousSummary"] = block.PreviousSummary,
-		["rewrittenAt"] = block.RewrittenAt,
-		["startRef"] = block.StartRef,
-		["endRef"] = block.EndRef,
-		["compressCallId"] = block.CompressCallId,
-	};
-
 	private static FoldBlock ReadBlock(JsonObject json) => new()
 	{
 		BlockId = Text(json, "blockId") ?? "b0",
@@ -267,9 +292,6 @@ public static class FoldStore
 		EndRef = Text(json, "endRef"),
 		CompressCallId = Text(json, "compressCallId"),
 	};
-
-	private static JsonArray ToArray(IEnumerable<string> values) =>
-		new([.. values.Select(static value => (JsonNode?)JsonValue.Create(value))]);
 
 	private static List<string> ReadArray(JsonObject json, string name)
 	{
