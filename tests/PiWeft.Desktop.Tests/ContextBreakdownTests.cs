@@ -3,6 +3,7 @@ using Aprillz.MewUI.Controls;
 using PiWeft.Agent;
 using PiWeft.Ai;
 using PiWeft.CodingAgent;
+using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Session;
 using Xunit;
 using static PiWeft.Desktop.Tests.VisualTree;
@@ -22,6 +23,18 @@ public sealed class ContextBreakdownTests
 		Parameters = (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(schema)!,
 		Execute = static _ => Task.FromResult(AgentToolResult.Text("ok")),
 	};
+
+	[Fact]
+	public void FoldedViewReplacesRawContextOnlyWhenTheEstimateCoversRawHistory()
+	{
+		var fold = new FoldStatus(5, 84, 1_600_000, 1_600_000, 100_000, 84, 0);
+
+		// 原始投影估算包含被折掉的 1.6M：换算成实际请求视图。
+		Assert.Equal(100_000, SessionStatisticsDisplay.EffectiveContextTokens(1_600_000, fold));
+		// 用量锚点已经小于原文时不再减，否则会把真实 usage 重复扣掉。
+		Assert.Equal(50_000, SessionStatisticsDisplay.EffectiveContextTokens(50_000, fold));
+		Assert.Equal(42_000, SessionStatisticsDisplay.EffectiveContextTokens(42_000, null));
+	}
 
 	[Fact]
 	public void SystemAndToolDeclarationsAreCarvedOutAndTheRemainderIsConversation()

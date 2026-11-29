@@ -621,7 +621,8 @@ public sealed class ChatViewModel : IDisposable
 			var cost = stats.Cost;
 			var (contextTokens, _) = session.ContextTokens();
 			var window = session.Model.ContextWindow;
-			var percent = window > 0 ? 100.0 * contextTokens / window : 0;
+			var effective = SessionStatisticsDisplay.EffectiveContextTokens(contextTokens, session.Fold?.Status());
+			var percent = window > 0 ? 100.0 * effective / window : 0;
 			var cacheHit = stats.LatestCacheHitPercent ?? 0;
 
 			// 状态行只保留决策相关的信息；缓存命中与 token 明细在设置面板里，避免状态行变成日志。

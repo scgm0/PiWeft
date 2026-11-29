@@ -694,6 +694,34 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void StatusAfterReopenComputesRawAndViewTokens()
+	{
+		var directory = Path.Combine(_root, "reopen-status");
+		var session = SessionManager.Create(_root, directory);
+		session.AppendMessage(User("opening"));
+		session.AppendMessage(Assistant("answer one"));
+		session.AppendMessage(User("current"));
+
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 First\nsummary one"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		// 重开后内存里没有上一轮 raw/view；Status 必须按磁盘快照重算，而不是报 0。
+		Assert.Single(FoldStore.Load(session.GetBranch()).Blocks);
+		var reopened = SessionManager.Open(session.SessionFile!, directory);
+		Assert.Single(reopened.GetBranch().OfType<CustomEntry>(), entry => entry.CustomType == FoldStore.EntryType);
+		Assert.Single(FoldStore.Load(reopened.GetBranch()).Blocks);
+		var status = Engine(reopened).Status();
+
+		Assert.NotNull(status);
+		Assert.True(status.RawTokens > 0);
+		Assert.True(status.ViewTokens > 0);
+		Assert.Equal(1, status.ActiveBlocks);
+	}
+
+	[Fact]
 	public void IncrementalRefsStayMonotonicAfterInMemoryTruncation()
 	{
 		var session = NewSession(

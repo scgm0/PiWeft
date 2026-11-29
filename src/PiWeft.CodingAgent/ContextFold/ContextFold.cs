@@ -272,18 +272,10 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			return _status;
 		}
 
-		lock (_gate)
-		{
-			EnsureStatusLocked(manager);
-			return _status;
-		}
-	}
-
-	private void EnsureStatusLocked(SessionManager manager)
-	{
-		EnsureState(manager);
-		_status = StatusOf(_state!, rawTokens: 0, viewTokens: 0);
-		_statusInitialized = true;
+		// 重开或换会话时没有上一轮请求的数值：先按当前分支算一次完整快照，
+		// 否则统计面板只能显示累计压缩量，上下文仍按未折叠的原文计算。
+		_ = Snapshot();
+		return _status;
 	}
 
 	private static FoldStatus? StatusOf(FoldState state, long rawTokens, long viewTokens) =>
@@ -335,6 +327,8 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var snapshot = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, FoldItems.SumTokens(view));
 			_lastTurn = snapshot;
 			_lastTurnRevision = manager.Revision;
+			_status = StatusOf(_state, rawTokens, snapshot.ViewTokens);
+			_statusInitialized = true;
 			return snapshot;
 		}
 	}

@@ -32,6 +32,14 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 
 	public double? ContextPercent => ContextWindow > 0 ? 100.0 * ContextTokens / ContextWindow : null;
 
+	/// <summary>
+	/// 显示用上下文：原文估算包含已被折叠覆盖的历史，折叠视图才是实际请求的大小。
+	/// 用量锚点小于原文估算时保留锚点，避免把最后一次真实 usage 再减一次。
+	/// </summary>
+	public static long EffectiveContextTokens(long tokens, PiWeft.CodingAgent.ContextFold.FoldStatus? fold) =>
+		fold is { RawTokens: > 0, ViewTokens: > 0 } && tokens >= fold.RawTokens
+			? tokens - fold.RawTokens + fold.ViewTokens
+			: tokens;
 
 	public static SessionStatisticsDisplay Create(CodingAgentSession session)
 	{
@@ -53,7 +61,8 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 		}
 
 		var contextWatch = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
-		var context = session.ContextTokens().Tokens;
+		var fold = session.Fold?.Status();
+		var context = EffectiveContextTokens(session.ContextTokens().Tokens, fold);
 		if (contextWatch is not null)
 		{
 			Diagnostics.Record("stats.context", contextWatch, $"tokens={context}");
@@ -77,7 +86,7 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 		return new SessionStatisticsDisplay(totals, context, session.Model.ContextWindow, turns)
 		{
 			Breakdown = breakdown,
-			Fold = session.Fold?.Status(),
+			Fold = fold,
 			FoldAvailable = session.Fold is not null,
 		};
 	}
