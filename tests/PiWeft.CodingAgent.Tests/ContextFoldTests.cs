@@ -289,6 +289,25 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void IdenticalStateReusesSnapshot()
+	{
+		var session = NewSession(User("opening"));
+		var state = new FoldState();
+		var first = FoldStore.Save(session, state);
+		var second = FoldStore.Save(session, state);
+
+		Assert.Equal(first, second);
+		Assert.Single(session.GetBranch().OfType<CustomEntry>(),
+			entry => entry.CustomType == FoldStore.EntryType);
+
+		state.CompressionCount = 1;
+		var third = FoldStore.Save(session, state);
+		Assert.NotEqual(first, third);
+		Assert.Equal(2, session.GetBranch().OfType<CustomEntry>()
+			.Count(entry => entry.CustomType == FoldStore.EntryType));
+	}
+
+	[Fact]
 	public void LegacyUncompressedSnapshotStillLoads()
 	{
 		var session = NewSession(User("one"), Assistant("two"));

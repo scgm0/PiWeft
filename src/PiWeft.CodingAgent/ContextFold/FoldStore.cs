@@ -76,11 +76,30 @@ public static class FoldStore
 			WriteState(json, state);
 		}
 
+		var payload = Compress(raw.WrittenSpan);
+		SessionEntry? latest = null;
+		foreach (var entry in session.GetBranch())
+		{
+			if (TrySnapshot(entry, out _, readPayload: false))
+			{
+				latest = entry;
+			}
+		}
+
+		// 重复提交同一状态（例如工具重试）不必再写一份完整快照：payload 相同，
+		// 旧快照已经能在当前分支加载出同一状态，返回旧 marker 即可。
+		if (latest is not null &&
+			TrySnapshot(latest, out var previous, readPayload: true) &&
+			string.Equals(previous.Payload, payload, StringComparison.Ordinal))
+		{
+			return previous.Marker;
+		}
+
 		return session.AppendCustom(EntryType, new JsonObject
 		{
 			["kind"] = "state",
 			["encoding"] = "br",
-			["payload"] = Compress(raw.WrittenSpan),
+			["payload"] = payload,
 		});
 	}
 
