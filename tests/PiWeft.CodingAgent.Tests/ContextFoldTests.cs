@@ -262,6 +262,55 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void SnapshotIsCompressedAndRoundTrips()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("answer one"),
+			User("question two"),
+			Assistant("answer two"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 One\nsummary one"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = Assert.IsType<CustomEntry>(session.GetBranch()[^1]);
+		Assert.Equal(FoldStore.EntryType, snapshot.CustomType);
+		var data = Assert.IsType<JsonObject>(snapshot.Data);
+		Assert.Equal("br", data["encoding"]!.GetValue<string>());
+		Assert.NotNull(data["payload"]);
+		Assert.Null(data["blocks"]);
+
+		var loaded = FoldStore.Load(session.GetBranch());
+		Assert.Single(loaded.Blocks);
+		Assert.Equal("summary one", loaded.Blocks[0].Summary);
+	}
+
+	[Fact]
+	public void LegacyUncompressedSnapshotStillLoads()
+	{
+		var session = NewSession(User("one"), Assistant("two"));
+		session.AppendCustom(FoldStore.EntryType, new JsonObject
+		{
+			["kind"] = "state",
+			["blocks"] = new JsonArray(new JsonObject
+			{
+				["blockId"] = "b1",
+				["summary"] = "old",
+				["tier"] = 1,
+				["active"] = true,
+			}),
+			["nextBlockId"] = 2,
+		});
+
+		var loaded = FoldStore.Load(session.GetBranch());
+		Assert.Single(loaded.Blocks);
+		Assert.Equal("old", loaded.Blocks[0].Summary);
+	}
+
+	[Fact]
 	public void Decompress_RestoresOriginals()
 	{
 		var session = NewSession(

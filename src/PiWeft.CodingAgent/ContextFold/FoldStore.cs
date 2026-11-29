@@ -1,3 +1,6 @@
+using System.IO.Compression;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.CodingAgent.Session;
 
@@ -7,10 +10,18 @@ namespace PiWeft.CodingAgent.ContextFold;
 /// 折叠状态的持久化：每次变更写一条完整快照到 <c>custom</c> 会话条目。
 /// 快照而不是增量：解压要把下级块重新激活，增量记录的顺序一旦写错就会得到
 /// 与工具回执不一致的视图；块数量级最多几百，快照的代价可以接受。
+/// 块摘要随折叠次数增长，一份状态可达数百 KB；快照正文用 Brotli + base64 存放，
+/// 旧的快照只保留压缩串，分支切换时才解压最后一份。
 /// </summary>
 public static class FoldStore
 {
 	public const string EntryType = "piweft-context-fold";
+
+	private static readonly JsonSerializerOptions PayloadJson = new()
+	{
+		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		WriteIndented = false,
+	};
 
 	/// <summary>分支上最后一份快照的条目 id；没有快照时为 <see langword="null"/>。</summary>
 	public static string? LatestSnapshotId(IReadOnlyList<SessionEntry> branch, int start = 0)
@@ -19,9 +30,9 @@ public static class FoldStore
 		string? marker = null;
 		for (var index = start; index < branch.Count; index++)
 		{
-			if (TrySnapshot(branch[index], out var candidate, out _, out _))
+			if (TrySnapshot(branch[index], out var candidate))
 			{
-				marker = candidate;
+				marker = candidate.Marker;
 			}
 		}
 
@@ -31,20 +42,26 @@ public static class FoldStore
 	/// <summary>加载最后一份快照，同时返回它的条目 id（引擎用它判断状态是否过期）。</summary>
 	public static (FoldState State, string? Marker) LoadWithMarker(IReadOnlyList<SessionEntry> branch)
 	{
-		string? marker = null;
-		JsonObject? latest = null;
-		JsonArray? latestBlocks = null;
+		SnapshotRef latest = default;
+		var found = false;
 		foreach (var entry in branch)
 		{
-			if (TrySnapshot(entry, out var candidate, out var data, out var blocks))
+			if (TrySnapshot(entry, out var candidate))
 			{
-				marker = candidate;
-				latest = data;
-				latestBlocks = blocks;
+				latest = candidate;
+				found = true;
 			}
 		}
 
-		return latest is null ? (new FoldState(), null) : (ReadState(latest, latestBlocks!), marker);
+		if (!found)
+		{
+			return (new FoldState(), null);
+		}
+
+		var state = latest.Compressed
+			? ReadState(Decompress(latest.Payload!, latest.Encoding))
+			: ReadState(latest.LegacyData!, latest.LegacyBlocks!);
+		return (state, latest.Marker);
 	}
 
 	public static FoldState Load(IReadOnlyList<SessionEntry> branch) => LoadWithMarker(branch).State;
@@ -67,44 +84,97 @@ public static class FoldStore
 		return session.AppendCustom(EntryType, new JsonObject
 		{
 			["kind"] = "state",
-			["blocks"] = blocks,
-			["nextBlockId"] = state.NextBlockId,
-			["nextRunId"] = state.NextRunId,
-			["tokensCompressed"] = state.TokensCompressed,
-			["compressionCount"] = state.CompressionCount,
-			["nudge"] = new JsonObject
+			["encoding"] = "br",
+			["payload"] = Compress(new JsonObject
 			{
-				["baselineTokens"] = state.Nudge.BaselineTokens,
-				["lastNudgeShownTokens"] = state.Nudge.LastNudgeShownTokens,
-				["lastPerMessageNudgeTokens"] = state.Nudge.LastPerMessageNudgeTokens,
-				["estimateHoldStreak"] = state.Nudge.EstimateHoldStreak,
-				["lastShownByTier"] = nudge,
-			},
+				["blocks"] = blocks,
+				["nextBlockId"] = state.NextBlockId,
+				["nextRunId"] = state.NextRunId,
+				["tokensCompressed"] = state.TokensCompressed,
+				["compressionCount"] = state.CompressionCount,
+				["nudge"] = new JsonObject
+				{
+					["baselineTokens"] = state.Nudge.BaselineTokens,
+					["lastNudgeShownTokens"] = state.Nudge.LastNudgeShownTokens,
+					["lastPerMessageNudgeTokens"] = state.Nudge.LastPerMessageNudgeTokens,
+					["estimateHoldStreak"] = state.Nudge.EstimateHoldStreak,
+					["lastShownByTier"] = nudge,
+				},
+			}),
 		});
 	}
 
-	private static bool TrySnapshot(
-		SessionEntry entry,
-		out string? marker,
-		out JsonObject? data,
-		out JsonArray? blocks)
+	private static string Compress(JsonObject state)
 	{
-		if (entry is CustomEntry custom &&
-			string.Equals(custom.CustomType, EntryType, StringComparison.Ordinal) &&
-			custom.Data is JsonObject payload &&
-			string.Equals(Text(payload, "kind"), "state", StringComparison.Ordinal) &&
-			payload["blocks"] is JsonArray array)
+		var raw = System.Text.Encoding.UTF8.GetBytes(state.ToJsonString(PayloadJson));
+		using var output = new MemoryStream();
+		using (var brotli = new BrotliStream(output, CompressionLevel.Optimal, leaveOpen: true))
 		{
-			marker = custom.Id;
-			data = payload;
-			blocks = array;
+			brotli.Write(raw);
+		}
+
+		return Convert.ToBase64String(output.GetBuffer(), 0, (int)output.Length);
+	}
+
+	private static JsonObject Decompress(string payload, string encoding)
+	{
+		using var input = new MemoryStream(Convert.FromBase64String(payload));
+		using Stream decompressor = string.Equals(encoding, "gzip", StringComparison.Ordinal)
+			? new GZipStream(input, CompressionMode.Decompress)
+			: new BrotliStream(input, CompressionMode.Decompress);
+		using var output = new MemoryStream();
+		decompressor.CopyTo(output);
+		return JsonNode.Parse(output.GetBuffer().AsSpan(0, (int)output.Length)) as JsonObject
+			?? throw new InvalidDataException("Context fold snapshot is not a JSON object.");
+	}
+
+	private static bool TrySnapshot(SessionEntry entry, out SnapshotRef snapshot)
+	{
+		snapshot = default;
+		if (entry is not CustomEntry custom ||
+			!string.Equals(custom.CustomType, EntryType, StringComparison.Ordinal) ||
+			custom.Data is not JsonObject payload ||
+			!string.Equals(Text(payload, "kind"), "state", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		var encoding = Text(payload, "encoding");
+		if ((encoding is "br" or "gzip") &&
+			payload["payload"] is JsonValue encoded &&
+			encoded.GetValueKind() == JsonValueKind.String)
+		{
+			snapshot = new SnapshotRef(custom.Id, null, null, encoded.GetValue<string>(), encoding!);
 			return true;
 		}
 
-		marker = null;
-		data = null;
-		blocks = null;
+		if (payload["blocks"] is JsonArray blocks)
+		{
+			snapshot = new SnapshotRef(custom.Id, payload, blocks, null, string.Empty);
+			return true;
+		}
+
 		return false;
+	}
+
+	private readonly record struct SnapshotRef(
+		string Marker,
+		JsonObject? LegacyData,
+		JsonArray? LegacyBlocks,
+		string? Payload,
+		string Encoding)
+	{
+		public bool Compressed => Payload is not null;
+	}
+
+	private static FoldState ReadState(JsonObject data)
+	{
+		if (data["blocks"] is not JsonArray blocks)
+		{
+			throw new InvalidDataException("Context fold snapshot has no blocks array.");
+		}
+
+		return ReadState(data, blocks);
 	}
 
 	private static FoldState ReadState(JsonObject data, JsonArray blocks)
