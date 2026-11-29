@@ -56,6 +56,56 @@ public class SessionForkTests : IDisposable
 	}
 
 	[Fact]
+	public void ForkedImagesStayReadableAfterSourceDeletion()
+	{
+		var source = SessionManager.Create(_root, SessionsDir);
+		var payload = new byte[64];
+		Random.Shared.NextBytes(payload);
+		source.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([ImageContent.FromBytes(payload, "image/png")]),
+			Timestamp = 1,
+		});
+
+		var forked = SessionManager.ForkFrom(source.SessionFile!, _root, SessionsDir);
+		var image = Assert.Single(forked.BuildProjectedMessages()
+			.OfType<UserMessage>()
+			.SelectMany(static message => message.Content.Blocks ?? [])
+			.OfType<ImageContent>());
+
+		File.Delete(source.SessionFile!);
+
+		Assert.True(image.TryGetByteArray(out var bytes));
+		Assert.Equal(payload, bytes);
+	}
+
+	[Fact]
+	public void BranchedImagesStayReadableAfterOriginalFileDeletion()
+	{
+		var manager = SessionManager.Create(_root, SessionsDir);
+		var payload = new byte[64];
+		Random.Shared.NextBytes(payload);
+		manager.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([ImageContent.FromBytes(payload, "image/png")]),
+			Timestamp = 1,
+		});
+
+		var sourceFile = manager.SessionFile!;
+		var branchFile = manager.CreateBranchedSession(manager.LeafId!);
+		var image = Assert.Single(manager.BuildProjectedMessages()
+			.OfType<UserMessage>()
+			.SelectMany(static message => message.Content.Blocks ?? [])
+			.OfType<ImageContent>());
+
+		File.Delete(sourceFile);
+
+		Assert.Equal(branchFile, manager.SessionFile);
+		Assert.True(image.TryGetByteArray(out var bytes));
+		Assert.Equal(payload, bytes);
+	}
+
+	[Fact]
 	public void ForkFromWithoutAHeaderFails()
 	{
 		var path = Path.Combine(_root, "empty.jsonl");

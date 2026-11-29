@@ -376,6 +376,27 @@ public sealed partial class SessionManager
 		}
 	}
 
+	/// 把 source 里带 loader 的图片读回常驻字节。重写会改变偏移，旧 loader 失效前
+	/// 必须先拿到数据；任何一张读不到都抛出，让调用方保留原文件。
+	private void MaterializeImages(IReadOnlyList<SessionLine> source)
+	{
+		foreach (var item in source)
+		{
+			if (item is not SessionEntry entry || FindImages(entry) is not { } images)
+			{
+				continue;
+			}
+
+			foreach (var image in images)
+			{
+				if (image.IsLazy && !image.MaterializeBytes())
+				{
+					throw new IOException($"Cannot rewrite session: image data is unreadable: {SessionFile}");
+				}
+			}
+		}
+	}
+
 	/// 把整份会话按当前格式重写：同目录临时文件加原子替换，中途崩溃不会留下半个会话。
 	/// 用于格式升级与「编辑重发」截断；正常路径只追加。
 	/// <param name="source">要写入的条目序列；为空时写当前内存视图。</param>
@@ -395,7 +416,43 @@ public sealed partial class SessionManager
 			return;
 		}
 
+		var items = source ?? _fileEntries;
+
+		// 重写会改变行偏移，旧的按需 loader 不能再留。先把图读回字节，
+		// 写完后再按新偏移换回 loader；读不到就放弃重写，旧文件保持原样。
+		MaterializeImages(items);
+
 		var temporary = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+		var refreshed = new List<(ImageContent Original, ImageContent Reloaded)>();
+		var refreshFailed = false;
+		void Refresh(SessionEntry entry, ReadOnlyMemory<byte> line, long lineStart)
+		{
+			if (FindImages(entry) is not { } originals)
+			{
+				return;
+			}
+
+			try
+			{
+				var reread = SessionJson.ParseLine(line, new SessionLineOrigin(target, lineStart))?.Entry;
+				if (reread is null || FindImages(reread) is not { } loaded || loaded.Count != originals.Count)
+				{
+					refreshFailed = true;
+					return;
+				}
+
+				for (var index = 0; index < originals.Count; index++)
+				{
+					refreshed.Add((originals[index], loaded[index]));
+				}
+			}
+			catch (Exception exception) when (exception is System.Text.Json.JsonException or FormatException)
+			{
+				// 行已经按内存块写好；解析失败只影响这次内存优化，不能因此丢文件。
+				refreshFailed = true;
+			}
+		}
+
 		try
 		{
 			using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -403,9 +460,10 @@ public sealed partial class SessionManager
 				// 一次迁移可能重写几十 MB：复用缓冲区，按行直接写 UTF-8 字节，
 				// 不为每行生成字符串再编码一次。
 				var buffer = new System.Buffers.ArrayBufferWriter<byte>(1024);
-				foreach (var item in source ?? _fileEntries)
+				foreach (var item in items)
 				{
 					buffer.Clear();
+					var lineStart = stream.Position;
 					switch (item)
 					{
 						case SessionHeader header:
@@ -413,6 +471,7 @@ public sealed partial class SessionManager
 							break;
 						case SessionEntry entry:
 							SessionJson.WriteEntryLine(buffer, entry);
+							Refresh(entry, buffer.WrittenMemory, lineStart);
 							break;
 						default:
 							continue;
@@ -431,6 +490,14 @@ public sealed partial class SessionManager
 			}
 
 			File.Move(temporary, target, overwrite: true);
+
+			if (!refreshFailed)
+			{
+				foreach (var (original, reloaded) in refreshed)
+				{
+					original.AdoptLoader(reloaded);
+				}
+			}
 		}
 		finally
 		{

@@ -330,6 +330,30 @@ public sealed record ImageContent : ContentBlock
 	internal static ImageContent FromLoader(Func<byte[]?> loader, int byteLength, string mimeType) =>
 		new() { _loader = loader, _byteLength = byteLength, MimeType = mimeType };
 
+	/// 载荷是否来自文件读取。文件被整体重写前，调用方要先把这类块读回内存。
+	internal bool IsLazy => _loader is not null;
+
+	/// 把惰性载荷读成常驻字节。重写会话文件会改变行偏移，旧 loader 不能再留着；
+	/// 读取失败返回 false，调用方应放弃重写，不能带着失效偏移落盘。
+	internal bool MaterializeBytes()
+	{
+		if (_bytes is not null)
+		{
+			return true;
+		}
+
+		if (!TryGetByteArray(out var bytes))
+		{
+			return false;
+		}
+
+		_bytes = bytes;
+		_byteLength = bytes.Length;
+		_loader = null;
+		_data = null;
+		return true;
+	}
+
 	/// 把常驻载荷换成按需读取。会话追加完成后原消息仍被界面和 provider 引用，
 	/// 直接把它的字节或 base64 字符串摘掉，长会话不会因为新发的图片继续堆在托管堆里。
 	internal void AdoptLoader(ImageContent source)

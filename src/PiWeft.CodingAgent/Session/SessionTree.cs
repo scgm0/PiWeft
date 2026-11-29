@@ -261,8 +261,6 @@ public sealed partial class SessionManager
 
 		Directory.CreateDirectory(SessionDir);
 		var target = Path.Combine(SessionDir, SessionPaths.SessionFileName(timestamp, SessionId));
-		var lines = new List<string> { SessionJson.Serialize(Header!) };
-
 		foreach (var entry in retained)
 		{
 			_fileEntries.Add(entry);
@@ -280,12 +278,13 @@ public sealed partial class SessionManager
 			{
 				_labelsById.Remove(cleared.TargetId);
 			}
-
-			lines.Add(SessionJson.Serialize(entry));
 		}
 
-		File.WriteAllText(target, string.Concat(lines.Select(static line => line + "\n")));
+		// 先落一个有头的文件，再走统一重写：RewriteFile 会把旧文件里的惰性图片
+		// 按新偏移重新挂上；直接 WriteAllText 会让分支图继续读旧会话文件。
+		File.WriteAllText(target, SessionJson.Serialize(Header!) + "\n");
 		SessionFile = target;
+		RewriteFile();
 		return target;
 	}
 
