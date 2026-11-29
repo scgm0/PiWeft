@@ -60,6 +60,7 @@ public static class FoldStore
 		var state = latest.Compressed
 			? ReadState(Decompress(latest.Payload!, latest.Encoding))
 			: ReadState(latest.LegacyData!, latest.LegacyBlocks!);
+		Compact(branch, latest.Marker);
 		return (state, latest.Marker);
 	}
 
@@ -92,15 +93,18 @@ public static class FoldStore
 			TrySnapshot(latest, out var previous, readPayload: true) &&
 			string.Equals(previous.Payload, payload, StringComparison.Ordinal))
 		{
+			Compact(session.GetBranch(), previous.Marker);
 			return previous.Marker;
 		}
 
-		return session.AppendCustom(EntryType, new JsonObject
+		var marker = session.AppendCustom(EntryType, new JsonObject
 		{
 			["kind"] = "state",
 			["encoding"] = "br",
 			["payload"] = payload,
 		});
+		Compact(session.Entries, marker);
+		return marker;
 	}
 
 	private static void WriteState(Utf8JsonWriter json, FoldState state)
@@ -199,15 +203,31 @@ public static class FoldStore
 		snapshot = default;
 		if (entry is not CustomEntry custom ||
 			!string.Equals(custom.CustomType, EntryType, StringComparison.Ordinal) ||
-			custom.Data is not JsonObject payload ||
-			!string.Equals(Text(payload, "kind"), "state", StringComparison.Ordinal))
+			custom.Data is not JsonObject data ||
+			!string.Equals(Text(data, "kind"), "state", StringComparison.Ordinal))
 		{
 			return false;
 		}
 
-		var encoding = Text(payload, "encoding");
+		if (IsMarker(data))
+		{
+			if (!readPayload)
+			{
+				snapshot = new SnapshotRef(custom.Id, null, null, null, string.Empty);
+				return true;
+			}
+
+			if (custom.LoadData() is not JsonObject loaded)
+			{
+				return false;
+			}
+
+			data = loaded;
+		}
+
+		var encoding = Text(data, "encoding");
 		if ((encoding is "br" or "gzip") &&
-			payload["payload"] is JsonValue encoded &&
+			data["payload"] is JsonValue encoded &&
 			encoded.GetValueKind() == JsonValueKind.String)
 		{
 			snapshot = new SnapshotRef(
@@ -219,13 +239,42 @@ public static class FoldStore
 			return true;
 		}
 
-		if (payload["blocks"] is JsonArray blocks)
+		if (data["blocks"] is JsonArray blocks)
 		{
-			snapshot = new SnapshotRef(custom.Id, payload, blocks, null, string.Empty);
+			snapshot = new SnapshotRef(custom.Id, data, blocks, null, string.Empty);
 			return true;
 		}
 
 		return false;
+	}
+
+	private static bool IsMarker(JsonObject data) =>
+		data["lazy"] is JsonValue lazy && lazy.TryGetValue<bool>(out var value) && value;
+
+	/// <summary>把旧快照的正文换成文件标记。只动 Data，分支列表仍指向同一个条目。</summary>
+	private static void Compact(IReadOnlyList<SessionEntry> entries, string? keepId)
+	{
+		foreach (var entry in entries)
+		{
+			if (entry is not CustomEntry custom ||
+				!string.Equals(custom.CustomType, EntryType, StringComparison.Ordinal) ||
+				string.Equals(custom.Id, keepId, StringComparison.Ordinal) ||
+				custom.Origin is not { IsValid: true } ||
+				custom.Data is not JsonObject data ||
+				IsMarker(data) ||
+				data["payload"] is not JsonValue encoded ||
+				encoded.GetValueKind() != JsonValueKind.String)
+			{
+				continue;
+			}
+
+			custom.AttachData(new JsonObject
+			{
+				["kind"] = "state",
+				["encoding"] = Text(data, "encoding") ?? "br",
+				["lazy"] = true,
+			});
+		}
 	}
 
 	private readonly record struct SnapshotRef(

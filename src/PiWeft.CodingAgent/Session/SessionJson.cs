@@ -172,7 +172,7 @@ public static class SessionJson
 
 			case CustomEntry custom:
 				writer.WriteString("customType", custom.CustomType);
-				WriteOptionalNode(writer, "data", custom.Data);
+				WriteOptionalNode(writer, "data", custom.DataForWrite());
 				break;
 
 			case CustomMessageEntry customMessage:

@@ -130,11 +130,59 @@ public sealed record BranchSummaryEntry : SessionEntry
 
 public sealed record CustomEntry : SessionEntry
 {
+	private System.Text.Json.Nodes.JsonNode? _data;
+	private SessionLineOrigin? _origin;
+
 	public override string Type => "custom";
 
 	public string CustomType { get; init; } = string.Empty;
 
-	public System.Text.Json.Nodes.JsonNode? Data { get; init; }
+	public System.Text.Json.Nodes.JsonNode? Data
+	{
+		get => _data;
+		init => _data = value;
+	}
+
+	/// 这一行在会话文件中的位置。旧的折叠快照只留一个标记，读正文时按这个位置回读。
+	internal SessionLineOrigin? Origin
+	{
+		get => _origin;
+		init => _origin = value;
+	}
+
+	/// 数据是「正文在文件里」的标记，不是完整快照。
+	internal bool IsLazyData => _data is System.Text.Json.Nodes.JsonObject payload &&
+		payload["lazy"] is System.Text.Json.Nodes.JsonValue lazy &&
+		lazy.TryGetValue<bool>(out var value) && value;
+
+	internal void AttachData(System.Text.Json.Nodes.JsonNode? data) => _data = data;
+
+	internal void AttachOrigin(SessionLineOrigin origin) => _origin = origin;
+
+	/// 按行位置重读完整数据；失败时返回 null，调用方决定报错还是保留标记。
+	internal System.Text.Json.Nodes.JsonNode? LoadData()
+	{
+		if (!IsLazyData)
+		{
+			return _data;
+		}
+
+		return _origin is { IsValid: true } origin
+			? SessionJsonReader.ReadCustomData(origin)
+			: null;
+	}
+
+	/// 写盘前取完整数据。标记读不回来时抛异常：把标记写回文件会永久丢掉快照正文。
+	internal System.Text.Json.Nodes.JsonNode? DataForWrite()
+	{
+		if (!IsLazyData)
+		{
+			return _data;
+		}
+
+		return LoadData() ?? throw new InvalidDataException(
+			$"Cannot write custom entry {Id}: lazy data is unreadable.");
+	}
 }
 
 public sealed record CustomMessageEntry : SessionEntry

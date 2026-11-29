@@ -397,6 +397,25 @@ public sealed partial class SessionManager
 		}
 	}
 
+	/// <summary>重写前把折叠快照的正文读回来；标记写回文件会永久丢掉快照。</summary>
+	private void MaterializeCustomData(IReadOnlyList<SessionLine> source)
+	{
+		foreach (var item in source)
+		{
+			if (item is not SessionEntry entry || entry is not CustomEntry custom || !custom.IsLazyData)
+			{
+				continue;
+			}
+
+			if (custom.LoadData() is not { } data)
+			{
+				throw new IOException($"Cannot rewrite session: fold snapshot is unreadable: {SessionFile}");
+			}
+
+			custom.AttachData(data);
+		}
+	}
+
 	/// 把整份会话按当前格式重写：同目录临时文件加原子替换，中途崩溃不会留下半个会话。
 	/// 用于格式升级与「编辑重发」截断；正常路径只追加。
 	/// <param name="source">要写入的条目序列；为空时写当前内存视图。</param>
@@ -418,15 +437,22 @@ public sealed partial class SessionManager
 
 		var items = source ?? _fileEntries;
 
-		// 重写会改变行偏移，旧的按需 loader 不能再留。先把图读回字节，
-		// 写完后再按新偏移换回 loader；读不到就放弃重写，旧文件保持原样。
+		// 重写会改变行偏移，旧的按需 loader 不能再留。先把图和折叠快照读回原始载荷，
+		// 写完后再按新偏移重新挂上；读不到就放弃重写，旧文件保持原样。
 		MaterializeImages(items);
+		MaterializeCustomData(items);
 
 		var temporary = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
 		var refreshed = new List<(ImageContent Original, ImageContent Reloaded)>();
+		var customOrigins = new List<(CustomEntry Entry, long Start)>();
 		var refreshFailed = false;
 		void Refresh(SessionEntry entry, ReadOnlyMemory<byte> line, long lineStart)
 		{
+			if (entry is CustomEntry custom)
+			{
+				customOrigins.Add((custom, lineStart));
+			}
+
 			if (FindImages(entry) is not { } originals)
 			{
 				return;
@@ -491,6 +517,11 @@ public sealed partial class SessionManager
 
 			File.Move(temporary, target, overwrite: true);
 
+			foreach (var (custom, start) in customOrigins)
+			{
+				custom.AttachOrigin(new SessionLineOrigin(target, start));
+			}
+
 			if (!refreshFailed)
 			{
 				foreach (var (original, reloaded) in refreshed)
@@ -515,9 +546,9 @@ public sealed partial class SessionManager
 		}
 	}
 
-	/// 在文件最前面插入一行会话头，其余字节原样保留。
+	/// 在文件最前面插入一行会话头，其余字节原样保留；返回插入的字节数。
 	/// 先写同目录临时文件再原子替换；读原文与写临时文件同时进行，不需要把整个文件读进内存。
-	private static void PrependHeader(string target, SessionHeader header)
+	private static long PrependHeader(string target, SessionHeader header)
 	{
 		var directory = Path.GetDirectoryName(target);
 		if (directory is not { Length: > 0 })
@@ -525,6 +556,7 @@ public sealed partial class SessionManager
 			throw new IOException($"Session file has no directory: {target}");
 		}
 
+		var headerLength = 0L;
 		var temporary = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
 		try
 		{
@@ -532,6 +564,7 @@ public sealed partial class SessionManager
 			{
 				var buffer = new System.Buffers.ArrayBufferWriter<byte>(256);
 				SessionJson.WriteHeaderLine(buffer, header);
+				headerLength = buffer.WrittenMemory.Length;
 				output.Write(buffer.WrittenSpan);
 
 				if (File.Exists(target))
@@ -550,6 +583,7 @@ public sealed partial class SessionManager
 			}
 
 			File.Move(temporary, target, overwrite: true);
+			return headerLength;
 		}
 		finally
 		{
@@ -562,6 +596,23 @@ public sealed partial class SessionManager
 			}
 			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 			{
+			}
+		}
+	}
+
+	/// 补头会整体后移原有行，按旧偏移记录的折叠快照必须跟着移动。
+	private void ShiftCustomOrigins(long shift)
+	{
+		if (shift <= 0)
+		{
+			return;
+		}
+
+		foreach (var item in _fileEntries)
+		{
+			if (item is SessionEntry { } entry && entry is CustomEntry custom && custom.Origin is { IsValid: true } origin)
+			{
+				custom.AttachOrigin(new SessionLineOrigin(origin.Path, origin.Start + shift));
 			}
 		}
 	}
@@ -1075,7 +1126,8 @@ public sealed partial class SessionManager
 			// 用临时文件 + 原子替换，不原地截断重写：外部工具写出的会话可能很大，
 			// 截断后写到一半崩溃会把整份会话弄丢。
 			var target = ResolveSessionTarget(SessionFile);
-			PrependHeader(target, header);
+			var shift = PrependHeader(target, header);
+			ShiftCustomOrigins(shift);
 			_fileEntries.Insert(0, header);
 		}
 
@@ -1085,6 +1137,11 @@ public sealed partial class SessionManager
 		try
 		{
 			File.AppendAllBytes(SessionFile, _persistBuffer.WrittenSpan);
+			if (entry is CustomEntry custom)
+			{
+				custom.AttachOrigin(new SessionLineOrigin(SessionFile, lineStart));
+			}
+
 			ReleaseImageBytes(entry, lineStart);
 		}
 		finally

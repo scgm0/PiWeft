@@ -308,6 +308,82 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void OldSnapshotsBecomeLazyButStillLoad()
+	{
+		var session = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		session.AppendMessage(User("opening"));
+		var state = new FoldState();
+		FoldStore.Save(session, state);
+		state.CompressionCount = 1;
+		FoldStore.Save(session, state);
+
+		var snapshots = session.GetBranch()
+			.OfType<CustomEntry>()
+			.Where(entry => entry.CustomType == FoldStore.EntryType)
+			.ToList();
+		Assert.Equal(2, snapshots.Count);
+
+		var oldData = Assert.IsType<JsonObject>(snapshots[0].Data);
+		Assert.True(oldData["lazy"]!.GetValue<bool>());
+		Assert.Null(oldData["payload"]);
+
+		var latestData = Assert.IsType<JsonObject>(snapshots[1].Data);
+		Assert.Null(latestData["lazy"]);
+		Assert.NotNull(latestData["payload"]);
+		Assert.Equal(1, FoldStore.Load(session.GetBranch()).CompressionCount);
+	}
+
+	[Fact]
+	public void LazySnapshotSurvivesReopenAndFork()
+	{
+		var directory = Path.Combine(_root, "sessions");
+		var session = SessionManager.Create(_root, directory);
+		session.AppendMessage(User("opening"));
+		var state = new FoldState();
+		FoldStore.Save(session, state);
+		state.CompressionCount = 1;
+		FoldStore.Save(session, state);
+
+		var reopened = SessionManager.Open(session.SessionFile!, directory);
+		Assert.Equal(1, FoldStore.Load(reopened.GetBranch()).CompressionCount);
+
+		var fork = SessionManager.ForkFrom(session.SessionFile!, _root, Path.Combine(_root, "forks"));
+
+		// fork 重写时旧快照必须先物化；加载才把它重新压缩成标记。
+		var old = fork.GetBranch().OfType<CustomEntry>().First(entry => entry.CustomType == FoldStore.EntryType);
+		Assert.False(old.IsLazyData);
+		Assert.Equal(1, FoldStore.Load(fork.GetBranch()).CompressionCount);
+		state.CompressionCount = 2;
+		FoldStore.Save(fork, state);
+		Assert.True(old.IsLazyData);
+		Assert.Equal(2, FoldStore.Load(fork.GetBranch()).CompressionCount);
+	}
+
+	[Fact]
+	public void HeaderRepairKeepsLazySnapshotsReadable()
+	{
+		var directory = Path.Combine(_root, "headerless");
+		var session = SessionManager.Create(_root, directory);
+		session.AppendMessage(User("opening"));
+		var state = new FoldState();
+		FoldStore.Save(session, state);
+		state.CompressionCount = 1;
+		FoldStore.Save(session, state);
+
+		// 外部工具写出的会话可能没有头；重开并第一次追加会前插头，旧偏移整体后移。
+		var path = session.SessionFile!;
+		File.WriteAllLines(path, File.ReadAllLines(path).Skip(1));
+		var reopened = SessionManager.Open(path, directory);
+		FoldStore.Load(reopened.GetBranch());
+		var old = reopened.GetBranch().OfType<CustomEntry>().First();
+		Assert.True(old.IsLazyData);
+
+		reopened.AppendMessage(User("after repair"));
+		Assert.NotNull(old.LoadData());
+		Assert.Equal(1, FoldStore.Load(reopened.GetBranch()).CompressionCount);
+	}
+
+	[Fact]
 	public void LegacyUncompressedSnapshotStillLoads()
 	{
 		var session = NewSession(User("one"), Assistant("two"));

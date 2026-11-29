@@ -316,6 +316,7 @@ internal static class SessionJsonReader
 			{
 				CustomType = customType ?? string.Empty,
 				Data = data,
+				Origin = origin,
 			},
 			"custom_message" => new CustomMessageEntry
 			{
@@ -654,6 +655,32 @@ internal static class SessionJsonReader
 		}
 
 		return content;
+	}
+
+	/// <summary>按行偏移重读一条 custom 条目的完整 data。失败返回 null，调用方保留标记。</summary>
+	internal static System.Text.Json.Nodes.JsonNode? ReadCustomData(SessionLineOrigin origin)
+	{
+		if (!origin.IsValid)
+		{
+			return null;
+		}
+
+		try
+		{
+			using var reader = new Utf8LineReader(origin.Path!, origin.Start);
+			if (!reader.TryReadLine(out _))
+			{
+				return null;
+			}
+
+			return SessionJson.ParseLine(reader.CurrentLineMemory, origin)?.Entry is CustomEntry custom
+				? custom.Data
+				: null;
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or FormatException)
+		{
+			return null;
+		}
 	}
 
 	private static byte[] ReadBase64At(SessionLineOrigin origin, long tokenStart, int tokenLength)
