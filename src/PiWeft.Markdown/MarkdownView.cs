@@ -68,10 +68,12 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 	private double _measureWidth = double.NaN;
 	private MeasureKey _measureKey;
 	private ScrollViewer? _scroll;
+	// 设备像素比，测量时记一次；绘制阶段（GetChildClip）与留白取整都要用。
+	private double _pixelScale = 1;
 	private int _visibleFirst = -1;
 	private int _visibleLast = -1;
-	// 已经实现的最后一块。流式期它是唯一允许溢出排布矩形的块：它下面没有别的块，
-	// 裁掉只是因为测量晚了一帧，代价却是新露出的一行先缺半截再补齐。
+	// 已经实现的最后一块。测量晚一帧时它会按旧高度长出去，绘制靠 GetChildClip 裁在本视图内；
+	// 字段本身给测试/诊断用，渲染路径不再区分它。
 	private FrameworkElement? _tailElement;
 	private int _slotGeneration;
 	private bool _disposed;
@@ -273,6 +275,27 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 			EnsurePrefix();
 			return _slots.Count == 0 ? 0 : _prefix[_slots.Count] - Math.Max(0, _theme.BlockSpacing);
 		}
+	}
+
+	/// 顶部的选区底色溢出（半个行距）落在自己的留白里，不越到视图外。
+	/// 取整到设备像素：内容起点带小数会让整块文本按半像素绘制，字边发虚。
+	private double ContentInsetTop => _slots.Count > 0 ? CeilToPixel(_slots[0].Inflate) : 0;
+
+	/// 底部同理：末块最后一行选中时下沿不被视图边界切掉。
+	private double ContentInsetBottom => _slots.Count > 0 ? CeilToPixel(_slots[^1].Inflate) : 0;
+
+	/// 块间留白的上限：相邻块各扩这么多仍然不压到对方的字（块间距盖半行距）。
+	/// 下限 3 是历史值，主题把块间距配得很小时也不反过来卡紧。
+	private double PaintInflationLimit => Math.Max(3, _theme.BlockSpacing);
+
+	private double CeilToPixel(double value)
+	{
+		if (!(value > 0))
+		{
+			return 0;
+		}
+		double scale = _pixelScale;
+		return scale > 0 ? Math.Ceiling(value * scale) / scale : value;
 	}
 
 	private static bool ShouldPreserveSelection(string oldSource, string newSource)
@@ -1340,9 +1363,10 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 			? Math.Max(1.05, 2.0 - (block.Level - 1) * 0.18)
 			: 1;
 
-	private static double TryCachedHeight(MarkdownBlock block, in HeightKey key)
+	private static double TryCachedHeight(MarkdownBlock block, in HeightKey key, out double inflate)
 	{
-		if (block.HasImage || !HeightCache.TryGet(key, out double height))
+		inflate = 0;
+		if (block.HasImage || !HeightCache.TryGet(key, out double height, out inflate))
 		{
 			return double.NaN;
 		}
@@ -1360,10 +1384,10 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		private static readonly Lock Gate = new();
 		// 节点随值一起保存：LinkedList.Remove(key) 是 O(n)，跨实例复用时每个块都要扫一遍 LRU；
 		// 保存节点后重排与淘汰都是 O(1)。
-		private static readonly Dictionary<HeightKey, (double Height, LinkedListNode<HeightKey> Node)> Heights = [];
+		private static readonly Dictionary<HeightKey, (double Height, double Inflate, LinkedListNode<HeightKey> Node)> Heights = [];
 		private static readonly LinkedList<HeightKey> Lru = [];
 
-		public static bool TryGet(in HeightKey key, out double height)
+		public static bool TryGet(in HeightKey key, out double height, out double inflate)
 		{
 			lock (Gate)
 			{
@@ -1372,14 +1396,16 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 					Lru.Remove(entry.Node);
 					Lru.AddLast(entry.Node);
 					height = entry.Height;
+					inflate = entry.Inflate;
 					return true;
 				}
 				height = 0;
+				inflate = 0;
 				return false;
 			}
 		}
 
-		public static void Store(in HeightKey key, double height)
+		public static void Store(in HeightKey key, double height, double inflate)
 		{
 			lock (Gate)
 			{
@@ -1387,12 +1413,12 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 				{
 					Lru.Remove(existing.Node);
 					Lru.AddLast(existing.Node);
-					Heights[key] = (height, existing.Node);
+					Heights[key] = (height, inflate, existing.Node);
 				}
 				else
 				{
 					var node = Lru.AddLast(key);
-					Heights[key] = (height, node);
+					Heights[key] = (height, inflate, node);
 				}
 
 				while (Lru.Count > Capacity && Lru.First is { } oldest)
@@ -1428,6 +1454,17 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 
 	internal static int HeightCacheEntryCountForTest => HeightCache.EntryCountForTest;
 
+	private MeasureKey BuildMeasureKey() => new(
+		FontFamily,
+		FontSize,
+		FontWeight,
+		FontStyle,
+		GetDpi(),
+		_theme.EffectiveLineHeightScale,
+		_theme.HeadingLineHeightScale,
+		_theme,
+		Options);
+
 	private readonly record struct HeightKey(ulong Hash, MeasureKey Key, double Width);
 
 	protected override Size MeasureContent(Size availableSize)
@@ -1436,7 +1473,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		EnsureScrollSubscription();
 
 		double width = double.IsFinite(availableSize.Width) ? Math.Max(1, availableSize.Width) : 1_000_000;
-		var measureKey = new MeasureKey(FontFamily, FontSize, FontWeight, FontStyle, GetDpi(), _theme, Options);
+		var measureKey = BuildMeasureKey();
 		bool fontChanged = _measureKey != default && (
 			!string.Equals(_measureKey.FontFamily, measureKey.FontFamily, StringComparison.Ordinal) ||
 			_measureKey.FontSize != measureKey.FontSize ||
@@ -1450,7 +1487,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 			_forceRebuild = true;
 			_sourceDirty = true;
 			EnsureDocument();
-			measureKey = new MeasureKey(FontFamily, FontSize, FontWeight, FontStyle, GetDpi(), _theme, Options);
+			measureKey = BuildMeasureKey();
 		}
 		if (_measureKey != measureKey || Math.Abs(_measureWidth - width) > 0.01)
 		{
@@ -1467,6 +1504,8 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		}
 
 		double dpiScale = GetDpi() / 96.0;
+		// 记下来给绘制阶段的像素对齐用：每帧每个块都取一次 DPI 没必要。
+		_pixelScale = dpiScale;
 		for (int index = 0; index < _slots.Count; index++)
 		{
 			BlockSlot slot = _slots[index];
@@ -1481,10 +1520,16 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 			var heightKey = new HeightKey(slot.Block.Hash, measureKey, width);
 			// 已附着的元素可能还留着旧宽度的版面。缓存高度只给跨实例复用，
 			// 已建出来的元素必须真测一遍，否则行高与画出来的文本行数不一致，相邻块会错位、文字叠在一起。
-			if (slot.Element is null && !double.IsNaN(slot.Height = TryCachedHeight(slot.Block, heightKey)))
+			if (slot.Element is null)
 			{
-				_prefixValid = false;
-				continue;
+				slot.Height = TryCachedHeight(slot.Block, heightKey, out double cachedInflate);
+				if (!double.IsNaN(slot.Height))
+				{
+					// 高度缓存一并带回绘制余量：首末块的视图留白要靠它，缺了会让视图高度随 realize 跳。
+					slot.Inflate = cachedInflate;
+					_prefixValid = false;
+					continue;
+				}
 			}
 			EnsureElement(slot);
 			// Attach before measuring so inherited font/foreground/theme resolve from this view.
@@ -1495,11 +1540,12 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 			}
 			slot.Element!.Measure(new Size(width, double.PositiveInfinity));
 			slot.Height = LayoutRounding.RoundToPixel(Math.Max(0, slot.Element.DesiredSize.Height), dpiScale);
+			slot.Inflate = slot.Element is MarkdownParagraphView paragraph ? paragraph.PaintInflation : 0;
 			// 流式帧不入缓存：尾块每帧都是新哈希（修补后缀在变），会把历史条目挤出 LRU；
 			// 非尾块的高度本来就在槽位上，无需预热。
 			if (!IsStreaming && !slot.Block.HasImage)
 			{
-				HeightCache.Store(heightKey, slot.Height);
+				HeightCache.Store(heightKey, slot.Height, slot.Inflate);
 			}
 			_prefixValid = false;
 		}
@@ -1509,7 +1555,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		RealizeRange(visibleTop, visibleBottom, width, dpiScale);
 		EnsurePrefix();
 
-		return new Size(width, TotalHeight);
+		return new Size(width, TotalHeight + ContentInsetTop + ContentInsetBottom);
 	}
 
 	private void RealizeRange(double visibleTop, double visibleBottom, double width, double dpiScale)
@@ -1659,13 +1705,13 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		double bottom;
 		if (_scroll is not null && _scroll.ViewportHeight > 0)
 		{
-			top = _scroll.Bounds.Y + _scroll.Padding.Top - Bounds.Y;
+			top = _scroll.Bounds.Y + _scroll.Padding.Top - Bounds.Y - ContentInsetTop;
 			bottom = top + _scroll.ViewportHeight;
 		}
 		else if (Bounds.Height > 0)
 		{
 			top = 0;
-			bottom = Bounds.Height;
+			bottom = Math.Max(1, Bounds.Height - ContentInsetTop - ContentInsetBottom);
 		}
 		else
 		{
@@ -1753,6 +1799,8 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 	private bool ArrangeAttachedContent(Rect bounds, double contentWidth)
 	{
 		bool unmeasured = false;
+		// 内容整体让出 ContentInsetTop：顶部的选区底色溢出落在自己的留白里，不压上面的视图。
+		double originY = bounds.Y + ContentInsetTop;
 		foreach (BlockSlot slot in _slots)
 		{
 			if (!slot.Attached || slot.Element is null)
@@ -1766,7 +1814,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 				unmeasured = true;
 				continue;
 			}
-			slot.Element.Arrange(new Rect(bounds.X, bounds.Y + slot.Top, contentWidth, slot.Height));
+			slot.Element.Arrange(new Rect(bounds.X, originY + slot.Top, contentWidth, slot.Height));
 		}
 		return unmeasured;
 	}
@@ -1774,21 +1822,21 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 	/// <summary>把每个块纵向裁到它排布到的矩形与本视图之内，块长高后压不到下一块或下一行上。</summary>
 	protected override ChildClip? GetChildClip(UIElement child)
 	{
-		if (Bounds.Width <= 0 || Bounds.Height <= 0)
+		// 视图还没被安排（宽高为 0 或 NaN）时什么都不画：块元素可能已有内容与上一轮版面，
+		// 放出去就整块浮在别的视图上。等这一轮 arrange 落到它自己的矩形里。
+		if (!(Bounds.Width > 0) || !(Bounds.Height > 0))
 		{
-			return null;
+			return new ChildClip(Rect.Empty);
 		}
-		// 流式尾块每帧都在长高，测量晚一帧时排布矩形还是旧高度：这时不裁，让新露出的一行
-		// 完整画出来（尾块下面没有别的块）。裁了就是「一行先缺半截、下一帧补齐」的闪烁。
-		if (IsStreaming && ReferenceEquals(child, _tailElement))
-		{
-			return null;
-		}
-		// 只裁纵向：行内代码底色与选区会往外铺几像素，横向裁在块的矩形上会削掉它们的边缘。
-		// 留 3 DIP 余量给这两层，仍然能挡住块长高后压到下一块/下一行的那部分正文。
-		double top = Math.Max(Bounds.Top, child.Bounds.Top) - 3;
-		double bottom = Math.Min(Bounds.Bottom, child.Bounds.Bottom) + 3;
-		if (bottom <= top)
+		// 尾块也裁：视图下面可能还有别的视图（思考视图的下方就是正文），测量晚一帧时
+		// 越界绘制会直接压在它们身上。代价是那一帧尾块只露旧高度以内的内容。
+		// 纵向余量给选区底色（半行距）与行内代码底色，跟着块自己的行距走，上限一个块间距；
+		// 横向 8 DIP 给列表标记与行内 chip。余量不越出视图上下边。
+		double margin = CeilToPixel(Math.Min(PaintInflationLimit,
+			Math.Max(3, child is MarkdownParagraphView paragraph ? paragraph.PaintInflation : 0)));
+		double top = Math.Max(Bounds.Top, child.Bounds.Top - margin);
+		double bottom = Math.Min(Bounds.Bottom, child.Bounds.Bottom + margin);
+		if (!(bottom > top))
 		{
 			return new ChildClip(Rect.Empty);
 		}
@@ -1797,7 +1845,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 
 	internal ChildClip? ChildClipForTest(UIElement child) => GetChildClip(child);
 
-	/// <summary>流式期最后一块的溢出由它自己负责；其他块与定稿后仍按排布矩形裁剪。</summary>
+	/// <summary>流式期最后一块：元素可以照画，但绘制被裁在本视图之内。</summary>
 	internal FrameworkElement? TailElementForTest => _tailElement;
 
 	protected override void OnRender(IGraphicsContext context)
@@ -1967,6 +2015,8 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		public MarkdownBlock Block = null!;
 		public double Height = double.NaN;
 		public double Top;
+		// 块自己报告的可绘制溢出（选区底色超出自身矩形多少），视图用它留裁剪余量与首末留白。
+		public double Inflate;
 		public FrameworkElement? Element;
 		public bool Attached;
 		public int TextUnit = -1;
@@ -1979,6 +2029,10 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		FontWeight Weight,
 		FontStyle Style,
 		uint Dpi,
+		// 实际行距进键：主题实例与 provider 委托都可以不变，设置里一改行距数值就变了。
+		// 不进键的话旧行高的缓存条目会被当成命中，块高与版面打架（叠字）。
+		double LineHeightScale,
+		double HeadingLineHeightScale,
 		MarkdownTheme Theme,
 		MarkdownOptions Options);
 }

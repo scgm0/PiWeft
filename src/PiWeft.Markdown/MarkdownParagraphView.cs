@@ -48,6 +48,8 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 	private double _width = double.NaN;
 	private uint _dpi;
 	private double _lineSpacing;
+	// 半个行距：版面重建时算一次，绘制/排块阶段只读字段。
+	private double _paintInflation;
 	private TextRunStyle _style;
 	private ITextEngine? _engine;
 	private int _selectionStart;
@@ -141,12 +143,18 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 	/// NaN here on a realized element means it would render blank.
 	internal double LayoutWidthForTest => _width;
 
-	/// <summary>排出来的文本是否装得进父级给的高度；装不下就不画，等下一次测量把行高补齐。</summary>
+	/// <summary>排出来的文本是否装得进父级给的高度；装不下时由 <see cref="ShouldDraw"/> 决定这一帧画不画。</summary>
 	internal bool FitsArrangedHeight => Bounds.Height <= 0.5 || TextHeight() <= Bounds.Height + 0.5;
 
+	/// 选区底色上下各扩半个行距（见 <see cref="DrawSelection"/>），会越出本块矩形。
+	/// 祖先排块与裁剪按它留余量：少了就把行首、行尾的选区底色切掉一条。
+	/// 版面重建时预存：绘制阶段每个块每帧读一次，不再现算除法。
+	internal double PaintInflation => _paintInflation;
+
 	/// <summary>
-	/// 这一帧要不要画。流式期尾块每帧都在长高，测量晚一帧是常态：这时宁可让它溢出（尾块下面
-	/// 没有别的块），也不能吞掉新露出的一行，否则读者看到的是正文一闪一闪。
+	/// 这一帧要不要画。测量晚一帧时版面已经比排布矩形高：定稿后不画，等下一次测量补行高；
+	/// 流式期照画，超出排布矩形的部分由 <see cref="MarkdownView"/> 裁掉。不画的话这一段熬空一帧，
+	/// 流式内容每帧都在长，读者看到的是正文闪。
 	/// </summary>
 	internal bool ShouldDraw => IsStreaming || FitsArrangedHeight;
 	internal bool IsStreaming { get; set; }
@@ -647,6 +655,7 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			_dpi = dpi;
 			_style = style;
 			_lineSpacing = lineSpacing;
+			_paintInflation = lineSpacing > 0 ? lineSpacing / 2 : 0;
 			_engine = engine;
 			foreach (Chunk chunk in _chunks)
 			{
@@ -931,10 +940,10 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			EnsureLayout(Bounds.Width);
 		}
 
-		// 版面比父级给的高度更高：这一帧先不画。画出去就会压到下一块或下一行，
-		// 下一次测量会把行高补齐。少一帧正文也比两行字叠在一起强。
+		// 版面比父级给的高度更高：定稿后这一帧先不画，下一次测量会把行高补齐。
 		// 这一判断不只管「补版面」那条路：外层漏测（虚拟化行在 arrange 里长高、滚动中
-		// 补实现新块）时版面是现成的，Bounds 却是旧的，文字照样会溢出自己的排布矩形。
+		// 补实现新块）时版面是现成的，Bounds 却是旧的。
+		// 流式期例外于这个跳过（见 ShouldDraw）；越出排布矩形的部分由 MarkdownView 裁掉。
 		if (!ShouldDraw)
 		{
 			return;

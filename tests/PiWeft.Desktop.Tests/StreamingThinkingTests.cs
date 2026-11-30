@@ -789,4 +789,53 @@ public sealed class StreamingThinkingTests
 		UiLifetime.Release(view.View);
 	}
 
+	[Fact]
+	public void StaleStreamingThinkingCannotPaintOverTheAnswerBelowIt()
+	{
+		// 思考视图在正文上面。测量晚一帧时它的排布矩形还是上一轮的矮个子，
+		// 如果越出矩形照画，正文就会被盖住——读者看到的是一块「浮层」重复着上一段文字。
+		using var guard = new TextFocusScrollGuard(new ScrollViewer());
+		var entry = new ChatEntry
+		{
+			Role = ChatRole.Assistant,
+			Text = string.Join("\n\n", Enumerable.Range(0, 8).Select(index => $"回答正文 {index}：几句话，撑出几行来。")),
+			Thinking = string.Join("\n\n", Enumerable.Range(0, 8).Select(index => $"思考段落 {index}：推理写得长一点，免得只占一行。")),
+			EntryId = "live", Timestamp = 1, IsStreaming = true, IsThinking = true,
+		};
+		var view = new AssistantMessageView(entry, _ => { }, guard);
+		Pump(view.View);
+		var thinking = Find<Expander>(view.View).Single();
+		thinking.IsExpanded = true;
+		Pump(view.View);
+
+		var markdowns = Find<MarkdownView>(view.View).ToArray();
+		Assert.Equal(2, markdowns.Length);
+		var thinkingView = markdowns[0];
+		var bodyView = markdowns[1];
+		Assert.True(thinkingView.Bounds.Height > 40);
+		Assert.True(bodyView.Bounds.Top >= thinkingView.Bounds.Bottom - 1,
+			$"正文必须在思考下方：thinking={thinkingView.Bounds} body={bodyView.Bounds}");
+
+		// 模拟这一帧：思考视图被安排在上一轮的矮矩形里，内容已经比它高。
+		var stale = new Rect(thinkingView.Bounds.X, thinkingView.Bounds.Y, thinkingView.Bounds.Width,
+			Math.Max(20, thinkingView.Bounds.Height / 3));
+		thinkingView.Arrange(stale);
+		var paragraphs = Find<MarkdownParagraphView>(thinkingView).ToArray();
+		Assert.NotEmpty(paragraphs);
+		// 场景成立：确实有块越过矮矩形的下边；同时下面的块不是全部被裁成空。
+		Assert.Contains(paragraphs, paragraph => paragraph.Bounds.Bottom > thinkingView.Bounds.Bottom + 1);
+		Assert.Contains(paragraphs, paragraph => thinkingView.ChildClipForTest(paragraph) is { Rect.Height: > 0 });
+		foreach (var paragraph in paragraphs)
+		{
+			var clip = thinkingView.ChildClipForTest(paragraph);
+			Assert.NotNull(clip);
+			Assert.True(clip.Value.Rect.Bottom <= thinkingView.Bounds.Bottom + 0.5,
+				$"思考块 {clip.Value.Rect} 越出了视图 {thinkingView.Bounds}，会盖到正文上");
+		}
+		// 至少一块被裁短：证明裁在视图底边，而不是整块提前截断或整体丢弃。
+		Assert.Contains(paragraphs, paragraph =>
+			thinkingView.ChildClipForTest(paragraph)!.Value.Rect.Bottom < paragraph.Bounds.Bottom - 1);
+		UiLifetime.Release(view.View);
+	}
+
 }

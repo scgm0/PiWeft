@@ -38,6 +38,16 @@ internal static class MarkdownMetrics
 		return Math.Max(0, style.FontSize * scale - NaturalLineHeight(engine, style, dpi));
 	}
 
+	/// 测试隔离用：字体注册状态变了以后，同一字族的探针结果会不同，缓存留着就会串到别的用例上。
+	internal static void ClearForTest()
+	{
+		lock (Gate)
+		{
+			NaturalLineHeights.Clear();
+			Lru.Clear();
+		}
+	}
+
 	public static double NaturalLineHeight(ITextEngine engine, TextRunStyle style, uint dpi)
 	{
 		FontKey key = new(style.FontFamily, style.FontSize, style.Weight, style.Italic, dpi);

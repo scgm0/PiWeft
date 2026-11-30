@@ -29,6 +29,15 @@ public sealed class MarkdownLayoutConsistencyTests(ITestOutputHelper output)
 		return scroll;
 	}
 
+	/// 行距与高度两类缓存都是进程级：字体注册前的探针会把行距记错，跨用例的高度也会串。
+	/// 涉及行距/留白的用例先把两边清掉，结论就不会取决于执行顺序。
+	private static void IsolateMetrics()
+	{
+		AppFonts.Register();
+		MarkdownMetrics.ClearForTest();
+		MarkdownView.ClearHeightCacheForTest();
+	}
+
 	private static void AssertNoOverflow(MarkdownView markdown, string where)
 	{
 		var realized = Find<MarkdownParagraphView>(markdown).ToArray();
@@ -202,29 +211,88 @@ public sealed class MarkdownLayoutConsistencyTests(ITestOutputHelper output)
 	}
 
 	[Fact]
-	public void StreamingTailIsNotClippedUntilItIsFinalized()
+	public void StreamingTailIsClippedToTheView()
 	{
-		// 流式尾块每帧都在长高：不裁它，新露出的一行才不会先缺半截再补齐。
-		// 其他块与定稿后的尾块仍按排布矩形裁剪，越界绘制压不到相邻内容。
+		// 视图比内容矮（行给了上一轮的高度）时，尾块整块越出下边；绘制必须被裁在视图内。
 		var markdown = new MarkdownView
 		{
 			IsStreaming = true,
 			Source = "第一段\n\n第二段\n\n第三段正在写",
 		};
+		var host = new Border().Height(30).Child(markdown);
+		Layout(host, 640);
+		var blocks = Find<MarkdownParagraphView>(markdown).ToArray();
+		Assert.NotEmpty(blocks);
+		// 至少一块跨过视图下边：它被裁在视图底边，而不是整块提前截断或照画出去。
+		var straddling = blocks.Where(block =>
+			block.Bounds.Top < markdown.Bounds.Bottom && block.Bounds.Bottom > markdown.Bounds.Bottom + 1).ToArray();
+		Assert.NotEmpty(straddling);
+		foreach (var block in straddling)
+		{
+			var clip = markdown.ChildClipForTest(block);
+			Assert.NotNull(clip);
+			Assert.InRange(clip!.Value.Rect.Bottom, markdown.Bounds.Bottom - 0.5, markdown.Bounds.Bottom + 0.5);
+		}
+		// 完全落在视图下方的块一像素都不画。
+		foreach (var block in blocks.Where(block => block.Bounds.Top >= markdown.Bounds.Bottom))
+		{
+			var clip = markdown.ChildClipForTest(block);
+			Assert.NotNull(clip);
+			Assert.True(clip!.Value.Rect.IsEmpty, $"视图外的块仍要画：{clip.Value.Rect}");
+		}
+		// 视图内还有可见内容：裁剪不是一律清空。
+		Assert.Contains(blocks, block => markdown.ChildClipForTest(block) is { Rect.Height: > 0 });
+	}
+
+	[Fact]
+	public void SettledTailKeepsItsFullHeight()
+	{
+		// 定稿后同一个块完整可见，裁剪不是把最后一行永久吞掉。
+		var markdown = new MarkdownView { Source = "第一段\n\n第二段\n\n第三段" };
 		var scroll = Host(markdown);
 		try
 		{
-			var blocks = Find<MarkdownParagraphView>(markdown).ToArray();
-			Assert.True(blocks.Length >= 2);
 			var tail = markdown.TailElementForTest;
 			Assert.NotNull(tail);
-			Assert.Null(markdown.ChildClipForTest(tail));
-			var other = blocks.First(block => !ReferenceEquals(block, tail));
-			Assert.NotNull(markdown.ChildClipForTest(other));
+			AssertTailStaysInside(markdown, tail!);
+			var clip = markdown.ChildClipForTest(tail);
+			Assert.NotNull(clip);
+			Assert.True(clip!.Value.Rect.Bottom >= tail!.Bounds.Bottom - 0.5,
+				$"定稿后的尾块被裁掉：{clip.Value.Rect} vs {tail.Bounds}");
+		}
+		finally
+		{
+			UiLifetime.Release(scroll);
+		}
+	}
 
-			markdown.IsStreaming = false;
-			Layout(scroll, 640);
-			Assert.NotNull(markdown.ChildClipForTest(tail));
+	/// 尾块同样裁在自身矩形与视图之内；余量不得越出视图上下边。
+	private static void AssertTailStaysInside(MarkdownView markdown, FrameworkElement tail)
+	{
+		var clip = markdown.ChildClipForTest(tail);
+		Assert.NotNull(clip);
+		var rect = clip.Value.Rect;
+		Assert.True(rect.Top >= markdown.Bounds.Top - 0.5,
+			$"尾块裁剪 {rect} 越出了视图上边 {markdown.Bounds}");
+		Assert.True(rect.Bottom <= markdown.Bounds.Bottom + 0.5,
+			$"尾块裁剪 {rect} 越出了视图下边 {markdown.Bounds}");
+	}
+
+	[Fact]
+	public void UnarrangedViewDrawsNoBlocks()
+	{
+		// 视图被安排成 0 宽/高（旧行高、刚挂上、折叠清零）时，块元素已经有内容和上一轮版面；
+		// 这时不画，否则整块会浮在下面的视图上。
+		var markdown = new MarkdownView { IsStreaming = true, Source = "第一段\n\n第二段" };
+		var scroll = Host(markdown);
+		try
+		{
+			var block = Find<MarkdownParagraphView>(markdown).First();
+			markdown.Arrange(new Rect(markdown.Bounds.X, markdown.Bounds.Y, 0, 0));
+			var clip = markdown.ChildClipForTest(block);
+			Assert.NotNull(clip);
+			Assert.True(clip.Value.Rect.IsEmpty,
+				$"0 尺寸的视图仍给了块 {clip.Value.Rect} 的可见区域");
 		}
 		finally
 		{
@@ -235,7 +303,8 @@ public sealed class MarkdownLayoutConsistencyTests(ITestOutputHelper output)
 	[Fact]
 	public void StreamingParagraphKeepsDrawingWhenItsArrangedHeightIsStale()
 	{
-		// 同一份「测量晚一帧」的状态：流式期照画（尾块下面没有别的块），定稿后才吞掉这一帧。
+		// 同一份「测量晚一帧」的状态：流式期照画，超出本视图高度的部分由 MarkdownView 裁掉；
+		// 定稿后才吞掉这一帧。
 		var markdown = new MarkdownView { Source = "短", IsStreaming = true };
 		var scroll = Host(markdown);
 		try
@@ -250,6 +319,174 @@ public sealed class MarkdownLayoutConsistencyTests(ITestOutputHelper output)
 
 			markdown.IsStreaming = false;
 			Assert.False(paragraph.ShouldDraw);
+		}
+		finally
+		{
+			UiLifetime.Release(scroll);
+		}
+	}
+
+	[Fact]
+	public void SelectionInflationFitsInsideTheView()
+	{
+		// 选区底色每行上下各扩半个行距（22 号 / 1.9 倍行距时约 7.4 DIP）。视图首末各让出这么多，
+		// 否则第一行、最后一行的选区底边会被视图边界切掉一条。
+		IsolateMetrics();
+		var markdown = new MarkdownView
+		{
+			FontSize = 22,
+			MarkdownTheme = new MarkdownTheme { LineHeightScale = 1.9 },
+			Source = "第一段文字\n\n第二段文字",
+		};
+		var scroll = Host(markdown);
+		try
+		{
+			var blocks = Find<MarkdownParagraphView>(markdown).ToArray();
+			Assert.Equal(2, blocks.Length);
+			var first = blocks[0];
+			var last = blocks[^1];
+			Assert.True(first.PaintInflation > 4, $"行距没生效：{first.PaintInflation}");
+			// 留白装得下选区溢出，最多为像素对齐再多留一个像素。
+			double inset = first.Bounds.Top - markdown.Bounds.Y;
+			Assert.True(inset >= first.PaintInflation - 0.01,
+				$"留白 {inset} 装不下选区溢出 {first.PaintInflation}");
+			Assert.InRange(inset - first.PaintInflation, 0, 1);
+
+			first.SetSelection(0, first.TextLength);
+			var firstRects = first.SelectionRectsForTest();
+			Assert.NotEmpty(firstRects);
+			double selectedTop = first.Bounds.Y + firstRects[0].Top;
+			Assert.True(selectedTop >= markdown.Bounds.Top - 0.5,
+				$"首行选区 {selectedTop} 越出了视图 {markdown.Bounds.Top}");
+			var firstClip = markdown.ChildClipForTest(first);
+			Assert.NotNull(firstClip);
+			Assert.True(firstClip!.Value.Rect.Top <= selectedTop + 0.5,
+				$"首行选区 {selectedTop} 被裁到 {firstClip.Value.Rect.Top}");
+
+			last.SetSelection(0, last.TextLength);
+			var lastRects = last.SelectionRectsForTest();
+			Assert.NotEmpty(lastRects);
+			double selectedBottom = last.Bounds.Y + lastRects[^1].Bottom;
+			Assert.True(selectedBottom <= markdown.Bounds.Bottom + 0.5,
+				$"末行选区 {selectedBottom} 越出了视图 {markdown.Bounds.Bottom}");
+			var lastClip = markdown.ChildClipForTest(last);
+			Assert.NotNull(lastClip);
+			Assert.True(lastClip!.Value.Rect.Bottom >= selectedBottom - 0.5,
+				$"末行选区 {selectedBottom} 被裁到 {lastClip.Value.Rect.Bottom}");
+		}
+		finally
+		{
+			UiLifetime.Release(scroll);
+		}
+	}
+
+	[Fact]
+	public void InsetsStayAlignedWhileScrollingAVirtualizedDocument()
+	{
+		// 虚拟化会换掉 realized 的块；内容起点与末尾留白要跟同一套坐标走，
+		// 否则滚到顶或底时首末行贴在视口边上，或者露出一条本不该有的沟。
+		IsolateMetrics();
+		var markdown = new MarkdownView
+		{
+			FontSize = 22,
+			MarkdownTheme = new MarkdownTheme { LineHeightScale = 1.9 },
+			Source = string.Join("\n\n", Enumerable.Range(0, 60).Select(index => $"第 {index} 段")),
+		};
+		var scroll = Host(markdown);
+		try
+		{
+			var first = Find<MarkdownParagraphView>(markdown).First();
+			double inset = first.Bounds.Top - markdown.Bounds.Y;
+			Assert.True(inset >= first.PaintInflation - 0.01,
+				$"顶部留白 {inset} 装不下选区溢出 {first.PaintInflation}");
+
+			scroll.SetScrollOffsets(0, 100_000);
+			Layout(scroll, 640);
+			var last = Find<MarkdownParagraphView>(markdown).Last();
+			Assert.Equal(markdown.Bounds.Bottom, last.Bounds.Bottom + inset, 0.6);
+		}
+		finally
+		{
+			UiLifetime.Release(scroll);
+		}
+	}
+
+	[Fact]
+	public void StreamingAppendKeepsTheBottomInset()
+	{
+		// 追加块后末块换人：底部留白要按新末块重算，否则最后一行选中时下沿又被切一条。
+		IsolateMetrics();
+		var markdown = new MarkdownView
+		{
+			FontSize = 22,
+			MarkdownTheme = new MarkdownTheme { LineHeightScale = 1.9 },
+			IsStreaming = true,
+			Source = "第一段文字",
+		};
+		var scroll = Host(markdown);
+		try
+		{
+			markdown.Source += "\n\n第二段文字";
+			Layout(scroll, 640);
+			var last = Find<MarkdownParagraphView>(markdown).Last();
+			double inset = markdown.Bounds.Bottom - last.Bounds.Bottom;
+			Assert.True(inset >= last.PaintInflation - 0.01,
+				$"底部留白 {inset} 装不下选区溢出 {last.PaintInflation}");
+		}
+		finally
+		{
+			UiLifetime.Release(scroll);
+		}
+	}
+
+	[Fact]
+	public void LineHeightChangeMissesTheHeightCache()
+	{
+		// 主题实例与 provider 委托都没变，只有行距数值变了（设置里调档）。高度缓存键若不含
+		// 行距，新视图会复用一个按旧行距量出来的高度，块高与版面打架。
+		IsolateMetrics();
+		double lineHeight = 1.6;
+		var theme = new MarkdownTheme { LineHeightScaleProvider = () => lineHeight };
+		// 高度缓存键含 Options（record，集合字段按引用比较），两个视图必须共用同一实例才谈得上命中。
+		var options = new MarkdownOptions();
+		void MeasureOnce(string source)
+		{
+			var view = new MarkdownView { MarkdownTheme = theme, Options = options, Source = source };
+			view.Measure(new Size(200, 2_000));
+			UiLifetime.Release(view);
+		}
+
+		MeasureOnce("同一段文字");
+		int before = MarkdownView.HeightCacheEntryCountForTest;
+		lineHeight = 1.9;
+		MeasureOnce("同一段文字");
+		Assert.True(MarkdownView.HeightCacheEntryCountForTest > before,
+			$"行距变了却复用了同一缓存条目：{before} -> {MarkdownView.HeightCacheEntryCountForTest}");
+	}
+
+	[Theory]
+	[InlineData(16, 1.6)]
+	[InlineData(22, 1.9)]
+	public void ContentOriginStaysOnDevicePixels(double fontSize, double lineHeight)
+	{
+		// 留白由半个行距算出，常带小数（1.3 / 5.4）。内容起点若停在小数上，整块文本都按半像素
+		// 绘制，字边发虚。留白必须向上取整到设备像素。
+		IsolateMetrics();
+		var markdown = new MarkdownView
+		{
+			FontSize = fontSize,
+			MarkdownTheme = new MarkdownTheme { LineHeightScale = lineHeight },
+			Source = "第一段文字\n\n第二段文字",
+		};
+		var scroll = Host(markdown);
+		try
+		{
+			double scale = markdown.GetDpi() / 96.0;
+			foreach (MarkdownParagraphView block in Find<MarkdownParagraphView>(markdown))
+			{
+				double pixel = block.Bounds.Top * scale;
+				Assert.Equal(Math.Round(pixel), pixel, 3);
+			}
 		}
 		finally
 		{
