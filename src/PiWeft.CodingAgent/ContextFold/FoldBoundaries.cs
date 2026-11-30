@@ -56,10 +56,11 @@ public static class FoldBoundaries
 			}
 
 			var anchorIds = block.DirectMessageIds.Count > 0 ? block.DirectMessageIds : block.EffectiveMessageIds;
+			var anchors = new HashSet<string>(anchorIds, StringComparer.Ordinal);
 			var best = int.MaxValue;
 			for (var index = 0; index < items.Count; index++)
 			{
-				if (anchorIds.Contains(items[index].Id, StringComparer.Ordinal) && index < best)
+				if (anchors.Contains(items[index].Id) && index < best)
 				{
 					best = index;
 				}
@@ -129,10 +130,11 @@ public static class FoldBoundaries
 		}
 
 		var anchorIds = block.DirectMessageIds.Count > 0 ? block.DirectMessageIds : block.EffectiveMessageIds;
+		var anchors = new HashSet<string>(anchorIds, StringComparer.Ordinal);
 		var best = -1;
 		for (var index = 0; index < items.Count; index++)
 		{
-			if (anchorIds.Contains(items[index].Id, StringComparer.Ordinal) && index > best)
+			if (anchors.Contains(items[index].Id) && index > best)
 			{
 				best = index;
 			}
@@ -316,31 +318,50 @@ public static class FoldBoundaries
 			}
 		}
 
-		var changed = true;
-		while (changed)
+		// 工具对可能首尾相接。先按区间合并成组件，再只让边界所在的组件扩一次：
+		// 旧实现每次边界变化都重扫全部调用对，长工具链上是平方级。
+		var intervals = new List<(int Low, int High)>();
+		foreach (var (callId, callIndex) in callIndexByCallId)
 		{
-			changed = false;
-			foreach (var (callId, callIndex) in callIndexByCallId)
+			if (resultIndexByCallId.TryGetValue(callId, out var resultIndex))
 			{
-				if (!resultIndexByCallId.TryGetValue(callId, out var resultIndex))
-				{
-					continue;
-				}
+				intervals.Add((Math.Min(callIndex, resultIndex), Math.Max(callIndex, resultIndex)));
+			}
+		}
 
-				var low = Math.Min(callIndex, resultIndex);
-				var high = Math.Max(callIndex, resultIndex);
-				if (low < start && start <= high)
-				{
-					start = low;
-					changed = true;
-				}
+		if (intervals.Count == 0)
+		{
+			return;
+		}
 
-				if (low <= end && end < high)
-				{
-					end = high;
-					changed = true;
-				}
+		intervals.Sort(static (left, right) => left.Low != right.Low
+			? left.Low.CompareTo(right.Low)
+			: left.High.CompareTo(right.High));
+		var components = new List<(int Low, int High)>();
+		foreach (var interval in intervals)
+		{
+			if (components.Count == 0 || interval.Low > components[^1].High)
+			{
+				components.Add(interval);
+				continue;
+			}
+
+			var last = components[^1];
+			components[^1] = (last.Low, Math.Max(last.High, interval.High));
+		}
+
+		foreach (var component in components)
+		{
+			if (component.Low < start && start <= component.High)
+			{
+				start = component.Low;
+			}
+
+			if (component.Low <= end && end < component.High)
+			{
+				end = component.High;
 			}
 		}
 	}
+
 }

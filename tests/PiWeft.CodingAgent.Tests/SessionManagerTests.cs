@@ -164,6 +164,49 @@ public class SessionManagerTests : IDisposable
 	}
 
 	[Fact]
+	public void Append_CleansEchoesButKeepsToolArguments()
+	{
+		var manager = SessionManager.Create("/tmp/p", SessionDir);
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "m",
+			Content =
+			[
+				new TextContent { Text = "<acp tokens=\"1\" type=\"text\">m00001</acp>\nanswer" },
+				new ToolCall
+				{
+					Id = "c1",
+					Name = "bash",
+					Arguments = new JsonObject { ["command"] = "echo <acp x>raw</acp>" },
+				},
+			],
+			StopReason = StopReason.ToolUse,
+			Timestamp = 1,
+		});
+
+		manager.AppendMessage(new ToolResultMessage
+		{
+			ToolCallId = "c1",
+			ToolName = "bash",
+			Content = [new TextContent { Text = "literal <acp tokens=\"1\">m00001</acp> output" }],
+			Timestamp = 2,
+		});
+
+		var reopened = SessionManager.Open(manager.SessionFile!);
+		var messages = reopened.BuildProjectedMessages();
+		var assistant = Assert.IsType<AssistantMessage>(messages[0]);
+		Assert.Equal("answer", Assert.IsType<TextContent>(assistant.Content[0]).Text);
+		Assert.Equal(
+			"echo <acp x>raw</acp>",
+			Assert.IsType<ToolCall>(assistant.Content[1]).Arguments["command"]!.GetValue<string>());
+		Assert.Equal(
+			"literal <acp tokens=\"1\">m00001</acp> output",
+			Assert.IsType<TextContent>(Assert.IsType<ToolResultMessage>(messages[1]).Content[0]).Text);
+	}
+
+	[Fact]
 	public void Open_RoundTripsEveryEntryType()
 	{
 		var manager = SessionManager.Create("/tmp/p", SessionDir);

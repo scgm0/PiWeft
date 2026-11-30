@@ -33,6 +33,32 @@ public sealed class SessionCatalogTests
 	}
 
 	[Fact]
+	public void ContentMatchesKeepTheQueryForOpeningTheSession()
+	{
+		var path = Path.GetTempFileName();
+		try
+		{
+			File.WriteAllText(path,
+				"""{"type":"message","message":{"role":"user","content":"<acp tokens=\"1\" type=\"text\">needle in text</acp>"}}""");
+			var item = new SessionListItem
+			{
+				Path = path,
+				Id = "content",
+				Name = "content",
+				Cwd = Path.GetDirectoryName(path)!,
+			};
+
+			var match = Assert.Single(SessionCatalog.SearchContent([item], "needle"));
+			Assert.Equal("needle", match.Query);
+			Assert.DoesNotContain("<acp", match.Excerpt);
+		}
+		finally
+		{
+			File.Delete(path);
+		}
+	}
+
+	[Fact]
 	public void MarkerNamesFallBackToThePreview()
 	{
 		var marker = new SessionListItem

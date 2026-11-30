@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using PiWeft.Ai;
+using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Session;
 using PiWeft.Cli;
 
@@ -598,7 +599,7 @@ public sealed class SessionCatalog
 		return removed;
 	}
 
-	public sealed record ContentMatch(SessionListItem Session, string Excerpt);
+	public sealed record ContentMatch(SessionListItem Session, string Excerpt, string Query);
 
 	/// 在会话正文里找关键字，扫的是文件全文：会话只追加，早期的对话在文件头部，
 	/// 只读尾部时更早的内容永远搜不到。
@@ -653,7 +654,7 @@ public sealed class SessionCatalog
 				sessions[index].Path, needle, trimmed, windows[index], cancellationToken);
 			if (excerpt is not null)
 			{
-				matches[index] = new ContentMatch(sessions[index], excerpt);
+				matches[index] = new ContentMatch(sessions[index], excerpt, trimmed);
 			}
 		}
 
@@ -881,11 +882,11 @@ public sealed class SessionCatalog
 			{
 				// 折叠能命中的字节，解码后按 OrdinalIgnoreCase 也应该找得到；
 				// 真找不到（窗口边界缺了开头）就把整段当摘要。
-				return Summarize(new string(text), query);
+				return Summarize(FoldText.StripTags(new string(text)), query);
 			}
 
 			var (lineStart, lineEnd) = ExcerptBounds(text, hit, query.Length);
-			return Summarize(new string(text[lineStart..lineEnd]), query);
+			return Summarize(FoldText.StripTags(new string(text[lineStart..lineEnd])), query);
 		}
 		finally
 		{

@@ -153,7 +153,7 @@ public sealed class SettingsParityTests : IDisposable
 	public void ContextFoldSettingsAreReadMergedAndPreserved()
 	{
 		WriteGlobal("""
-			{"contextFold":{"preserveRecentMessages":5,"minCompressRange":8000,"protectedTools":["skill"],"growthFloor":40000}}
+			{"contextFold":{"preserveRecentMessages":5,"minCompressRange":8000,"protectedTools":["skill"],"growthFloor":40000,"leanPrompts":true}}
 			""");
 
 		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
@@ -161,15 +161,17 @@ public sealed class SettingsParityTests : IDisposable
 		Assert.Equal(8000, settings.ContextFold.MinCompressRange);
 		Assert.Equal(["skill"], settings.ContextFold.ProtectedTools);
 		Assert.Equal(40000, settings.ContextFold.GrowthFloor);
+		Assert.True(settings.ContextFold.LeanPrompts);
 		// 没写的键沿用默认值。
 		Assert.Equal(5000, settings.ContextFold.PreserveRecentTokens);
 		Assert.True(settings.ContextFold.TiersEnabled);
 
 		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
-		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"contextFold":{"minCompressRange":6000}}""");
+		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"contextFold":{"minCompressRange":6000,"leanPrompts":false}}""");
 		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
 		Assert.Equal(6000, merged.ContextFold.MinCompressRange);
 		Assert.Equal(5, merged.ContextFold.PreserveRecentMessages);
+		Assert.False(merged.ContextFold.LeanPrompts);
 
 		// 设置页保存不会抹掉手写的 contextFold 块。
 		CodingAgentSettings.SaveProject(Project, merged);

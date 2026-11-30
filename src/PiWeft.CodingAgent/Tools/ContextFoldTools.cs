@@ -21,7 +21,12 @@ public static class ContextFoldTools
 
 	public const string RewriteBlock = "acp_rewrite";
 
-	public static IReadOnlyList<BuiltinTool> Create(Func<FoldEngine?> fold, Func<string> cwd, Func<bool>? planMode = null, bool blockOps = false) =>
+	public static IReadOnlyList<BuiltinTool> Create(
+		Func<FoldEngine?> fold,
+		Func<string> cwd,
+		Func<bool>? planMode = null,
+		bool blockOps = false,
+		bool lean = false) =>
 	[
 		new BuiltinTool(
 			new AgentTool
@@ -29,22 +34,25 @@ public static class ContextFoldTools
 				Name = Compress,
 				Label = "Compress context",
 				PlanAccess = ToolPlanAccess.Allowed,
-				Description = FoldPrompts.CompressToolDescription,
+				Description = lean ? FoldPrompts.LeanCompressToolDescription : FoldPrompts.CompressToolDescription,
 				Parameters = CompressParameters(),
 				Execute = invocation => Task.FromResult(Compress_Execute(fold(), invocation)),
 			},
-			"Replace consumed conversation ranges with self-contained summaries (refs mNNNNN / bN)",
-			[
-				"Call compress only when content is genuinely consumed; the summary you write becomes the only record of that range.",
-				"Put every range in ONE compress call: content is one plain string, each block starting with its 'm00150–m00220 optional topic' header line followed by the summary.",
-			]),
+			lean ? string.Empty : "Replace consumed conversation ranges with self-contained summaries (refs mNNNNN / bN)",
+			lean
+				? []
+				:
+				[
+					"Call compress only when content is genuinely consumed; the summary you write becomes the only record of that range.",
+					"Put every range in ONE compress call: content is one plain string, each block starting with its 'm00150–m00220 optional topic' header line followed by the summary.",
+				]),
 		new BuiltinTool(
 			new AgentTool
 			{
 				Name = Decompress,
 				Label = "Decompress context",
 				PlanAccess = ToolPlanAccess.Allowed,
-				Description = FoldPrompts.DecompressToolDescription,
+				Description = lean ? FoldPrompts.LeanDecompressToolDescription : FoldPrompts.DecompressToolDescription,
 				Parameters = new JsonObject
 				{
 					["type"] = "object",
@@ -58,15 +66,15 @@ public static class ContextFoldTools
 				},
 				Execute = invocation => Task.FromResult(Decompress_Execute(fold(), invocation, cwd(), planMode?.Invoke() ?? false)),
 			},
-			"Restore a compressed block's content (optionally to a file or all the way to originals)",
-			["Use decompress only when you need exact details lost in compression; check search_context first to find the right block."]),
+			lean ? string.Empty : "Restore a compressed block's content (optionally to a file or all the way to originals)",
+			lean ? [] : ["Use decompress only when you need exact details lost in compression; check search_context first to find the right block."]),
 		new BuiltinTool(
 			new AgentTool
 			{
 				Name = SearchContext,
 				Label = "Search compressed context",
 				PlanAccess = ToolPlanAccess.Allowed,
-				Description = FoldPrompts.SearchToolDescription,
+				Description = lean ? FoldPrompts.LeanSearchToolDescription : FoldPrompts.SearchToolDescription,
 				Parameters = new JsonObject
 				{
 					["type"] = "object",
@@ -79,7 +87,7 @@ public static class ContextFoldTools
 				},
 				Execute = invocation => Task.FromResult(Search_Execute(fold(), invocation)),
 			},
-			"Search compressed summaries and folded-away originals by keyword",
+			lean ? string.Empty : "Search compressed summaries and folded-away originals by keyword",
 			[]),
 		new BuiltinTool(
 			new AgentTool
@@ -87,7 +95,7 @@ public static class ContextFoldTools
 				Name = Status,
 				Label = "Context status",
 				PlanAccess = ToolPlanAccess.Allowed,
-				Description = FoldPrompts.StatusToolDescription,
+				Description = lean ? FoldPrompts.LeanStatusToolDescription : FoldPrompts.StatusToolDescription,
 				Parameters = new JsonObject
 				{
 					["type"] = "object",
@@ -102,12 +110,12 @@ public static class ContextFoldTools
 				},
 				Execute = invocation => Task.FromResult(Status_Execute(fold(), invocation)),
 			},
-			"Show context usage, active blocks and compressible ranges",
-			["Run acp_status before compressing when a ref is unknown or stale; it lists the current refs and block ids."]),
-		.. BlockOps(fold, blockOps),
+			lean ? string.Empty : "Show context usage, active blocks and compressible ranges",
+			lean ? [] : ["Run acp_status before compressing when a ref is unknown or stale; it lists the current refs and block ids."]),
+		.. BlockOps(fold, blockOps, lean),
 	];
 
-	private static IReadOnlyList<BuiltinTool> BlockOps(Func<FoldEngine?> fold, bool enabled)
+	private static IReadOnlyList<BuiltinTool> BlockOps(Func<FoldEngine?> fold, bool enabled, bool lean)
 	{
 		if (!enabled)
 		{
@@ -122,31 +130,31 @@ public static class ContextFoldTools
 					Name = RetireBlock,
 					Label = "Retire block",
 					PlanAccess = ToolPlanAccess.Allowed,
-					Description = FoldPrompts.RetireToolDescription,
+					Description = lean ? FoldPrompts.LeanRetireToolDescription : FoldPrompts.RetireToolDescription,
 					Parameters = BlockIdParameters(),
 					Execute = invocation => Task.FromResult(Retire_Execute(fold(), invocation)),
 				},
-				"Move an active block's summary out of the view without losing it",
-				["Use acp_retire only for active blocks that no longer need to occupy context; its covered messages stay folded and remain searchable/decompressable."]),
+				lean ? string.Empty : "Move an active block's summary out of the view without losing it",
+				lean ? [] : ["Use acp_retire only for active blocks that no longer need to occupy context; its covered messages stay folded and remain searchable/decompressable."]),
 			new BuiltinTool(
 				new AgentTool
 				{
 					Name = RestoreBlock,
 					Label = "Restore block",
 					PlanAccess = ToolPlanAccess.Allowed,
-					Description = FoldPrompts.RestoreToolDescription,
+					Description = lean ? FoldPrompts.LeanRestoreToolDescription : FoldPrompts.RestoreToolDescription,
 					Parameters = BlockIdParameters(),
 					Execute = invocation => Task.FromResult(Restore_Execute(fold(), invocation)),
 				},
-				"Bring a retired block's summary back into the view",
-				["Use acp_restore when a retired summary becomes relevant again; the block must still be active."]),
+				lean ? string.Empty : "Bring a retired block's summary back into the view",
+				lean ? [] : ["Use acp_restore when a retired summary becomes relevant again; the block must still be active."]),
 			new BuiltinTool(
 				new AgentTool
 				{
 					Name = RewriteBlock,
 					Label = "Rewrite block summary",
 					PlanAccess = ToolPlanAccess.Allowed,
-					Description = FoldPrompts.RewriteToolDescription,
+					Description = lean ? FoldPrompts.LeanRewriteToolDescription : FoldPrompts.RewriteToolDescription,
 					Parameters = new JsonObject
 					{
 						["type"] = "object",
@@ -165,8 +173,8 @@ public static class ContextFoldTools
 					},
 					Execute = invocation => Task.FromResult(Rewrite_Execute(fold(), invocation)),
 				},
-				"Replace an active block's summary",
-				["Use acp_rewrite when the stored summary is stale or wrong; the covered messages and token accounting do not change."]),
+				lean ? string.Empty : "Replace an active block's summary",
+				lean ? [] : ["Use acp_rewrite when the stored summary is stale or wrong; the covered messages and token accounting do not change."]),
 		];
 	}
 

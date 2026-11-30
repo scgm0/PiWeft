@@ -94,7 +94,7 @@ public static class Checkpoints
 			// 带毫秒：git 的 creatordate 只精确到秒，同一秒内连按两次「新建检查点」时
 			// 仅靠时间排序会让 Prune 删掉较新的那个；id 里的毫秒是稳定的次级排序键。
 			var id = $"{DateTimeOffset.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{Guid.NewGuid().ToString("N")[..8]}";
-			if (!Run(cwd, ["update-ref", RefPrefix + id, commit]).Ok)
+			if (!RunRef(cwd, ["update-ref", RefPrefix + id, commit]).Ok)
 			{
 				return null;
 			}
@@ -225,7 +225,7 @@ public static class Checkpoints
 		var removed = 0;
 		foreach (var checkpoint in all.Skip(Math.Max(0, keep)))
 		{
-			if (Run(cwd, ["update-ref", "-d", RefPrefix + checkpoint.Id]).Ok)
+			if (RunRef(cwd, ["update-ref", "-d", RefPrefix + checkpoint.Id]).Ok)
 			{
 				removed++;
 			}
@@ -233,6 +233,27 @@ public static class Checkpoints
 
 		return removed;
 	}
+
+	/// <summary>update-ref 的 ref 锁可能被并发的 git 进程短暂占用；重试几次再报错。</summary>
+	private static (string Output, bool Ok) RunRef(
+		string cwd,
+		string[] arguments,
+		IReadOnlyDictionary<string, string>? environment = null)
+	{
+		var result = Run(cwd, arguments, environment);
+		for (var attempt = 1; attempt < 5 && !result.Ok && IsTransientRefLock(result.Output); attempt++)
+		{
+			Thread.Sleep(20 * attempt);
+			result = Run(cwd, arguments, environment);
+		}
+
+		return result;
+	}
+
+	internal static bool IsTransientRefLock(string output) =>
+		output.Contains("cannot lock ref", StringComparison.OrdinalIgnoreCase) ||
+		(output.Contains(".lock", StringComparison.OrdinalIgnoreCase) &&
+			output.Contains("file exists", StringComparison.OrdinalIgnoreCase));
 
 	private static (string Output, bool Ok) Run(
 		string cwd,

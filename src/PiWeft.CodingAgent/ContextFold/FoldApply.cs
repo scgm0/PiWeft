@@ -19,9 +19,14 @@ public static class FoldApply
 		long contextTokens)
 	{
 		var state = Clone(input);
+		state.Nudge.TerminalStreak = 0;
+		state.Nudge.TerminalEscapeFired = false;
 		var errors = new List<string>();
 		var warnings = new List<string>();
-		ranges = [.. ranges.Select(static range => range with { Summary = FoldText.ScrubLoneSurrogates(range.Summary) })];
+		ranges = [.. ranges.Select(static range => range with
+		{
+			Summary = FoldText.StripTags(FoldText.ScrubLoneSurrogates(range.Summary)),
+		})];
 		if (ranges.Count == 0)
 		{
 			return Result(state, 0, 0, [AddPrefix(errors, "[Compression FAILED: no ranges parsed from the compress call. " +
@@ -176,7 +181,7 @@ public static class FoldApply
 				}
 
 				consumedBlocks.Add(consumedBlock);
-				compressedTokens += consumedBlock.Summary.Length / 4 + 1;
+				compressedTokens += consumedBlock.SummaryTokens;
 				consumedBlock.Active = false;
 				if (!consumed.Contains(blockId))
 				{
@@ -333,6 +338,8 @@ public static class FoldApply
 		clone.Nudge.EstimateHoldStreak = source.Nudge.EstimateHoldStreak;
 		clone.Nudge.LastT1FirePending = source.Nudge.LastT1FirePending;
 		clone.Nudge.T1HarvestStall = source.Nudge.T1HarvestStall;
+		clone.Nudge.TerminalStreak = source.Nudge.TerminalStreak;
+		clone.Nudge.TerminalEscapeFired = source.Nudge.TerminalEscapeFired;
 		foreach (var (tier, value) in source.Nudge.LastShownByTier)
 		{
 			clone.Nudge.LastShownByTier[tier] = value;

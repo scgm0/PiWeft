@@ -303,7 +303,8 @@ internal static class SessionJsonReader
 		{
 			"message" => new SessionMessageEntry
 			{
-				Message = message ?? new UserMessage { Content = MessageContent.Empty, Timestamp = 0 },
+				// 载入时清掉历史标签回显；工具调用参数原样保留。
+				Message = AcpTags.Clean(message ?? new UserMessage { Content = MessageContent.Empty, Timestamp = 0 }),
 			},
 			"model_change" => new ModelChangeEntry
 			{
@@ -324,7 +325,7 @@ internal static class SessionJsonReader
 			},
 			"compaction" => new CompactionEntry
 			{
-				Summary = summary ?? string.Empty,
+				Summary = AcpTags.Strip(summary ?? string.Empty),
 				FirstKeptEntryId = firstKeptEntryId ?? string.Empty,
 				TokensBefore = tokensBefore ?? 0,
 				Details = details,
@@ -335,7 +336,7 @@ internal static class SessionJsonReader
 			"branch_summary" => new BranchSummaryEntry
 			{
 				FromId = fromId ?? string.Empty,
-				Summary = summary ?? string.Empty,
+				Summary = AcpTags.Strip(summary ?? string.Empty),
 				Details = details,
 				Usage = usage,
 				FromHook = fromHook,

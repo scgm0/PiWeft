@@ -40,6 +40,7 @@ internal sealed class ContextFoldSection
 				SettingsUi.Rows(
 				[
 					Switch(Strings.SettingsContextFoldTiers, Strings.SettingsContextFoldTiersHint, _settings.TiersEnabled, "tiersEnabled"),
+					Switch(Strings.SettingsContextFoldLean, Strings.SettingsContextFoldLeanHint, _settings.LeanPrompts, "leanPrompts"),
 					Switch(Strings.SettingsContextFoldBlockOps, Strings.SettingsContextFoldBlockOpsHint, _settings.BlockOpsEnabled, "blockOpsEnabled"),
 				]),
 				Strings.SettingsContextFoldHint),

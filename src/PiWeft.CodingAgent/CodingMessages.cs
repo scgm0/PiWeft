@@ -133,45 +133,18 @@ public static class CodingMessages
 		return builder.ToString();
 	}
 
-	/// 粗略的上下文大小估算（每四个字符一个令牌，外加每条消息的小额开销）。pi 的估算器更精细，
-	/// 这里的实现只用于压缩阈值判断。
+	/// 粗略的上下文大小估算（CJK 1 token/字，其余 4 字符/token，外加每条消息的小额开销）。
+	/// 折叠阈值与统计都走同一套口径，避免中文正文被低估。
 	public static long EstimateTokens(IEnumerable<Message> messages)
 	{
 		long tokens = 0;
 		foreach (var message in messages)
 		{
-			tokens += 4;
-			foreach (var block in Blocks(message))
-			{
-				tokens += block switch
-				{
-					TextContent text => text.TextLength / 4,
-					ThinkingContent thinking => thinking.Thinking.Length / 4,
-					ToolCall call => (call.Name.Length + call.Arguments.ToJsonString(PiJson.NodeOptions).Length) / 4,
-					ImageContent => 1000,
-					_ => 0,
-				};
-			}
+			tokens += 4 + Compaction.ContextTokens.EstimateTokens(message);
 		}
 
 		return tokens;
 	}
-
-	private static IEnumerable<ContentBlock> Blocks(Message message) => message switch
-	{
-		UserMessage user => user.Content.Blocks ?? (user.Content.Text is { Length: > 0 } text
-			? [new TextContent { Text = text }]
-			: []),
-		AssistantMessage assistant => assistant.Content,
-		ToolResultMessage result => result.Content,
-		CustomMessage custom => custom.Content.Blocks ?? (custom.Content.Text is { Length: > 0 } text
-			? [new TextContent { Text = text }]
-			: []),
-		SystemMessage system => system.Content.Blocks ?? (system.Content.Text is { Length: > 0 } text
-			? [new TextContent { Text = text }]
-			: []),
-		_ => [],
-	};
 
 	/// <summary>
 	/// 旧会话或其它工具的 toolResult 可能带 NUL/ANSI（例如 `bash` 打印二进制文件）。

@@ -118,6 +118,8 @@ public sealed partial class MainWindow : Window
 	private SidebarEmptyHint _projectsEmpty = null!;
 
 	private SessionSearchPalette _sessionSearch = null!;
+	private string? _pendingRevealPath;
+	private string? _pendingRevealQuery;
 	private SessionImportDialog _importDialog = null!;
 	private Button _searchButton = null!;
 	private TextBox _nameBox = null!;
@@ -342,7 +344,8 @@ public sealed partial class MainWindow : Window
 		// 新建会话 + 搜索会话（两条与侧栏同色的导航行）+ 会话列表；全局动作（面板/Git/设置/主题）收进底部一行。
 		// 「搜索会话」不是常驻输入框，点击打开搜索弹窗（Ctrl+K），结果按名称、路径与正文过滤。
 		_sessionSearch = new SessionSearchPalette(
-			() => _allSessions, OpenSessionFromSearch, () => !_sessionsLoaded, SearchSessionsAsync);
+			() => _allSessions, OpenSessionFromSearch, () => !_sessionsLoaded, SearchSessionsAsync,
+			OpenContentHitFromSearch);
 		_sessionSearch.Closed += FocusActiveEntry;
 
 		// 导入外部会话：导入后立刻刷新侧栏，新会话马上能打开。
@@ -1218,12 +1221,20 @@ public sealed partial class MainWindow : Window
 		OpenSessionPath(selected.Path);
 	}
 
-	private void OpenSessionFromSearch(SessionListItem item)
+	private void OpenSessionFromSearch(SessionListItem item) => OpenSessionFromSearch(item, null);
+
+	private void OpenContentHitFromSearch(SessionListItem item, string? query) =>
+		OpenSessionFromSearch(item, query);
+
+	private void OpenSessionFromSearch(SessionListItem item, string? query)
 	{
 		_nameBox.Text = item.Name;
+		_pendingRevealPath = query is { Length: > 0 } ? item.Path : null;
+		_pendingRevealQuery = query;
 
 		if (TryActivateTab(item.Id))
 		{
+			RevealPendingSearchHit(CurrentTab());
 			return;
 		}
 
@@ -1755,8 +1766,9 @@ public sealed partial class MainWindow : Window
 	private async Task OpenSessionPathAsync(string path)
 	{
 		var resolved = Path.GetFullPath(path);
-		if (SelectOpenTab(resolved) is not null)
+		if (SelectOpenTab(resolved) is { } existing)
 		{
+			RevealPendingSearchHit(existing);
 			return;
 		}
 
@@ -2039,6 +2051,25 @@ public sealed partial class MainWindow : Window
 		UpdateTabHeaders();
 		UpdateStatus();
 		tab.FocusComposer();
+		RevealPendingSearchHit(tab);
+	}
+
+	/// 正文搜索命中后打开会话：只对同一个会话文件应用待定位的关键字，避免失败打开把词带到下一个标签。
+	private void RevealPendingSearchHit(SessionTab? tab)
+	{
+		if (tab is null || _pendingRevealQuery is not { Length: > 0 } query)
+		{
+			return;
+		}
+
+		if (!string.Equals(tab.Session.Session.SessionFile, _pendingRevealPath, StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		_pendingRevealPath = null;
+		_pendingRevealQuery = null;
+		tab.RevealText(query);
 	}
 
 	private SessionTab AttachTab(

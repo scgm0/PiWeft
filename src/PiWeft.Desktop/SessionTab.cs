@@ -1732,6 +1732,16 @@ public sealed partial class SessionTab : IDisposable
 
 	public void ToggleSearchFromSmoke() => ToggleSearch();
 
+	/// <summary>打开会话内搜索并过滤到包含指定文字的第一条记录。</summary>
+	public void RevealText(string query)
+	{
+		var trimmed = query.Trim();
+		if (trimmed.Length == 0) return;
+		if (!_searchHost.IsVisible) ToggleSearch();
+		_searchBox.Text = trimmed;
+		_searchBox.Focus();
+	}
+
 	internal void SetFilterFromTests(string value) => _searchBox.Text = value;
 	internal ConversationTimeline TimelineFromTests => _timeline;
 	internal bool FollowingFromTests => _conversationScroll.Following;

@@ -843,6 +843,7 @@ public sealed record CodingAgentSettings
 		{
 			TiersEnabled = project?.TiersEnabled ?? global?.TiersEnabled ?? defaults.TiersEnabled,
 			BlockOpsEnabled = project?.BlockOpsEnabled ?? global?.BlockOpsEnabled ?? defaults.BlockOpsEnabled,
+			LeanPrompts = project?.LeanPrompts ?? global?.LeanPrompts ?? defaults.LeanPrompts,
 			Tier2Trigger = project?.Tier2Trigger ?? global?.Tier2Trigger ?? defaults.Tier2Trigger,
 			Tier3Trigger = project?.Tier3Trigger ?? global?.Tier3Trigger ?? defaults.Tier3Trigger,
 			PreserveRecentMessages = project?.PreserveRecentMessages ?? global?.PreserveRecentMessages ?? defaults.PreserveRecentMessages,

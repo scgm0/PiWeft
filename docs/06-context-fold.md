@@ -14,9 +14,14 @@
 
 阈值、保留窗口、块操作等 `contextFold` 配置在设置 → 运行时 → 上下文折叠里修改，写入全局 `settings.json`，新会话生效。
 
+`leanPrompts: true` 启用精简提示词包：系统提示只保留精简版压缩契约、ACP 标签与摘要说明，工具描述压成一行，nudge 复用精简契约并省略完整哲学与分层细则。默认关闭，保持现有完整提示词行为。
+
+压缩提示在哲学与操作规则之间固定一段 `WHEN NOT TO COMPRESS`：任务中途不压当前步骤正在读的内容，讨论中的提案/约束不压，收尾和过小区间不压；精简包保留三行版。
+
 ## 模型看到什么
 
-- 每条可寻址消息前面加一个标签：`<acp tokens="2.1K" type="tool:bash">m00175</acp>`。标签只是元数据，提示词要求模型不要回显。
+- 用户正文与助手正文前加标签：`<acp tokens="2.1K" type="text">m00175</acp>`。标签只是元数据，提示词要求模型不要回显；工具结果不贴标签，避免输出被当正文。
+- 标签在 provider 流结束与会话载入时清掉，持久化助手消息也清理；工具调用参数和工具结果原文保留。
 - 被折叠的区间从请求里消失，在最早覆盖位置留下一条 `[Compressed conversation section]` 摘要。
 - 开场用户消息永远可见；最近 3 条消息与最近 5000 token 原文保留。
 - `compress` 调用本身保留最新 3 次，让模型看得到自己刚折了什么。
@@ -29,7 +34,7 @@
 | --- | --- |
 | `compress` | `content` 是一整段字符串，每个块一行 `m00150–m00220 主题` 头，后面跟摘要。一次调用可以带多个区间。 |
 | `decompress` | 按 `blockId` 恢复：默认恢复一层（tier-2 还原成 tier-1 摘要），`full:true` 恢复原文，`toFile` 写到文件。`blockId` 也可以传被折叠消息的引用（如 `m00123`），自动找到所属块。 |
-| `search_context` | 在摘要块与被折叠的原文里按关键词检索；命中片段取自实际消息文本并围绕第一个命中词，消息行带归属块，按用户 1.5 / 助手 1.0 / 工具 0.6 加权。排序用 BM25 风格的词频/IDF/长度归一（按词边界计数），保留整词优先的子串分；查询词做轻量英文词干扩展（`compressing` 也能找到 `compression`）。 |
+| `search_context` | 在摘要块与被折叠的原文里按关键词检索；命中片段取自实际消息文本并围绕第一个命中词，消息行带归属块，按用户 1.5 / 助手 1.0 / 工具 0.6 加权。排序用 BM25 词频/IDF/长度归一，混合字符 bigram fuzzy 与整词优先的子串回退；拉丁词干扩展，CJK 按二元组分词（`compressing`、近似拼写都能找到 `compression`）。 |
 | `acp_status` | 上下文构成、块账本、可压缩区间；`scope:"uncompressed"` + `view:"messages"` 逐条列引用。CLI 里用 `/acp [compressed|uncompressed|messages]` 看同一份报告。 |
 
 ## 块操作
@@ -53,7 +58,7 @@
 
 块 id 可以简写：`5`、`b5`、`b005` 都指向 `b5`（规范编号不补零）。`endId` 超过最高已发号时自动钳到最后一条真实消息，并在回执里说明；`startId` 仍按未知引用拒绝。
 
-token 估算按中日韩字符 1:1、其余 4 字符 1 token；延迟存储的正文直接扫 UTF-8 数码点，不解回 UTF-16。
+token 估算按中日韩字符 1:1、其余 4 字符 1 token；延迟存储的正文直接扫 UTF-8 数码点，不解回 UTF-16。tier-2/3 决策与被消费摘要的 token 记账也走同一估算，中文摘要不会被按 4 字符 1 token 低估。
 
 折叠带图片的区间时，宿主机械追加 `MEDIA REFS` 段，按消息引用列出 `[image: m00123]`；tier-2 蒸馏从被消费块的摘要继承这些引用。
 
@@ -81,6 +86,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 | `truncateThreshold` | 0.95 | 应急截断线 |
 | `promotionThreshold` | 5 | 块存活多少轮后算老世代 |
 | `blockOpsEnabled` | false | 启用 `acp_retire` / `acp_restore` / `acp_rewrite` |
+| `leanPrompts` | false | 启用精简提示词包，压缩规则、系统提示与工具说明换成 lean 版 |
 
 在 `settings.json` 的 `contextFold` 块里只写要改的键，项目层覆盖全局层：
 
@@ -109,8 +115,8 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 - 引用锚在会话条目 id 上，不是内容指纹；分支改写与编辑重发只影响可见性，不复用引用号。
 - 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放。打开会话时 `SessionJsonReader` 不为这类条目解析 `data`，只留行偏移；`FoldStore` 第一次要状态（统计、下一轮请求、恢复分支）时才回读最后一份，旧快照始终不解析。正文仍在文件里，格式与 pi 无关，写回或 fork 前会先按偏移读回。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
-- `search_context` 已有 BM25 风格的词频/IDF/长度归一、整词优先与查询侧英文词干扩展；仍没有上游的完整分词 BM25、字符 bigram fuzzy、文档级特征缓存与向量检索。
-- `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；没有 `ccr` / `absorb` / `crush`，也没有缓存账本和 terminal-escape 信号。
+- `search_context` 已有 BM25、字符 bigram fuzzy、英文词干、CJK 二元组分词、子串回退，以及按正文内容缓存的 2 MiB / 256 条有界 LRU 文档特征；超过 128 KiB 的单条正文不建全量词表，只为当前查询计数，超过 2 MB 跳过 fuzzy。仍没有上游的完整词法分词与向量/语义检索。
+- `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。没有 `ccr` / `absorb` / `crush`，也没有缓存账本。
 
 ## 没有移植的部分
 

@@ -63,7 +63,7 @@ public static class FoldNudge
 				continue;
 			}
 
-			var tokens = (long)block.Summary.Length / 4 + 1;
+			var tokens = block.SummaryTokens;
 			if (block.Tier == FoldTier.Tier1)
 			{
 				tier1Blocks.Add(block);
@@ -166,6 +166,24 @@ public static class FoldNudge
 					: $"max compressible {maxPending}, growth {growth}";
 		}
 
+		// 压力下没有任何通道能过收益门槛：连续三轮就是地板太高，压缩无法把上下文降下来。
+		var stuck = pressure && tier is null;
+		if (!stuck)
+		{
+			state.Nudge.TerminalStreak = 0;
+			state.Nudge.TerminalEscapeFired = false;
+		}
+		else
+		{
+			state.Nudge.TerminalStreak++;
+		}
+
+		var terminal = stuck && state.Nudge.TerminalStreak >= 3 && !state.Nudge.TerminalEscapeFired;
+		if (terminal)
+		{
+			state.Nudge.TerminalEscapeFired = true;
+		}
+
 		if (tier is { } injected)
 		{
 			state.Nudge.LastNudgeShownTokens = tokenCount;
@@ -190,9 +208,9 @@ public static class FoldNudge
 		};
 
 		return new FoldNudgeDecision(
-			tier is not null,
+			tier is not null || terminal,
 			tier,
-			reason,
+			terminal ? "TERMINAL: no channel can reclaim the benefit floor" : reason,
 			recommendation.Compressible,
 			recommendation.Protected,
 			targets,
@@ -200,7 +218,8 @@ public static class FoldNudge
 			growthReference,
 			t1,
 			t2,
-			t3);
+			t3,
+			terminal);
 	}
 
 	/// <summary>渲染 nudge 文本：哲学、构成、压缩规则、候选区间。</summary>
@@ -217,7 +236,15 @@ public static class FoldNudge
 			return string.Empty;
 		}
 
+		if (nudge.Terminal)
+		{
+			var terminalUsage = config.ModelContextLimit > 0 ? tokenCount / (double)config.ModelContextLimit : 0;
+			return "⚠️ CONTEXT FLOOR — usage " + Math.Round(terminalUsage * 100) +
+				"% with no compressible range above the benefit floor. Compression cannot reduce this context below the limit; start a new session or use native compaction. Do not keep calling compress on the same content.";
+		}
+
 		var breakdown = Breakdown(view, nudge.GrowthSinceReference);
+		var howTo = config.LeanPrompts ? FoldPrompts.LeanHowToCompress : FoldPrompts.HowToCompressRules;
 		var usage = config.ModelContextLimit > 0 ? tokenCount / (double)config.ModelContextLimit : 0;
 		var isEmergency = usage >= config.EmergencyThresholdPct;
 		var lines = new List<string>();
@@ -233,8 +260,11 @@ public static class FoldNudge
 			{
 				lines.Insert(0, "This is an efficiency nudge to compress early and keep context lean — not an overflow warning. A separate, stronger alert will appear if the context is actually full.");
 				lines.Insert(1, string.Empty);
-				lines.Insert(2, FoldPrompts.CompressPhilosophy);
-				lines.Insert(3, string.Empty);
+				if (!config.LeanPrompts)
+				{
+					lines.Insert(2, FoldPrompts.CompressPhilosophy);
+					lines.Insert(3, string.Empty);
+				}
 			}
 
 			if (breakdown.Length > 0)
@@ -249,23 +279,33 @@ public static class FoldNudge
 			var last = nudge.TierTargets.Count > 0 ? nudge.TierTargets[^1].BlockId : "b5";
 			lines.Add($"Example: compress({{ content: \"{first}–{last} optional topic\\nsummary markdown...\" }})");
 			lines.Add(string.Empty);
-			lines.Add(FoldPrompts.HowToCompressRules);
-			lines.Add(string.Empty);
-			lines.Add(isT2 ? FoldPrompts.Tier2DistillRules : FoldPrompts.Tier3CondenseRules);
+			lines.Add(howTo);
+			if (!config.LeanPrompts)
+			{
+				lines.Add(string.Empty);
+				lines.Add(isT2 ? FoldPrompts.Tier2DistillRules : FoldPrompts.Tier3CondenseRules);
+			}
+
 			return string.Join("\n", lines);
 		}
 
 		if (isEmergency)
 		{
 			lines.Add("⚠️ Context limit reached — compress now. Prioritize consumed tool outputs.");
-			lines.Add(string.Empty);
-			lines.Add(FoldPrompts.CompressPhilosophy);
+			if (!config.LeanPrompts)
+			{
+				lines.Add(string.Empty);
+				lines.Add(FoldPrompts.CompressPhilosophy);
+			}
 		}
 		else
 		{
 			lines.Add("This is an efficiency nudge to compress early and keep context lean — not an overflow warning. A separate, stronger alert will appear if the context is actually full.");
-			lines.Add(string.Empty);
-			lines.Add(FoldPrompts.CompressPhilosophy);
+			if (!config.LeanPrompts)
+			{
+				lines.Add(string.Empty);
+				lines.Add(FoldPrompts.CompressPhilosophy);
+			}
 		}
 
 		if (breakdown.Length > 0)
@@ -275,7 +315,7 @@ public static class FoldNudge
 		}
 
 		lines.Add(string.Empty);
-		lines.Add(FoldPrompts.HowToCompressRules);
+		lines.Add(howTo);
 		lines.Add(string.Empty);
 		lines.Add(FormatRanges(nudge.Ranges, nudge.ProtectedRanges));
 		var blockMap = FormatBlockMap(state, items);
@@ -428,7 +468,7 @@ public static class FoldNudge
 			.Append(" blocks to distill (").Append(blocks.Count).Append("):");
 		foreach (var block in blocks)
 		{
-			var summaryTokens = ContextTokens.EstimateTextTokens(block.Summary);
+			var summaryTokens = block.SummaryTokens;
 			builder.Append("\n  ").Append(block.BlockId).Append("  ")
 				.Append(block.EffectiveMessageIds.Count).Append(" msgs  ")
 				.Append(FoldText.FormatK(block.CompressedTokens)).Append('→')

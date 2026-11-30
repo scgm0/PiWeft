@@ -13,6 +13,8 @@ public static partial class Strings
 	public const string SettingsContextFoldResetDone = "已删除全局 contextFold 配置。";
 	public const string SettingsContextFoldTiers = "分层蒸馏";
 	public const string SettingsContextFoldTiersHint = "块数量达到阈值后自动蒸馏到上一层，减少摘要块占用的上下文。";
+	public const string SettingsContextFoldLean = "精简提示词";
+	public const string SettingsContextFoldLeanHint = "用 lean prompt 包替换完整压缩规则、系统提示与工具说明；新会话或重启后生效。";
 	public const string SettingsContextFoldBlockOps = "块操作工具";
 	public const string SettingsContextFoldBlockOpsHint = "注册 acp_retire、acp_restore、acp_rewrite，让模型可以停用、恢复或改写摘要块。";
 	public const string SettingsContextFoldWindow = "保留窗口";

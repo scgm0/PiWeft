@@ -245,6 +245,20 @@ public sealed class ConversationPerformanceTests(ITestOutputHelper output)
 		Assert.Contains(Find<MultiLineTextBox>(tab.View), box => box.Text == "后台消息");
 	}
 
+	[Fact]
+	public void RevealTextFiltersToTheMatchingTurn()
+	{
+		using var session = CreateSession(5);
+		using var tab = new SessionTab(session, [session.Model], "search");
+		Layout(tab);
+
+		tab.RevealText("answer 3");
+		Layout(tab);
+
+		Assert.Contains(Find<MarkdownView>(tab.View), view => view.Source.Contains("answer 3", StringComparison.Ordinal));
+		Assert.DoesNotContain(Find<MultiLineTextBox>(tab.View), box => box.Text == "question 0");
+	}
+
 	internal static void Layout(SessionTab tab) => Layout(tab.View);
 
 	internal static void Layout(UIElement view, double width = 960, double height = 720)

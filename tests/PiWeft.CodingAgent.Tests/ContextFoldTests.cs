@@ -93,12 +93,111 @@ public sealed class ContextFoldTests : IDisposable
 		[.. messages.Select(FoldText.VisibleText)];
 
 	[Fact]
+	public void LeanPromptDropsTheVerboseSections()
+	{
+		var full = FoldPrompts.SystemPrompt();
+		var lean = FoldPrompts.SystemPrompt(lean: true);
+
+		Assert.True(lean.Length < full.Length);
+		Assert.Contains("HOW TO COMPRESS", lean, StringComparison.Ordinal);
+		Assert.DoesNotContain("Compression Philosophy", lean, StringComparison.Ordinal);
+		Assert.True(FoldPrompts.LeanHowToCompress.Length < FoldPrompts.HowToCompressRules.Length);
+		Assert.Contains("INTEGRITY", FoldPrompts.LeanHowToCompress, StringComparison.Ordinal);
+		Assert.Contains("Preserve the source conversation's primary language", FoldPrompts.LeanHowToCompress, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void LeanToolsUseShortDescriptionsAndNoSnippets()
+	{
+		var full = ContextFoldTools.Create(() => null, () => "/tmp");
+		var lean = ContextFoldTools.Create(() => null, () => "/tmp", lean: true);
+
+		Assert.True(lean[0].Tool.Description.Length < full[0].Tool.Description.Length);
+		Assert.Empty(lean[0].Snippet);
+		Assert.Empty(lean[0].Guidelines);
+	}
+
+	[Fact]
+	public void LeanNudgeUsesTheLeanContract()
+	{
+		var state = new FoldState();
+		var nudge = new FoldNudgeDecision(true, FoldTier.Tier1, string.Empty, [], [], [], 0, 0, 0, 0, 0);
+		var config = SmallConfig() with { LeanPrompts = true, ModelContextLimit = 200_000 };
+
+		var text = FoldNudge.Render(nudge, state, config, [], [], 100_000);
+
+		Assert.Contains("HOW TO COMPRESS", text, StringComparison.Ordinal);
+		Assert.DoesNotContain("Compression Philosophy", text, StringComparison.Ordinal);
+		Assert.Contains("Preserve the source conversation's primary language", text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void FoldPromptsKeepTheConversationLanguage()
 	{
 		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.CompressPhilosophy, StringComparison.Ordinal);
 		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.HowToCompressRules, StringComparison.Ordinal);
 		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.Tier2DistillRules, StringComparison.Ordinal);
 		Assert.Contains(FoldPrompts.LanguagePreservationRule, FoldPrompts.Tier3CondenseRules, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void SystemPromptsIncludeTheWhenNotToCompressGate()
+	{
+		Assert.Contains("WHEN NOT TO COMPRESS", FoldPrompts.SystemPrompt(), StringComparison.Ordinal);
+		Assert.Contains("WHEN NOT TO COMPRESS", FoldPrompts.SystemPrompt(lean: true), StringComparison.Ordinal);
+		Assert.Contains("closing ritual", FoldPrompts.SystemPrompt(), StringComparison.Ordinal);
+		Assert.Contains("closing ritual", FoldPrompts.SystemPrompt(lean: true), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void ToolResultsAreNotTagged()
+	{
+		var result = Result("c1", "bash", "output");
+		Assert.Same(result, FoldText.WithTag(result, "m00003", 5, "tool:bash"));
+	}
+
+	[Fact]
+	public void StripTagsRemovesOnlyAcpMetadata()
+	{
+		var text = "<acp tokens=\"2.1K\" type=\"text\">m00175</acp>\nvisible answer";
+		Assert.Equal("visible answer", FoldText.StripTags(text));
+		Assert.Equal("visible answer", FoldText.StripTags(
+			"<acp tokens=\"1\" type=\"text\">visible answer</acp>"));
+		Assert.Equal("visible answer", FoldText.StripTags(
+			"<acp tokens=\"1\" type=\"text\">\nvisible answer"));
+		Assert.Equal("plain <acp-ish> text", FoldText.StripTags("plain <acp-ish> text"));
+		Assert.Equal("visible", FoldText.StripTags("visible<acp tokens=\"1\""));
+		Assert.Equal("kept", FoldText.StripTags("<acp tokens=\"1\">kept</acp"));
+		Assert.Equal("visible", FoldText.StripTags("visible</acp"));
+		Assert.Equal("kept", FoldText.StripTags("<acp tokens=\"1\">kept</acp"));
+		Assert.Equal("visible", FoldText.StripTags("visible</acp"));
+	}
+
+	[Fact]
+	public void WithTagReplacesItsOwnTagInsteadOfStacking()
+	{
+		var user = FoldText.WithTag(User("hello"), "m00001", 5, "text");
+		var twice = FoldText.WithTag(user, "m00001", 5, "text");
+		var text = ((UserMessage)twice).Content.Text!;
+
+		Assert.Equal(1, text.Split("<acp ", StringSplitOptions.None).Length - 1);
+		Assert.Equal("hello", FoldText.StripTags(text));
+
+		var renumbered = FoldText.WithTag(user, "m00009", 5, "text");
+		Assert.Equal(1, ((UserMessage)renumbered).Content.Text!.Split("<acp ").Length - 1);
+
+		var assistant = FoldText.WithTag(Assistant("answer"), "m00002", 5, "text");
+		var again = FoldText.WithTag(assistant, "m00002", 5, "text");
+		Assert.Equal(1, ((AssistantMessage)again).Content[0] is TextContent { Text: var body }
+			? body.Split("<acp ", StringSplitOptions.None).Length - 1
+			: 0);
+	}
+
+	[Fact]
+	public void VisibleTextHidesAcpEchoes()
+	{
+		var message = Assistant("<acp tokens=\"1\" type=\"text\">m00001</acp>\nanswer");
+		Assert.Equal("answer", FoldText.VisibleText(message));
 	}
 
 	[Fact]
@@ -207,6 +306,22 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void Compress_StripsAcpEchoesFromSummary()
+	{
+		var session = NewSession(User("question"), Assistant("answer"), User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var ranges = FoldParser.Parse(
+			"m00001–m00002 Topic\n<acp tokens=\"1\" type=\"text\">m00001</acp>\nvisible summary");
+		var result = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig, ranges, turn.RawTokens);
+
+		Assert.Equal(1, result.BlocksCreated);
+		var summary = result.State.Blocks[0].Summary;
+		Assert.DoesNotContain("<acp", summary, StringComparison.OrdinalIgnoreCase);
+		Assert.Contains("visible summary", summary, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void Compress_KeepsFirstUserMessagePinned()
 	{
 		var session = NewSession(
@@ -246,6 +361,32 @@ public sealed class ContextFoldTests : IDisposable
 		Assert.Equal(2, covered.Count);
 		Assert.Contains(session.Entries[1].Id, covered);
 		Assert.Contains(session.Entries[2].Id, covered);
+	}
+
+	[Fact]
+	public void Compress_WidensAcrossAChainOfToolPairs()
+	{
+		var session = NewSession(
+			User("run both"),
+			Call("call-1", "bash", "first"),
+			Result("call-1", "bash", "one"),
+			Call("call-2", "bash", "second"),
+			Result("call-2", "bash", "two"),
+			Assistant("done"),
+			User("next"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		// 边界落在第一对的结果与第二对的调用之间，两个工具对都必须完整。
+		var ranges = FoldParser.Parse("m00003–m00004 Chain\nsummary of both calls");
+		var result = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig, ranges, turn.RawTokens);
+
+		Assert.Equal(1, result.BlocksCreated);
+		var covered = result.State.Blocks[0].EffectiveMessageIds;
+		Assert.Equal(4, covered.Count);
+		Assert.Contains(session.Entries[1].Id, covered);
+		Assert.Contains(session.Entries[2].Id, covered);
+		Assert.Contains(session.Entries[3].Id, covered);
+		Assert.Contains(session.Entries[4].Id, covered);
 	}
 
 	[Fact]
@@ -781,6 +922,28 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void Nudge_EmitsTerminalEscapeAfterThreeStuckTurns()
+	{
+		var state = new FoldState();
+		var config = SmallConfig(1_000);
+		var recommendation = new FoldRecommendation
+		{
+			Compressible = [],
+			Protected = [],
+			ZoneRefs = [],
+			ProtectedIds = [],
+		};
+
+		Assert.False(FoldNudge.Decide(state, config, [], recommendation, 1_000).ShouldInject);
+		Assert.False(FoldNudge.Decide(state, config, [], recommendation, 1_000).ShouldInject);
+		var third = FoldNudge.Decide(state, config, [], recommendation, 1_000);
+		Assert.True(third.Terminal);
+		Assert.True(third.ShouldInject);
+		Assert.Contains("CONTEXT FLOOR", FoldNudge.Render(third, state, config, [], [], 1_000), StringComparison.Ordinal);
+		Assert.False(FoldNudge.Decide(state, config, [], recommendation, 1_000).ShouldInject);
+	}
+
+	[Fact]
 	public void Nudge_PromotesTier2WhenSummariesAccumulate()
 	{
 		var session = NewSession(
@@ -814,6 +977,66 @@ public sealed class ContextFoldTests : IDisposable
 		Assert.Contains("Target tier-1 blocks to distill (2)", nudge, StringComparison.Ordinal);
 		Assert.Contains("b1", nudge, StringComparison.Ordinal);
 		Assert.Contains("b2", nudge, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void BlockSummaryTokensFollowTheCurrentSummary()
+	{
+		var block = new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Summary = "plain english summary",
+		};
+		var initial = block.SummaryTokens;
+
+		block.Summary = new string('缓', 400);
+
+		Assert.True(block.SummaryTokens > initial * 2);
+		Assert.Equal(block.SummaryTokens, FoldReport.SummaryTokens(block));
+	}
+
+	[Fact]
+	public void Nudge_UsesCjkAwareSummaryTokensForTier2()
+	{
+		var state = new FoldState();
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Summary = new string('缓', 400),
+		});
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b2",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Summary = new string('存', 400),
+		});
+		var recommendation = new FoldRecommendation
+		{
+			Compressible = [],
+			Protected = [],
+			ZoneRefs = [],
+			ProtectedIds = [],
+		};
+		var config = new FoldConfig
+		{
+			ModelContextLimit = 10_000,
+			Tier2Trigger = 1_000,
+			Tier3Trigger = 1_000,
+			GrowthFloor = 200,
+			GrowthCap = 200,
+			MinGrowthFloor = 200,
+			MinGrowthRatio = 0,
+			GrowthRatio = 0,
+			MinContextLimitPct = 0,
+		};
+
+		var decision = FoldNudge.Decide(state, config, [], recommendation, 1_000);
+
+		Assert.Equal(FoldTier.Tier2, decision.Tier);
 	}
 
 	[Fact]
@@ -1087,6 +1310,67 @@ public sealed class ContextFoldTests : IDisposable
 		Assert.Equal(1, applied.BlocksCreated);
 		Assert.Equal("m00003", applied.Created[0].EndRef);
 		Assert.Contains(applied.Warnings, warning => warning.Contains("clamped", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void Search_FindsCjkThroughBigrams()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("登录缓存与令牌"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 CJK\nsummary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "缓存", 5);
+
+		Assert.Contains("m00002", results, StringComparison.Ordinal);
+		Assert.Contains("登录缓存与令牌", results, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Search_FindsNearMissesThroughCharacterBigrams()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("compression pipeline uses tokens"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Fuzzy\nsummary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "compresing", 5);
+
+		Assert.Contains("m00002", results, StringComparison.Ordinal);
+		Assert.Contains("compression pipeline", results, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Search_ScansLargeBodiesWithoutBuildingAWholeTokenIndex()
+	{
+		var body = string.Concat(Enumerable.Repeat("filler text without the target. ", 5_000)) +
+			"uniqueNeedle appears near the end";
+		var session = NewSession(
+			User("opening"),
+			Assistant(body),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Large\nsummary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "uniqueNeedle", 5);
+
+		Assert.Contains("m00002", results, StringComparison.Ordinal);
 	}
 
 	[Fact]

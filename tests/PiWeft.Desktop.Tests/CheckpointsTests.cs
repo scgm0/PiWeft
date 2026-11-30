@@ -66,6 +66,16 @@ public sealed class CheckpointsTests : IDisposable
 	}
 
 	[Fact]
+	public void TransientRefLockIsRetriedButOtherFailuresAreNot()
+	{
+		Assert.True(Checkpoints.IsTransientRefLock(
+			"fatal: cannot lock ref 'refs/pi-checkpoints/x': Unable to create '.git/refs/pi-checkpoints/x.lock': File exists."));
+		Assert.True(Checkpoints.IsTransientRefLock(
+			"error: cannot lock ref 'refs/heads/main': unable to create '.git/refs/heads/main.lock': File exists."));
+		Assert.False(Checkpoints.IsTransientRefLock("fatal: not a git repository"));
+	}
+
+	[Fact]
 	public void CreateListDiffAndRestoreRoundTrip()
 	{
 		var checkpoint = CreateCheckpoint();

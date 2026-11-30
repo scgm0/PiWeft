@@ -76,6 +76,19 @@ public sealed class SessionJsonReaderTests
 	}
 
 	[Fact]
+	public void ReaderStripsAcpEchoesButKeepsToolArguments()
+	{
+		var line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"<acp tokens=\"1\" type=\"text\">m00001</acp>\nanswer"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"echo <acp x>raw</acp>"}}],"api":"openai-completions","provider":"test","model":"m","timestamp":1}}""";
+
+		var entry = Assert.IsType<SessionMessageEntry>(SessionLines.Entry(SessionJsonReader.Parse(Encoding.UTF8.GetBytes(line))));
+		var assistant = Assert.IsType<AssistantMessage>(entry.Message);
+		Assert.Equal("answer", Assert.IsType<TextContent>(assistant.Content[0]).Text);
+		Assert.Equal(
+			"echo <acp x>raw</acp>",
+			Assert.IsType<ToolCall>(assistant.Content[1]).Arguments["command"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void LargeImageIsDecodedIntoBytesAndWritesBackUnchanged()
 	{
 		var payload = new byte[256 * 1024];

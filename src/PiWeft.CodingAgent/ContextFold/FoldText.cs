@@ -6,9 +6,9 @@ namespace PiWeft.CodingAgent.ContextFold;
 /// <summary>引用标签与尺寸格式。</summary>
 public static class FoldText
 {
-	public const string TagOpen = "<acp ";
+	public const string TagOpen = AcpTags.Open;
 
-	public const string TagClose = "</acp>";
+	public const string TagClose = AcpTags.Close;
 
 	/// <summary>与内核一致的尺寸格式：1K 以下原样，10K 以下一位小数，以上取整。</summary>
 	public static string FormatTokens(long tokens)
@@ -77,6 +77,12 @@ public static class FoldText
 		return builder?.ToString() ?? text;
 	}
 
+	/// <summary>去掉正文里回显的 ACP 引用标签。标签是上下文元数据，不属于用户可见正文。</summary>
+	public static string StripTags(string text) => AcpTags.Strip(text);
+
+	/// <summary>清理助手消息里的标签回显；工具调用参数与工具结果 details 不做清洗。</summary>
+	public static AssistantMessage StripTags(AssistantMessage message) => AcpTags.Clean(message);
+
 	/// <summary>把标签插到消息的第一段文本前。没有文本块的消息原样返回。</summary>
 	public static Message WithTag(Message message, string reference, long tokens, string type)
 	{
@@ -84,10 +90,10 @@ public static class FoldText
 		switch (message)
 		{
 			case UserMessage user:
-				return user with { Content = Prepend(user.Content, prefix) };
+				return user with { Content = Prepend(user.Content, prefix, reference) };
 
 			case CustomMessage custom:
-				return custom with { Content = Prepend(custom.Content, prefix) };
+				return custom with { Content = Prepend(custom.Content, prefix, reference) };
 
 			case AssistantMessage assistant:
 			{
@@ -99,34 +105,24 @@ public static class FoldText
 
 				var blocks = assistant.Content.ToArray();
 				var text = (TextContent)blocks[index];
-				blocks[index] = text with { Text = prefix + text.Text };
+				blocks[index] = text with { Text = prefix + AcpTags.StripLeading(text.Text, reference) };
 				return assistant with { Content = blocks };
 			}
 
-			case ToolResultMessage result:
-			{
-				var index = FirstTextIndex(result.Content);
-				if (index < 0)
-				{
-					return message;
-				}
-
-				var blocks = result.Content.ToArray();
-				var text = (TextContent)blocks[index];
-				blocks[index] = text with { Text = prefix + text.Text };
-				return result with { Content = blocks };
-			}
+			case ToolResultMessage:
+				// 上游 text-only 渲染策略：工具输出不贴 ACP 标签，避免工具内容被当正文元数据。
+				return message;
 
 			default:
 				return message;
 		}
 	}
 
-	private static MessageContent Prepend(MessageContent content, string prefix)
+	private static MessageContent Prepend(MessageContent content, string prefix, string reference)
 	{
 		if (content.IsText)
 		{
-			return MessageContent.FromText(prefix + (content.Text ?? string.Empty));
+			return MessageContent.FromText(prefix + AcpTags.StripLeading(content.Text ?? string.Empty, reference));
 		}
 
 		var blocks = content.Blocks?.ToArray() ?? [];
@@ -137,7 +133,7 @@ public static class FoldText
 		}
 
 		var text = (TextContent)blocks[index];
-		blocks[index] = text with { Text = prefix + text.Text };
+		blocks[index] = text with { Text = prefix + AcpTags.StripLeading(text.Text, reference) };
 		return MessageContent.FromBlocks(blocks);
 	}
 
@@ -158,10 +154,10 @@ public static class FoldText
 	public static string VisibleText(Message message) => message switch
 	{
 		SystemMessage system => system.Text,
-		UserMessage user => ContentText(user.Content),
-		CustomMessage custom => ContentText(custom.Content),
-		AssistantMessage assistant => JoinText(assistant.Content),
-		ToolResultMessage result => JoinText(result.Content),
+		UserMessage user => StripTags(ContentText(user.Content)),
+		CustomMessage custom => StripTags(ContentText(custom.Content)),
+		AssistantMessage assistant => StripTags(JoinText(assistant.Content)),
+		ToolResultMessage result => StripTags(JoinText(result.Content)),
 		_ => string.Empty,
 	};
 

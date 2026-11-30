@@ -46,6 +46,19 @@ public sealed class GitRepositoriesTests : IDisposable
 	}
 
 	[Fact]
+	public void RootGitignoreHidesGeneratedRepositories()
+	{
+		InitRepository(Path.Combine(_root, "generated", "lib"));
+		File.WriteAllText(Path.Combine(_root, ".gitignore"), "generated/\n");
+
+		var repositories = GitRepositories.Scan(_root);
+
+		Assert.DoesNotContain(repositories,
+			static repository => repository.Relative.StartsWith("generated", StringComparison.Ordinal));
+		Assert.Contains(repositories, static repository => repository.Relative == "packages/lib");
+	}
+
+	[Fact]
 	public void SubdirectoryCwdFindsItsContainingRepository()
 	{
 		// 会话落在仓库内的普通子目录（本身不是仓库）时，仓库根也要出现在列表里。

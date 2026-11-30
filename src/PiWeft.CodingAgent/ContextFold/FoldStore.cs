@@ -138,6 +138,8 @@ public static class FoldStore
 		json.WriteNumber("estimateHoldStreak", state.Nudge.EstimateHoldStreak);
 		json.WriteNumber("lastT1FirePending", state.Nudge.LastT1FirePending);
 		json.WriteBoolean("t1HarvestStall", state.Nudge.T1HarvestStall);
+		json.WriteNumber("terminalStreak", state.Nudge.TerminalStreak);
+		json.WriteBoolean("terminalEscapeFired", state.Nudge.TerminalEscapeFired);
 		json.WriteStartObject("lastShownByTier");
 		foreach (var (tier, value) in state.Nudge.LastShownByTier)
 		{
@@ -336,6 +338,8 @@ public static class FoldStore
 			state.Nudge.EstimateHoldStreak = (int)Number(nudge, "estimateHoldStreak", 0);
 			state.Nudge.LastT1FirePending = Number(nudge, "lastT1FirePending", 0);
 			state.Nudge.T1HarvestStall = Bool(nudge, "t1HarvestStall");
+			state.Nudge.TerminalStreak = (int)Number(nudge, "terminalStreak", 0);
+			state.Nudge.TerminalEscapeFired = Bool(nudge, "terminalEscapeFired");
 			if (nudge["lastShownByTier"] is JsonObject tiers)
 			{
 				foreach (var (key, value) in tiers)

@@ -886,7 +886,8 @@ public sealed partial class SessionManager
 	public string AppendMessage(Message message) => Append(new SessionMessageEntry
 	{
 		Timestamp = SessionPaths.ToIso8601(DateTimeOffset.UtcNow),
-		Message = message,
+		// 落盘前清掉标签回显；工具调用参数与工具 details 不动。
+		Message = AcpTags.Clean(message),
 	}).Id;
 
 	public string AppendModelChange(string provider, string modelId) => Append(new ModelChangeEntry
@@ -926,7 +927,7 @@ public sealed partial class SessionManager
 		return Append(new CompactionEntry
 		{
 			Timestamp = SessionPaths.ToIso8601(now),
-			Summary = summary,
+			Summary = AcpTags.Strip(summary),
 			FirstKeptEntryId = firstKeptEntryId,
 			TokensBefore = tokensBefore,
 			// 与 pi 一致：检查点时间戳跟 compaction 条目对齐，回放时不保留旧提示词的构建时间。
@@ -947,7 +948,7 @@ public sealed partial class SessionManager
 	{
 		Timestamp = SessionPaths.ToIso8601(DateTimeOffset.UtcNow),
 		FromId = fromId,
-		Summary = summary,
+		Summary = AcpTags.Strip(summary),
 		Usage = usage,
 		Details = details,
 	}).Id;
@@ -967,7 +968,7 @@ public sealed partial class SessionManager
 	{
 		Timestamp = SessionPaths.ToIso8601(DateTimeOffset.UtcNow),
 		CustomType = customType,
-		Content = content,
+		Content = AcpTags.CleanContent(content),
 		Display = display,
 		Details = details,
 	}).Id;

@@ -46,7 +46,8 @@ internal static class GitRepositories
 			found.Add(new GitRepository(containing, Relative(root, containing)));
 		}
 
-		Walk(root, root, depth: 0, maxDepth, found);
+		var ignored = IgnoredDirectoryNames(root);
+		Walk(root, root, depth: 0, maxDepth, found, ignored);
 		found.Sort(static (left, right) =>
 		{
 			if (left.IsRoot != right.IsRoot)
@@ -59,7 +60,9 @@ internal static class GitRepositories
 		return found;
 	}
 
-	private static void Walk(string root, string directory, int depth, int maxDepth, List<GitRepository> found)
+	private static void Walk(
+		string root, string directory, int depth, int maxDepth, List<GitRepository> found,
+		HashSet<string> ignoredDirectories)
 	{
 		if (found.Count >= MaxRepositories || depth >= maxDepth)
 		{
@@ -86,7 +89,8 @@ internal static class GitRepositories
 			}
 
 			var name = Path.GetFileName(child);
-			if (name.Length == 0 || name[0] == '.' || SkipDirectories.Contains(name))
+			if (name.Length == 0 || name[0] == '.' || SkipDirectories.Contains(name) ||
+				ignoredDirectories.Contains(name))
 			{
 				continue;
 			}
@@ -110,8 +114,60 @@ internal static class GitRepositories
 				continue;
 			}
 
-			Walk(root, child, depth + 1, maxDepth, found);
+			Walk(root, child, depth + 1, maxDepth, found, ignoredDirectories);
 		}
+	}
+
+	/// 只读仓库根的 .gitignore 里的单段目录名；`*.log`、`a/b`、多层否定模式留给 Git 自己判断。
+	/// 扫描面板不启动 git 子进程，这一步只用于去掉常见的生成目录，避免把生成物里的 .git 当成用户仓库。
+	private static HashSet<string> IgnoredDirectoryNames(string root)
+	{
+		var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var path = Path.Combine(root, ".gitignore");
+		if (!File.Exists(path))
+		{
+			return names;
+		}
+
+		try
+		{
+			foreach (var raw in File.ReadLines(path))
+			{
+				var line = raw.Trim();
+				if (line.Length == 0 || line[0] == '#')
+				{
+					continue;
+				}
+
+				var negated = line[0] == '!';
+				if (negated)
+				{
+					line = line[1..];
+				}
+
+				line = line.TrimStart('/').TrimEnd('/');
+				if (line.Length == 0 || line.Contains('/') ||
+					line.IndexOfAny(['*', '?', '[', ']']) >= 0)
+				{
+					continue;
+				}
+
+				if (negated)
+				{
+					names.Remove(line);
+				}
+				else
+				{
+					names.Add(line);
+				}
+			}
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			// 读不到 .gitignore 就按没有忽略规则处理，不拖垮整次扫描。
+		}
+
+		return names;
 	}
 
 	/// <c>.git</c> 可能是目录（普通仓库），也可能是文件（submodule / worktree）。

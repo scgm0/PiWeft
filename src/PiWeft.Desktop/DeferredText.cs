@@ -1,5 +1,6 @@
 using System.Text;
 using PiWeft.Ai;
+using PiWeft.CodingAgent.ContextFold;
 
 namespace PiWeft.Desktop;
 
@@ -11,10 +12,12 @@ internal sealed class DeferredText
 {
 	private readonly IReadOnlyList<ContentBlock> _blocks;
 	private readonly int _length;
+	private readonly bool _stripTags;
 
-	public DeferredText(IReadOnlyList<ContentBlock> blocks)
+	public DeferredText(IReadOnlyList<ContentBlock> blocks, bool stripTags = false)
 	{
 		_blocks = blocks;
+		_stripTags = stripTags;
 		var length = 0;
 		foreach (var block in blocks)
 		{
@@ -30,14 +33,14 @@ internal sealed class DeferredText
 	public int Length => _length;
 
 	/// 正文为空时不必建来源：空块表比一个对象更省，也让「没有正文」这件事只有一个表示。
-	public static DeferredText? Of(IReadOnlyList<ContentBlock>? blocks)
+	public static DeferredText? Of(IReadOnlyList<ContentBlock>? blocks, bool stripTags = false)
 	{
 		if (blocks is null || blocks.Count == 0)
 		{
 			return null;
 		}
 
-		var source = new DeferredText(blocks);
+		var source = new DeferredText(blocks, stripTags);
 		return source._length == 0 ? null : source;
 	}
 
@@ -60,7 +63,8 @@ internal sealed class DeferredText
 			}
 		}
 
-		return builder.ToString();
+		var value = builder.ToString();
+		return _stripTags ? FoldText.StripTags(value) : value;
 	}
 
 	/// 取区间内的字符，只解码与该区间相交的内容块。
@@ -130,7 +134,8 @@ internal sealed class DeferredText
 			builder.Append(text.Prefix(need));
 		}
 
-		return builder.ToString();
+		var value = builder.ToString();
+		return _stripTags ? FoldText.StripTags(value) : value;
 	}
 
 	/// 第 <paramref name="index"/> 个字符。随机访问要解码所在块；打字机只用在流式行上，这里不是热路径。

@@ -97,6 +97,8 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 	private readonly long _startedAtMonotonic = Stopwatch.GetTimestamp();
 	private long _firstDelta;
 	private long _firstText;
+	private readonly AcpTagStreamFilter _textTags = new();
+	private readonly AcpTagStreamFilter _thinkingTags = new();
 
 	public AssistantMessageEventStream()
 		: base(
@@ -115,18 +117,82 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 		if (IsDone) return;
 		switch (@event)
 		{
-			case TextDeltaEvent { Delta.Length: > 0 }:
+			case TextStartEvent:
+				_textTags.Reset();
+				break;
+			case TextDeltaEvent { Delta.Length: > 0 } delta:
+			{
+				var text = _textTags.Push(delta.Delta);
+				if (text.Length == 0)
+				{
+					return;
+				}
+
+				if (!ReferenceEquals(text, delta.Delta))
+				{
+					@event = delta with { Delta = text };
+				}
+
 				_firstText = _firstText == 0 ? Stopwatch.GetTimestamp() : _firstText;
 				_firstDelta = _firstDelta == 0 ? _firstText : _firstDelta;
 				break;
-			case ThinkingDeltaEvent { Delta.Length: > 0 }:
+			}
+			case TextEndEvent end:
+				_textTags.Reset();
+				var textContent = AcpTags.Strip(end.Content);
+				if (!ReferenceEquals(textContent, end.Content))
+				{
+					@event = end with { Content = textContent };
+				}
+				break;
+			case ThinkingStartEvent:
+				_thinkingTags.Reset();
+				break;
+			case ThinkingDeltaEvent { Delta.Length: > 0 } thinking:
+			{
+				var text = _thinkingTags.Push(thinking.Delta);
+				if (text.Length == 0)
+				{
+					return;
+				}
+
+				if (!ReferenceEquals(text, thinking.Delta))
+				{
+					@event = thinking with { Delta = text };
+				}
+
 				_firstDelta = _firstDelta == 0 ? Stopwatch.GetTimestamp() : _firstDelta;
 				break;
+			}
+			case ThinkingEndEvent thinkingEnd:
+				_thinkingTags.Reset();
+				var thinkingContent = AcpTags.Strip(thinkingEnd.Content);
+				if (!ReferenceEquals(thinkingContent, thinkingEnd.Content))
+				{
+					@event = thinkingEnd with { Content = thinkingContent };
+				}
+				break;
 			case DoneEvent done:
-				Time(done.Message);
+				_textTags.Reset();
+				_thinkingTags.Reset();
+				var doneMessage = AcpTags.Clean(done.Partial);
+				if (!ReferenceEquals(doneMessage, done.Partial))
+				{
+					@event = done with { Partial = doneMessage };
+				}
+
+				Time(doneMessage);
 				break;
 			case ErrorEvent error:
-				Time(error.Error);
+				_textTags.Reset();
+				_thinkingTags.Reset();
+				var errorMessage = AcpTags.Clean(error.Partial);
+				if (!ReferenceEquals(errorMessage, error.Partial))
+				{
+					@event = error with { Partial = errorMessage };
+				}
+
+				Time(errorMessage);
 				break;
 		}
 
@@ -135,7 +201,14 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 
 	public new void End(AssistantMessage result)
 	{
-		if (!IsDone) Time(result);
+		_textTags.Reset();
+		_thinkingTags.Reset();
+		if (!IsDone)
+		{
+			result = AcpTags.Clean(result);
+			Time(result);
+		}
+
 		base.End(result);
 	}
 

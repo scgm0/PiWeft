@@ -348,7 +348,7 @@ public static class FoldReport
 
 	private static long Percent(long part, long total) => total <= 0 ? 0 : (long)Math.Round(part * 100.0 / total);
 
-	public static long SummaryTokens(FoldBlock block) => Compaction.ContextTokens.EstimateTextTokens(block.Summary);
+	public static long SummaryTokens(FoldBlock block) => block.SummaryTokens;
 
 	private static int NumericPart(string blockId) =>
 		blockId.Length > 1 && int.TryParse(blockId.AsSpan(1), out var value) ? value : 0;

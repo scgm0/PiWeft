@@ -204,6 +204,22 @@ public class ChatViewModelTests : IDisposable
 	}
 
 	[Fact]
+	public async Task AssistantAcpMetadataDoesNotLeakIntoTheBody()
+	{
+		_streams.Enqueue(model => FakeStreams.Text(model,
+			"<acp tokens=\"2.1K\" type=\"text\">m00175</acp>\nvisible answer"));
+
+		using var session = NewSession();
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+		await viewModel.SendAsync("hi").WaitAsync(TimeSpan.FromSeconds(10));
+
+		var assistant = Assert.Single(viewModel.Entries(), static entry => entry.Role == ChatRole.Assistant);
+		Assert.Equal("visible answer", assistant.Text);
+		Assert.DoesNotContain("<acp", assistant.Text);
+	}
+
+	[Fact]
 	public async Task ExhaustedRetryKeepsAttemptsAndReasonsOnTheErrorRow()
 	{
 		_streams.Enqueue(model => FakeStreams.Error(model, "Service Unavailable"));

@@ -471,7 +471,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");
 			}
 
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled))
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts))
 			{
 				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
 				{
@@ -2387,7 +2387,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (PlanExecutionSection() is { } planExecution) Merge()["plan_execution"] = planExecution;
 		if (GoalSection() is { } goal) Merge()["goal_mode"] = goal;
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
-		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt(Settings.ContextFold.BlockOpsEnabled);
+		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt(Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts);
 
 		return _systemPromptSections with
 		{
@@ -4975,6 +4975,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			ModelContextLimit = window,
 			TiersEnabled = fold.TiersEnabled,
+			LeanPrompts = fold.LeanPrompts,
 			Tier2Trigger = Math.Max(1, fold.Tier2Trigger),
 			Tier3Trigger = Math.Max(1, fold.Tier3Trigger),
 			PreserveRecentMessages = Math.Max(0, fold.PreserveRecentMessages),
@@ -5051,7 +5052,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
 		if (_contextFold is not null)
 		{
-			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled)
+			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts)
 				.Select(static tool => tool.Tool)];
 		}
 
@@ -5197,7 +5198,9 @@ public sealed partial class CodingAgentSession : IDisposable
 					_persistedThinkingLevel = _agent.ThinkingLevel;
 				}
 
-				Session.AppendMessage(messageEnd.Message);
+				Session.AppendMessage(messageEnd.Message is AssistantMessage assistant
+					? FoldText.StripTags(assistant)
+					: messageEnd.Message);
 				break;
 		}
 

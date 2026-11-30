@@ -6,6 +6,7 @@ using PiWeft.Agent;
 using PiWeft.Ai;
 using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Compatibility;
+using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Subagents;
 using PiWeft.CodingAgent.Tools;
@@ -1321,7 +1322,7 @@ public sealed class ChatViewModel : IDisposable
 				_entries.Add(new ChatEntry
 				{
 					Role = ChatRole.User,
-					Text = TextOf(user.Content),
+					Text = FoldText.StripTags(TextOf(user.Content)),
 					Images = ImagesOf(user.Content),
 					Timestamp = user.Timestamp,
 					EntryId = entryIds.GetValueOrDefault(message),
@@ -1331,7 +1332,7 @@ public sealed class ChatViewModel : IDisposable
 			case AssistantMessage assistant:
 			{
 				// 终态标记只用于驱动目标状态，不当作正文展示。
-				var text = GoalMode.StripTerminal(TextOfBlocks(assistant.Content));
+				var text = FoldText.StripTags(GoalMode.StripTerminal(TextOfBlocks(assistant.Content)));
 				var thinking = ThinkingOf(assistant.Content);
 				var calls = CallsOf(assistant.Content);
 				var images = ImagesOfBlocks(assistant.Content);
@@ -1435,7 +1436,7 @@ public sealed class ChatViewModel : IDisposable
 					ToolCallId = result.ToolCallId,
 					Text = string.Empty,
 					// 工具输出常在几十 KB 量级：投影时不拼成字符串，展开/复制时再解。
-					Deferred = DeferredText.Of(result.Content),
+					Deferred = DeferredText.Of(result.Content, stripTags: true),
 					Images = ImagesOfBlocks(result.Content),
 					Timestamp = result.Timestamp,
 					Patch = PatchOf(result.Details),
@@ -1559,15 +1560,17 @@ public sealed class ChatViewModel : IDisposable
 		{
 			if (block is ThinkingContent { Redacted: not true, Thinking.Length: > 0 } thinking)
 			{
+				// 模型也可能在思考里回显引用标签；标签不是可见思考。
+				var text = FoldText.StripTags(thinking.Thinking);
 				// 纯空白（常见于 provider 只回一个空格）不是可见思考；留着会生成空步骤。
-				if (string.IsNullOrWhiteSpace(thinking.Thinking)) continue;
+				if (string.IsNullOrWhiteSpace(text)) continue;
 				if (builder is null)
 				{
-					builder = new StringBuilder(thinking.Thinking);
+					builder = new StringBuilder(text);
 				}
 				else
 				{
-					builder.Append("\n\n").Append(thinking.Thinking);
+					builder.Append("\n\n").Append(text);
 				}
 			}
 		}

@@ -43,6 +43,25 @@ public sealed class FoldBlock
 
 	public required string Summary { get; set; }
 
+	private string? _summaryTokenSource;
+	private long _summaryTokens;
+
+	/// <summary>摘要 token 估算；按当前 Summary 引用缓存，避免每次请求重复扫 CJK 正文。</summary>
+	public long SummaryTokens
+	{
+		get
+		{
+			var summary = Summary;
+			if (!ReferenceEquals(_summaryTokenSource, summary))
+			{
+				_summaryTokens = Compaction.ContextTokens.EstimateTextTokens(summary);
+				_summaryTokenSource = summary;
+			}
+
+			return _summaryTokens;
+		}
+	}
+
 	/// <summary>本块直接折叠的条目 id。</summary>
 	public List<string> DirectMessageIds { get; init; } = [];
 
@@ -80,29 +99,35 @@ public sealed class FoldBlock
 
 	public string? CompressCallId { get; init; }
 
-	public FoldBlock Clone() => new()
+	public FoldBlock Clone()
 	{
-		BlockId = BlockId,
-		RunId = RunId,
-		Tier = Tier,
-		Topic = Topic,
-		Summary = Summary,
-		DirectMessageIds = [.. DirectMessageIds],
-		EffectiveMessageIds = [.. EffectiveMessageIds],
-		DirectBlockIds = [.. DirectBlockIds],
-		CompressedTokens = CompressedTokens,
-		CreatedAt = CreatedAt,
-		SurvivedCount = SurvivedCount,
-		OldGeneration = OldGeneration,
-		Active = Active,
-		Expanded = Expanded,
-		Retired = Retired,
-		PreviousSummary = PreviousSummary,
-		RewrittenAt = RewrittenAt,
-		StartRef = StartRef,
-		EndRef = EndRef,
-		CompressCallId = CompressCallId,
-	};
+		var clone = new FoldBlock
+		{
+			BlockId = BlockId,
+			RunId = RunId,
+			Tier = Tier,
+			Topic = Topic,
+			Summary = Summary,
+			DirectMessageIds = [.. DirectMessageIds],
+			EffectiveMessageIds = [.. EffectiveMessageIds],
+			DirectBlockIds = [.. DirectBlockIds],
+			CompressedTokens = CompressedTokens,
+			CreatedAt = CreatedAt,
+			SurvivedCount = SurvivedCount,
+			OldGeneration = OldGeneration,
+			Active = Active,
+			Expanded = Expanded,
+			Retired = Retired,
+			PreviousSummary = PreviousSummary,
+			RewrittenAt = RewrittenAt,
+			StartRef = StartRef,
+			EndRef = EndRef,
+			CompressCallId = CompressCallId,
+		};
+		clone._summaryTokenSource = _summaryTokenSource;
+		clone._summaryTokens = _summaryTokens;
+		return clone;
+	}
 }
 
 /// <summary>nudge 的节流基线。只存跨轮需要的东西。</summary>
@@ -123,6 +148,12 @@ public sealed class FoldNudgeState
 
 	/// 上一次 T1 提示只折回不到一半的候选：T1 通道没在排水，仲裁可以让 T2/T3 先走。
 	public bool T1HarvestStall { get; set; }
+
+	/// 压力下连续没有可行压缩通道的轮数；达到 3 轮发一次 terminal escape。
+	public int TerminalStreak { get; set; }
+
+	/// terminal escape 已提示过；条件恢复或成功压缩后清零。
+	public bool TerminalEscapeFired { get; set; }
 }
 
 /// <summary>折叠状态：块账本 + 下一批 id + 累计统计。</summary>
@@ -251,6 +282,9 @@ public sealed record FoldConfig
 
 	public bool TiersEnabled { get; init; } = true;
 
+	/// <summary>使用精简提示词包。</summary>
+	public bool LeanPrompts { get; init; }
+
 	/// <summary>tier-1 块数量触发 tier-2 蒸馏。默认 1000，等同于关闭计数触发。</summary>
 	public int Tier2Trigger { get; init; } = 1000;
 
@@ -367,7 +401,8 @@ public sealed record FoldNudgeDecision(
 	long GrowthReference,
 	long PendingTier1,
 	long PendingTier2,
-	long PendingTier3);
+	long PendingTier3,
+	bool Terminal = false);
 
 /// <summary>折叠状态的只读快照，供界面与统计读取。</summary>
 public sealed record FoldStatus(

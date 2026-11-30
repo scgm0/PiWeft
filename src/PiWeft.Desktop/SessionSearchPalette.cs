@@ -15,6 +15,7 @@ public sealed class SessionSearchPalette
 	private const int MaxRows = 200;
 	private readonly Func<IReadOnlyList<SessionListItem>> _sessions;
 	private readonly Action<SessionListItem> _open;
+	private readonly Action<SessionListItem, string?>? _openContent;
 	// 侧栏摘要改成按需加载后，搜索可能先于列表就绪打开：此时给出「正在读取」，不是「没有匹配」。
 	private readonly Func<bool> _loading;
 	private readonly TextBox _query;
@@ -23,6 +24,7 @@ public sealed class SessionSearchPalette
 	private readonly ScrollViewer _scroll;
 	private readonly List<Button> _rows = [];
 	private readonly List<SessionListItem> _targets = [];
+	private readonly List<string?> _queries = [];
 	private readonly TextBlock _status = new();
 	private IReadOnlyList<SessionListItem> _matches = [];
 	private int _selectedIndex;
@@ -44,10 +46,12 @@ public sealed class SessionSearchPalette
 		Func<IReadOnlyList<SessionListItem>> sessions,
 		Action<SessionListItem> open,
 		Func<bool>? loading = null,
-		Func<Task<IReadOnlyList<SessionListItem>>>? everySession = null)
+		Func<Task<IReadOnlyList<SessionListItem>>>? everySession = null,
+		Action<SessionListItem, string?>? openContent = null)
 	{
 		_sessions = sessions;
 		_open = open;
+		_openContent = openContent;
 		_loading = loading ?? (static () => false);
 		_everySession = everySession;
 
@@ -79,7 +83,7 @@ public sealed class SessionSearchPalette
 						key.Handled = true;
 						if (_targets.Count > 0)
 						{
-							Open(_targets[_selectedIndex]);
+							Open(_targets[_selectedIndex], _queries[_selectedIndex]);
 						}
 						break;
 					case Key.Down:
@@ -194,10 +198,19 @@ public sealed class SessionSearchPalette
 		}
 	}
 
-	private void Open(SessionListItem session)
+	private void Open(SessionListItem session, string? query = null)
 	{
 		Hide();
-		_open(session);
+		// 正文命中带关键字时，打开会话后直接在会话内过滤到命中位置；
+		// 没有专用回调的宿主保持旧行为，只打开会话。
+		if (query is { Length: > 0 } && _openContent is not null)
+		{
+			_openContent(session, query);
+		}
+		else
+		{
+			_open(session);
+		}
 	}
 
 	internal void Reload()
@@ -257,6 +270,7 @@ public sealed class SessionSearchPalette
 		_results.Clear();
 		_rows.Clear();
 		_targets.Clear();
+		_queries.Clear();
 		_selectedIndex = 0;
 		_scroll.SetScrollOffsets(0, 0);
 
@@ -268,7 +282,7 @@ public sealed class SessionSearchPalette
 			var folder = Folder(item);
 			var showFolder = !string.Equals(folder, group, StringComparison.Ordinal);
 			group = folder;
-			AddRow(item, "message-square", item.Display, showFolder ? folder : null);
+			AddRow(item, "message-square", item.Display, showFolder ? folder : null, null);
 		}
 
 		var seen = metadata.Select(static item => item.Path).ToHashSet(StringComparer.Ordinal);
@@ -276,7 +290,7 @@ public sealed class SessionSearchPalette
 		{
 			if (_targets.Count >= MaxRows) break;
 			if (!seen.Add(match.Session.Path)) continue;
-			AddRow(match.Session, "file-text", match.Session.Display, $"{Strings.ContentHit} · {match.Excerpt}");
+			AddRow(match.Session, "file-text", match.Session.Display, $"{Strings.ContentHit} · {match.Excerpt}", match.Query);
 		}
 
 		if (_targets.Count == 0)
@@ -304,7 +318,7 @@ public sealed class SessionSearchPalette
 		Select(0);
 	}
 
-	private void AddRow(SessionListItem session, string icon, string title, string? detail)
+	private void AddRow(SessionListItem session, string icon, string title, string? detail, string? query)
 	{
 		var image = AppIcons.Icon(icon, AppStyles.RoleSubtle, 15)
 			.Margin(new Thickness(0, 0, AppTheme.Space2, 0));
@@ -321,9 +335,10 @@ public sealed class SessionSearchPalette
 			.Padding(new Thickness(AppTheme.Space2, 0, AppTheme.Space2, 0))
 			.HoverTip($"{title}\n{Folder(session)}")
 			.Content(new DockPanel().LastChildFill().Children(image.DockLeft(), lines))
-			.OnClick(() => Open(session));
+			.OnClick(() => Open(session, query));
 		_rows.Add(row);
 		_targets.Add(session);
+		_queries.Add(query);
 		_results.Children(row);
 	}
 

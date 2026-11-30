@@ -365,6 +365,23 @@ public class CodingAgentSessionTests : IDisposable
 	}
 
 	[Fact]
+	public async Task Prompt_PersistsAssistantTextWithoutAcpEchoes()
+	{
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("<acp tokens=\"2.1K\" type=\"text\">m00175</acp>\nhello there");
+
+		using var session = CreateSession(script);
+		await session.PromptAsync("hi");
+
+		var assistant = session.Session.Entries.OfType<SessionMessageEntry>()
+			.Select(static entry => entry.Message)
+			.OfType<AssistantMessage>()
+			.Single();
+		var text = Assert.IsType<TextContent>(Assert.Single(assistant.Content)).Text;
+		Assert.Equal("hello there", text);
+	}
+
+	[Fact]
 	public void ContinueEligibilityFollowsTheStopReasonOfTheLastTurn()
 	{
 		var script = new ScriptedStreamFn();
@@ -987,6 +1004,10 @@ public class CodingMessagesTests
 
 		Assert.True(large > small);
 		Assert.True(large >= 1000);
+
+		var cjk = CodingMessages.EstimateTokens(
+			[new UserMessage { Content = MessageContent.FromText(new string('缓', 4000)) }]);
+		Assert.True(cjk >= 4000);
 	}
 }
 
