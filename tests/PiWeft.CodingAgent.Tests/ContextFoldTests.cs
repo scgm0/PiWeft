@@ -1075,6 +1075,53 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void Compress_ClampsAnEndRefBeyondTheLastMessage()
+	{
+		var session = NewSession(User("opening"), Assistant("body text enough to fold"), User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m99999 Clamped\nsummary"), turn.RawTokens);
+
+		Assert.Equal(1, applied.BlocksCreated);
+		Assert.Equal("m00003", applied.Created[0].EndRef);
+		Assert.Contains(applied.Warnings, warning => warning.Contains("clamped", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void Search_FindsMorphologicalVariants()
+	{
+		var session = NewSession(
+			User("opening"),
+			Assistant("compression pipeline uses tokens"),
+			User("current"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 Morphology\nsummary"), turn.RawTokens);
+		engine.Commit(applied.State);
+
+		var snapshot = engine.Snapshot();
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, "compressing", 5);
+
+		Assert.Contains("m00002", results, StringComparison.Ordinal);
+		Assert.Contains("compression pipeline", results, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void FormatRangesMergesAdjacentProtectedAndCompressibleSlices()
+	{
+		var compressible = new FoldRange("m00001", "m00002", 2, 200, 800, 50, 1, 0, 1);
+		var protectedRange = new FoldProtectedRange("m00003", "m00004", 2, 300, ["bash"], 2, 3);
+
+		var text = FoldNudge.FormatRanges([compressible], [protectedRange]);
+
+		Assert.Contains("m00001–m00004  4 msgs", text, StringComparison.Ordinal);
+		Assert.Contains("200 compressible | 300 protected: bash", text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void Search_ShowsTheMatchedMessageText()
 	{
 		var session = NewSession(

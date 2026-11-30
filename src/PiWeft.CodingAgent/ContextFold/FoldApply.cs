@@ -217,6 +217,18 @@ public static class FoldApply
 				continue;
 			}
 
+			// 写回块边界时用解析后的真实端点：endId 被钳过、区间因工具配对拓宽或反向时，
+			// 不能把模型猜的号原样留在账本里。
+			var startRef = FoldRefs.TryParse(entry.Spec.StartRef, out _) &&
+				entry.Projection.StartIndex >= 0 && entry.Projection.StartIndex < items.Count &&
+				items[entry.Projection.StartIndex].Ref is { Length: > 0 } actualStart
+				? actualStart
+				: FoldBoundaries.NormalizeMessageRef(entry.Spec.StartRef);
+			var endRef = FoldRefs.TryParse(entry.Spec.EndRef, out _) &&
+				entry.Projection.EndIndex >= 0 && entry.Projection.EndIndex < items.Count &&
+				items[entry.Projection.EndIndex].Ref is { Length: > 0 } actualEnd
+				? actualEnd
+				: FoldBoundaries.NormalizeMessageRef(entry.Spec.EndRef);
 			var run = "r" + state.NextRunId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 			state.NextRunId++;
 			var block = new FoldBlock
@@ -231,8 +243,8 @@ public static class FoldApply
 				DirectBlockIds = [.. entry.Projection.ConsumedBlockIds],
 				CompressedTokens = compressedTokens,
 				CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-				StartRef = FoldBoundaries.NormalizeMessageRef(entry.Spec.StartRef),
-				EndRef = FoldBoundaries.NormalizeMessageRef(entry.Spec.EndRef),
+				StartRef = startRef,
+				EndRef = endRef,
 				CompressCallId = entry.Spec.CallId,
 			};
 			state.NextBlockId++;

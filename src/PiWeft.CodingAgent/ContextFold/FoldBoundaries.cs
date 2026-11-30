@@ -87,10 +87,33 @@ public static class FoldBoundaries
 		IReadOnlyList<FoldItem> items,
 		IReadOnlyList<FoldBlock> activeBlocks,
 		string reference,
-		string endpoint)
+		string endpoint,
+		List<string>? warnings = null)
 	{
 		if (!FoldRefs.TryParseBlock(reference, out var blockNumber))
 		{
+			// 模型偶尔把 endId 猜到最后一条已发号之上。钳到最高已发号比整批拒绝好：
+			// 内容仍然只取真实存在的部分，回执里明确告诉它实际终点。
+			if (FoldRefs.TryParse(reference, out var requested))
+			{
+				var maxIndex = -1;
+				var maxNumber = -1;
+				for (var index = 0; index < items.Count; index++)
+				{
+					if (FoldRefs.TryParse(items[index].Ref, out var number) && number > maxNumber)
+					{
+						maxNumber = number;
+						maxIndex = index;
+					}
+				}
+
+				if (maxIndex >= 0 && requested > maxNumber)
+				{
+					warnings?.Add($"endId {reference} is beyond the highest issued ref {items[maxIndex].Ref}; clamped to it.");
+					return maxIndex;
+				}
+			}
+
 			return ResolveIndex(items, activeBlocks, reference, endpoint);
 		}
 
@@ -145,7 +168,7 @@ public static class FoldBoundaries
 		IReadOnlySet<string>? covered = null)
 	{
 		var start = ResolveIndex(items, activeBlocks, startRef, "start");
-		var end = ResolveBlockEndIndex(items, activeBlocks, endRef, "end");
+		var end = ResolveBlockEndIndex(items, activeBlocks, endRef, "end", warnings);
 		var isBlockBoundary = FoldRefs.TryParseBlock(startRef, out _) || FoldRefs.TryParseBlock(endRef, out _);
 		if (start > end)
 		{

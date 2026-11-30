@@ -290,7 +290,7 @@ public static class FoldNudge
 		return string.Join("\n", lines);
 	}
 
-	/// <summary>候选与受保护区间合并成按时间排序的清单。</summary>
+	/// <summary>候选与受保护区间合并成按时间排序的清单；重叠或相邻的段合成一行。</summary>
 	public static string FormatRanges(
 		IReadOnlyList<FoldRange> compressible,
 		IReadOnlyList<FoldProtectedRange> protectedRanges)
@@ -300,26 +300,120 @@ public static class FoldNudge
 			return "[No specific ranges detected — compress any consumed content.]";
 		}
 
-		var rows = new List<(int Start, int End, string Line)>();
+		var entries = new List<RangeLine>(compressible.Count + protectedRanges.Count);
 		foreach (var range in compressible)
 		{
-			var (start, end) = FoldRefs.Ordered(range.StartRef, range.EndRef);
-			var userNote = range.UserMessages > 0 ? $" · {range.UserMessages} user msg{(range.UserMessages > 1 ? "s" : "")}" : string.Empty;
-			rows.Add((range.StartIndex, range.EndIndex,
-				$"  {start}–{end}  {range.Count} msgs  {FoldText.FormatK(range.Tokens)} [tool {range.ToolPercent}% | text {100 - range.ToolPercent}%]{userNote}"));
+			entries.Add(new RangeLine
+			{
+				StartIndex = range.StartIndex,
+				EndIndex = range.EndIndex,
+				StartRef = range.StartRef,
+				EndRef = range.EndRef,
+				Count = range.Count,
+				Tokens = range.Tokens,
+				CompressibleCount = range.Count,
+				CompressibleTokens = range.Tokens,
+				UserMessages = range.UserMessages,
+				ToolPercent = range.ToolPercent,
+				NoMergeBefore = range.NoMergeBefore,
+			});
 		}
 
 		foreach (var range in protectedRanges)
 		{
-			var (start, end) = FoldRefs.Ordered(range.StartRef, range.EndRef);
-			rows.Add((range.StartIndex, range.EndIndex,
-				$"  {start}–{end}  {range.Count} msgs  {FoldText.FormatK(range.Tokens)} [PROTECTED: {string.Join(", ", range.Tools)} — not compressible]"));
+			entries.Add(new RangeLine
+			{
+				StartIndex = range.StartIndex,
+				EndIndex = range.EndIndex,
+				StartRef = range.StartRef,
+				EndRef = range.EndRef,
+				Count = range.Count,
+				Tokens = range.Tokens,
+				ProtectedCount = range.Count,
+				ProtectedTokens = range.Tokens,
+				ProtectedTools = [.. range.Tools],
+			});
 		}
 
-		var lines = rows.OrderBy(static row => row.Start)
-			.Select(static row => row.Line)
-			.ToList();
+		entries.Sort(static (left, right) => left.StartIndex.CompareTo(right.StartIndex));
+		var merged = new List<RangeLine>();
+		foreach (var entry in entries)
+		{
+			var last = merged.Count > 0 ? merged[^1] : null;
+			// 相邻的保护段和可压段合成一行，模型才看得出「这段能压多少、哪里不能碰」。
+			if (last is not null && !entry.NoMergeBefore && entry.StartIndex <= last.EndIndex + 1)
+			{
+				last.EndIndex = Math.Max(last.EndIndex, entry.EndIndex);
+				last.EndRef = entry.EndRef;
+				last.Count += entry.Count;
+				last.Tokens += entry.Tokens;
+				last.CompressibleCount += entry.CompressibleCount;
+				last.CompressibleTokens += entry.CompressibleTokens;
+				last.ProtectedCount += entry.ProtectedCount;
+				last.ProtectedTokens += entry.ProtectedTokens;
+				last.UserMessages += entry.UserMessages;
+				foreach (var tool in entry.ProtectedTools)
+				{
+					if (!last.ProtectedTools.Contains(tool))
+					{
+						last.ProtectedTools.Add(tool);
+					}
+				}
+			}
+			else
+			{
+				merged.Add(entry);
+			}
+		}
+
+		var lines = new List<string>(merged.Count);
+		foreach (var entry in merged)
+		{
+			var (start, end) = FoldRefs.Ordered(entry.StartRef, entry.EndRef);
+			var userNote = entry.UserMessages > 0
+				? $" · {entry.UserMessages} user msg{(entry.UserMessages > 1 ? "s" : "")}"
+				: string.Empty;
+			var tools = string.Join(", ", entry.ProtectedTools);
+			var state = entry.ProtectedTokens > 0
+				? entry.CompressibleTokens > 0
+					? $" [{FoldText.FormatK(entry.CompressibleTokens)} compressible | {FoldText.FormatK(entry.ProtectedTokens)} protected: {tools}]"
+					: $" [PROTECTED: {tools} — not compressible]"
+				: $" [tool {entry.ToolPercent}% | text {100 - entry.ToolPercent}%]";
+			lines.Add($"  {start}–{end}  {entry.Count} msgs  {FoldText.FormatK(entry.Tokens)}{state}{userNote}");
+		}
+
 		return $"Compressible ranges ({lines.Count}, oldest first):\n{string.Join("\n", lines)}";
+	}
+
+	private sealed class RangeLine
+	{
+		public int StartIndex { get; init; }
+
+		public int EndIndex { get; set; }
+
+		public required string StartRef { get; init; }
+
+		public required string EndRef { get; set; }
+
+		public int Count { get; set; }
+
+		public long Tokens { get; set; }
+
+		public int CompressibleCount { get; set; }
+
+		public long CompressibleTokens { get; set; }
+
+		public int ProtectedCount { get; set; }
+
+		public long ProtectedTokens { get; set; }
+
+		public int UserMessages { get; set; }
+
+		public int ToolPercent { get; init; }
+
+		public List<string> ProtectedTools { get; init; } = [];
+
+		public bool NoMergeBefore { get; init; }
 	}
 
 	private static string FormatTierTargets(IReadOnlyList<FoldBlock> blocks)

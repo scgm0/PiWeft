@@ -220,18 +220,18 @@ public static class FoldActions
 			return "[search_context FAILED: query is empty]";
 		}
 
-		var blocks = new List<(FoldBlock Block, double Score)>();
+		// 英文词干扩展：compressing 也要能找到 compression；只扩展查询侧，不碰原文。
+		var scoringTerms = ExpandTerms(terms);
+		var blockHits = new List<SearchHit<FoldBlock>>();
 		foreach (var block in state.Blocks)
 		{
-			var haystack = (block.Topic ?? string.Empty) + "\n" + block.Summary;
-			var score = Score(haystack, terms);
-			if (score > 0)
+			var text = (block.Topic ?? string.Empty) + "\n" + block.Summary;
+			var features = Measure(text, scoringTerms);
+			if (features.Lexical > 0)
 			{
-				blocks.Add((block, score));
+				blockHits.Add(new SearchHit<FoldBlock> { Value = block, Features = features });
 			}
 		}
-
-		blocks.Sort(static (left, right) => right.Score.CompareTo(left.Score));
 
 		// 被折叠消息的归属块：模型拿到命中行后可以直接 decompress 对应的块，不用再猜。
 		var owner = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -248,7 +248,7 @@ public static class FoldActions
 			}
 		}
 
-		var messages = new List<(FoldItem Item, double Score)>();
+		var messageHits = new List<SearchHit<FoldItem>>();
 		var covered = state.CoveredMessageIds();
 		foreach (var item in items)
 		{
@@ -258,62 +258,322 @@ public static class FoldActions
 			}
 
 			var text = item.Message is null ? item.Text : FoldText.FullText(item.Message);
-			var score = Score(text, terms) * RoleWeight(item.Message);
-			if (score > 0)
+			var features = Measure(text, scoringTerms);
+			if (features.Lexical > 0)
 			{
 				// 不把命中的大正文留在结果列表里：全篇命中时这会把整段会话的字符串
 				// 一起钉到函数返回；输出阶段只对排在前面的 limit 条重新取一次。
-				messages.Add((item, score));
+				messageHits.Add(new SearchHit<FoldItem> { Value = item, Features = features });
 			}
 		}
 
-		messages.Sort(static (left, right) => right.Score.CompareTo(left.Score));
+		ApplyRanking(blockHits, messageHits, scoringTerms);
+		blockHits.Sort(static (left, right) => right.Score.CompareTo(left.Score));
+		messageHits.Sort(static (left, right) => right.Score.CompareTo(left.Score));
 
-		if (blocks.Count == 0 && messages.Count == 0)
+		if (blockHits.Count == 0 && messageHits.Count == 0)
 		{
 			return $"[No matches for \"{query}\" in compressed blocks or folded-away messages.]";
 		}
 
 		var builder = new StringBuilder();
 		builder.Append("[Search results for \"").Append(query).Append("\" — ")
-			.Append(blocks.Count).Append(" block(s), ").Append(messages.Count).Append(" folded message(s)]");
+			.Append(blockHits.Count).Append(" block(s), ").Append(messageHits.Count).Append(" folded message(s)]");
 		var shown = 0;
-		foreach (var (block, score) in blocks)
+		foreach (var hit in blockHits)
 		{
 			if (shown++ >= limit)
 			{
 				break;
 			}
 
+			var block = hit.Value;
 			builder.Append("\n\n").Append(block.BlockId).Append(" (T").Append((int)block.Tier)
 				.Append(", ").Append(block.Retired ? "retired" : block.Active ? "active" : "consumed").Append(")  ")
 				.Append(block.StartRef).Append('–').Append(block.EndRef)
-				.Append("  score ").Append(score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+				.Append("  score ").Append(hit.Score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
 			if (block.Topic is { Length: > 0 } topic)
 			{
 				builder.Append("  \"").Append(topic).Append('"');
 			}
 
-			builder.Append("\n  ").Append(PreviewAround(block.Summary, terms, 600));
+			builder.Append("\n  ").Append(PreviewAround(block.Summary, scoringTerms, 600));
 			builder.Append("\n  Use decompress({ blockId: \"").Append(block.BlockId).Append("\" }) for the full content.");
 		}
 
-		foreach (var (item, score) in messages)
+		foreach (var hit in messageHits)
 		{
 			if (shown++ >= limit)
 			{
 				break;
 			}
 
+			var item = hit.Value;
 			var text = item.Message is null ? item.Text : FoldText.FullText(item.Message);
 			builder.Append("\n\n").Append(item.Ref ?? item.Id).Append("  ")
 				.Append(item.ToolName is { Length: > 0 } tool ? "tool:" + tool : "text")
 				.Append(owner.TryGetValue(item.Id, out var blockId) ? "  block " + blockId : string.Empty)
-				.Append("  score ").Append(score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
-				.Append("\n  ").Append(PreviewAround(text, terms, 600));
+				.Append("  score ").Append(hit.Score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+				.Append("\n  ").Append(PreviewAround(text, scoringTerms, 600));
 		}
 
 		return builder.ToString();
+	}
+
+	private sealed class SearchHit<T>
+	{
+		public required T Value { get; init; }
+
+		public required SearchFeatures Features { get; init; }
+
+		public double Bm25 { get; set; }
+
+		public double Score { get; set; }
+	}
+
+	private sealed class SearchFeatures
+	{
+		public required double[] Occurrences { get; init; }
+
+		public required double[] WholeWords { get; init; }
+
+		public int Length { get; init; }
+
+		public double Lexical { get; init; }
+	}
+
+	private static SearchFeatures Measure(string text, IReadOnlyList<string> terms)
+	{
+		var occurrences = new double[terms.Count];
+		var wholeWords = new double[terms.Count];
+		double hits = 0;
+		for (var index = 0; index < terms.Count; index++)
+		{
+			var term = terms[index];
+			var (count, whole) = CountTerm(text, term);
+			occurrences[index] = count;
+			wholeWords[index] = whole;
+			// 拉丁词整词优先，但保留子串命中；CJK 没有词边界，按出现次数计。
+			hits += HasAsciiWord(term)
+				? whole + ((count - whole) * 0.35)
+				: count;
+		}
+
+		var length = Math.Max(1, text.Length / 4);
+		return new SearchFeatures
+		{
+			Occurrences = occurrences,
+			WholeWords = wholeWords,
+			Length = length,
+			Lexical = hits == 0 ? 0 : hits / Math.Sqrt(1 + (text.Length / 400.0)),
+		};
+	}
+
+	private static (int Occurrences, int WholeWords) CountTerm(string text, string term)
+	{
+		var occurrences = 0;
+		var wholeWords = 0;
+		var index = 0;
+		while ((index = text.IndexOf(term, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+		{
+			occurrences++;
+			if (HasWordBoundaries(text, index, term.Length))
+			{
+				wholeWords++;
+			}
+
+			index += Math.Max(1, term.Length);
+		}
+
+		return (occurrences, wholeWords);
+	}
+
+	/// <summary>BM25 的 tf/idf/长度归一，再混一点子串分保留旧行为。</summary>
+	private static void ApplyRanking(
+		IReadOnlyList<SearchHit<FoldBlock>> blockHits,
+		IReadOnlyList<SearchHit<FoldItem>> messageHits,
+		IReadOnlyList<string> terms)
+	{
+		var total = blockHits.Count + messageHits.Count;
+		if (total == 0)
+		{
+			return;
+		}
+
+		var documentFrequency = new int[terms.Count];
+		long totalLength = 0;
+		foreach (var hit in blockHits)
+		{
+			Accumulate(hit.Features);
+		}
+
+		foreach (var hit in messageHits)
+		{
+			Accumulate(hit.Features);
+		}
+
+		var averageLength = Math.Max(1.0, totalLength / (double)total);
+		var idf = new double[terms.Count];
+		for (var index = 0; index < terms.Count; index++)
+		{
+			var df = documentFrequency[index];
+			idf[index] = Math.Log(1 + ((total - df + 0.5) / (df + 0.5)));
+		}
+
+		double maxBm25 = 0;
+		double maxLexical = 0;
+		foreach (var hit in blockHits)
+		{
+			hit.Bm25 = Bm25(hit.Features, terms, idf, averageLength);
+			maxBm25 = Math.Max(maxBm25, hit.Bm25);
+			maxLexical = Math.Max(maxLexical, hit.Features.Lexical);
+		}
+
+		foreach (var hit in messageHits)
+		{
+			hit.Bm25 = Bm25(hit.Features, terms, idf, averageLength);
+			maxBm25 = Math.Max(maxBm25, hit.Bm25);
+			maxLexical = Math.Max(maxLexical, hit.Features.Lexical);
+		}
+
+		if (maxLexical <= 0)
+		{
+			return;
+		}
+
+		foreach (var hit in blockHits)
+		{
+			hit.Score = Combine(hit, maxBm25, maxLexical);
+		}
+
+		foreach (var hit in messageHits)
+		{
+			hit.Score = Combine(hit, maxBm25, maxLexical) * RoleWeight(hit.Value.Message);
+		}
+
+		void Accumulate(SearchFeatures features)
+		{
+			totalLength += features.Length;
+			for (var index = 0; index < terms.Count; index++)
+			{
+				if (features.Occurrences[index] > 0)
+				{
+					documentFrequency[index]++;
+				}
+			}
+		}
+
+		static double Combine<T>(SearchHit<T> hit, double maxBm25, double maxLexical) =>
+			0.7 * (maxBm25 > 0 ? hit.Bm25 / maxBm25 : 0) +
+			0.3 * (hit.Features.Lexical / maxLexical);
+
+		static double Bm25(SearchFeatures features, IReadOnlyList<string> terms, IReadOnlyList<double> idf, double averageLength)
+		{
+			const double k1 = 1.2;
+			const double b = 0.75;
+			double score = 0;
+			for (var index = 0; index < terms.Count; index++)
+			{
+				var frequency = features.Occurrences[index];
+				if (frequency <= 0)
+				{
+					continue;
+				}
+
+				score += idf[index] * (frequency * (k1 + 1)) /
+					(frequency + (k1 * (1 - b + (b * features.Length / averageLength))));
+			}
+
+			return score;
+		}
+	}
+
+	private static string[] ExpandTerms(string[] terms)
+	{
+		var expanded = new List<string>(terms.Length * 2);
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var term in terms)
+		{
+			if (seen.Add(term))
+			{
+				expanded.Add(term);
+			}
+
+			var stem = Stem(term);
+			if (stem.Length >= 2 && !string.Equals(stem, term, StringComparison.OrdinalIgnoreCase) && seen.Add(stem))
+			{
+				expanded.Add(stem);
+			}
+		}
+
+		return [.. expanded];
+	}
+
+	/// <summary>轻量英文词干：只去常见后缀，够搜索用；不碰 CJK。</summary>
+	private static string Stem(string word)
+	{
+		if (word.Length <= 3)
+		{
+			return word;
+		}
+
+		var stem = word;
+		if (stem.EndsWith("ies", StringComparison.Ordinal))
+		{
+			stem = stem[..^3] + "y";
+		}
+		else if (stem.EndsWith("ses", StringComparison.Ordinal) ||
+			stem.EndsWith("xes", StringComparison.Ordinal) ||
+			stem.EndsWith("zes", StringComparison.Ordinal) ||
+			stem.EndsWith("ches", StringComparison.Ordinal) ||
+			stem.EndsWith("shes", StringComparison.Ordinal))
+		{
+			stem = stem[..^2];
+		}
+		else if (stem.EndsWith('s') && !stem.EndsWith("ss", StringComparison.Ordinal))
+		{
+			stem = stem[..^1];
+		}
+
+		if (stem.EndsWith("ing", StringComparison.Ordinal) && stem.Length > 5)
+		{
+			stem = stem[..^3];
+		}
+
+		if (stem.EndsWith("ed", StringComparison.Ordinal) && stem.Length > 4)
+		{
+			stem = stem[..^2];
+		}
+
+		if (stem.EndsWith("ation", StringComparison.Ordinal) && stem.Length > 6)
+		{
+			stem = stem[..^3];
+		}
+		else if (stem.EndsWith("tion", StringComparison.Ordinal) && stem.Length > 5)
+		{
+			stem = stem[..^4] + "t";
+		}
+		else if (stem.EndsWith("ion", StringComparison.Ordinal) && stem.Length > 4)
+		{
+			stem = stem[..^3];
+		}
+
+		if (stem.EndsWith("ment", StringComparison.Ordinal) && stem.Length > 6)
+		{
+			stem = stem[..^4];
+		}
+
+		if (stem.EndsWith("ness", StringComparison.Ordinal) && stem.Length > 6)
+		{
+			stem = stem[..^4];
+		}
+
+		if (stem.EndsWith("ly", StringComparison.Ordinal) && stem.Length > 4)
+		{
+			stem = stem[..^2];
+		}
+
+		return stem;
 	}
 
 	/// 上游默认权重：用户意图 1.5、助手 1.0、工具噪声 0.6、块 1.0。
@@ -355,41 +615,6 @@ public static class FoldActions
 		start = Math.Max(0, end - max);
 		var snippet = text[start..end].Replace('\n', ' ').Trim();
 		return (start > 0 ? "…" : string.Empty) + snippet + (end < text.Length ? "…" : string.Empty);
-	}
-
-	/// <summary>词频按文本长度归一：长块不应该只因为长就排在前面。</summary>
-	private static double Score(string haystack, IReadOnlyList<string> terms)
-	{
-		double hits = 0;
-		foreach (var term in terms)
-		{
-			var occurrences = 0;
-			var wholeWords = 0;
-			var index = 0;
-			while ((index = haystack.IndexOf(term, index, StringComparison.OrdinalIgnoreCase)) >= 0)
-			{
-				occurrences++;
-				if (HasWordBoundaries(haystack, index, term.Length))
-				{
-					wholeWords++;
-				}
-
-				index += Math.Max(1, term.Length);
-			}
-
-			// 拉丁词按整词优先计分，但保留一部分子串命中：'auth' 仍要能搜到 'authentication'，
-			// 同时 'the' 不再和 'theater' 一样值钱。CJK 没有词边界，按出现次数计。
-			hits += HasAsciiWord(term)
-				? wholeWords + ((occurrences - wholeWords) * 0.35)
-				: occurrences;
-		}
-
-		if (hits == 0)
-		{
-			return 0;
-		}
-
-		return hits / Math.Sqrt(1 + haystack.Length / 400.0);
 	}
 
 	private static bool HasAsciiWord(string term)
