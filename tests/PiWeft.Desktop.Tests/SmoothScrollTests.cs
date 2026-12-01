@@ -397,6 +397,27 @@ public sealed class SmoothScrollTests
 	}
 
 	[Fact]
+	public void ContentShrinkWhileFollowingKeepsTheTail()
+	{
+		var view = View();
+		var latest = false;
+		using var conversation = new ConversationScroll(view, visible => latest = visible);
+		Layout(view);
+		var smooth = SmoothScroll.For(view);
+		Assert.True(conversation.Following);
+		Assert.Equal(smooth.MaxVerticalOffset, view.VerticalOffset);
+
+		// 跟底时内容缩掉一行（原总耗时行的厚高）：偏移被夹回新末尾。
+		// 夹取是布局，不是读者上滚，不能停跟尾、不能让「回到最新」闪出来。
+		((Border)view.Content!).Height(1981);
+		Layout(view);
+
+		Assert.True(conversation.Following, "a layout clamp must not be read as the reader scrolling up");
+		Assert.False(latest);
+		Assert.Equal(smooth.MaxVerticalOffset, view.VerticalOffset);
+	}
+
+	[Fact]
 	public void RepeatedKeyPressesStepImmediatelyWithoutRestartingTheCurve()
 	{
 		// 长按方向键时平台会重复发 KeyDown。每次从零速重开曲线，位移只剩单次曲线的第一小段；

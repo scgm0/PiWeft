@@ -29,7 +29,7 @@ internal sealed class ExecutionProcessView
 	private readonly TextBlock _total = new();
 	private readonly Expander _fold;
 	private readonly StackPanel _body = new();
-	private readonly StackPanel _footer;
+	private readonly Grid _footer;
 	private readonly Dictionary<string, bool> _states = [];
 	private readonly Dictionary<string, Expander> _controls = [];
 	// 组内步骤是虚拟化的：行销毁时按步骤键记住折叠状态，重建后恢复。
@@ -42,7 +42,6 @@ internal sealed class ExecutionProcessView
 	private ExecutionProcess.Stats _statsSnapshot;
 	private bool _statsValid;
 	private double? _totalDuration;
-	private bool _totalValid;
 	private string? _latestGroup;
 	private bool _automatic;
 	// 只在「流式最新组自动展开」这一条通道上跟随末尾；手动展开/恢复展开不跟随。
@@ -81,16 +80,24 @@ internal sealed class ExecutionProcessView
 			})
 			.Child(headerContent);
 		_fold = new Expander().Header(headerPill).IsExpanded(false).HoverTip(Strings.ExecutionExpandHint);
-		_total.FontSize(AppTheme.FontSizeMicro).SubtleText();
-		var collapse = new Button().Ghost().Padding(new Thickness(2, 0, 2, 0)).MinHeight(20)
+		// 隐藏与空文本就是 _totalDuration 为 null 的初始态，首次展开只需按值写一次。
+		_total.FontSize(AppTheme.FontSizeMicro).SubtleText().IsVisible(false);
+		const double footerRowHeight = 20;
+		var collapse = new Button().Ghost().Padding(new Thickness(2, 0, 2, 0)).MinHeight(footerRowHeight)
 			.Content(new StackPanel().Orientation(Orientation.Horizontal).Spacing(3)
 				.VerticalAlignment(VerticalAlignment.Center).Children(
 					new GlyphElement().Kind(GlyphKind.ChevronUp).GlyphSize(3)
 						.WithTheme((theme, glyph) => glyph.Foreground = AppTheme.For(theme).TextSubtle),
 					new TextBlock().Text(Strings.MessageCollapse).FontSize(AppTheme.FontSizeMicro).SubtleText()))
 			.OnClick(() => _fold.IsExpanded = false);
-		_footer = new StackPanel().Spacing(2).Margin(new Thickness(0, 4, 0, 0))
-			.Children(collapse, _total);
+		// 总耗时与「收起」同一行、右侧对齐：它的出现与消失都不改变过程组高度。
+		// 单独占一行时，值每帧切换会推挤滚动偏移，跟底被夹回的那一下会被
+		// ConversationScroll 当成读者上滚，凭空冒出「回到最新」。行高由行内按钮撑住。
+		_footer = new Grid().Columns("Auto,*").Margin(new Thickness(0, 4, 0, 0)).MinHeight(footerRowHeight)
+			.Children(
+				collapse.Column(0),
+				_total.Column(1).HorizontalAlignment(HorizontalAlignment.Right)
+					.VerticalAlignment(VerticalAlignment.Center));
 		View = new Border().HorizontalAlignment(HorizontalAlignment.Stretch)
 			.MaxWidth(AppTheme.MessageMaxWidth).Child(_fold.HorizontalAlignment(HorizontalAlignment.Stretch));
 		View.Tag = this;
@@ -281,14 +288,15 @@ internal sealed class ExecutionProcessView
 				.Child(new StackPanel().Spacing(2).HorizontalAlignment(HorizontalAlignment.Stretch)
 					.Children(_body.Spacing(2), _footer)));
 		}
-		var duration = _entry.DurationMs;
-		if (!_totalValid || duration != _totalDuration)
+		// 流式期 DurationMs 取自组内最后一条中间回复，新一轮请求开始就变回 null：
+		// 显示它既不是「总耗时」，也会逐帧闪烁。定稿后再显示一次。
+		var duration = _entry.IsStreaming ? null : _entry.DurationMs;
+		if (duration != _totalDuration)
 		{
-			_totalValid = true;
 			_totalDuration = duration;
 			_total.Text(duration is { } value ? Strings.ExecutionTotal(value) : string.Empty);
+			_total.IsVisible(duration is not null);
 		}
-		_total.IsVisible(duration is not null);
 		Nodes(_entry.ProcessEntries);
 		var nodes = _nodes;
 		var nodeCount = _nodeCount;

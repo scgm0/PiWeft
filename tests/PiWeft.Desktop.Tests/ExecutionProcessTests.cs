@@ -141,6 +141,48 @@ public sealed class ExecutionProcessTests
 	}
 
 	[Fact]
+	public void TotalDurationNeverResizesTheProcessGroup()
+	{
+		// 流式期 DurationMs 每换一轮请求就回到 null，又随中间回复收口出现。以前它单独占一行，
+		// 过程组高度跟着涨落，跟底被夹回的偏移会被当成读者上滚，凭空冒出「回到最新」。
+		using var focus = new TextFocusScrollGuard(new ScrollViewer());
+		ChatEntry Process(double? duration, bool streaming) => new()
+		{
+			Role = ChatRole.Process, Text = string.Empty, EntryId = "process/turn", IsStreaming = streaming,
+			ProcessEntries = [Tool("call", "output")], DurationMs = duration,
+		};
+		UIElement Create(ChatEntry entry) => entry.Role == ChatRole.Tool
+			? new ToolMessageView(entry, focus).View
+			: new AssistantMessageView(entry, _ => { }, focus).View;
+
+		var view = new ExecutionProcessView(Process(null, streaming: true), Create, focus);
+		ConversationPerformanceTests.Layout(view.View);
+		var height = view.View.DesiredSize.Height;
+		Assert.DoesNotContain(Find<TextBlock>(view.View), text => text.Text == Strings.ExecutionTotal(14_000));
+
+		// 中间回复收口：值出现了，但这一轮还没结束，不能闪出来。
+		view.Update(Process(14_000, streaming: true));
+		ConversationPerformanceTests.Layout(view.View);
+		Assert.Equal(height, view.View.DesiredSize.Height, 0.5);
+		Assert.DoesNotContain(Find<TextBlock>(view.View), text => text.Text == Strings.ExecutionTotal(14_000));
+
+		// 过程组定稿：总耗时出现一次，高度不变；它要真的排上版，不能只是文本存在但量成零尺寸。
+		view.Update(Process(14_000, streaming: false));
+		ConversationPerformanceTests.Layout(view.View);
+		Assert.Equal(height, view.View.DesiredSize.Height, 0.5);
+		var total = Assert.Single(Find<TextBlock>(view.View), text => text.Text == Strings.ExecutionTotal(14_000));
+		Assert.True(total.IsVisible);
+		Assert.True(total.Bounds.Width > 0 && total.Bounds.Height > 0, "the total must be laid out, not just present in the tree");
+
+		// 反向：继续生成把同一组重新拉回流式态，值清掉，高度仍不动。
+		view.Update(Process(null, streaming: true));
+		ConversationPerformanceTests.Layout(view.View);
+		Assert.Equal(height, view.View.DesiredSize.Height, 0.5);
+		Assert.False(total.IsVisible);
+		UiLifetime.Release(view.View);
+	}
+
+	[Fact]
 	public void AppendingAStepToAnOpenGroupKeepsTheStackRows()
 	{
 		// 回归：以前每追加一步都 RebuildStack 整块重建，展开步骤里的焦点与选区会一起丢掉。
