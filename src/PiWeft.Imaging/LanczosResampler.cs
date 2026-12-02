@@ -21,6 +21,9 @@ internal static class LanczosResampler
 {
 	private const float KernelRadius = 3f;
 
+	/// 累加器用 0..1 的归一化色，<see cref="WriteRow"/> 写出时才乘回 255。
+	private const float ToUnit = 1f / 255f;
+
 	private const int MaxBandRows = 64;
 
 	/// 一条水平重采样缓存的行数上限；分带高度 = 该值 / 纵向比例，避免缩小 10 倍时一次缓存上千行。
@@ -159,7 +162,7 @@ internal static class LanczosResampler
 		}
 	}
 
-	/// 水平重采样一整行源像素（源驱动散射，输出预乘后的 RGBA）：
+	/// 水平重采样一整行源像素（源驱动散射，输出预乘并归一化到 0..1 的 RGBA）：
 	/// 每个源像素只做一次「取字节 → 预乘」，再按预计算的反向权重加到它覆盖的每个输出像素上。
 	/// 比「每个输出像素反向收集十几个源像素」少一半以上的乘法与字节加载，而且源行顺序访问。
 	/// 四个通道用 ref 局部变量写，省掉每次写入的边界检查；不透明图连预乘都省掉。
@@ -191,17 +194,19 @@ internal static class LanczosResampler
 			float red, green, blue, alpha;
 			if (hasAlpha)
 			{
-				alpha = source[pixel + 3] * (1f / 255f);
-				red = source[pixel] * alpha;
-				green = source[pixel + 1] * alpha;
-				blue = source[pixel + 2] * alpha;
+				alpha = source[pixel + 3] * ToUnit;
+				// 预乘与归一化合成一次乘法（alpha / 255）。
+				var premultiply = alpha * ToUnit;
+				red = source[pixel] * premultiply;
+				green = source[pixel + 1] * premultiply;
+				blue = source[pixel + 2] * premultiply;
 			}
 			else
 			{
 				alpha = 1f;
-				red = source[pixel];
-				green = source[pixel + 1];
-				blue = source[pixel + 2];
+				red = source[pixel] * ToUnit;
+				green = source[pixel + 1] * ToUnit;
+				blue = source[pixel + 2] * ToUnit;
 			}
 
 			var offset = offsets[sourceX];

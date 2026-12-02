@@ -82,6 +82,59 @@ public sealed class LanczosResamplerTests
 	}
 
 	[Fact]
+	public void MidTonesSurviveDownscaling()
+	{
+		// 只用 0/255 的图案测不出归一化遗漏：中间值会被写成 255，整幅图除纯黑外全部饱和。
+		for (var size = 2; size <= 64; size *= 2)
+		{
+			const byte tone = 128;
+			var source = new byte[size * size * 4];
+			for (var index = 0; index < source.Length; index += 4)
+			{
+				source[index] = tone;
+				source[index + 1] = tone;
+				source[index + 2] = tone;
+				source[index + 3] = 255;
+			}
+
+			var resized = LanczosResampler.Resize(source, size, size, size / 2, size / 2);
+
+			for (var index = 0; index < resized.Length; index += 4)
+			{
+				Assert.InRange(resized[index], tone - 1, tone + 1);
+				Assert.InRange(resized[index + 1], tone - 1, tone + 1);
+				Assert.InRange(resized[index + 2], tone - 1, tone + 1);
+				Assert.Equal(255, resized[index + 3]);
+			}
+		}
+	}
+
+	[Fact]
+	public void SemiTransparentColoursKeepTheirValueAndAlpha()
+	{
+		// 归一化与预乘的乘法顺序错了会让半透明像素变亮或变暗。
+		const byte size = 8;
+		var source = new byte[size * size * 4];
+		for (var index = 0; index < source.Length; index += 4)
+		{
+			source[index] = 200;
+			source[index + 1] = 100;
+			source[index + 2] = 50;
+			source[index + 3] = 128;
+		}
+
+		var resized = LanczosResampler.Resize(source, size, size, 4, 4);
+
+		for (var index = 0; index < resized.Length; index += 4)
+		{
+			Assert.InRange(resized[index], 199, 200);
+			Assert.InRange(resized[index + 1], 99, 100);
+			Assert.InRange(resized[index + 2], 49, 50);
+			Assert.InRange(resized[index + 3], 127, 128);
+		}
+	}
+
+	[Fact]
 	public void UpscalingAndNonSquareTargetsProduceTheRequestedBuffer()
 	{
 		var resized = LanczosResampler.Resize(Quadrants(4, 4), 4, 4, 6, 3);
