@@ -106,7 +106,7 @@ internal sealed class LogViewer : StackPanel
 			.VerticalAlignment(VerticalAlignment.Center);
 
 		_list = new ItemsControl()
-			.FixedHeightPresenter(RowHeight)
+			.ItemsLayout(new RowsLayout { ItemHeight = RowHeight })
 			.Height(360)
 			.ItemsSource(ItemsView.Create(Array.Empty<LogRow>(), static row => row.Text))
 			.ItemPadding(Thickness.Zero)

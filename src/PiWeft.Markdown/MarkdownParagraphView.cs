@@ -1237,9 +1237,9 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		}
 	}
 
-	protected override void OnMouseLeave()
+	protected override void OnMouseLeave(MouseEventArgs args)
 	{
-		base.OnMouseLeave();
+		base.OnMouseLeave(args);
 		_pressedLink = -1;
 		_pressedImage = -1;
 		Cursor = null;

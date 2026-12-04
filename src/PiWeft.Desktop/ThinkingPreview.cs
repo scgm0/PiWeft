@@ -190,12 +190,22 @@ internal sealed class Typewriter
 /// 因为持续渲染会整窗心跳，没字可打时一帧都不该多花。
 /// 时长只是一个「每帧都转」的载体（同 SmoothScroll 拿一天的时长当纯帧触发器）：这里只看回调，
 /// 不读进度。没窗口（自检/单测）时不启动，由数据帧自己推进。
-internal sealed class StreamPump(FrameworkElement owner, Action onFrame) : IDisposable
+internal sealed class StreamPump : IDisposable
 {
 	/// 窗口隐藏到托盘后整棵会话树不可见：挂在根上的标记让所有帧泵在下一次检查时停表。
 	internal static readonly object HiddenByWindow = new();
 
+	private readonly FrameworkElement _owner;
+	private readonly Action _onFrame;
 	private readonly AnimationClock _clock = new(TimeSpan.FromDays(1), static value => value);
+
+	internal StreamPump(FrameworkElement owner, Action onFrame)
+	{
+		_owner = owner;
+		_onFrame = onFrame;
+		// 附着到行本身：未附着的时钟会让所有窗口每帧重绘，流式期间弹层窗口也跟着空转。
+		_clock.AttachTo(owner);
+	}
 
 	internal void Start()
 	{
@@ -213,8 +223,8 @@ internal sealed class StreamPump(FrameworkElement owner, Action onFrame) : IDisp
 	}
 
 	/// 这一行现在值不值得继续吃帧。三道闸，任一不过就该停：
-	/// 1) 还挂在窗口上。AnimationClock 是进程级注册，只要还有时钟在跑，宿主就进入持续渲染；
-	///    一个泄漏在已拆分行上的时钟等于把整个应用拖进满帧重绘（也会污染靠
+	/// 1) 还挂在窗口上。时钟已附着到这一行，只让它所在窗口重绘；但挂在已拆分行上的时钟
+	///    仍在脉冲里回调（每帧一次 onFrame），等于把整个应用拖进满帧计算（也会污染靠
 	///    AnimationManager 手动推帧的测试）。
 	/// 2) 祖先没有把它关掉（折叠、切走的标签页、行被回收）。
 	/// 3) 它落在祖先视口里：MewUI 按窗口绝对坐标排布滚出的内容，Bounds 与视口不相交
@@ -258,12 +268,12 @@ internal sealed class StreamPump(FrameworkElement owner, Action onFrame) : IDisp
 	/// 下一次数据帧还会走 Start，所以不会漏掉真正的恢复。
 	private void Tick(double _)
 	{
-		if (!NeedsFrames(owner))
+		if (!NeedsFrames(_owner))
 		{
 			Stop();
 			return;
 		}
-		onFrame();
+		_onFrame();
 	}
 }
 
@@ -299,9 +309,11 @@ internal sealed class MarqueeLine : Panel
 		_line = line;
 		ClipToBounds = true;
 		Add(line);
+		// 附着到本行：扫光只重画它所在窗口，不把整个应用拖进每帧渲染。
+		_sweep.AttachTo(this);
 		// 时钟每帧只做两件事：刷新相位 + 请求重画本行。看不见就不要重画：折叠、切走的标签页、
-		// 滚出组体视口、乃至整行被拆下来回收，都会让时钟留在 AnimationManager 里把宿主拖进
-		// 持续渲染，所以每一拍都过一遍 NeedsFrames。文本还在变就会再次走到测量，那里补回启动。
+		// 滚出组体视口、乃至整行被拆下来回收，都会让时钟留在 AnimationManager 里继续每帧回调，
+		// 所以每一拍都过一遍 NeedsFrames。文本还在变就会再次走到测量，那里补回启动。
 		_sweep.TickCallback = progress =>
 		{
 			if (!StreamPump.NeedsFrames(this))

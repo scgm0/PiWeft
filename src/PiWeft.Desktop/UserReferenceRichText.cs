@@ -64,7 +64,7 @@ internal static class UserReferenceRichText
 			// 长消息里浮层也贴着鼠标；主题与边界翻转仍由现有 Popup 负责。
 			HoverHints.Set(box, chip is null ? null : HintFor(chip, currentCwd(), skillLocation), hit?.Bounds);
 		};
-		box.MouseLeave += () =>
+		box.MouseLeave += _ =>
 		{
 			box.Cursor = CursorType.IBeam;
 			if (hint is null) return;

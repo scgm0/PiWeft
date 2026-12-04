@@ -47,7 +47,8 @@ internal sealed class PaneSash : FrameworkElement
 		_anchorHeight = _startingHeight();
 		if (FindVisualRoot() is Window window)
 		{
-			window.CaptureMouse(this);
+			// 捕获被抢走时不会有那次抬起；回调就此收尾，别把拖动状态挂住。
+			window.CaptureMouse(this, OnCaptureLost);
 		}
 
 		args.Handled = true;
@@ -84,16 +85,16 @@ internal sealed class PaneSash : FrameworkElement
 		InvalidateVisual();
 	}
 
-	protected override void OnMouseEnter()
+	protected override void OnMouseEnter(MouseEventArgs args)
 	{
-		base.OnMouseEnter();
+		base.OnMouseEnter(args);
 		_hot = true;
 		InvalidateVisual();
 	}
 
-	protected override void OnMouseLeave()
+	protected override void OnMouseLeave(MouseEventArgs args)
 	{
-		base.OnMouseLeave();
+		base.OnMouseLeave(args);
 		if (_dragging)
 		{
 			return;
@@ -104,10 +105,9 @@ internal sealed class PaneSash : FrameworkElement
 	}
 
 	// 捕获被抢走时不会有那次抬起；就此收尾，别把拖动状态挂住（下一次进来还以为在拖）。
-	protected override void OnMewPropertyChanged(MewProperty property)
+	private void OnCaptureLost()
 	{
-		base.OnMewPropertyChanged(property);
-		if (property != IsMouseCapturedProperty || IsMouseCaptured || !_dragging)
+		if (!_dragging)
 		{
 			return;
 		}

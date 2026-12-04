@@ -277,7 +277,8 @@ public sealed partial class MarkdownView
 		_dragSelecting = args.ClickCount == 1;
 		if (_dragSelecting && FindVisualRoot() is Window window)
 		{
-			window.CaptureMouse(this);
+			// 捕获被抢走或平台收回时不会有那次抬起：用回调收尾，拖选状态不留在「正在拖」。
+			window.CaptureMouse(this, () => _dragSelecting = false);
 		}
 		args.Handled = true;
 	}

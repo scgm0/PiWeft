@@ -55,7 +55,7 @@ internal sealed class OverlayFade
 		{
 			TickCallback = OnTick,
 			CompletedCallback = OnCompleted,
-		};
+		}.AttachTo(view);
 	}
 
 	/// 与原生弹层同一档时长与曲线：toast 这类小面积浮层用这一档，弹层怎么淡它就怎么淡。

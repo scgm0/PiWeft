@@ -365,7 +365,7 @@ public sealed class CheckpointsView
 	{
 		var lines = stat.Split('\n');
 		var list = new ItemsControl()
-			.FixedHeightPresenter(16)
+			.ItemsLayout(new RowsLayout { ItemHeight = 16 })
 			.Height(180)
 			.ItemsSource(ItemsView.Create(lines))
 			.ItemPadding(Thickness.Zero)

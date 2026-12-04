@@ -43,7 +43,7 @@ internal sealed class ConversationOutline : IDisposable
 			.Margin(new Thickness(0, AppTheme.Space2, 14, AppTheme.Space2))
 			.Children(_tracks);
 		_view.Tag = this;
-		_view.MouseLeave += HidePreview;
+		_view.MouseLeave += _ => HidePreview();
 		_view.MouseWheel += _ => HidePreview();
 		_hoverDelay.Tick += () =>
 		{
@@ -121,8 +121,8 @@ internal sealed class ConversationOutline : IDisposable
 			var row = new Button().Ghost().Padding(0).MinHeight(0).Height(_pitch).Width(RailWidth)
 				.Cursor(CursorType.Hand).Content(bar).OnClick(() => Select(railIndex));
 			row.Tag = _rendered[index];
-			row.MouseEnter += () => Hover(railIndex);
-			row.MouseLeave += HidePreview;
+			row.MouseEnter += _ => Hover(railIndex);
+			row.MouseLeave += _ => HidePreview();
 			// 键盘导航本来就慢，聚焦立即给预览，不叠加鼠标那套延迟。
 			row.GotFocus += () => Preview(railIndex);
 			row.LostFocus += HidePreview;

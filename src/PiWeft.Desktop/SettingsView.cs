@@ -787,7 +787,7 @@ public sealed class SettingsView
 				.Content(content)
 				.OnClick(() => _ = PickSearchHitAsync(position))
 				.HoverTip(hit.Entry.SectionTitle);
-			row.MouseEnter += () => SelectSearchIndex(position);
+			row.MouseEnter += _ => SelectSearchIndex(position);
 			_searchRows.Add(row);
 			_searchResults.Children(row);
 		}

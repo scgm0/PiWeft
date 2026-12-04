@@ -28,7 +28,7 @@ public sealed class FileBrowserView
 	{
 		_cwd = cwd;
 		// 目录可能有上千个条目：只实现视口附近的行，虚拟化行复用按钮与文本控件。
-		_list.FixedHeightPresenter(28).ItemPadding(Thickness.Zero).BorderThickness(0)
+		_list.ItemsLayout(new RowsLayout { ItemHeight = 28 }).ItemPadding(Thickness.Zero).BorderThickness(0)
 			.Background(AppTheme.Transparent).Padding(Thickness.Zero).SmoothScrolling();
 		_list.ItemTemplate = new DelegateTemplate<FileRow>(
 			_ => RowView(),

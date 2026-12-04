@@ -98,7 +98,7 @@ internal sealed class ModelPicker
 
 		_tree.SmoothScrolling().MaxHeight(360);
 		_tree.HorizontalScroll = ScrollMode.Disabled;
-		_tree.ItemHeight = RowHeight;
+		_tree.ItemsLayout = new RowsLayout { ItemHeight = RowHeight };
 		_tree.ItemPadding = new Thickness(6, 0, 6, 0);
 		_tree.ItemTemplate<TreeViewNode>(context =>
 		{

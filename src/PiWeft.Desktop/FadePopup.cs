@@ -150,6 +150,8 @@ internal sealed class FadePopup : IDisposable
 
 		_clock.Duration = TimeSpan.FromMilliseconds(durationMs);
 		_clock.EasingFunction = easing;
+		// 附着到正在淡的元素：只有它所在窗口吃这几帧，弹层窗口不跟着每帧重绘。
+		_clock.AttachTo(surface);
 		_clock.Start();
 	}
 

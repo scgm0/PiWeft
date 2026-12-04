@@ -22,8 +22,8 @@ internal static class SplitterChrome
 
 			thumb.Background = AppTheme.Transparent;
 			thumb.BorderBrush = AppTheme.Transparent;
-			thumb.MouseEnter += () => thumb.Background = AppTheme.HoverBackground;
-			thumb.MouseLeave += () => thumb.Background = AppTheme.Transparent;
+			thumb.MouseEnter += _ => thumb.Background = AppTheme.HoverBackground;
+			thumb.MouseLeave += _ => thumb.Background = AppTheme.Transparent;
 			thumb.MouseDown += _ => thumb.Background = AppTheme.AccentSoft;
 			thumb.MouseUp += _ => thumb.Background = thumb.IsMouseOver
 				? AppTheme.HoverBackground

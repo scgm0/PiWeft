@@ -127,7 +127,7 @@ internal sealed class TrajectoryView : IDisposable
 		// 账本只实现视口附近的行：一条会话可能有几百上千条记录，全部建控件会让打开轨迹变成
 		// 一次几百毫秒的布局。固定行高（轮头/记录/折叠组同为 28）是这里唯一的排版约定。
 		_ledger = new ItemsControl()
-			.FixedHeightPresenter(RowHeight)
+			.ItemsLayout(new RowsLayout { ItemHeight = RowHeight })
 			.ItemPadding(Thickness.Zero)
 			.BorderThickness(0)
 			.Background(AppTheme.Transparent)

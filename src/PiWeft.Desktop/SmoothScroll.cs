@@ -117,6 +117,9 @@ internal sealed class SmoothScroll : IDisposable
 		_horizontalBar = horizontalBar;
 		_lastOffset = Offset;
 		_lastMaximum = MaxVerticalOffset;
+		// 附着到视口：只有它所在窗口吃这一帧。未附着的时钟会让所有窗口每帧重绘，
+		// 侧栏、原生弹层窗口都跟着空转。
+		_clock.AttachTo(view);
 		_clock.TickCallback = Advance;
 		view.MouseWheel += RouteWheel;
 		view.MouseDown += OnMouseDown;

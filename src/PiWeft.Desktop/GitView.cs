@@ -245,7 +245,7 @@ public sealed partial class GitView : IDisposable
 
 		// 改动可能有上万条（未跟踪的构建产物、大合并）。以前一次把每行都建出来：每行约 20 个控件，
 		// 2 万条要 6 秒建树加 8 秒布局，面板打开就冻住。这里交给固定行高 presenter 只建视口内的行。
-		_changesList.FixedHeightPresenter(ChangeRowHeight)
+		_changesList.ItemsLayout(new RowsLayout { ItemHeight = ChangeRowHeight })
 			.ItemPadding(Thickness.Zero)
 			.BorderThickness(0)
 			.Background(AppTheme.Transparent)

@@ -113,8 +113,8 @@ internal sealed class MarkdownCodeBlockView : ContentControl, IMarkdownCodeView
 		}
 		_copy.Click += CopyCode;
 		_copy.WithTheme((uiTheme, button) => button.Foreground = ActionText(uiTheme));
-		_copy.MouseEnter += () => _copy.Opacity = 1;
-		_copy.MouseLeave += () => _copy.Opacity = IdleActionOpacity;
+		_copy.MouseEnter += _ => _copy.Opacity = 1;
+		_copy.MouseLeave += _ => _copy.Opacity = IdleActionOpacity;
 
 		var headerContent = new Grid().Columns("*,Auto").Children(
 			_languageChip.Column(0).VerticalAlignment(VerticalAlignment.Center),

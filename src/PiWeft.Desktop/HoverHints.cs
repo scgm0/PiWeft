@@ -34,7 +34,8 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		window.WindowStateChanged += OnWindowStateChanged;
 		window.Closed += Dispose;
 		window.MouseMove += OnMouseMove;
-		window.MouseDown += OnMouseDown;
+		// 预览事件：内层控件吃掉按下后冒泡就断了，窗口这一层收不到，提示会留到指针离开。
+		window.PreviewMouseDown += OnMouseDown;
 		window.MouseWheel += OnWheel;
 		window.KeyDown += OnKeyDown;
 	}
@@ -194,7 +195,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		_window.WindowStateChanged -= OnWindowStateChanged;
 		_window.Closed -= Dispose;
 		_window.MouseMove -= OnMouseMove;
-		_window.MouseDown -= OnMouseDown;
+		_window.PreviewMouseDown -= OnMouseDown;
 		_window.MouseWheel -= OnWheel;
 		_window.KeyDown -= OnKeyDown;
 	}
@@ -205,8 +206,8 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		public Rect? Anchor;
 		public Hint(FrameworkElement owner)
 		{
-			owner.MouseEnter += () => Begin(owner);
-			owner.MouseLeave += () => CancelOwner(owner);
+			owner.MouseEnter += _ => Begin(owner);
+			owner.MouseLeave += _ => CancelOwner(owner);
 			owner.MouseDown += _ => Cancel(owner);
 			owner.MouseWheel += _ => Cancel(owner);
 			owner.KeyDown += _ => Cancel(owner);

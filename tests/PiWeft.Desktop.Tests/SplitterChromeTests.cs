@@ -33,8 +33,8 @@ public sealed class SplitterChromeTests
 	private static void Raise(Control control, string eventName)
 	{
 		var field = typeof(UIElement).GetField(eventName, BindingFlags.Instance | BindingFlags.NonPublic);
-		var handler = field?.GetValue(control) as Action;
+		var handler = field?.GetValue(control) as Action<MouseEventArgs>;
 		Assert.NotNull(handler);
-		handler();
+		handler(new MouseEventArgs(default, default));
 	}
 }

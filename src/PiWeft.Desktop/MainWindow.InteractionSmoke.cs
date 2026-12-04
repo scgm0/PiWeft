@@ -27,8 +27,8 @@ public sealed partial class MainWindow
 					if (control is Expander expander && hint == Strings.ExecutionExpandHint)
 						expander.ExpandedChanged += expanded => Console.WriteLine($"process-expanded:{expanded}");
 				}
-				control.MouseEnter += () => Console.WriteLine($"hover-enter:{name}");
-				control.MouseLeave += () => Console.WriteLine($"hover-leave:{name}");
+				control.MouseEnter += _ => Console.WriteLine($"hover-enter:{name}");
+				control.MouseLeave += _ => Console.WriteLine($"hover-leave:{name}");
 			}
 			if (element is IVisualTreeHost tree) tree.VisitChildren(child => { Visit(child); return true; });
 		}

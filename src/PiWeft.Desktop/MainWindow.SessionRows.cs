@@ -16,7 +16,7 @@ public sealed partial class MainWindow
 		// 侧栏滚动由 TreeView 的滚动级联接住，不会冒泡到窗口根。
 		_sessionTree.MouseWheel += _ => Diagnostics.NoteInput();
 		_sessionTree.HorizontalScroll = ScrollMode.Disabled;
-		_sessionTree.ItemHeight = 36;
+		_sessionTree.ItemsLayout = new RowsLayout { ItemHeight = 36 };
 		_sessionTree.Indent = 14;
 		// TreeView 的行命中与 ScrollIntoView 按 TreeView.Padding 计算视口，内部 ScrollViewer
 		// 的 Padding 也绑定到它。只改 ScrollViewer 会让内容与命中区域错位；这里显式扩右侧槽位，
@@ -72,7 +72,7 @@ public sealed partial class MainWindow
 		HideScrollbarsWhenIdle(_chatsTree);
 		_chatsTree.SmoothScrolling().CornerRadius(AppTheme.RadiusMd);
 		_chatsTree.HorizontalScroll = ScrollMode.Disabled;
-		_chatsTree.ItemHeight = 36;
+		_chatsTree.ItemsLayout = new RowsLayout { ItemHeight = 36 };
 		_chatsTree.Indent = 0;
 		// 与「项目」视图保持一致：命中区域与滚动视口共用 TreeView.Padding。
 		_chatsTree.Padding(new Thickness(4, 4, 10, 4));
