@@ -70,13 +70,32 @@ public sealed record BrowserOptions
 	{
 		ExecutablePath = Trimmed(Environment.GetEnvironmentVariable("PI_BROWSER_CHROME")) ?? ExecutablePath,
 		UserDataDir = Trimmed(Environment.GetEnvironmentVariable("PI_BROWSER_USER_DATA_DIR")) ?? UserDataDir,
-		Headless = Environment.GetEnvironmentVariable("PI_BROWSER_HEADLESS")?.Trim().ToLowerInvariant() switch
-		{
-			"0" or "false" or "no" => false,
-			"1" or "true" or "yes" => true,
-			_ => Headless,
-		},
+		Headless = Flag(Environment.GetEnvironmentVariable("PI_BROWSER_HEADLESS")) ?? Headless,
 	};
 
 	private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+	// 不用 ToLowerInvariant 再 switch：规范化大小写会让 "TRUE" 这类输入被误读，比较本身忽略大小写更直接。
+	private static bool? Flag(string? value)
+	{
+		var text = Trimmed(value);
+		if (text is null)
+		{
+			return null;
+		}
+
+		if (bool.TryParse(text, out var flag))
+		{
+			return flag;
+		}
+
+		if (text.Equals("1", StringComparison.Ordinal) || text.Equals("yes", StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		return text.Equals("0", StringComparison.Ordinal) || text.Equals("no", StringComparison.OrdinalIgnoreCase)
+			? false
+			: null;
+	}
 }

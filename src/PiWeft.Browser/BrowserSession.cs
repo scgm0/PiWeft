@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Nodes;
 
 namespace PiWeft.Browser;
@@ -20,7 +21,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 	private IReadOnlyDictionary<string, int> _refs = new Dictionary<string, int>(StringComparer.Ordinal);
 	// 上一次知道的页面地址。动作前后要比较它来判断有没有导航，缓存住就省一次 Page.getNavigationHistory
 	// （那条响应带整段历史，最多五十项）。null 表示还没查过，冷启动那一次仍然真去问。
-	private string? _url;
+	private Uri? _url;
 
 	public BrowserSession(BrowserOptions? options = null) => _options = options ?? BrowserOptions.FromEnvironment();
 
@@ -32,6 +33,10 @@ public sealed partial class BrowserSession : IAsyncDisposable
 	/// <summary>当前快照的 ref 到 backendNodeId 映射；下一次快照或导航会换掉整张表。</summary>
 	public IReadOnlyDictionary<string, int> Refs => _refs;
 
+	[SuppressMessage(
+		"Design",
+		"CA1031:Do not catch general exception types",
+		Justification = "导航本身失败后，等事件那一步等不等得到都无关紧要，原始异常用 throw 重抛。")]
 	public async Task<BrowserSnapshot> NavigateAsync(string rawUrl, CancellationToken cancellationToken)
 	{
 		var url = BrowserUrl.Normalize(rawUrl);
@@ -166,7 +171,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 					tabs.Add(new BrowserTab
 					{
 						TargetId = id,
-						Url = ReadString(item["url"]) ?? string.Empty,
+						Url = ToUri(ReadString(item["url"]) ?? string.Empty),
 						Title = ReadString(item["title"]) ?? string.Empty,
 						Active = id == _targetId,
 					});
@@ -188,13 +193,33 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			return;
 		}
 
-		await CloseAsync().ConfigureAwait(false);
+		try
+		{
+			await CloseAsync().ConfigureAwait(false);
+		}
+		finally
+		{
+			// CloseAsync 已经放开闸门：之后再 WaitAsync 会拿到 ObjectDisposedException，
+			// 与「会话已关闭」同义。
+			_gate.Dispose();
+		}
 	}
 
 	/// <summary>
 	/// 关掉浏览器但保留会话对象：下一次调用会重新启动 Chrome。
 	/// 与 <see cref="DisposeAsync"/> 的区别是这里不置 disposed，所以 <c>browser_read close</c> 后还能用。
 	/// </summary>
+	/// <summary>接受已解析的地址。仍然走一遍 <see cref="BrowserUrl.Normalize"/>，不放宽 scheme 限制。</summary>
+	public Task<BrowserSnapshot> NavigateAsync(Uri url, CancellationToken cancellationToken)
+	{
+		ArgumentNullException.ThrowIfNull(url);
+		return NavigateAsync(url.OriginalString, cancellationToken);
+	}
+
+	// about:blank 这类内部页面也要有 Uri。构造失败说明 Chrome 给了怪值，退回空白页而不是抛。
+	private static Uri ToUri(string text) =>
+		Uri.TryCreate(text, UriKind.Absolute, out var uri) ? uri : new Uri("about:blank");
+
 	public async Task CloseAsync()
 	{
 		await _gate.WaitAsync().ConfigureAwait(false);
@@ -320,14 +345,15 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		var render = AxTree.Render(tree, _options);
 
 		var (url, title) = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
-		_url = url;
+		var location = ToUri(url);
+		_url = location;
 		var frames = await ReadCrossOriginFramesAsync(cdp, cancellationToken).ConfigureAwait(false);
 		_snapshotId++;
 		_refs = render.Refs;
 		return new BrowserSnapshot
 		{
 			SnapshotId = _snapshotId,
-			Url = url,
+			Url = location,
 			Title = title,
 			ViewportWidth = width,
 			ViewportHeight = height,

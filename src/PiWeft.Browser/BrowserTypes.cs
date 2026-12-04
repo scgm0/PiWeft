@@ -1,8 +1,28 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace PiWeft.Browser;
 
 /// <summary>浏览器工具的可预期失败：找不到 Chrome、连不上调试端口、页面加载报错。
 /// 消息直接回给模型，所以写成人能照着修的一句话。</summary>
-public sealed class BrowserException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class BrowserException : Exception
+{
+	/// <summary>创建一个没有消息的异常。</summary>
+	public BrowserException()
+	{
+	}
+
+	/// <summary>创建只带消息的异常。</summary>
+	public BrowserException(string message)
+		: base(message)
+	{
+	}
+
+	/// <summary>创建带内层异常的异常。</summary>
+	public BrowserException(string message, Exception? innerException)
+		: base(message, innerException)
+	{
+	}
+}
 
 /// <summary>一次无障碍树快照。<see cref="Refs"/> 是 ref 到 backendNodeId 的映射，
 /// 下一次动作按 ref 查它；导航或新快照会换掉整张表。</summary>
@@ -10,7 +30,8 @@ public sealed record BrowserSnapshot
 {
 	public required int SnapshotId { get; init; }
 
-	public required string Url { get; init; }
+	/// <summary>页面地址。用 Uri 而不是字符串：比较「有没有导航」时它按规范化形式判定。</summary>
+	public required Uri Url { get; init; }
 
 	public required string Title { get; init; }
 
@@ -37,6 +58,10 @@ public sealed record BrowserSnapshot
 /// 这里只带原始字节，不重复解析一遍。</summary>
 public sealed record BrowserScreenshot
 {
+	[SuppressMessage(
+		"Performance",
+		"CA1819:Properties should not return arrays",
+		Justification = "图片管线按 byte[] 接收；换只读视图会为几百 KB 的图多拷一次。")]
 	public required byte[] Bytes { get; init; }
 
 	public required string MimeType { get; init; }
@@ -47,7 +72,8 @@ public sealed record BrowserTab
 {
 	public required string TargetId { get; init; }
 
-	public required string Url { get; init; }
+	/// <summary>标签页地址。</summary>
+	public required Uri Url { get; init; }
 
 	public required string Title { get; init; }
 
@@ -106,7 +132,8 @@ public sealed record BrowserActionResult
 
 	public double Y { get; init; }
 
-	public required string Url { get; init; }
+	/// <summary>动作之后所在的地址。</summary>
+	public required Uri Url { get; init; }
 
 	public required string Title { get; init; }
 

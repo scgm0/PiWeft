@@ -129,7 +129,7 @@ public sealed partial class BrowserSession
 		var beforeUrl = _url;
 		if (beforeUrl is null)
 		{
-			beforeUrl = (await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false)).Url;
+			beforeUrl = ToUri((await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false)).Url);
 			_url = beforeUrl;
 		}
 
@@ -192,7 +192,7 @@ public sealed partial class BrowserSession
 					?? throw new BrowserException($"ref {action.Ref} 取不到对象，先重新 snapshot。");
 				var outcome = await CallAsync(
 					cdp, sessionId, objectId, SelectOption,
-					[new JsonObject { ["value"] = wanted }],
+					Args(new JsonObject { ["value"] = wanted }),
 					cancellationToken).ConfigureAwait(false);
 				if (outcome is not JsonObject selected || !Bool(selected["ok"]))
 				{
@@ -254,8 +254,10 @@ public sealed partial class BrowserSession
 		}
 
 		var after = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
-		_url = after.Url;
-		var navigated = !string.Equals(after.Url, beforeUrl, StringComparison.Ordinal);
+		var afterUrl = ToUri(after.Url);
+		_url = afterUrl;
+		// Uri 的 == 按规范化形式比较：http://a 与 http://a/ 不算导航。
+		var navigated = afterUrl != beforeUrl;
 		if (navigated)
 		{
 			try
@@ -272,7 +274,8 @@ public sealed partial class BrowserSession
 			}
 
 			after = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
-			_url = after.Url;
+			afterUrl = ToUri(after.Url);
+			_url = afterUrl;
 			// 新页面上旧编号没有意义：留着它们，下一次点击会落到碰巧复用的节点上。
 			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
 		}
@@ -283,7 +286,7 @@ public sealed partial class BrowserSession
 			Ref = action.Ref?.Trim(),
 			X = x,
 			Y = y,
-			Url = after.Url,
+			Url = afterUrl,
 			Title = after.Title,
 			Navigated = navigated,
 			Value = value,
@@ -430,7 +433,7 @@ public sealed partial class BrowserSession
 
 		var verdict = await CallAsync(
 			cdp, sessionId, objectId, CoverageCheck,
-			[new JsonObject { ["value"] = x }, new JsonObject { ["value"] = y }],
+			Args(new JsonObject { ["value"] = x }, new JsonObject { ["value"] = y }),
 			cancellationToken).ConfigureAwait(false);
 		if (verdict is JsonObject outcome && Bool(outcome["ok"]))
 		{
@@ -554,18 +557,18 @@ public sealed partial class BrowserSession
 		var rest = combination.Trim();
 		while (true)
 		{
-			var separator = rest.LastIndexOf('+');
+			var separator = rest.LastIndexOf('+', StringComparison.Ordinal);
 			if (separator <= 0 || separator == rest.Length - 1)
 			{
 				break;
 			}
 
-			var bit = rest[..separator].Trim().ToLowerInvariant() switch
+			var bit = rest[..separator].Trim().ToUpperInvariant() switch
 			{
-				"ctrl" or "control" => 2,
-				"alt" or "option" => 1,
-				"shift" => 8,
-				"meta" or "cmd" or "command" or "super" => 4,
+				"CTRL" or "CONTROL" => 2,
+				"ALT" or "OPTION" => 1,
+				"SHIFT" => 8,
+				"META" or "CMD" or "COMMAND" or "SUPER" => 4,
 				_ => 0,
 			};
 			if (bit == 0)
@@ -582,36 +585,36 @@ public sealed partial class BrowserSession
 			throw new BrowserException($"不认识的按键：{combination}。");
 		}
 
-		switch (rest.ToLowerInvariant())
+		switch (rest.ToUpperInvariant())
 		{
-			case "enter" or "return":
+			case "ENTER" or "RETURN":
 				// Chrome 靠 text 里的回车判定隐式表单提交；不带它就是一次无人理会的 keydown。
 				return (modifiers, "Enter", "Enter", 13, "\r");
-			case "tab":
+			case "TAB":
 				return (modifiers, "Tab", "Tab", 9, null);
-			case "escape" or "esc":
+			case "ESCAPE" or "ESC":
 				return (modifiers, "Escape", "Escape", 27, null);
-			case "backspace":
+			case "BACKSPACE":
 				return (modifiers, "Backspace", "Backspace", 8, null);
-			case "delete":
+			case "DELETE":
 				return (modifiers, "Delete", "Delete", 46, null);
-			case "arrowup" or "up":
+			case "ARROWUP" or "UP":
 				return (modifiers, "ArrowUp", "ArrowUp", 38, null);
-			case "arrowdown" or "down":
+			case "ARROWDOWN" or "DOWN":
 				return (modifiers, "ArrowDown", "ArrowDown", 40, null);
-			case "arrowleft" or "left":
+			case "ARROWLEFT" or "LEFT":
 				return (modifiers, "ArrowLeft", "ArrowLeft", 37, null);
-			case "arrowright" or "right":
+			case "ARROWRIGHT" or "RIGHT":
 				return (modifiers, "ArrowRight", "ArrowRight", 39, null);
-			case "home":
+			case "HOME":
 				return (modifiers, "Home", "Home", 36, null);
-			case "end":
+			case "END":
 				return (modifiers, "End", "End", 35, null);
-			case "pageup":
+			case "PAGEUP":
 				return (modifiers, "PageUp", "PageUp", 33, null);
-			case "pagedown":
+			case "PAGEDOWN":
 				return (modifiers, "PageDown", "PageDown", 34, null);
-			case "space":
+			case "SPACE":
 				return (modifiers, " ", "Space", 32, Plain(modifiers) ? " " : null);
 		}
 
@@ -732,6 +735,10 @@ public sealed partial class BrowserSession
 			? objectId
 			: null;
 	}
+
+	// 用 new JsonArray(...) 而不是集合表达式：集合表达式会落到 JsonArray.Add<T>(T)，
+	// 那是 Trim/AOT 分析器标注过的重载（要把任意 T 包成 JsonValue 需要反射）。这里元素已经是 JsonNode。
+	private static JsonArray Args(params JsonNode?[] items) => new(items);
 
 	private static async Task<JsonNode?> CallAsync(
 		CdpConnection cdp,

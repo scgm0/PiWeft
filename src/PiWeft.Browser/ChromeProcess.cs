@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net.Http;
 using System.Text;
@@ -18,10 +19,18 @@ internal sealed class ChromeProcess : IAsyncDisposable
 	};
 
 	private readonly Process _process;
+	// stderr 的排空任务。释放进程之前必须等它结束，否则它还在读一个已经 Dispose 的流。
+	private readonly Task _stderrDrain;
 
-	private ChromeProcess(Process process, Uri browserWebSocketUri, string executablePath, string userDataDir)
+	private ChromeProcess(
+		Process process,
+		Uri browserWebSocketUri,
+		string executablePath,
+		string userDataDir,
+		Task stderrDrain)
 	{
 		_process = process;
+		_stderrDrain = stderrDrain;
 		BrowserWebSocketUri = browserWebSocketUri;
 		ExecutablePath = executablePath;
 		UserDataDir = userDataDir;
@@ -33,6 +42,10 @@ internal sealed class ChromeProcess : IAsyncDisposable
 
 	public string UserDataDir { get; }
 
+	[SuppressMessage(
+		"Reliability",
+		"CA2025:Ensure tasks using IDisposable instances complete before disposal",
+		Justification = "stderr 排空任务在 DisposeAsync 里 await、在 Kill 里等 200ms，分析器不跟踪这条路径。")]
 	public static async Task<ChromeProcess> StartAsync(BrowserOptions options, CancellationToken cancellationToken)
 	{
 		var executable = options.ExecutablePath ?? ChromeLocator.Find();
@@ -71,11 +84,11 @@ internal sealed class ChromeProcess : IAsyncDisposable
 
 		// stderr 必须持续排空：管道满了 Chrome 会阻塞在写日志上。
 		var stderr = new StringBuilder();
-		_ = DrainAsync(process, stderr);
+		var drain = DrainAsync(process, stderr);
 		try
 		{
 			var endpoint = await ResolveEndpointAsync(process, userDataDir, options.LaunchTimeoutMs, stderr, cancellationToken).ConfigureAwait(false);
-			return new ChromeProcess(process, endpoint, executable, userDataDir);
+			return new ChromeProcess(process, endpoint, executable, userDataDir, drain);
 		}
 		catch
 		{
@@ -201,7 +214,9 @@ internal sealed class ChromeProcess : IAsyncDisposable
 		try
 		{
 			var body = await VersionClient
-				.GetStringAsync("http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/json/version", cancellationToken)
+				.GetStringAsync(
+					new Uri("http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/json/version"),
+					cancellationToken)
 				.ConfigureAwait(false);
 			if (JsonNode.Parse(body) is JsonObject version &&
 				version["webSocketDebuggerUrl"] is JsonValue value &&
@@ -236,6 +251,15 @@ internal sealed class ChromeProcess : IAsyncDisposable
 		}
 		finally
 		{
+			try
+			{
+				await _stderrDrain.ConfigureAwait(false);
+			}
+			catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+			{
+				// 排空任务读不到 stderr 不影响进程释放。
+			}
+
 			_process.Dispose();
 		}
 	}
@@ -244,6 +268,16 @@ internal sealed class ChromeProcess : IAsyncDisposable
 	public void Kill()
 	{
 		TryKill(_process);
+		// 排空任务读的是这个进程的 stderr。进程被杀后流会立刻结束，等一小会儿再释放句柄。
+		try
+		{
+			_stderrDrain.Wait(TimeSpan.FromMilliseconds(200));
+		}
+		catch (AggregateException)
+		{
+			// 任务本身的异常只影响 stderr 文本。
+		}
+
 		_process.Dispose();
 	}
 }

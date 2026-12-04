@@ -9,6 +9,7 @@ public static class BrowserUrl
 {
 	public static string Normalize(string raw)
 	{
+		ArgumentNullException.ThrowIfNull(raw);
 		var value = raw.Trim();
 		if (value.Length == 0)
 		{

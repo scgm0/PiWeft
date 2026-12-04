@@ -325,7 +325,7 @@ public static class BrowserTools
 			text.Append("The page navigated to ")
 				.Append(string.IsNullOrEmpty(result.Title) ? "(untitled)" : result.Title)
 				.Append(" — ")
-				.Append(result.Url)
+				.Append(result.Url.OriginalString)
 				.Append('.');
 		}
 		else
@@ -343,7 +343,7 @@ public static class BrowserTools
 				["x"] = result.X,
 				["y"] = result.Y,
 				["navigated"] = result.Navigated,
-				["url"] = result.Url,
+				["url"] = result.Url.OriginalString,
 				["value"] = result.Value,
 				["label"] = result.Label,
 				["scrollX"] = result.ScrollX,
@@ -397,7 +397,7 @@ public static class BrowserTools
 		{
 			["action"] = "snapshot",
 			["snapshotId"] = snapshot.SnapshotId,
-			["url"] = snapshot.Url,
+			["url"] = snapshot.Url.OriginalString,
 			["title"] = snapshot.Title,
 			["elements"] = snapshot.ElementCount,
 			["truncated"] = snapshot.Truncated,
@@ -411,7 +411,7 @@ public static class BrowserTools
 		{
 			["action"] = "navigate",
 			["snapshotId"] = snapshot.SnapshotId,
-			["url"] = snapshot.Url,
+			["url"] = snapshot.Url.OriginalString,
 			["title"] = snapshot.Title,
 			["elements"] = snapshot.ElementCount,
 			["truncated"] = snapshot.Truncated,
@@ -482,7 +482,7 @@ public static class BrowserTools
 			text.Append(tab.Active ? "* " : "  ")
 				.Append(string.IsNullOrEmpty(tab.Title) ? "(untitled)" : tab.Title)
 				.Append(" — ")
-				.Append(tab.Url)
+				.Append(tab.Url.OriginalString)
 				.Append('\n');
 		}
 
@@ -508,7 +508,7 @@ public static class BrowserTools
 	{
 		var title = string.IsNullOrEmpty(snapshot.Title) ? "(untitled)" : snapshot.Title;
 		var text = new StringBuilder(snapshot.Text.Length + 160);
-		text.Append("# ").Append(title).Append(" — ").AppendLine(snapshot.Url);
+		text.Append("# ").Append(title).Append(" — ").AppendLine(snapshot.Url.OriginalString);
 		text.Append("viewport ")
 			.Append(snapshot.ViewportWidth.ToString(CultureInfo.InvariantCulture))
 			.Append('x')

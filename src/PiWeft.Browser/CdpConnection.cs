@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -119,6 +120,10 @@ internal sealed class CdpConnection : IAsyncDisposable
 		}
 	}
 
+	[SuppressMessage(
+		"Design",
+		"CA1031:Do not catch general exception types",
+		Justification = "收尾路径：关连接、等泵结束都可能抛任何异常，这里没有可做的补救，只需继续释放。")]
 	public async ValueTask DisposeAsync()
 	{
 		if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -233,6 +238,10 @@ internal sealed class CdpConnection : IAsyncDisposable
 
 	private static string EventKey(string method, string? sessionId) => method + "\u0000" + (sessionId ?? string.Empty);
 
+	[SuppressMessage(
+		"Design",
+		"CA1031:Do not catch general exception types",
+		Justification = "泵的异常种类取决于对端与 socket 状态；在途请求统一在 FailAll 里失败。")]
 	private async Task PumpAsync()
 	{
 		var buffer = new byte[ReceiveChunk];
@@ -247,7 +256,17 @@ internal sealed class CdpConnection : IAsyncDisposable
 					break;
 				}
 
-				message.Write(buffer, 0, result.Count);
+				// 直接写 MemoryStream 的内部缓冲：Write 只是同步拷贝，走它多一层校验与扩容判断。
+				var start = (int)message.Length;
+				var needed = start + result.Count;
+				if (needed > message.Capacity)
+				{
+					message.Capacity = needed + ReceiveChunk;
+				}
+
+				// 先扩长度再覆盖：SetLength 会把新增区间清零，先写后扩会把刚收到的字节抹掉。
+				message.SetLength(needed);
+				buffer.AsSpan(0, result.Count).CopyTo(message.GetBuffer().AsSpan(start));
 				if (!result.EndOfMessage)
 				{
 					continue;

@@ -32,7 +32,7 @@ public sealed class BrowserSessionTests
 			var snapshot = await browser.NavigateAsync(page.Url, CancellationToken.None);
 
 			Assert.Equal("Fixture", snapshot.Title);
-			Assert.StartsWith(page.Url, snapshot.Url);
+			Assert.StartsWith(page.Url, snapshot.Url.OriginalString);
 			Assert.Equal(800, snapshot.ViewportWidth);
 			Assert.Equal(600, snapshot.ViewportHeight);
 			Assert.Contains("Hello", snapshot.Text, StringComparison.Ordinal);

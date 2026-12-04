@@ -66,7 +66,7 @@ public sealed class BrowserActionTests
 					new BrowserActionRequest { Kind = BrowserActionKind.Click, Ref = link },
 					CancellationToken.None);
 				Assert.True(clicked.Navigated);
-				Assert.EndsWith("/next", clicked.Url, StringComparison.Ordinal);
+				Assert.EndsWith("/next", clicked.Url.OriginalString, StringComparison.Ordinal);
 
 				// 旧编号在新页面上没有意义，不该继续解析。
 				var stale = await Assert.ThrowsAsync<BrowserException>(() => browser.ActAsync(
