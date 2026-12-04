@@ -5,6 +5,24 @@ using Sdcb.SimdCodecs.Png;
 
 namespace PiWeft.Imaging;
 
+/// 处理前后的尺寸。<see cref="SourceWidth"/>/<see cref="SourceHeight"/> 是原图的显示尺寸
+/// （EXIF 方向已应用，方向 5–8 的宽高已交换）；<see cref="Width"/>/<see cref="Height"/> 是返回给模型的图片尺寸。
+/// 截图与 computer-use 靠它把模型给出的坐标乘回原图；读不到文件头或处理失败时全为 0。
+public readonly record struct ImageDimensions(int SourceWidth, int SourceHeight, int Width, int Height)
+{
+	/// <summary>尺寸未知：处理失败，或文件头读不出来。</summary>
+	public static ImageDimensions None => default;
+
+	/// <summary>两套尺寸都已知。</summary>
+	public bool IsKnown => SourceWidth > 0 && SourceHeight > 0 && Width > 0 && Height > 0;
+
+	/// <summary>模型坐标换算到原图要乘的横向倍数；尺寸未知时按 1 处理。</summary>
+	public double ScaleX => IsKnown ? (double)SourceWidth / Width : 1;
+
+	/// <summary>模型坐标换算到原图要乘的纵向倍数；尺寸未知时按 1 处理。</summary>
+	public double ScaleY => IsKnown ? (double)SourceHeight / Height : 1;
+}
+
 /// 字节层结果：附件路径可以复用原始 base64 字符串，不必先编码再丢弃。
 public sealed record ImageProcessBytesResult
 {
@@ -18,6 +36,9 @@ public sealed record ImageProcessBytesResult
 	public IReadOnlyList<string> Hints { get; init; } = [];
 
 	public bool WasResized { get; init; }
+
+	/// 处理前后的尺寸。只在 <see cref="Ok"/> 为真时有意义。
+	public ImageDimensions Dimensions { get; init; } = ImageDimensions.None;
 
 	public string? Error { get; init; }
 }
@@ -35,6 +56,9 @@ public sealed record ImageProcessResult
 	public IReadOnlyList<string> Hints { get; init; } = [];
 
 	public bool WasResized { get; init; }
+
+	/// 处理前后的尺寸。只在 <see cref="Ok"/> 为真时有意义。
+	public ImageDimensions Dimensions { get; init; } = ImageDimensions.None;
 
 	public string? Error { get; init; }
 }
@@ -81,6 +105,7 @@ public static class ImagePipeline
 			MimeType = result.MimeType,
 			Hints = result.Hints,
 			WasResized = result.WasResized,
+			Dimensions = result.Dimensions,
 			Error = result.Error,
 		};
 	}
@@ -107,7 +132,8 @@ public static class ImagePipeline
 
 		if (!autoResize)
 		{
-			return BytesSuccess(normalized, normalizedMime, hints, wasResized: false);
+			// 自动缩放关掉后仍要报尺寸：坐标换算与截图工具靠它，不依赖是否重编码。
+			return BytesSuccess(normalized, normalizedMime, hints, wasResized: false, DisplayDimensions(normalized));
 		}
 
 		// 与 pi 的 resizeImageInProcess 一样先完整解码：坏图在这一步就会失败，
@@ -125,7 +151,9 @@ public static class ImagePipeline
 			displayHeight <= resize.MaxHeight &&
 			Base64Length(normalized.Length) < resize.MaxBytes)
 		{
-			return BytesSuccess(normalized, normalizedMime, hints, wasResized: false);
+			// 原样返回：模型看到的还是这张图，源尺寸与显示尺寸相同。
+			var dimensions = new ImageDimensions(displayWidth, displayHeight, displayWidth, displayHeight);
+			return BytesSuccess(normalized, normalizedMime, hints, wasResized: false, dimensions);
 		}
 
 		if (orientation != ImageOrientation.Normal)
@@ -153,7 +181,8 @@ public static class ImagePipeline
 			if (TryPick(png, jpeg, resized, currentWidth, currentHeight, qualities, resize.MaxBytes, out var data, out var mime))
 			{
 				hints.Add(DimensionNote(width, height, currentWidth, currentHeight));
-				return BytesSuccess(data, mime, hints, wasResized: true);
+				var dimensions = new ImageDimensions(width, height, currentWidth, currentHeight);
+				return BytesSuccess(data, mime, hints, wasResized: true, dimensions);
 			}
 
 			if (currentWidth == 1 && currentHeight == 1)
@@ -370,29 +399,46 @@ public static class ImagePipeline
 		Error = message,
 	};
 
+	/// 只读文件头取显示尺寸（方向 5–8 交换宽高）。未重编码的路径靠它补尺寸，不再完整解码一次。
+	private static ImageDimensions DisplayDimensions(byte[] bytes)
+	{
+		if (!ImageFormats.TryReadHeader(bytes, out var header))
+		{
+			return ImageDimensions.None;
+		}
+
+		return header.SwapsDimensions
+			? new ImageDimensions(header.Height, header.Width, header.Height, header.Width)
+			: new ImageDimensions(header.Width, header.Height, header.Width, header.Height);
+	}
+
 	private static ImageProcessBytesResult BytesSuccess(
 		byte[] bytes,
 		string mimeType,
 		IReadOnlyList<string> hints,
-		bool wasResized) => new()
+		bool wasResized,
+		ImageDimensions dimensions) => new()
 		{
 			Ok = true,
 			Bytes = bytes,
 			MimeType = mimeType,
 			Hints = hints,
 			WasResized = wasResized,
+			Dimensions = dimensions,
 		};
 
 	private static ImageProcessResult Success(
 		string data,
 		string mimeType,
 		IReadOnlyList<string> hints,
-		bool wasResized) => new()
+		bool wasResized,
+		ImageDimensions dimensions) => new()
 		{
 			Ok = true,
 			Data = data,
 			MimeType = mimeType,
 			Hints = hints,
 			WasResized = wasResized,
+			Dimensions = dimensions,
 		};
 }

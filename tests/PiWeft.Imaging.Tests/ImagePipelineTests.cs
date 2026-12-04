@@ -210,6 +210,78 @@ public sealed class ImagePipelineTests
 		Assert.Equal(Convert.ToBase64String(bytes).Length, ImagePipeline.Base64Length(bytes.Length));
 	}
 
+	[Fact]
+	public void ImagesPassedThroughReportTheSameSourceAndDisplayedDimensions()
+	{
+		var png = PngWriter.Encode(SolidRgba(8, 6, 10, 20, 30), 8, 6);
+
+		var result = ImagePipeline.Process(png, "image/png");
+
+		Assert.True(result.Ok);
+		Assert.Equal(new ImageDimensions(8, 6, 8, 6), result.Dimensions);
+		Assert.True(result.Dimensions.IsKnown);
+		Assert.Equal(1, result.Dimensions.ScaleX);
+		Assert.Equal(1, result.Dimensions.ScaleY);
+	}
+
+	[Fact]
+	public void ResizedImagesReportTheScaleBackToTheSource()
+	{
+		var jpeg = JpegEncoder.Encode(SolidRgba(3000, 2000, 120, 90, 60), 3000, 2000, 4, new JpegEncodeOptions { Quality = 90 });
+		var options = new ImageResizeOptions { MaxWidth = 512, MaxHeight = 512, JpegQuality = 80 };
+
+		var result = ImagePipeline.Process(jpeg, "image/jpeg", options);
+
+		Assert.True(result.Ok);
+		Assert.True(result.WasResized);
+		Assert.Equal(3000, result.Dimensions.SourceWidth);
+		Assert.Equal(2000, result.Dimensions.SourceHeight);
+		Assert.Equal(512, result.Dimensions.Width);
+		Assert.Equal(341, result.Dimensions.Height);
+		// 模型给的坐标乘这两个数才是原图坐标，与括注里的 5.86 同义。
+		Assert.Equal(3000d / 512, result.Dimensions.ScaleX, 6);
+		Assert.Equal(2000d / 341, result.Dimensions.ScaleY, 6);
+	}
+
+	[Fact]
+	public void ExifOrientationSwapsTheReportedSourceDimensions()
+	{
+		// 存储 40×20 + 方向 6：显示尺寸 20×40，报出来的源尺寸也应该是显示尺寸。
+		var oriented = WithOrientation(JpegEncoder.Encode(SolidRgba(40, 20, 200, 100, 50), 40, 20, 4), 6);
+
+		var result = ImagePipeline.Process(oriented, "image/jpeg", new ImageResizeOptions { MaxWidth = 10, MaxHeight = 100 });
+
+		Assert.True(result.Ok);
+		Assert.Equal(20, result.Dimensions.SourceWidth);
+		Assert.Equal(40, result.Dimensions.SourceHeight);
+		Assert.Equal(10, result.Dimensions.Width);
+		Assert.Equal(20, result.Dimensions.Height);
+	}
+
+	[Fact]
+	public void AutoResizeOffStillReportsDimensionsFromTheFileHeader()
+	{
+		var bmp = BmpEncoder.Encode(SolidRgba(10, 4, 9, 9, 9), 10, 4, 4);
+
+		var result = ImagePipeline.Process(bmp, "image/bmp", new ImageResizeOptions { MaxWidth = 2, MaxHeight = 2 }, autoResize: false);
+
+		Assert.True(result.Ok);
+		Assert.False(result.WasResized);
+		Assert.Equal(new ImageDimensions(10, 4, 10, 4), result.Dimensions);
+	}
+
+	[Fact]
+	public void FailedProcessingReportsNoDimensionsAndScaleOne()
+	{
+		var result = ImagePipeline.Process([1, 2, 3, 4, 5], "image/png");
+
+		Assert.False(result.Ok);
+		Assert.False(result.Dimensions.IsKnown);
+		// 未知时按 1 算：调用方不会把坐标乘成 0。
+		Assert.Equal(1, result.Dimensions.ScaleX);
+		Assert.Equal(1, result.Dimensions.ScaleY);
+	}
+
 	/// 在 SOI 之后插入一个只带 Orientation 标签的 EXIF APP1 段。
 	private static byte[] WithOrientation(byte[] jpeg, ushort orientation)
 	{
