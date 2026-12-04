@@ -18,6 +18,8 @@
     <PackageVersion Include="Sdcb.SimdCodecs.Gif" Version="2.0.0" />
     <PackageVersion Include="Sdcb.SimdCodecs.Webp" Version="2.0.0" />
     <PackageVersion Include="Sdcb.SimdCodecs.Bmp" Version="2.0.0" />
+    <!-- xdg-desktop-portal 的会话总线客户端。版本跟随 external/MewUI 已选的 0.94.2。 -->
+    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.94.2" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />

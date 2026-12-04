@@ -177,6 +177,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	private FoldEngine? _contextFold;
 
 	private PiWeft.Browser.BrowserSession? _browser;
+
+	private PiWeft.ComputerUse.ComputerSession? _computer;
 	private readonly IDisposable _persistence;
 	private readonly IDisposable _cacheWarmLifecycle;
 	private readonly IDisposable _modeLifecycle;
@@ -475,6 +477,20 @@ public sealed partial class CodingAgentSession : IDisposable
 				() => _agent?.Model,
 				() => Settings.Images.AutoResize));
 			builtins.Add(BrowserTools.CreateAct(EnsureBrowser));
+		}
+
+		// builtin:computer：截屏与整台桌面的输入注入，同样首次调用才建后端。默认关：
+		// 它会接管用户正在看的屏幕，误点一次就可能改掉真实文档。
+		builtins.RemoveAll(static tool =>
+			string.Equals(tool.Tool.Name, ComputerTools.ReadName, StringComparison.Ordinal) ||
+			string.Equals(tool.Tool.Name, ComputerTools.ActName, StringComparison.Ordinal));
+		if (Settings.IsBuiltinExtensionEnabled(ExtensionRules.ComputerBuiltin))
+		{
+			builtins.Add(ComputerTools.Create(
+				EnsureComputer,
+				() => _agent?.Model,
+				() => Settings.Images.AutoResize));
+			builtins.Add(ComputerTools.CreateAct(EnsureComputer));
 		}
 
 		// builtin:context-fold：上下文折叠层与四个基础工具；blockOpsEnabled 再加三个块操作。
@@ -4748,6 +4764,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 浏览器收尾走同步路径：退出时不等异步关闭，杀掉进程树就够。
 		_browser?.Kill();
 		_browser = null;
+		_computer?.Dispose();
+		_computer = null;
 		_modelTrace?.Dispose();
 		_autoTitleLifecycle?.Dispose();
 		CancelAutoTitle();
@@ -4808,6 +4826,22 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_browser = new PiWeft.Browser.BrowserSession(options.WithEnvironmentOverrides());
 		return _browser;
+	}
+
+	/// <summary>
+	/// 会话级的桌面会话。Linux 走 X11 或 Wayland（portal 截图 + uinput 注入），
+	/// Windows 走 GDI + SendInput，macOS 走 Quartz。
+	/// </summary>
+	private PiWeft.ComputerUse.ComputerSession EnsureComputer()
+	{
+		if (_computer is { } existing)
+		{
+			return existing;
+		}
+
+		_computer = PiWeft.ComputerUse.ComputerSession.Create() ?? throw new PiWeft.ComputerUse.ComputerException(
+			"没有可用的桌面后端：Linux 需要 DISPLAY 或 WAYLAND_DISPLAY，Windows 与 macOS 需要交互式登录会话。");
+		return _computer;
 	}
 
 	private ValueTask<IReadOnlyList<Message>> TransformContextAsync(

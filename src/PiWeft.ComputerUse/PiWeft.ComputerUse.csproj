@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<IsAotCompatible>true</IsAotCompatible>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<RootNamespace>PiWeft.ComputerUse</RootNamespace>
+		<AssemblyName>PiWeft.ComputerUse</AssemblyName>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="PiWeft.ComputerUse.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- 截图、输入注入全部走操作系统接口（X11/XTEST、Wayland portal、/dev/uinput、Win32、Quartz），
+		     不引 xdotool/pyautogui/kwin-mcp 这类外部程序：它们要么只覆盖 X11，要么把 Node 或 Python 运行时带进来。 -->
+		<ProjectReference Include="../PiWeft.Imaging/PiWeft.Imaging.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- 只在与 xdg-desktop-portal 通话时用；版本跟随 MewUI 已选的 0.94.2，避免同进程两份实现。 -->
+		<PackageReference Include="Tmds.DBus.Protocol" />
+	</ItemGroup>
+
+</Project>

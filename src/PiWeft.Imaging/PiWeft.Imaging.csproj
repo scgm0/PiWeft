@@ -8,6 +8,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="PiWeft.Imaging.Tests" />
+		<InternalsVisibleTo Include="PiWeft.ComputerUse" />
 	</ItemGroup>
 
 	<ItemGroup>

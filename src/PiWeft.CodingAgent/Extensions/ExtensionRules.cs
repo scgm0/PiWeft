@@ -31,9 +31,12 @@ public sealed class ExtensionRules
 	/// <summary>内置浏览器扩展名：CDP 驱动外部 Chrome 读网页，默认关。</summary>
 	public const string BrowserBuiltin = "browser";
 
+	/// <summary>内置的桌面操作扩展（<c>builtin:computer</c>）。</summary>
+	public const string ComputerBuiltin = "computer";
+
 	/// <summary>随 CLI 分发的内置扩展，顺序与 pi 的配置界面一致。</summary>
 	public static IReadOnlyList<string> BuiltinNames { get; } =
-		[McpBuiltin, LlamaCppBuiltin, CodemodeBuiltin, ToolSearchBuiltin, SubagentBuiltin, ContextFoldBuiltin, BrowserBuiltin];
+		[McpBuiltin, LlamaCppBuiltin, CodemodeBuiltin, ToolSearchBuiltin, SubagentBuiltin, ContextFoldBuiltin, BrowserBuiltin, ComputerBuiltin];
 
 	private static readonly StringComparison PathComparison =
 		OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -116,7 +119,7 @@ public sealed class ExtensionRules
 	/// <remarks>
 	/// browser 也要显式打开：它会启动一个外部 Chrome、走网络，还会把页面内容当输入交给模型。
 	/// </remarks>
-	private static readonly string[] DefaultDisabledBuiltins = [ContextFoldBuiltin, BrowserBuiltin];
+	private static readonly string[] DefaultDisabledBuiltins = [ContextFoldBuiltin, BrowserBuiltin, ComputerBuiltin];
 
 	/// <summary>判断一个内置扩展是否启用。默认关闭的扩展只在显式启用时生效。</summary>
 	public bool IsBuiltinEnabled(string name)

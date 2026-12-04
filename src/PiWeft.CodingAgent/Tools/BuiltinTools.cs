@@ -83,6 +83,9 @@ public static class BuiltinTools
 		// 浏览器两个工具都要会话级的浏览器实例，同样是占位 + 会话构造时绑定。
 		BrowserTools.CreatePlaceholder(),
 		BrowserTools.CreateActPlaceholder(),
+		// 桌面操作同样要会话级的桌面会话。
+		ComputerTools.CreatePlaceholder(),
+		ComputerTools.CreateActPlaceholder(),
 	];
 
 	public static IReadOnlyList<AgentTool> Tools(string cwd, Func<PiWeft.Ai.Model?>? model = null) =>

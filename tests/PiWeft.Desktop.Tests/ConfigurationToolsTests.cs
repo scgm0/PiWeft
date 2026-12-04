@@ -66,11 +66,14 @@ public sealed class ConfigurationToolsTests
 		Assert.Contains("tool_search", ConfigurationTools.Unavailable(rules));
 		Assert.DoesNotContain("codemode", ConfigurationTools.Unavailable(rules));
 
-		// browser 默认关闭，要显式打开才与目录一致。
-		var browserOn = new PiWeft.CodingAgent.Extensions.ExtensionRules([], ["+builtin:browser"]);
-		Assert.Equal(ConfigurationTools.Catalog, ConfigurationTools.Available(browserOn));
-		Assert.Empty(ConfigurationTools.Unavailable(browserOn));
-		Assert.Contains("browser_read", ConfigurationTools.Unavailable(new PiWeft.CodingAgent.Extensions.ExtensionRules([], [])));
+		// browser 与 computer 默认关闭，都要显式打开才与目录一致。
+		var builtinsOn = new PiWeft.CodingAgent.Extensions.ExtensionRules([], ["+builtin:browser", "+builtin:computer"]);
+		Assert.Equal(ConfigurationTools.Catalog, ConfigurationTools.Available(builtinsOn));
+		Assert.Empty(ConfigurationTools.Unavailable(builtinsOn));
+		var defaults = ConfigurationTools.Unavailable(new PiWeft.CodingAgent.Extensions.ExtensionRules([], []));
+		Assert.Contains("browser_read", defaults);
+		Assert.Contains("computer_read", defaults);
+		Assert.Contains("computer_act", defaults);
 	}
 
 	[Fact]
