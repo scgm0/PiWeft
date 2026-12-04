@@ -15,6 +15,7 @@
 	<ItemGroup>
 		<ProjectReference Include="../PiWeft.Ai/PiWeft.Ai.csproj" />
 		<ProjectReference Include="../PiWeft.Agent/PiWeft.Agent.csproj" />
+		<ProjectReference Include="../PiWeft.Browser/PiWeft.Browser.csproj" />
 		<ProjectReference Include="../PiWeft.Imaging/PiWeft.Imaging.csproj" />
 		<ProjectReference Include="../PiWeft.JavaScript/PiWeft.JavaScript.csproj" />
 	</ItemGroup>

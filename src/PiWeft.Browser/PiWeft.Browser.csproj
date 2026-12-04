@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<IsAotCompatible>true</IsAotCompatible>
+		<RootNamespace>PiWeft.Browser</RootNamespace>
+		<AssemblyName>PiWeft.Browser</AssemblyName>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="PiWeft.Browser.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- 只用 ClientWebSocket 与 System.Text.Json 说 CDP，不引 Playwright/Puppeteer：
+		     两者都带 Node 驱动或重反射，与 NativeAOT 和无第三方依赖的约定冲突。 -->
+		<ProjectReference Include="../PiWeft.Ai/PiWeft.Ai.csproj" />
+		<ProjectReference Include="../PiWeft.Imaging/PiWeft.Imaging.csproj" />
+	</ItemGroup>
+
+</Project>

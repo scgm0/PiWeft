@@ -2,6 +2,7 @@
   <Folder Name="/src/">
 	<Project Path="src/PiWeft.Ai/PiWeft.Ai.csproj" />
 	<Project Path="src/PiWeft.Agent/PiWeft.Agent.csproj" />
+	<Project Path="src/PiWeft.Browser/PiWeft.Browser.csproj" />
 	<Project Path="src/PiWeft.CodingAgent/PiWeft.CodingAgent.csproj" />
 	<Project Path="src/PiWeft.Imaging/PiWeft.Imaging.csproj" />
 	<Project Path="src/PiWeft.JavaScript/PiWeft.JavaScript.csproj" />
@@ -13,6 +14,7 @@
   <Folder Name="/tests/">
 	<Project Path="tests/PiWeft.Ai.Tests/PiWeft.Ai.Tests.csproj" />
 	<Project Path="tests/PiWeft.Agent.Tests/PiWeft.Agent.Tests.csproj" />
+	<Project Path="tests/PiWeft.Browser.Tests/PiWeft.Browser.Tests.csproj" />
 	<Project Path="tests/PiWeft.CodingAgent.Tests/PiWeft.CodingAgent.Tests.csproj" />
 	<Project Path="tests/PiWeft.Cli.Tests/PiWeft.Cli.Tests.csproj" />
 	<Project Path="tests/PiWeft.Imaging.Tests/PiWeft.Imaging.Tests.csproj" />

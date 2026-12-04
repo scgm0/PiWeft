@@ -80,6 +80,9 @@ public static class BuiltinTools
 		// codemode 的可调用工具集来自会话，这里先放占位，会话构造时再重新绑定
 		// （见 CodingAgentSession）。
 		CodeModeTool.CreatePlaceholder(),
+		// 浏览器两个工具都要会话级的浏览器实例，同样是占位 + 会话构造时绑定。
+		BrowserTools.CreatePlaceholder(),
+		BrowserTools.CreateActPlaceholder(),
 	];
 
 	public static IReadOnlyList<AgentTool> Tools(string cwd, Func<PiWeft.Ai.Model?>? model = null) =>

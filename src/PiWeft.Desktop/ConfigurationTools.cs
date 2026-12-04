@@ -12,7 +12,7 @@ internal static class ConfigurationTools
 	public static IReadOnlyList<string> Catalog { get; } = BuildCatalog();
 
 	public static bool IsExtension(string name) =>
-		name is "codemode" or "tool_search";
+		name is "codemode" or "tool_search" or "browser_read" or "browser_act";
 
 	/// 被 <c>settings.extensions</c> 关掉的内置扩展对应的工具名。这些工具留在 defaultTools 里也不会加载。
 	public static IReadOnlySet<string> Unavailable(ExtensionRules rules)
@@ -28,6 +28,12 @@ internal static class ConfigurationTools
 			names.Add("tool_search");
 		}
 
+		if (!rules.IsBuiltinEnabled(ExtensionRules.BrowserBuiltin))
+		{
+			names.Add("browser_read");
+			names.Add("browser_act");
+		}
+
 		return names;
 	}
 
@@ -39,6 +45,7 @@ internal static class ConfigurationTools
 		{
 			"codemode" => rules.IsBuiltinEnabled(ExtensionRules.CodemodeBuiltin),
 			"tool_search" => rules.IsBuiltinEnabled(ExtensionRules.ToolSearchBuiltin),
+			"browser_read" or "browser_act" => rules.IsBuiltinEnabled(ExtensionRules.BrowserBuiltin),
 			_ => true,
 		}),
 	];
@@ -47,7 +54,7 @@ internal static class ConfigurationTools
 	{
 		// 与 BuiltinTools.Create 一致：powershell 在所有平台都在目录里（PiDeck 的目录也只列一份），
 		// 默认不启用，非 Windows 执行时才报错。codemode 同理，只是多一个扩展分组。
-		List<string> names = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "todo", "ask_question", "tool_search", "codemode"];
+		List<string> names = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "todo", "ask_question", "tool_search", "codemode", "browser_read", "browser_act"];
 		return names;
 	}
 

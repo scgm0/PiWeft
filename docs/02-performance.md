@@ -197,6 +197,20 @@
 - 已修：设置页关窗确认只捕 `InvalidOperationException`，其它异常让窗口带着未保存草稿关闭且 `_exitRequested` 不复位。现在任何异常都按取消处理并记日志。
 - 已核对未修：`LiveActivityClock`/`LiveDurationClock` 在隐藏时仍每 100 ms/1 s 改文本（剩余约 5% CPU 的一部分）；`AgentLoop` 单条消息内的工具并发无上限；`CloseTabAsync` 仍是 fire-and-forget。三项收益小或改动面大，暂留。
 
+## 本轮审计记录（2026-12-04）
+
+口径：`dotnet build PiWeft.slnx` 零警告；浏览器侧用 Wikipedia 的 Chromium 条目做样本（`Accessibility.getFullAXTree` 的 result 3 008 538 字节），同一进程内预热一轮后取 5 次最小值，分配用 `GC.GetAllocatedBytesForCurrentThread()`，输出哈希用来确认两条路径渲染结果逐字节相同。
+
+- 已修（性能）：AX 树先 `JsonNode.Parse` 再渲染，3 MB JSON 摊成几十万个 JsonObject，耗时 121.8 ms、分配 39.1 MB。改成 `CdpConnection.SendRawAsync` 切出 result 的原始字节（`Utf8JsonReader` 只扫顶层键，不建对象），`AxTree.Render` 流式读成节点：23.3 ms、5.4 MB，渲染文本的 SHA-256 与旧路径一致。
+- 已修（性能）：`PumpAsync` 每条消息 `MemoryStream.ToArray()` 复制一次，快照响应几百 KB 直接落进大对象堆。改成 `GetBuffer().AsSpan(0, Length)` 直接解析。
+- 已修（性能）：发送侧 `Encoding.UTF8.GetBytes(message.ToJsonString())` 先生成一条 JSON 字符串再转字节。改成复用 `ArrayBufferWriter<byte>` 加 `Utf8JsonWriter` 直接写 UTF-8（不用 `JsonSerializer`：对 JsonNode 会走反射序列化，AOT 下有 IL3050 警告）。
+- 已修（性能）：截图响应走 `JsonNode` 再用 `Convert.FromBase64String`，几百 KB 的 base64 会先变成同长度字符串。`ScreenshotPayload` 直接拿值的 UTF-8 切片走 `Base64.DecodeFromUtf8`。
+- 已修（性能）：每次动作前后各问一次 `Page.getNavigationHistory`（响应带整段历史）。改为在快照与动作里记下地址，动作前用缓存比，动作后问一次。
+- 已修（性能）：`AxTree` 里 `Collapse` 对每个名字都新建 StringBuilder，`StaticText` 判定还会把同一个父节点的名字折叠几十遍；根节点靠 childIds 反推要多建一个集合、多遍历一遍。改为无空白时直接返回原串、按节点缓存折叠结果、根判定直接用 `ParentId`。单看这几项在总耗时里只占几个百分点，主要成本在解析，但没有理由留着。
+- 已修（bug）：`SendRawAsync` 遇到 `{"id":x,"error":{...}}` 会把错误当成空结果，AX 树失败会表现成「页面没有无障碍树」。空 result 时解析一次 error 并抛 `BrowserException`。
+- 已修（bug）：`Base64.DecodeFromUtf8` 的参数顺序是 `bytesConsumed` 在前、`bytesWritten` 在后；用错会把消耗长度当写入长度，截图直接抛 `ArgumentOutOfRangeException`。由新增的 `ScreenshotPayloadTests`（3 项，纯函数不联网）抓到。
+- 已核对未改：`ReadCrossOriginFramesAsync` 每次快照问一次 `Target.getTargets`，多标签页时带几十个 target 信息。改成事件缓存要引入 `Target.setDiscoverTargets` 的订阅状态，收益在快照量级下不明显，暂留。
+
 ## 诊断面板
 
 设置 → 维护 → 性能诊断，默认关闭；关闭时调用点只做一次布尔判断。打开后实时区每秒原地更新文本与帧条，不重建控件树；面板摘下或暂停刷新后脉冲停止。按钮提供暂停/继续、刷新、压堆、清空、打开目录与导出 Chrome Trace。

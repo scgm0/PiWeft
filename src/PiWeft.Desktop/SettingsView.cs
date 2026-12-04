@@ -1481,6 +1481,8 @@ public sealed class SettingsView
 				onChanged: value => SetBuiltinExtension(snapshot, name, value)));
 		}
 
+		// 浏览器可执行文件紧跟在它的开关下面：没有浏览器时这条最可能是用户下一步要改的。
+
 		// builtin: 条目在上面的内置分组里单独画，不在「已安装扩展」里重列一遍。
 		var discovered = descriptors
 			.Where(static descriptor => !descriptor.Builtin)
@@ -1580,6 +1582,7 @@ public sealed class SettingsView
 		ExtensionRules.ToolSearchBuiltin => Strings.SettingsBuiltinToolSearchHint,
 		ExtensionRules.SubagentBuiltin => Strings.SettingsBuiltinSubagentHint,
 		ExtensionRules.ContextFoldBuiltin => Strings.SettingsBuiltinContextFoldHint,
+		ExtensionRules.BrowserBuiltin => Strings.SettingsBuiltinBrowserHint,
 		_ => string.Empty,
 	};
 

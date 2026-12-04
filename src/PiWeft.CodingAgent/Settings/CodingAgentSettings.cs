@@ -116,6 +116,9 @@ public sealed record CodingAgentSettings
 
 	public ImagesSettings Images { get; init; } = new();
 
+	/// 浏览器工具的参数，对应 <c>settings.browser</c>。空值→自动探测。
+	public BrowserSettings Browser { get; init; } = new();
+
 	/// <summary>上下文折叠策略，对应 <c>settings.contextFold</c>。</summary>
 	public ContextFoldSettings ContextFold { get; init; } = new();
 
@@ -580,6 +583,35 @@ public sealed record CodingAgentSettings
 			}
 		}
 
+		// browser 整块按写侧形状落盘：没配的键删掉，未建模的键（上游新增项）保持不动。
+		if (root["browser"] is not JsonObject browser)
+		{
+			browser = [];
+		}
+
+		SetOrClear(browser, "executablePath", NullIfBlank(file.Browser?.ExecutablePath) is { } executablePath ? JsonValue.Create(executablePath) : null);
+		SetOrClear(browser, "userDataDir", NullIfBlank(file.Browser?.UserDataDir) is { } userDataDir ? JsonValue.Create(userDataDir) : null);
+		SetOrClear(browser, "headless", file.Browser?.Headless is { } headless ? JsonValue.Create(headless) : null);
+		SetOrClear(browser, "viewportWidth", file.Browser?.ViewportWidth is { } viewportWidth ? JsonValue.Create(viewportWidth) : null);
+		SetOrClear(browser, "viewportHeight", file.Browser?.ViewportHeight is { } viewportHeight ? JsonValue.Create(viewportHeight) : null);
+		SetOrClear(browser, "maxSnapshotElements", file.Browser?.MaxSnapshotElements is { } maxSnapshotElements ? JsonValue.Create(maxSnapshotElements) : null);
+		SetOrClear(browser, "maxSnapshotChars", file.Browser?.MaxSnapshotChars is { } maxSnapshotChars ? JsonValue.Create(maxSnapshotChars) : null);
+		SetOrClear(browser, "maxNameChars", file.Browser?.MaxNameChars is { } maxNameChars ? JsonValue.Create(maxNameChars) : null);
+		SetOrClear(browser, "navigateTimeoutMs", file.Browser?.NavigateTimeoutMs is { } navigateTimeoutMs ? JsonValue.Create(navigateTimeoutMs) : null);
+		SetOrClear(browser, "actionTimeoutMs", file.Browser?.ActionTimeoutMs is { } actionTimeoutMs ? JsonValue.Create(actionTimeoutMs) : null);
+		SetOrClear(browser, "screenshotQuality", file.Browser?.ScreenshotQuality is { } screenshotQuality ? JsonValue.Create(screenshotQuality) : null);
+		SetOrClear(browser, "screenshotMaxPngBytes", file.Browser?.ScreenshotMaxPngBytes is { } screenshotMaxPngBytes ? JsonValue.Create(screenshotMaxPngBytes) : null);
+		SetOrClear(browser, "launchTimeoutMs", file.Browser?.LaunchTimeoutMs is { } launchTimeoutMs ? JsonValue.Create(launchTimeoutMs) : null);
+
+		if (browser.Count == 0)
+		{
+			root.Remove("browser");
+		}
+		else
+		{
+			root["browser"] = browser;
+		}
+
 		Write(root, "transport", file.Transport);
 		if (file.SteeringMode is not null)
 		{
@@ -731,6 +763,18 @@ public sealed record CodingAgentSettings
 		root[name] = node;
 	}
 
+	private static void SetOrClear(JsonObject section, string name, JsonNode? value)
+	{
+		if (value is null)
+		{
+			section.Remove(name);
+		}
+		else
+		{
+			section[name] = value;
+		}
+	}
+
 	private static void Write(JsonObject root, string name, int? value)
 	{
 		if (value is not null)
@@ -738,6 +782,42 @@ public sealed record CodingAgentSettings
 			root[name] = JsonValue.Create(value.Value);
 		}
 	}
+
+	/// 空字符串与空白串都当作「没配置」：设置页里清空输入框就该回到自动探测。
+	private static string? NullIfBlank(string? value) =>
+		string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+	/// 数字配置的读侧：非正数当没配，越界夹到范围内。
+	/// 设置页写入前已经校验过，这里兜住手改配置文件的情况——一个手误不该让工具卡死或吐出一次几十万 token 的快照。
+	private static int Clamp(int? project, int? global, int fallback, int min, int max) =>
+		Math.Clamp(Positive(project) ?? Positive(global) ?? fallback, min, max);
+
+	private static int? Positive(int? value) => value is > 0 ? value : null;
+
+	/// 写侧只保留偏离默认的键；全部等于默认时返回 <see langword="null"/>，整个 browser 块都不写。
+	public static BrowserFile? ToBrowserFile(BrowserSettings settings)
+	{
+		var file = new BrowserFile
+		{
+			ExecutablePath = NullIfBlank(settings.ExecutablePath),
+			UserDataDir = NullIfBlank(settings.UserDataDir),
+			Headless = settings.Headless ? null : false,
+			ViewportWidth = Diff(settings.ViewportWidth, BrowserSettings.DefaultViewportWidth),
+			ViewportHeight = Diff(settings.ViewportHeight, BrowserSettings.DefaultViewportHeight),
+			MaxSnapshotElements = Diff(settings.MaxSnapshotElements, BrowserSettings.DefaultMaxSnapshotElements),
+			MaxSnapshotChars = Diff(settings.MaxSnapshotChars, BrowserSettings.DefaultMaxSnapshotChars),
+			MaxNameChars = Diff(settings.MaxNameChars, BrowserSettings.DefaultMaxNameChars),
+			NavigateTimeoutMs = Diff(settings.NavigateTimeoutMs, BrowserSettings.DefaultNavigateTimeoutMs),
+			ActionTimeoutMs = Diff(settings.ActionTimeoutMs, BrowserSettings.DefaultActionTimeoutMs),
+			ScreenshotQuality = Diff(settings.ScreenshotQuality, BrowserSettings.DefaultScreenshotQuality),
+			ScreenshotMaxPngBytes = Diff(settings.ScreenshotMaxPngBytes, BrowserSettings.DefaultScreenshotMaxPngBytes),
+			LaunchTimeoutMs = Diff(settings.LaunchTimeoutMs, BrowserSettings.DefaultLaunchTimeoutMs),
+		};
+
+		return file == new BrowserFile() ? null : file;
+	}
+
+	private static int? Diff(int value, int fallback) => value == fallback ? null : value;
 
 	private static void Write(JsonObject root, string name, List<string>? values)
 	{
@@ -907,6 +987,24 @@ public sealed record CodingAgentSettings
 			BlockImages = project?.Images?.BlockImages ?? global?.Images?.BlockImages ?? false,
 		},
 		ContextFold = MergeContextFold(global?.ContextFold, project?.ContextFold),
+		// 每个键都按「项目 > 全局 > 默认」取值；越界的数字夹到范围内，
+		// 非正数当没配。设置页写进来的值已经校验过，这里兜住手改配置文件的情况。
+		Browser = new BrowserSettings
+		{
+			ExecutablePath = NullIfBlank(project?.Browser?.ExecutablePath) ?? NullIfBlank(global?.Browser?.ExecutablePath),
+			UserDataDir = NullIfBlank(project?.Browser?.UserDataDir) ?? NullIfBlank(global?.Browser?.UserDataDir),
+			Headless = project?.Browser?.Headless ?? global?.Browser?.Headless ?? true,
+			ViewportWidth = Clamp(project?.Browser?.ViewportWidth, global?.Browser?.ViewportWidth, BrowserSettings.DefaultViewportWidth, BrowserSettings.MinViewportWidth, BrowserSettings.MaxViewportWidth),
+			ViewportHeight = Clamp(project?.Browser?.ViewportHeight, global?.Browser?.ViewportHeight, BrowserSettings.DefaultViewportHeight, BrowserSettings.MinViewportHeight, BrowserSettings.MaxViewportHeight),
+			MaxSnapshotElements = Clamp(project?.Browser?.MaxSnapshotElements, global?.Browser?.MaxSnapshotElements, BrowserSettings.DefaultMaxSnapshotElements, BrowserSettings.MinMaxSnapshotElements, BrowserSettings.MaxMaxSnapshotElements),
+			MaxSnapshotChars = Clamp(project?.Browser?.MaxSnapshotChars, global?.Browser?.MaxSnapshotChars, BrowserSettings.DefaultMaxSnapshotChars, BrowserSettings.MinMaxSnapshotChars, BrowserSettings.MaxMaxSnapshotChars),
+			MaxNameChars = Clamp(project?.Browser?.MaxNameChars, global?.Browser?.MaxNameChars, BrowserSettings.DefaultMaxNameChars, BrowserSettings.MinMaxNameChars, BrowserSettings.MaxMaxNameChars),
+			NavigateTimeoutMs = Clamp(project?.Browser?.NavigateTimeoutMs, global?.Browser?.NavigateTimeoutMs, BrowserSettings.DefaultNavigateTimeoutMs, BrowserSettings.MinNavigateTimeoutMs, BrowserSettings.MaxNavigateTimeoutMs),
+			ActionTimeoutMs = Clamp(project?.Browser?.ActionTimeoutMs, global?.Browser?.ActionTimeoutMs, BrowserSettings.DefaultActionTimeoutMs, BrowserSettings.MinActionTimeoutMs, BrowserSettings.MaxActionTimeoutMs),
+			ScreenshotQuality = Clamp(project?.Browser?.ScreenshotQuality, global?.Browser?.ScreenshotQuality, BrowserSettings.DefaultScreenshotQuality, BrowserSettings.MinScreenshotQuality, BrowserSettings.MaxScreenshotQuality),
+			ScreenshotMaxPngBytes = Clamp(project?.Browser?.ScreenshotMaxPngBytes, global?.Browser?.ScreenshotMaxPngBytes, BrowserSettings.DefaultScreenshotMaxPngBytes, BrowserSettings.MinScreenshotMaxPngBytes, BrowserSettings.MaxScreenshotMaxPngBytes),
+			LaunchTimeoutMs = Clamp(project?.Browser?.LaunchTimeoutMs, global?.Browser?.LaunchTimeoutMs, BrowserSettings.DefaultLaunchTimeoutMs, BrowserSettings.MinLaunchTimeoutMs, BrowserSettings.MaxLaunchTimeoutMs),
+		},
 		Transport = NormalizeTransport(project?.Transport ?? global?.Transport),
 		Compaction = new CompactionSettings
 		{
@@ -1224,6 +1322,9 @@ public sealed record CodingAgentSettings
 				AutoResize = settings.Images.AutoResize ? null : false,
 				BlockImages = settings.Images.BlockImages ? true : null,
 			},
+		// 与 images 同一条规则：只写偏离默认的值。没配过 browser 的文件不该多出一个键，
+		// 也不该出现一份「本端口认为的默认值」清单。
+		Browser = ToBrowserFile(settings.Browser),
 		// 只写用户真正改过的值：默认形状每次保存都追加 transport / httpIdleTimeoutMs，
 		// 会把配置文件写成一份「本端口认为的默认值」清单，也让人 diff 不出自己改了什么。
 		Transport = settings.Transport == "auto" ? null : settings.Transport,
@@ -1403,6 +1504,8 @@ public sealed record SettingsFile
 
 	public ImagesFile? Images { get; init; }
 
+	public BrowserFile? Browser { get; init; }
+
 	public ContextFoldFile? ContextFold { get; init; }
 
 	public string? Transport { get; init; }
@@ -1554,6 +1657,127 @@ public sealed record ImagesFile
 	public bool? AutoResize { get; init; }
 
 	public bool? BlockImages { get; init; }
+}
+
+/// 生效值：<c>settings.browser</c> 的每个键都可配，默认值与 <c>BrowserOptions</c> 一致。
+/// <para>可执行文件为空时由 <c>ChromeLocator</c> 探测。</para>
+public sealed record BrowserSettings
+{
+	public const int DefaultViewportWidth = 1280;
+
+	public const int DefaultViewportHeight = 800;
+
+	public const int DefaultMaxSnapshotElements = 2_000;
+
+	public const int DefaultMaxSnapshotChars = 48_000;
+
+	public const int DefaultMaxNameChars = 200;
+
+	public const int DefaultNavigateTimeoutMs = 30_000;
+
+	public const int DefaultActionTimeoutMs = 20_000;
+
+	public const int DefaultScreenshotQuality = 90;
+
+	public const int DefaultScreenshotMaxPngBytes = 512 * 1024;
+
+	public const int DefaultLaunchTimeoutMs = 20_000;
+
+	public const int MinViewportWidth = 320;
+
+	public const int MaxViewportWidth = 7_680;
+
+	public const int MinViewportHeight = 240;
+
+	public const int MaxViewportHeight = 4_320;
+
+	public const int MinMaxSnapshotElements = 1;
+
+	public const int MaxMaxSnapshotElements = 100_000;
+
+	public const int MinMaxSnapshotChars = 1_000;
+
+	public const int MaxMaxSnapshotChars = 1_000_000;
+
+	public const int MinMaxNameChars = 16;
+
+	public const int MaxMaxNameChars = 4_000;
+
+	public const int MinNavigateTimeoutMs = 1_000;
+
+	public const int MaxNavigateTimeoutMs = 600_000;
+
+	public const int MinActionTimeoutMs = 500;
+
+	public const int MaxActionTimeoutMs = 600_000;
+
+	public const int MinLaunchTimeoutMs = 1_000;
+
+	public const int MaxLaunchTimeoutMs = 600_000;
+
+	public const int MinScreenshotQuality = 1;
+
+	public const int MaxScreenshotQuality = 100;
+
+	public const int MinScreenshotMaxPngBytes = 16 * 1024;
+
+	public const int MaxScreenshotMaxPngBytes = 64 * 1024 * 1024;
+
+	public string? ExecutablePath { get; init; }
+
+	public string? UserDataDir { get; init; }
+
+	public bool Headless { get; init; } = true;
+
+	public int ViewportWidth { get; init; } = DefaultViewportWidth;
+
+	public int ViewportHeight { get; init; } = DefaultViewportHeight;
+
+	public int MaxSnapshotElements { get; init; } = DefaultMaxSnapshotElements;
+
+	public int MaxSnapshotChars { get; init; } = DefaultMaxSnapshotChars;
+
+	public int MaxNameChars { get; init; } = DefaultMaxNameChars;
+
+	public int NavigateTimeoutMs { get; init; } = DefaultNavigateTimeoutMs;
+
+	public int ActionTimeoutMs { get; init; } = DefaultActionTimeoutMs;
+
+	public int ScreenshotQuality { get; init; } = DefaultScreenshotQuality;
+
+	public int ScreenshotMaxPngBytes { get; init; } = DefaultScreenshotMaxPngBytes;
+
+	public int LaunchTimeoutMs { get; init; } = DefaultLaunchTimeoutMs;
+}
+
+/// <summary><c>settings.browser</c> 的写侧形状：全部可空，null 表示没配、用默认或继承。</summary>
+public sealed record BrowserFile
+{
+	public string? ExecutablePath { get; init; }
+
+	public string? UserDataDir { get; init; }
+
+	public bool? Headless { get; init; }
+
+	public int? ViewportWidth { get; init; }
+
+	public int? ViewportHeight { get; init; }
+
+	public int? MaxSnapshotElements { get; init; }
+
+	public int? MaxSnapshotChars { get; init; }
+
+	public int? MaxNameChars { get; init; }
+
+	public int? NavigateTimeoutMs { get; init; }
+
+	public int? ActionTimeoutMs { get; init; }
+
+	public int? ScreenshotQuality { get; init; }
+
+	public int? ScreenshotMaxPngBytes { get; init; }
+
+	public int? LaunchTimeoutMs { get; init; }
 }
 
 public sealed record CompactionModelOverrideFile

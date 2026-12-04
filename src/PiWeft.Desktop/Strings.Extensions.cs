@@ -38,6 +38,33 @@ public static partial class Strings
 	public const string SettingsBuiltinToolSearchHint = "tool_search 工具；deferred exposure 的服务器依赖它。";
 	public const string SettingsBuiltinSubagentHint = "delegate 系列工具：把任务交给子代理，最终回复回到父会话。";
 	public const string SettingsBuiltinContextFoldHint = "上下文折叠：模型自己把已消费的区间压成可还原的摘要块，compress / decompress / search_context / acp_status 四个工具。";
+	public const string SettingsBuiltinBrowserHint = "浏览器：启动一个独立 profile 的 Chrome，用 CDP 把页面读成带 ref 的无障碍树，或截图。默认关，打开后才有 browser_read。";
+	public const string SettingsBrowserGroup = "浏览器";
+	public const string SettingsBrowserGroupHint = "builtin:browser 的启动参数与各项上限，写进 settings.json 的 browser。留空回到默认值，改动在下次新建会话生效。";
+	public const string SettingsBrowserLaunch = "启动";
+	public const string SettingsBrowserExecutable = "可执行文件";
+	public const string SettingsBrowserExecutableHint = "留空则自动探测 Chrome / Chromium / Edge / Brave；填绝对路径就用指定的浏览器。";
+	public const string SettingsBrowserExecutableMissing = "没有探测到浏览器，请填写路径。";
+	public const string SettingsBrowserProfile = "profile 目录";
+	public const string SettingsBrowserProfilePlaceholder = "默认放在 agent 目录下的 browser-profile";
+	public const string SettingsBrowserHeadless = "无头运行";
+	public const string SettingsBrowserHeadlessHint = "关掉会弹出浏览器窗口，方便看它到底在点什么。";
+	public const string SettingsBrowserViewportWidth = "视口宽";
+	public const string SettingsBrowserViewportHeight = "视口高";
+	public const string SettingsBrowserViewport = "视口";
+	public const string SettingsBrowserSnapshot = "快照";
+	public const string SettingsBrowserScreenshot = "截图";
+	public const string SettingsBrowserTimeouts = "超时";
+	public const string SettingsBrowserMaxElements = "元素上限";
+	public const string SettingsBrowserMaxChars = "字符上限";
+	public const string SettingsBrowserMaxName = "无障碍名长度";
+	public const string SettingsBrowserQuality = "截图质量";
+	public const string SettingsBrowserPngKb = "PNG 阈值 (KB)";
+	public const string SettingsBrowserNavigateSeconds = "导航超时 (秒)";
+	public const string SettingsBrowserActionSeconds = "动作超时 (秒)";
+	public const string SettingsBrowserLaunchSeconds = "启动超时 (秒)";
+	public const string SettingsBrowserRanges = "超出范围会拒绝保存；清空则回到默认值。截图质量 1–100，PNG 阈值 16–65536 KB。";
+	public static string SettingsBrowserRangeError(string label) => $"{label}超出允许范围。";
 
 	public const string DesktopExtensionRequestSizeRecovery =
 		"请求体超限自动恢复：识别网关 413/请求体过大错误，允许临时切换大上限模型压缩，解除无法发送的死锁。";

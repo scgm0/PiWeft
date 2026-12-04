@@ -175,6 +175,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	private long _projectedCacheRevision = -1;
 	private SystemMessage? _projectedCachePrompt;
 	private FoldEngine? _contextFold;
+
+	private PiWeft.Browser.BrowserSession? _browser;
 	private readonly IDisposable _persistence;
 	private readonly IDisposable _cacheWarmLifecycle;
 	private readonly IDisposable _modeLifecycle;
@@ -460,6 +462,20 @@ public sealed partial class CodingAgentSession : IDisposable
 		_toolSearch = Settings.IsBuiltinExtensionEnabled(ExtensionRules.ToolSearchBuiltin)
 			? new Lazy<AgentTool>(CreateToolSearchTool)
 			: null;
+
+		// builtin:browser：一个会话一个浏览器实例，首次调用工具时才启动 Chrome。
+		// 默认关：它会起外部浏览器进程、走网络，页面内容也是不可信输入。
+		builtins.RemoveAll(static tool =>
+			string.Equals(tool.Tool.Name, BrowserTools.ReadName, StringComparison.Ordinal) ||
+			string.Equals(tool.Tool.Name, BrowserTools.ActName, StringComparison.Ordinal));
+		if (Settings.IsBuiltinExtensionEnabled(ExtensionRules.BrowserBuiltin))
+		{
+			builtins.Add(BrowserTools.Create(
+				EnsureBrowser,
+				() => _agent?.Model,
+				() => Settings.Images.AutoResize));
+			builtins.Add(BrowserTools.CreateAct(EnsureBrowser));
+		}
 
 		// builtin:context-fold：上下文折叠层与四个基础工具；blockOpsEnabled 再加三个块操作。
 		// 由扩展开关整体启停；停用后即使调用方传入也不加载。
@@ -4729,6 +4745,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_disposed = true;
+		// 浏览器收尾走同步路径：退出时不等异步关闭，杀掉进程树就够。
+		_browser?.Kill();
+		_browser = null;
 		_modelTrace?.Dispose();
 		_autoTitleLifecycle?.Dispose();
 		CancelAutoTitle();
@@ -4755,6 +4774,40 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		GC.SuppressFinalize(this);
+	}
+
+	/// <summary>
+	/// 会话级的浏览器。首次调用工具才启动 Chrome；配置目录放在 agent 目录下，
+	/// 这样跨会话能复用登录态（与 pi-browser-use / pi-agent-browser-native 同一取舍）。
+	/// </summary>
+	private PiWeft.Browser.BrowserSession EnsureBrowser()
+	{
+		if (_browser is { } existing)
+		{
+			return existing;
+		}
+
+		// 每个限制都来自 settings.browser；可执行文件没配就交给环境变量与自动探测。
+		var settings = Settings.Browser;
+		var options = new PiWeft.Browser.BrowserOptions
+		{
+			ExecutablePath = settings.ExecutablePath,
+			UserDataDir = settings.UserDataDir ?? Path.Combine(SessionPaths.GetAgentDir(), "browser-profile"),
+			Headless = settings.Headless,
+			ViewportWidth = settings.ViewportWidth,
+			ViewportHeight = settings.ViewportHeight,
+			MaxSnapshotElements = settings.MaxSnapshotElements,
+			MaxSnapshotChars = settings.MaxSnapshotChars,
+			MaxNameChars = settings.MaxNameChars,
+			NavigateTimeoutMs = settings.NavigateTimeoutMs,
+			ActionTimeoutMs = settings.ActionTimeoutMs,
+			ScreenshotQuality = settings.ScreenshotQuality,
+			ScreenshotMaxPngBytes = settings.ScreenshotMaxPngBytes,
+			LaunchTimeoutMs = settings.LaunchTimeoutMs,
+		};
+
+		_browser = new PiWeft.Browser.BrowserSession(options.WithEnvironmentOverrides());
+		return _browser;
 	}
 
 	private ValueTask<IReadOnlyList<Message>> TransformContextAsync(

@@ -96,7 +96,10 @@ public sealed class ConfigurationViewTests : IDisposable
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
 		await view.OpenAsync(ConfigFile.Settings);
 		Find<ComboBox>(view.View).First().SelectedIndex = 1;
-		Assert.All(Find<ToggleSwitch>(view.View), toggle => Assert.False(toggle.IsChecked));
+		// 「无头运行」默认是开的，其它开关默认关；这里只关心没有被继承值带成勾选。
+		Assert.All(Find<ToggleSwitch>(view.View)
+				.Where(toggle => AutomationProperties.GetName(toggle) != Strings.SettingsBrowserHeadless),
+			toggle => Assert.False(toggle.IsChecked));
 		Find<TextBox>(view.View).First().Text = "local";
 		view.SaveDraft();
 		var saved = Store.Read(ConfigFile.Settings, project: true).Parse();
@@ -246,6 +249,50 @@ public sealed class ConfigurationViewTests : IDisposable
 	}
 
 	[Fact]
+	public async Task BrowserLimitsFormRoundTripsThroughSettingsJson()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Settings);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		// 浏览器卡片排在最后：可执行文件、profile 目录，然后十个数字框。
+		var browserFields = Find<TextBox>(view.View).ToArray()[^12..];
+		browserFields[0].Text = "/usr/bin/chromium";
+		browserFields[1].Text = "/tmp/piweft-profile";
+		browserFields[2].Text = "1440";
+		browserFields[3].Text = "900";
+		browserFields[4].Text = "1500";
+		browserFields[5].Text = "60000";
+		browserFields[6].Text = "160";
+		browserFields[7].Text = "75";
+		browserFields[8].Text = "1024";
+		browserFields[9].Text = "45";
+		browserFields[10].Text = "25";
+		browserFields[11].Text = "30";
+		var headless = Find<ToggleSwitch>(view.View)
+			.Single(toggle => AutomationProperties.GetName(toggle) == Strings.SettingsBrowserHeadless);
+		headless.IsChecked = false;
+		Assert.True(view.IsDirty);
+		view.SaveDraft();
+
+		var browser = Store.Read(ConfigFile.Settings).Parse()["browser"]!.AsObject();
+		Assert.Equal("/usr/bin/chromium", browser["executablePath"]!.GetValue<string>());
+		Assert.Equal("/tmp/piweft-profile", browser["userDataDir"]!.GetValue<string>());
+		Assert.Equal(1440, browser["viewportWidth"]!.GetValue<int>());
+		Assert.Equal(900, browser["viewportHeight"]!.GetValue<int>());
+		Assert.Equal(1500, browser["maxSnapshotElements"]!.GetValue<int>());
+		Assert.Equal(60_000, browser["maxSnapshotChars"]!.GetValue<int>());
+		Assert.Equal(160, browser["maxNameChars"]!.GetValue<int>());
+		Assert.Equal(75, browser["screenshotQuality"]!.GetValue<int>());
+		// 界面按 KB 与秒填，落盘换成字节与毫秒。
+		Assert.Equal(1024 * 1024, browser["screenshotMaxPngBytes"]!.GetValue<int>());
+		Assert.Equal(45_000, browser["navigateTimeoutMs"]!.GetValue<int>());
+		Assert.Equal(25_000, browser["actionTimeoutMs"]!.GetValue<int>());
+		Assert.Equal(30_000, browser["launchTimeoutMs"]!.GetValue<int>());
+		Assert.False(browser["headless"]!.GetValue<bool>());
+	}
+
+	[Fact]
 	public void FreshViewHidesDirtyLabel()
 	{
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
@@ -296,8 +343,12 @@ public sealed class ConfigurationViewTests : IDisposable
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
 		await view.OpenAsync(ConfigFile.Settings);
 
-		var retries = Find<TextBox>(view.View).Single(block => block.Text == "3");
-		var delay = Find<TextBox>(view.View).Single(block => block.Text == "2000");
+		// 按顺序取：只认默认文本会跟浏览器卡片里同值的输入框撞车（例如 maxSnapshotElements 也是 2000）。
+		var fields = Find<TextBox>(view.View).ToArray();
+		var retries = fields[2];
+		var delay = fields[3];
+		Assert.Equal("3", retries.Text);
+		Assert.Equal("2000", delay.Text);
 		Assert.False(retries.IsEnabled);
 		Assert.False(delay.IsEnabled);
 	}

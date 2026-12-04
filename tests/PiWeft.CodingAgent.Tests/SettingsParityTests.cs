@@ -122,6 +122,100 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void BrowserExecutablePathIsReadWrittenAndMerged()
+	{
+		WriteGlobal("""{"browser":{"executablePath":"/usr/bin/chromium"}}""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Equal("/usr/bin/chromium", settings.Browser.ExecutablePath);
+		Assert.Equal("/usr/bin/chromium", CodingAgentSettings.ToFile(settings).Browser!.ExecutablePath);
+
+		// 空字符串与空白串都当没配：设置页清空输入框就该回到自动探测。
+		WriteGlobal("""{"browser":{"executablePath":"   "}}""");
+		var blank = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Null(blank.Browser.ExecutablePath);
+		Assert.Null(CodingAgentSettings.ToFile(blank).Browser);
+
+		// 项目层覆盖全局层。
+		WriteGlobal("""{"browser":{"executablePath":"/usr/bin/chromium"}}""");
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"browser":{"executablePath":"/opt/brave/brave"}}""");
+		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+		Assert.Equal("/opt/brave/brave", merged.Browser.ExecutablePath);
+
+		// 写回时只带这个键，文件里其它内容（含上游未建模的键）保留。
+		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"$schema":"x"}""");
+		CodingAgentSettings.SaveProject(Project, merged);
+		var written = System.Text.Json.Nodes.JsonNode.Parse(
+			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
+		Assert.Equal("/opt/brave/brave", written["browser"]!["executablePath"]!.GetValue<string>());
+		Assert.Equal("x", written["$schema"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public void BrowserLimitsAreReadClampedAndMerged()
+	{
+		WriteGlobal("""
+			{"browser":{"viewportWidth":1000,"viewportHeight":700,"maxSnapshotElements":500,
+			"maxSnapshotChars":20000,"maxNameChars":120,"navigateTimeoutMs":15000,
+			"actionTimeoutMs":10000,"screenshotQuality":80,"screenshotMaxPngBytes":262144,
+			"launchTimeoutMs":12000,"headless":false,"userDataDir":"/tmp/ud"}}
+			""");
+
+		var browser = CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Browser;
+		Assert.Equal(1000, browser.ViewportWidth);
+		Assert.Equal(700, browser.ViewportHeight);
+		Assert.Equal(500, browser.MaxSnapshotElements);
+		Assert.Equal(20000, browser.MaxSnapshotChars);
+		Assert.Equal(120, browser.MaxNameChars);
+		Assert.Equal(15000, browser.NavigateTimeoutMs);
+		Assert.Equal(10000, browser.ActionTimeoutMs);
+		Assert.Equal(80, browser.ScreenshotQuality);
+		Assert.Equal(262144, browser.ScreenshotMaxPngBytes);
+		Assert.Equal(12000, browser.LaunchTimeoutMs);
+		Assert.False(browser.Headless);
+		Assert.Equal("/tmp/ud", browser.UserDataDir);
+
+		// 越界夹到边界，非正数当没配。
+		WriteGlobal(
+			"""{"browser":{"viewportWidth":10,"maxSnapshotChars":5,"screenshotQuality":500,"navigateTimeoutMs":0}}""");
+		var clamped = CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Browser;
+		Assert.Equal(320, clamped.ViewportWidth);
+		Assert.Equal(1000, clamped.MaxSnapshotChars);
+		Assert.Equal(100, clamped.ScreenshotQuality);
+		Assert.Equal(BrowserSettings.DefaultNavigateTimeoutMs, clamped.NavigateTimeoutMs);
+
+		// 全默认不写进文件：设置页把值改回默认，那份配置就该消失。
+		WriteGlobal("{}");
+		var fresh = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Null(CodingAgentSettings.ToFile(fresh).Browser);
+
+		// 项目层逐键覆盖全局层，没覆盖的键继续取全局。
+		WriteGlobal("""{"browser":{"viewportWidth":1000,"viewportHeight":700}}""");
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"browser":{"viewportWidth":1400}}""");
+		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+		Assert.Equal(1400, merged.Browser.ViewportWidth);
+		Assert.Equal(700, merged.Browser.ViewportHeight);
+
+		// 写回只带偏离默认的键，未建模的键与顶层其它内容保留。
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"$schema":"x","browser":{"custom":"keep"}}""");
+		CodingAgentSettings.SaveProject(Project, merged);
+		var written = System.Text.Json.Nodes.JsonNode.Parse(
+			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
+		Assert.Equal(1400, written["browser"]!["viewportWidth"]!.GetValue<int>());
+		Assert.Equal(700, written["browser"]!["viewportHeight"]!.GetValue<int>());
+		Assert.Equal("keep", written["browser"]!["custom"]!.GetValue<string>());
+		Assert.Equal("x", written["$schema"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void ImagesAutoResizeIsReadWrittenAndMerged()
 	{
 		WriteGlobal("""{"images":{"autoResize":false,"blockImages":true}}""");

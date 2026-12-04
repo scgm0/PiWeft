@@ -4,6 +4,7 @@ using PiWeft.Ai;
 using PiWeft.Ai.Auth;
 using PiWeft.Cli;
 using PiWeft.CodingAgent;
+using PiWeft.CodingAgent.Settings;
 using System.Globalization;
 using System.Text.Json.Nodes;
 
@@ -686,6 +687,57 @@ internal sealed partial class ConfigurationView
 		goalRoundsInput.OnTextChanged(_ => { goalRoundsChanged = true; SetDirty(true); });
 		goalTokensInput.OnTextChanged(_ => { goalTokensChanged = true; SetDirty(true); });
 
+		// 浏览器参数：逐键回写，没动的键不碰。清空表示回到默认，值等于默认时把键删掉。
+		var browserChanged = new HashSet<string>(StringComparer.Ordinal);
+		int BrowserValue(string key, int fallback) =>
+			ReadInt(_root, "browser", key, ReadInt(global, "browser", key, fallback));
+		string BrowserText(string key) =>
+			(_root["browser"] as JsonObject)?[key] is JsonValue own && own.TryGetValue<string>(out var text) ? text
+			: (global["browser"] as JsonObject)?[key] is JsonValue inherited && inherited.TryGetValue<string>(out var fromGlobal) ? fromGlobal
+			: string.Empty;
+		TextBox BrowserNumber(string key, int value)
+		{
+			var box = new TextBox().PrimarySelection()
+				.Text(value.ToString(CultureInfo.InvariantCulture)).MinWidth(160);
+			box.OnTextChanged(_ => { browserChanged.Add(key); SetDirty(true); });
+			return box;
+		}
+
+		// 空输入框用占位符显示自动探测结果：留空就是用它，用户要能看见最终会启动哪个浏览器。
+		var detectedBrowser = PiWeft.Browser.ChromeLocator.Find();
+		var browserExecutableInput = new TextBox().PrimarySelection()
+			.Text(BrowserText("executablePath"))
+			.Placeholder(detectedBrowser ?? Strings.SettingsBrowserExecutableMissing).MinWidth(340);
+		browserExecutableInput.OnTextChanged(_ => { browserChanged.Add("executablePath"); SetDirty(true); });
+		var browserProfileInput = new TextBox().PrimarySelection()
+			.Text(BrowserText("userDataDir"))
+			.Placeholder(Strings.SettingsBrowserProfilePlaceholder).MinWidth(340);
+		browserProfileInput.OnTextChanged(_ => { browserChanged.Add("userDataDir"); SetDirty(true); });
+		var browserHeadless = SettingsUi.SwitchRow(Strings.SettingsBrowserHeadless, Strings.SettingsBrowserHeadlessHint,
+			ReadBool(_root, "browser", "headless", ReadBool(global, "browser", "headless", true)),
+			_ => { browserChanged.Add("headless"); SetDirty(true); }, out var browserHeadlessSwitch);
+
+		var browserViewportWidthInput = BrowserNumber("viewportWidth",
+			BrowserValue("viewportWidth", BrowserSettings.DefaultViewportWidth));
+		var browserViewportHeightInput = BrowserNumber("viewportHeight",
+			BrowserValue("viewportHeight", BrowserSettings.DefaultViewportHeight));
+		var browserMaxElementsInput = BrowserNumber("maxSnapshotElements",
+			BrowserValue("maxSnapshotElements", BrowserSettings.DefaultMaxSnapshotElements));
+		var browserMaxCharsInput = BrowserNumber("maxSnapshotChars",
+			BrowserValue("maxSnapshotChars", BrowserSettings.DefaultMaxSnapshotChars));
+		var browserMaxNameInput = BrowserNumber("maxNameChars",
+			BrowserValue("maxNameChars", BrowserSettings.DefaultMaxNameChars));
+		var browserQualityInput = BrowserNumber("screenshotQuality",
+			BrowserValue("screenshotQuality", BrowserSettings.DefaultScreenshotQuality));
+		var browserPngKbInput = BrowserNumber("screenshotMaxPngBytes",
+			Math.Max(1, BrowserValue("screenshotMaxPngBytes", BrowserSettings.DefaultScreenshotMaxPngBytes) / 1024));
+		var browserNavigateSecondsInput = BrowserNumber("navigateTimeoutMs",
+			Math.Max(1, BrowserValue("navigateTimeoutMs", BrowserSettings.DefaultNavigateTimeoutMs) / 1000));
+		var browserActionSecondsInput = BrowserNumber("actionTimeoutMs",
+			Math.Max(1, BrowserValue("actionTimeoutMs", BrowserSettings.DefaultActionTimeoutMs) / 1000));
+		var browserLaunchSecondsInput = BrowserNumber("launchTimeoutMs",
+			Math.Max(1, BrowserValue("launchTimeoutMs", BrowserSettings.DefaultLaunchTimeoutMs) / 1000));
+
 		provider.Width(320);
 		model.Width(320);
 		budgetInput.Width(180);
@@ -755,6 +807,32 @@ internal sealed partial class ConfigurationView
 				Field(Strings.ConfigModelId, model, 320)));
 		}
 
+		var browserCard = FormCard("external-link", Strings.SettingsBrowserGroup, Strings.SettingsBrowserGroupHint,
+			SubLabel(Strings.SettingsBrowserLaunch),
+			Field(Strings.SettingsBrowserExecutable, browserExecutableInput),
+			Hint(Strings.SettingsBrowserExecutableHint),
+			Field(Strings.SettingsBrowserProfile, browserProfileInput),
+			browserHeadless,
+			SubLabel(Strings.SettingsBrowserViewport),
+			Fields(
+				Field(Strings.SettingsBrowserViewportWidth, browserViewportWidthInput, 180),
+				Field(Strings.SettingsBrowserViewportHeight, browserViewportHeightInput, 180)),
+			SubLabel(Strings.SettingsBrowserSnapshot),
+			Fields(
+				Field(Strings.SettingsBrowserMaxElements, browserMaxElementsInput, 180),
+				Field(Strings.SettingsBrowserMaxChars, browserMaxCharsInput, 180),
+				Field(Strings.SettingsBrowserMaxName, browserMaxNameInput, 180)),
+			SubLabel(Strings.SettingsBrowserScreenshot),
+			Fields(
+				Field(Strings.SettingsBrowserQuality, browserQualityInput, 180),
+				Field(Strings.SettingsBrowserPngKb, browserPngKbInput, 180)),
+			SubLabel(Strings.SettingsBrowserTimeouts),
+			Fields(
+				Field(Strings.SettingsBrowserNavigateSeconds, browserNavigateSecondsInput, 180),
+				Field(Strings.SettingsBrowserActionSeconds, browserActionSecondsInput, 180),
+				Field(Strings.SettingsBrowserLaunchSeconds, browserLaunchSecondsInput, 180)),
+			Hint(Strings.SettingsBrowserRanges));
+
 		var defaultsCard = FormCard("settings", Strings.ConfigDefaults, Strings.ConfigDefaultsHint, [.. defaultFields]);
 		_body.Children(
 			defaultsCard,
@@ -801,7 +879,8 @@ internal sealed partial class ConfigurationView
 					Field(Strings.ConfigGoalMaxRounds, goalRoundsInput, 180),
 					Field(Strings.ConfigGoalMaxTokens, goalTokensInput, 220)),
 				Hint(Strings.ConfigGoalMaxRoundsHint),
-				Hint(Strings.ConfigGoalMaxTokensHint)));
+				Hint(Strings.ConfigGoalMaxTokensHint)),
+			browserCard);
 		RefreshTools();
 		_saveForm = () =>
 		{
@@ -901,6 +980,79 @@ internal sealed partial class ConfigurationView
 				if (openTabsChanged) section["openTabs"] = openTabsSwitch.IsChecked == true;
 				if (teamChanged) section["team"] = teamSwitch.IsChecked == true;
 				next["subagents"] = section;
+			}
+			if (browserChanged.Count > 0)
+			{
+				var section = next["browser"] as JsonObject ?? new JsonObject();
+				if (browserChanged.Contains("executablePath")) PatchText(section, "executablePath", browserExecutableInput.Text);
+				if (browserChanged.Contains("userDataDir")) PatchText(section, "userDataDir", browserProfileInput.Text);
+				if (browserChanged.Contains("headless"))
+				{
+					PatchFlag(section, "headless", browserHeadlessSwitch.IsChecked == true, fallback: true);
+				}
+				if (browserChanged.Contains("viewportWidth"))
+				{
+					PatchNumber(section, "viewportWidth", browserViewportWidthInput,
+						BrowserSettings.MinViewportWidth, BrowserSettings.MaxViewportWidth, 1,
+						BrowserSettings.DefaultViewportWidth, Strings.SettingsBrowserViewportWidth);
+				}
+				if (browserChanged.Contains("viewportHeight"))
+				{
+					PatchNumber(section, "viewportHeight", browserViewportHeightInput,
+						BrowserSettings.MinViewportHeight, BrowserSettings.MaxViewportHeight, 1,
+						BrowserSettings.DefaultViewportHeight, Strings.SettingsBrowserViewportHeight);
+				}
+				if (browserChanged.Contains("maxSnapshotElements"))
+				{
+					PatchNumber(section, "maxSnapshotElements", browserMaxElementsInput,
+						BrowserSettings.MinMaxSnapshotElements, BrowserSettings.MaxMaxSnapshotElements, 1,
+						BrowserSettings.DefaultMaxSnapshotElements, Strings.SettingsBrowserMaxElements);
+				}
+				if (browserChanged.Contains("maxSnapshotChars"))
+				{
+					PatchNumber(section, "maxSnapshotChars", browserMaxCharsInput,
+						BrowserSettings.MinMaxSnapshotChars, BrowserSettings.MaxMaxSnapshotChars, 1,
+						BrowserSettings.DefaultMaxSnapshotChars, Strings.SettingsBrowserMaxChars);
+				}
+				if (browserChanged.Contains("maxNameChars"))
+				{
+					PatchNumber(section, "maxNameChars", browserMaxNameInput,
+						BrowserSettings.MinMaxNameChars, BrowserSettings.MaxMaxNameChars, 1,
+						BrowserSettings.DefaultMaxNameChars, Strings.SettingsBrowserMaxName);
+				}
+				if (browserChanged.Contains("screenshotQuality"))
+				{
+					PatchNumber(section, "screenshotQuality", browserQualityInput,
+						BrowserSettings.MinScreenshotQuality, BrowserSettings.MaxScreenshotQuality, 1,
+						BrowserSettings.DefaultScreenshotQuality, Strings.SettingsBrowserQuality);
+				}
+				// 界面上按 KB 与秒输入，落盘换成字节与毫秒。
+				if (browserChanged.Contains("screenshotMaxPngBytes"))
+				{
+					PatchNumber(section, "screenshotMaxPngBytes", browserPngKbInput,
+						BrowserSettings.MinScreenshotMaxPngBytes / 1024, BrowserSettings.MaxScreenshotMaxPngBytes / 1024, 1024,
+						BrowserSettings.DefaultScreenshotMaxPngBytes, Strings.SettingsBrowserPngKb);
+				}
+				if (browserChanged.Contains("navigateTimeoutMs"))
+				{
+					PatchNumber(section, "navigateTimeoutMs", browserNavigateSecondsInput,
+						BrowserSettings.MinNavigateTimeoutMs / 1000, BrowserSettings.MaxNavigateTimeoutMs / 1000, 1000,
+						BrowserSettings.DefaultNavigateTimeoutMs, Strings.SettingsBrowserNavigateSeconds);
+				}
+				if (browserChanged.Contains("actionTimeoutMs"))
+				{
+					PatchNumber(section, "actionTimeoutMs", browserActionSecondsInput,
+						1, BrowserSettings.MaxActionTimeoutMs / 1000, 1000,
+						BrowserSettings.DefaultActionTimeoutMs, Strings.SettingsBrowserActionSeconds);
+				}
+				if (browserChanged.Contains("launchTimeoutMs"))
+				{
+					PatchNumber(section, "launchTimeoutMs", browserLaunchSecondsInput,
+						BrowserSettings.MinLaunchTimeoutMs / 1000, BrowserSettings.MaxLaunchTimeoutMs / 1000, 1000,
+						BrowserSettings.DefaultLaunchTimeoutMs, Strings.SettingsBrowserLaunchSeconds);
+				}
+
+				if (section.Count == 0) next.Remove("browser"); else next["browser"] = section;
 			}
 			Save(next);
 		};
@@ -1026,6 +1178,42 @@ internal sealed partial class ConfigurationView
 	}
 
 	/// 解析子代理配额：超范围直接报错，不悄悄改成边界值；报错带上字段名。
+	/// 浏览器字段的空值等于回默认：删键，不写空串或 0。
+	private static void PatchText(JsonObject section, string key, string? text)
+	{
+		var value = text?.Trim() ?? string.Empty;
+		if (value.Length == 0) section.Remove(key);
+		else section[key] = value;
+	}
+
+	private static void PatchFlag(JsonObject section, string key, bool value, bool fallback)
+	{
+		if (value == fallback) section.Remove(key);
+		else section[key] = value;
+	}
+
+	/// 数字按界面上显示的单位校验，乘 <paramref name="scale"/> 换成落盘单位；等于默认值就不写。
+	private static void PatchNumber(
+		JsonObject section, string key, TextBox input, int min, int max, int scale, int fallback, string label)
+	{
+		var text = input.Text.Trim();
+		if (text.Length == 0)
+		{
+			section.Remove(key);
+			return;
+		}
+
+		if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
+			value < min || value > max)
+		{
+			throw new ArgumentException(Strings.SettingsBrowserRangeError(label));
+		}
+
+		var raw = value * scale;
+		if (raw == fallback) section.Remove(key);
+		else section[key] = raw;
+	}
+
 	private static int ParseSubagentLimit(TextBox input, int min, int max, string field) =>
 		ParseLimit(input, min, max, Strings.ConfigSubagentsInvalid(field));
 

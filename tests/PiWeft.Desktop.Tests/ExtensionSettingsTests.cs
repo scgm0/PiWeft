@@ -97,21 +97,21 @@ public sealed class ExtensionSettingsTests : IDisposable
 		ConversationPerformanceTests.Layout(view.View, 800, 720);
 
 		var toggles = Find<ToggleSwitch>(view.View).ToArray();
-		// 6 个 Pi 内置 + 13 个桌面内置 + 1 个刚发现的文件扩展。
-		Assert.Equal(20, toggles.Length);
+		// 7 个 Pi 内置（含默认关闭的 context-fold 与 browser）+ 13 个桌面内置 + 1 个刚发现的文件扩展。
+		Assert.Equal(21, toggles.Length);
 		var texts = Find<TextBlock>(view.View).Select(static block => block.Text ?? string.Empty).ToArray();
 		Assert.Contains("pi-deck-ask-question", texts);
 		Assert.DoesNotContain(texts, static text => text.Contains(".ts", StringComparison.Ordinal));
 
-		// 前六行是 Pi 内置扩展（mcp / llama.cpp / codemode / tool-search / subagent / context-fold），最后一行的文件扩展可写盘。
+		// 前七行是 Pi 内置扩展（mcp / llama.cpp / codemode / tool-search / subagent / context-fold / browser），最后一行的文件扩展可写盘。
 		toggles[0].IsChecked = false;
 		var entries = JsonNode.Parse(File.ReadAllText(SettingsPath))!["extensions"]!.AsArray()
 			.Select(node => node!.GetValue<string>()).ToArray();
 		Assert.Contains("-builtin:mcp", entries);
 
 		toggles = Find<ToggleSwitch>(view.View).ToArray();
-		Assert.Equal(20, toggles.Length);
-		toggles[19].IsChecked = false;
+		Assert.Equal(21, toggles.Length);
+		toggles[20].IsChecked = false;
 		entries = JsonNode.Parse(File.ReadAllText(SettingsPath))!["extensions"]!.AsArray()
 			.Select(node => node!.GetValue<string>()).ToArray();
 		Assert.Contains("-" + Path.GetFullPath(extensionPath).Replace('\\', '/'), entries);
