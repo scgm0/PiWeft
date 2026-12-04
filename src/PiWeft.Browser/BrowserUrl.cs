@@ -18,10 +18,14 @@ public static class BrowserUrl
 
 		if (TryAbsolute(value) is { } parsed)
 		{
-			return EnsureScheme(parsed, raw);
+			// "localhost:8080" 会被 Uri 当成 scheme=localhost：带端口又没写 :// 的按裸地址处理。
+			if (parsed.Scheme is "http" or "https" || value.Contains("://", StringComparison.Ordinal))
+			{
+				return EnsureScheme(parsed, raw);
+			}
 		}
 
-		// 裸主机名（含 localhost:8080 这种带端口的）Uri 不认成绝对地址，补上 https 再解析。
+		// 裸主机名与 host:port 补上 https 再解析。
 		if (TryAbsolute("https://" + value) is { } direct)
 		{
 			return EnsureScheme(direct, raw);

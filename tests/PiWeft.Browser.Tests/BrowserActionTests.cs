@@ -67,12 +67,39 @@ public sealed class BrowserActionTests
 					CancellationToken.None);
 				Assert.True(clicked.Navigated);
 				Assert.EndsWith("/next", clicked.Url.OriginalString, StringComparison.Ordinal);
+				// 导航后的等待不能靠 load 事件：事件注册在动作之后，快页面早就发完了。
+				Assert.True(clicked.ElapsedMs < 5_000, $"导航型点击花了 {clicked.ElapsedMs:0} ms");
 
 				// 旧编号在新页面上没有意义，不该继续解析。
 				var stale = await Assert.ThrowsAsync<BrowserException>(() => browser.ActAsync(
 					new BrowserActionRequest { Kind = BrowserActionKind.Click, Ref = link },
 					CancellationToken.None));
 				Assert.Contains("不在当前快照", stale.Message, StringComparison.Ordinal);
+			});
+	}
+
+	[Fact]
+	public async Task ScrollingAnInnerContainerReportsItsOwnOffset()
+	{
+		await WithBrowserAsync(
+			"""
+			<!doctype html><html><head><title>Box</title></head><body>
+			<div role="region" aria-label="Scroll box" style="height:120px;overflow:auto">
+			<div style="height:900px">tall content</div>
+			</div>
+			</body></html>
+			""",
+			async (browser, page) =>
+			{
+				var snapshot = await browser.NavigateAsync(page.Url, CancellationToken.None);
+				var box = RefOf(snapshot, "Scroll box");
+
+				var scrolled = await browser.ActAsync(
+					new BrowserActionRequest { Kind = BrowserActionKind.Scroll, Ref = box, DeltaY = 300 },
+					CancellationToken.None);
+
+				// 滚的是内层容器：window.scrollY 恒为 0，回读必须看元素自己的 scrollTop。
+				Assert.True(scrolled.ScrollY > 0, $"内层容器没有滚动，回读到 {scrolled.ScrollY}");
 			});
 	}
 

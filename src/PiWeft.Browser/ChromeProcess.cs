@@ -58,6 +58,15 @@ internal sealed class ChromeProcess : IAsyncDisposable
 		// Chrome 136 起默认 profile 拒绝开调试端口，必须给独立目录；这个目录同时是登录态的载体。
 		var userDataDir = options.UserDataDir ?? Path.Combine(Path.GetTempPath(), "piweft-browser-" + Guid.NewGuid().ToString("N")[..8]);
 		Directory.CreateDirectory(userDataDir);
+		// 上一次留下的端口文件会让这一次读到已经死掉的端口（close 后再打开就是这条路）。
+		try
+		{
+			File.Delete(Path.Combine(userDataDir, "DevToolsActivePort"));
+		}
+		catch (IOException)
+		{
+			// 删不掉就等新文件覆盖；读的时候还有超时兜底。
+		}
 
 		var startInfo = new ProcessStartInfo
 		{

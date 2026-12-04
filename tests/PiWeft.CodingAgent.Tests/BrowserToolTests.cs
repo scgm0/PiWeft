@@ -115,6 +115,48 @@ public sealed class BrowserToolTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ClosingThroughTheToolLetsItStartAgain()
+	{
+		var chrome = FindChrome();
+		if (chrome is null)
+		{
+			return;
+		}
+
+		using var page = new LoopbackPage(
+			"<!doctype html><html><head><title>Close</title></head><body><p>Hello</p></body></html>");
+		var script = new ScriptedStreamFn();
+		script.EnqueueToolCall("c1", BrowserTools.ReadName, new JsonObject
+		{
+			["action"] = "navigate",
+			["url"] = page.Url,
+		});
+		script.EnqueueToolCall("c2", BrowserTools.ReadName, new JsonObject { ["action"] = "close" });
+		// close 之后重新打开：会话被 Dispose 掉的话，这里会收到 ObjectDisposedException。
+		script.EnqueueToolCall("c3", BrowserTools.ReadName, new JsonObject
+		{
+			["action"] = "navigate",
+			["url"] = page.Url,
+		});
+		script.EnqueueText("done");
+
+		using var session = Create(
+			EditorSettings() with { ExtensionRules = BrowserOn },
+			script,
+			new BrowserSettings { ExecutablePath = chrome });
+
+		await session.PromptAsync("close and open again");
+
+		var results = script.Requests[^1].OfType<ToolResultMessage>().ToList();
+		Assert.Equal(3, results.Count);
+		Assert.All(results, static result => Assert.False(
+			result.IsError,
+			string.Join('\n', result.Content.OfType<TextContent>().Select(static block => block.Text))));
+		var reopened = string.Join('\n', results[^1].Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.Contains("Hello", reopened, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public async Task ClicksAButtonThroughTheTool()
 	{
 		var chrome = FindChrome();

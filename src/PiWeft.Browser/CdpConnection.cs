@@ -28,6 +28,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 	private readonly ArrayBufferWriter<byte> _sendBuffer = new(SendBufferSize);
 	private int _nextId;
 	private int _disposed;
+	private int _broken;
 
 	private CdpConnection(ClientWebSocket socket)
 	{
@@ -163,6 +164,9 @@ internal sealed class CdpConnection : IAsyncDisposable
 	/// 同步中断：应用退出路径不 await，只要在途请求立刻失败、socket 立刻断。
 	/// 泵线程会在下一次 Receive 时报错结束，不需要等。
 	/// </summary>
+	/// <summary>连接已不可用：对端断开、收到中断或已释放。</summary>
+	public bool IsBroken => Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _broken) != 0;
+
 	public void Abort()
 	{
 		if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -259,9 +263,10 @@ internal sealed class CdpConnection : IAsyncDisposable
 				// 直接写 MemoryStream 的内部缓冲：Write 只是同步拷贝，走它多一层校验与扩容判断。
 				var start = (int)message.Length;
 				var needed = start + result.Count;
+				// 倍增而不是每次加一个固定步长：三 MB 的 AX 响应按步长走要重分配二十次，每次都整段拷。
 				if (needed > message.Capacity)
 				{
-					message.Capacity = needed + ReceiveChunk;
+					message.Capacity = Math.Max(needed + ReceiveChunk, message.Capacity * 2);
 				}
 
 				// 先扩长度再覆盖：SetLength 会把新增区间清零，先写后扩会把刚收到的字节抹掉。
@@ -286,6 +291,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 		}
 		finally
 		{
+			Interlocked.Exchange(ref _broken, 1);
 			FailAll(new BrowserException("Chrome 调试连接已断开。"));
 		}
 	}

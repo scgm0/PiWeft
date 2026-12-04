@@ -372,13 +372,18 @@ public static class BrowserTools
 					await browser.NavigateAsync(RequireUrl(invocation), cancellationToken).ConfigureAwait(false)),
 				"screenshot" => await ScreenshotAsync(browser, model, autoResizeImages, invocation, cancellationToken).ConfigureAwait(false),
 				"tabs" => TabsResult(await browser.ListTabsAsync(cancellationToken).ConfigureAwait(false)),
-				"close" => await CloseAsync(browser, cancellationToken).ConfigureAwait(false),
+				"close" => await CloseAsync(browser).ConfigureAwait(false),
 				_ => AgentToolResult.Error($"未知 action：{action}。可用：snapshot、navigate、screenshot、tabs、close。"),
 			};
 		}
 		catch (BrowserException exception)
 		{
 			return AgentToolResult.Error(exception.Message);
+		}
+		catch (ObjectDisposedException)
+		{
+			// 会话已经 Dispose 掉了。原样抛出去的话，模型收到的是 .NET 的英文文案。
+			return AgentToolResult.Error("浏览器会话已关闭。");
 		}
 	}
 
@@ -497,10 +502,11 @@ public static class BrowserTools
 		};
 	}
 
-	private static async Task<AgentToolResult> CloseAsync(BrowserSession browser, CancellationToken cancellationToken)
+	private static async Task<AgentToolResult> CloseAsync(BrowserSession browser)
 	{
-		_ = cancellationToken;
-		await browser.DisposeAsync().ConfigureAwait(false);
+		// 关的是浏览器不是会话：DisposeAsync 会把 SemaphoreSlim 一起释放，下一次调用直接抛
+		// ObjectDisposedException，而工具刚刚承诺过「下次调用会重新启动」。
+		await browser.CloseAsync().ConfigureAwait(false);
 		return AgentToolResult.Text("浏览器已关闭。下次调用会重新启动。");
 	}
 

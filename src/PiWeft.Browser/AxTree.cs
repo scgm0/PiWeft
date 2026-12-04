@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -385,6 +386,11 @@ internal static class AxTree
 			{
 				text = ReadString(ref reader);
 			}
+			else if (isValue && reader.TokenType == JsonTokenType.Number)
+			{
+				// 数字输入框、滑块的值是 number 而不是字符串。
+				text = reader.GetDouble().ToString(CultureInfo.InvariantCulture);
+			}
 			else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
 			{
 				reader.Skip();
@@ -482,7 +488,9 @@ internal static class AxTree
 	private sealed class Renderer(Dictionary<string, AxNode> nodes, BrowserOptions options)
 	{
 		// 按节点数估正文：一行几十个字符。上下都夹住，小页面不白占一大块，大页面少扩容几次。
-		private readonly StringBuilder _text = new(Math.Clamp(nodes.Count * 24, 1024, options.MaxSnapshotChars));
+		// 下限跟着配置走：maxSnapshotChars 可以低到 1000，Math.Clamp 在 min > max 时会抛。
+		private readonly StringBuilder _text = new(
+			Math.Min(Math.Max(nodes.Count * 24, 1024), options.MaxSnapshotChars));
 		private readonly Dictionary<string, int> _refs = new(nodes.Count, StringComparer.Ordinal);
 		// StaticText 判定要拿父节点的名字做比较，同一个父节点会被几十个子节点问一遍。
 		private readonly Dictionary<string, string> _names = new(nodes.Count, StringComparer.Ordinal);

@@ -155,6 +155,30 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void BrowserOptionDefaultsMatchTheSettingsDefaults()
+	{
+		// 两边的默认值各写一份（BrowserOptions 是运行时兜底，BrowserSettings 是设置文件读侧）。
+		// 改一处忘了另一处，只有这条会报。
+		var options = new PiWeft.Browser.BrowserOptions();
+		var compared = 0;
+		foreach (var property in typeof(PiWeft.Browser.BrowserOptions).GetProperties())
+		{
+			var field = typeof(PiWeft.CodingAgent.Settings.BrowserSettings).GetField(
+				"Default" + property.Name,
+				System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+			if (field is null)
+			{
+				continue;
+			}
+
+			compared++;
+			Assert.Equal(field.GetValue(null), property.GetValue(options));
+		}
+
+		Assert.True(compared >= 10, $"只核对到 {compared} 个默认值。");
+	}
+
+	[Fact]
 	public void BrowserLimitsAreReadClampedAndMerged()
 	{
 		WriteGlobal("""

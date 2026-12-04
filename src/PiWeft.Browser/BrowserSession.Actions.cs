@@ -81,6 +81,9 @@ public sealed partial class BrowserSession
 
 	/// <summary>wait 的判定：给了 selector 就等它出现，给了 text 就等页面含这段文字，
 	/// 两个都给就都要满足。文档还没解析完不算等到。</summary>
+	// 元素的滚动位置。内层容器滚动时 window.scrollX/Y 恒为 0。
+	private const string ScrollPosition = "function () { return { x: this.scrollLeft || 0, y: this.scrollTop || 0 }; }";
+
 	private const string WaitCheck = """
 		function (selector, text) {
 			if (selector && !document.querySelector(selector)) return false;
@@ -196,12 +199,12 @@ public sealed partial class BrowserSession
 					cancellationToken).ConfigureAwait(false);
 				if (outcome is not JsonObject selected || !Bool(selected["ok"]))
 				{
-					var reason = outcome is JsonObject failed ? Text(failed["error"]) : null;
+					var reason = outcome is JsonObject failed ? ReadString(failed["error"]) : null;
 					throw new BrowserException($"选中 {action.Ref} 的「{wanted}」失败：{reason ?? "没有返回结果"}");
 				}
 
-				value = Text(selected["value"]);
-				label = Text(selected["label"]);
+				value = ReadString(selected["value"]);
+				label = ReadString(selected["label"]);
 				break;
 			}
 
@@ -222,12 +225,15 @@ public sealed partial class BrowserSession
 				await DispatchWheelAsync(cdp, sessionId, x, y, action.DeltaX, action.DeltaY, cancellationToken).ConfigureAwait(false);
 				// 滚轮是异步处理的：不等一拍就读，拿到的是滚动前的位置。
 				await Task.Delay(150, cancellationToken).ConfigureAwait(false);
-				// 滚完读位置：模型据此判断滚够了没有，别靠猜。
-				if (await EvaluateAsync(cdp, sessionId, "({ x: window.scrollX, y: window.scrollY })", cancellationToken).ConfigureAwait(false)
-					is JsonObject position)
+				// 滚完读位置：模型据此判断滚够了没有，别靠猜。滚的是内层容器时 window 恒为 0，
+				// 有 ref 就回读元素自身的 scrollLeft/scrollTop。
+				var position = action.Ref is { Length: > 0 } refName && await ResolveObjectAsync(cdp, sessionId, ResolveRef(refName), cancellationToken).ConfigureAwait(false) is { } objectId
+					? await CallAsync(cdp, sessionId, objectId, ScrollPosition, Args(), cancellationToken).ConfigureAwait(false)
+					: await EvaluateAsync(cdp, sessionId, "({ x: window.scrollX, y: window.scrollY })", cancellationToken).ConfigureAwait(false);
+				if (position is JsonObject point)
 				{
-					scrollX = Number(position["x"]);
-					scrollY = Number(position["y"]);
+					scrollX = Number(point["x"]);
+					scrollY = Number(point["y"]);
 				}
 
 				break;
@@ -256,28 +262,16 @@ public sealed partial class BrowserSession
 		var after = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
 		var afterUrl = ToUri(after.Url);
 		_url = afterUrl;
-		// Uri 的 == 按规范化形式比较：http://a 与 http://a/ 不算导航。
+		// Uri 的 == 忽略尾斜杠与 fragment：SPA 改 hash 不算导航，页面没换，ref 也还有效。
 		var navigated = afterUrl != beforeUrl;
 		if (navigated)
 		{
-			try
-			{
-				await cdp.WaitForEventAsync(
-					"Page.loadEventFired",
-					sessionId,
-					TimeSpan.FromMilliseconds(_options.ActionTimeoutMs),
-					cancellationToken).ConfigureAwait(false);
-			}
-			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-			{
-				// 单页应用用 history API 改地址，不发 load 事件：等不到就用当前状态回话。
-			}
-
+			// 先作废旧编号：新文档里它们可能指向别的节点，等页面加载完再清就晚了一步。
+			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+			await WaitForLoadAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
 			after = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
 			afterUrl = ToUri(after.Url);
 			_url = afterUrl;
-			// 新页面上旧编号没有意义：留着它们，下一次点击会落到碰巧复用的节点上。
-			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
 		}
 
 		return new BrowserActionResult
@@ -298,6 +292,25 @@ public sealed partial class BrowserSession
 		};
 	}
 
+	// 等文档加载完用 readyState 轮询，不用 Page.loadEventFired：事件在动作之后才注册，
+	// 快页面早就发完了，只能白等满一个动作预算（实测每次导航型点击 20 秒）。
+	private async Task WaitForLoadAsync(CdpConnection cdp, string sessionId, CancellationToken cancellationToken)
+	{
+		var budget = _options.ActionTimeoutMs;
+		var watch = Stopwatch.StartNew();
+		while (watch.ElapsedMilliseconds < budget)
+		{
+			var ready = await EvaluateAsync(cdp, sessionId, "document.readyState === 'complete'", cancellationToken)
+				.ConfigureAwait(false);
+			if (ready is JsonValue value && value.TryGetValue<bool>(out var complete) && complete)
+			{
+				return;
+			}
+
+			await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+		}
+	}
+
 	/// <summary>轮询等待条件成立，最长 <c>timeoutMs</c> 或动作预算。</summary>
 	private async Task<bool> WaitAsync(
 		CdpConnection cdp,
@@ -312,7 +325,8 @@ public sealed partial class BrowserSession
 			throw new BrowserException("action=wait 需要 selector 或 text：等什么。");
 		}
 
-		var limit = Math.Clamp(action.TimeoutMs ?? _options.ActionTimeoutMs, 100, _options.ActionTimeoutMs);
+		var budget = _options.ActionTimeoutMs;
+		var limit = Math.Min(Math.Max(action.TimeoutMs ?? budget, Math.Min(100, budget)), budget);
 		// 参数走 JSON 字面量：选择器里带引号、反斜杠也不会拼坏脚本。
 		var expression =
 			$"({WaitCheck})({Literal(selector)}, {Literal(text)})";
@@ -440,7 +454,7 @@ public sealed partial class BrowserSession
 			return;
 		}
 
-		var hit = verdict is JsonObject covered ? Text(covered["hit"]) : null;
+		var hit = verdict is JsonObject covered ? ReadString(covered["hit"]) : null;
 		throw new BrowserException(
 			$"ref {name} 被 {hit ?? "别的元素"} 盖住，点下去打不到它。先 snapshot 看看当前页面。");
 	}
@@ -507,7 +521,7 @@ public sealed partial class BrowserSession
 		}
 
 		var value = await CallAsync(cdp, sessionId, objectId, ReadValue, [], cancellationToken).ConfigureAwait(false);
-		return Text(value);
+		return ReadString(value);
 	}
 
 	private static async Task PressKeyAsync(
@@ -551,26 +565,20 @@ public sealed partial class BrowserSession
 			cancellationToken).ConfigureAwait(false);
 	}
 
-	private static (int Modifiers, string Key, string Code, int KeyCode, string? Text) ParseKey(string combination)
+	internal static (int Modifiers, string Key, string Code, int KeyCode, string? Text) ParseKey(string combination)
 	{
 		var modifiers = 0;
 		var rest = combination.Trim();
+		// 从左往右剥修饰键：Control+Shift+A 拆成 Control、Shift 与 A。
 		while (true)
 		{
-			var separator = rest.LastIndexOf('+', StringComparison.Ordinal);
+			var separator = rest.IndexOf('+', StringComparison.Ordinal);
 			if (separator <= 0 || separator == rest.Length - 1)
 			{
 				break;
 			}
 
-			var bit = rest[..separator].Trim().ToUpperInvariant() switch
-			{
-				"CTRL" or "CONTROL" => 2,
-				"ALT" or "OPTION" => 1,
-				"SHIFT" => 8,
-				"META" or "CMD" or "COMMAND" or "SUPER" => 4,
-				_ => 0,
-			};
+			var bit = Modifier(rest[..separator]);
 			if (bit == 0)
 			{
 				break;
@@ -638,6 +646,15 @@ public sealed partial class BrowserSession
 
 		throw new BrowserException($"不认识的按键：{combination}。");
 	}
+
+	private static int Modifier(string name) => name.Trim().ToUpperInvariant() switch
+	{
+		"CTRL" or "CONTROL" => 2,
+		"ALT" or "OPTION" => 1,
+		"SHIFT" => 8,
+		"META" or "CMD" or "COMMAND" or "SUPER" => 4,
+		_ => 0,
+	};
 
 	/// <summary>Ctrl/Alt/Meta 按下时按键只做组合键，不产生字符。</summary>
 	private static bool Plain(int modifiers) => (modifiers & (1 | 2 | 4)) == 0;
@@ -731,7 +748,7 @@ public sealed partial class BrowserSession
 			new JsonObject { ["backendNodeId"] = backendNodeId },
 			sessionId,
 			cancellationToken).ConfigureAwait(false);
-		return resolved["object"] is JsonObject target && Text(target["objectId"]) is { Length: > 0 } objectId
+		return resolved["object"] is JsonObject target && ReadString(target["objectId"]) is { Length: > 0 } objectId
 			? objectId
 			: null;
 	}
@@ -759,7 +776,7 @@ public sealed partial class BrowserSession
 			},
 			sessionId,
 			cancellationToken).ConfigureAwait(false);
-		return result["result"] is JsonObject payload ? payload["value"] : null;
+		return ReadScriptResult(result);
 	}
 
 	private static async Task<JsonNode?> EvaluateAsync(
@@ -778,11 +795,16 @@ public sealed partial class BrowserSession
 			},
 			sessionId,
 			cancellationToken).ConfigureAwait(false);
+		return ReadScriptResult(result);
+	}
+
+	// 把页面里的异常原样报出来：静默返回 undefined 会变成「条件一直不成立」，查起来很费劲。
+	private static JsonNode? ReadScriptResult(JsonObject result)
+	{
 		if (result["exceptionDetails"] is JsonObject details)
 		{
-			// 把页面里的异常原样报出来：静默返回 undefined 会变成「条件一直不成立」，查起来很费劲。
-			var description = details["exception"] is JsonObject error ? Text(error["description"]) : null;
-			throw new BrowserException($"页面脚本执行失败：{description ?? Text(details["text"]) ?? "未知错误"}");
+			var description = details["exception"] is JsonObject error ? ReadString(error["description"]) : null;
+			throw new BrowserException($"页面脚本执行失败：{description ?? ReadString(details["text"]) ?? "未知错误"}");
 		}
 
 		return result["result"] is JsonObject payload ? payload["value"] : null;
@@ -794,8 +816,6 @@ public sealed partial class BrowserSession
 	private static double Number(JsonNode? node) =>
 		node is JsonValue value && value.TryGetValue<double>(out var number) ? number : 0;
 
-	private static string? Text(JsonNode? node) =>
-		node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
 	private static bool Bool(JsonNode? node) =>
 		node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

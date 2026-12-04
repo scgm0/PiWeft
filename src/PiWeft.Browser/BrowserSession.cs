@@ -6,7 +6,7 @@ namespace PiWeft.Browser;
 /// <summary>
 /// 一个会话的浏览器。首次使用时启动 Chrome 并连上 CDP，之后所有操作串行执行：
 /// 同一页面上的动作不能并发，事件等待也没法多路复用。
-/// 生命周期跟着 CodingAgentSession 走，它的 Dispose 会 убить 浏览器进程。
+/// 生命周期跟着 CodingAgentSession 走，它的 Dispose 会杀掉浏览器进程。
 /// </summary>
 public sealed partial class BrowserSession : IAsyncDisposable
 {
@@ -205,10 +205,6 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		}
 	}
 
-	/// <summary>
-	/// 关掉浏览器但保留会话对象：下一次调用会重新启动 Chrome。
-	/// 与 <see cref="DisposeAsync"/> 的区别是这里不置 disposed，所以 <c>browser_read close</c> 后还能用。
-	/// </summary>
 	/// <summary>接受已解析的地址。仍然走一遍 <see cref="BrowserUrl.Normalize"/>，不放宽 scheme 限制。</summary>
 	public Task<BrowserSnapshot> NavigateAsync(Uri url, CancellationToken cancellationToken)
 	{
@@ -220,6 +216,10 @@ public sealed partial class BrowserSession : IAsyncDisposable
 	private static Uri ToUri(string text) =>
 		Uri.TryCreate(text, UriKind.Absolute, out var uri) ? uri : new Uri("about:blank");
 
+	/// <summary>
+	/// 关掉浏览器但保留会话对象：下一次调用会重新启动 Chrome。
+	/// 与 <see cref="DisposeAsync"/> 的区别是这里不置 disposed，所以 <c>browser_read close</c> 后还能用。
+	/// </summary>
 	public async Task CloseAsync()
 	{
 		await _gate.WaitAsync().ConfigureAwait(false);
@@ -266,7 +266,23 @@ public sealed partial class BrowserSession : IAsyncDisposable
 	{
 		if (_cdp is { } existing && _chrome is not null)
 		{
-			return (existing, _targetSessionId);
+			if (!existing.IsBroken)
+			{
+				return (existing, _targetSessionId);
+			}
+
+			// Chrome 崩了之后连接不会自己恢复。不重建的话，这个长驻会话的浏览器就永久报废：
+			// 之后每次调用都报「连接已关闭」。
+			_cdp = null;
+			await existing.DisposeAsync().ConfigureAwait(false);
+			if (_chrome is { } dead)
+			{
+				_chrome = null;
+				await dead.DisposeAsync().ConfigureAwait(false);
+			}
+
+			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+			_url = null;
 		}
 
 		var chrome = await ChromeProcess.StartAsync(_options, cancellationToken).ConfigureAwait(false);

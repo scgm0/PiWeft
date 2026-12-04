@@ -220,6 +220,43 @@ public sealed class AxTreeTests
 	}
 
 	[Fact]
+	public void NumericValuesAreShown()
+	{
+		// 数字输入框与滑块的 value 是 number，不是字符串。
+		var node = Node("1", "spinbutton", "Count", backend: 1);
+		node["value"] = new JsonObject { ["type"] = "number", ["value"] = 42 };
+
+		var render = AxTree.FromJsonArray(Tree(node), new BrowserOptions());
+
+		Assert.Contains("= \"42\"", render.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void ASnapshotCharBudgetAtTheSettingsMinimumStillRenders()
+	{
+		// 设置允许的下限是 1000；容量预估的下限 1024 不能大过它。
+		var render = AxTree.FromJsonArray(
+			Tree(Node("1", "button", "Go", backend: 1)),
+			new BrowserOptions { MaxSnapshotChars = 1_000 });
+
+		Assert.Contains("- button \"Go\"", render.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void TheRawCdpResponseShapeRendersLikeTheArrayShape()
+	{
+		var nodes = Tree(
+			Node("1", "RootWebArea", "Example", backend: 1, children: ["2"]),
+			Node("2", "link", "Docs \"q\"\nnext", backend: 5, parent: "1"));
+		var raw = System.Text.Encoding.UTF8.GetBytes(
+			new JsonObject { ["nodes"] = nodes.DeepClone() }.ToJsonString());
+
+		Assert.Equal(
+			AxTree.FromJsonArray(nodes, new BrowserOptions()).Text,
+			AxTree.Render(raw, new BrowserOptions()).Text);
+	}
+
+	[Fact]
 	public void EmptyOrMissingTreesRenderNothing()
 	{
 		Assert.Equal(string.Empty, AxTree.FromJsonArray(null, new BrowserOptions()).Text);

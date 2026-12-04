@@ -98,7 +98,7 @@ viewport 1280x800, 132 element(s), snapshot 3
 
 - 节点行：`role "accessible name" = "value" {state} [ref=eN]`。
 - ref 每次快照重新发号，映射到 `backendDOMNodeId`；导航或新快照会让旧 ref 失效。
-- 无障碍名折叠空白并截到 120 字符。
+- 无障碍名折叠空白并截到 `maxNameChars`（默认 200 字符）。
 - 名字为空的包装层压掉，子节点顶替它的层级。不带名字的地标（`main`/`navigation`/`region`）也不保留：它们只贡献缩进。
 - `StaticText` 的文本与父节点名字相同时丢弃，避免按钮名重复一遍。
 
@@ -114,9 +114,9 @@ viewport 1280x800, 132 element(s), snapshot 3
 
 ## 预算
 
-每项都能在设置页改，读侧越界夹到边界，设置页越界直接拒绝保存。
+每项都能在设置页改，读侧越界夹到边界，设置页越界直接拒绝保存。超时以毫秒存、设置页按秒填；`screenshotMaxPngBytes` 以字节存、设置页按 KB 填。
 
-| 键 | 默认 | 范围 | 设置页单位 |
+| 键 | 默认 | 范围 | 设置页 |
 |---|---|---|---|
 | `maxSnapshotElements` | 2 000 | 1–100 000 | 个 |
 | `maxSnapshotChars` | 48 000 | 1 000–1 000 000 | 字符 |
@@ -124,11 +124,9 @@ viewport 1280x800, 132 element(s), snapshot 3
 | `screenshotMaxPngBytes` | 512KB | 16KB–64MB | KB |
 | `screenshotQuality` | 90 | 1–100 | — |
 | `navigateTimeoutMs` | 30 000 | 1 000–600 000 | 秒 |
-| `actionTimeoutMs` | 20 000 | 500–600 000 | 秒 |
+| `actionTimeoutMs` | 20 000 | 500–600 000 | 秒，设置页从 1 秒起 |
 | `launchTimeoutMs` | 20 000 | 1 000–600 000 | 秒 |
 | `viewportWidth` / `viewportHeight` | 1280 / 800 | 320–7680 / 240–4320 | 像素 |
-
-超过 PNG 阈值改用 JPEG q90。
 
 截图不缩放：默认视口 1280×800、DPR=1，拍出来即所见。图片 token 按像素算，与格式无关，所以选格式只看体量与保真。
 
@@ -151,7 +149,7 @@ WebP 两种场景都比 JPEG 小，但模型侧对 WebP 的支持不像 PNG/JPEG
 
 快照的闸按实测定。四个真实页面的完整 AX 树：example.com 28 行 / 2.5k 字符，MDN 659 行 / 28k，GitHub repo 702 行 / 29k，Hacker News 885 行 / 33k。所以默认的元素上限 2000、字符上限 48k（约 12k token）能装下完整的普通页面，长条目（Wikipedia 的 Chromium 条目是 5 374 行 / 233k 字符）截在 48k。
 
-这两个数不抄 PiDeck 的 200 / 24 000：那套是页面内 DOM 扫描的预算（算包围盒、画 overlay），AX 树由 Chrome 算好，取 700 行几乎免费。抄过来只会让三个真实站点全部截在 22%–30% 处。
+这两个数不抄 PiDeck 的 200 / 24 000：那套是页面内 DOM 扫描的预算（算包围盒、画 overlay），AX 树由 Chrome 算好，取 700 行几乎免费。抄过来只会让这几个站点全部截在 22%–30% 处。
 
 超预算时 `truncated` 置真，正文里给出一句说明。截图仍要过 `ImagePipeline`：模型自己的 `inputLimits` 可能更严。
 

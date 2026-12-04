@@ -10,6 +10,8 @@ public sealed class BrowserUrlTests
 	[InlineData("example.com", "https://example.com/")]
 	[InlineData("  example.com/docs  ", "https://example.com/docs")]
 	[InlineData("http://127.0.0.1:8080/x", "http://127.0.0.1:8080/x")]
+	[InlineData("localhost:8080", "https://localhost:8080/")]
+	[InlineData("localhost:5173/dev", "https://localhost:5173/dev")]
 	[InlineData("https://example.com/a?b=1#c", "https://example.com/a?b=1#c")]
 	public void PlainHostsGetHttpsAndHttpSurvives(string raw, string expected) =>
 		Assert.Equal(expected, BrowserUrl.Normalize(raw));

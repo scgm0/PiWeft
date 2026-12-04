@@ -7,6 +7,22 @@ namespace PiWeft.Browser.Tests;
 public sealed class BrowserSessionTests
 {
 	[Fact]
+	public async Task ClosingLeavesTheSessionRestartable()
+	{
+		await using var browser = new BrowserSession(new BrowserOptions
+		{
+			ExecutablePath = "/nonexistent/chrome-for-test",
+		});
+
+		await browser.CloseAsync();
+
+		// 关的是浏览器不是会话：下一次调用应当重新去启动，「找不到」才是对的结果。
+		var error = await Record.ExceptionAsync(() => browser.SnapshotAsync(CancellationToken.None));
+		var failure = Assert.IsType<BrowserException>(error);
+		Assert.DoesNotContain("disposed", failure.Message, StringComparison.OrdinalIgnoreCase);
+	}
+
+	[Fact]
 	public async Task NavigatesSnapshotsAndScreenshotsALocalPage()
 	{
 		var chrome = FindChrome();
