@@ -18,6 +18,12 @@ internal static class ComputerCropping
 	public static ScreenImage Crop(ScreenImage image, int x, int y, int width, int height)
 	{
 		var (left, top, w, h) = Clamp(x, y, width, height, image.Width, image.Height);
+		if (left == 0 && top == 0 && w == image.Width && h == image.Height)
+		{
+			// 区域就是整屏：白拷一块显存（4K 是 33MB，直接进 LOH），紧接着还会被缩掉。
+			return image;
+		}
+
 		var pixels = new byte[w * h * 4];
 		for (var row = 0; row < h; row++)
 		{

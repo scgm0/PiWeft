@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Numerics;
 using System.Runtime.Versioning;
 
 namespace PiWeft.ComputerUse.Linux;
@@ -66,6 +67,7 @@ internal sealed partial class X11Backend : IComputerBackend
 	{
 		lock (_gate)
 		{
+			ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 			var width = XDisplayWidth(_display, _screen);
 			var height = XDisplayHeight(_display, _screen);
 			if (width <= 0 || height <= 0)
@@ -79,15 +81,14 @@ internal sealed partial class X11Backend : IComputerBackend
 				throw new ComputerException("XGetImage 失败，取不到屏幕内容。");
 			}
 
+			var header = Marshal.PtrToStructure<XImageHeader>(image);
 			try
 			{
-				var header = Marshal.PtrToStructure<XImageHeader>(image);
 				return new ScreenImage(header.Width, header.Height, ToRgba(header));
 			}
 			finally
 			{
 				// XGetImage 用 Xmalloc 分配 XImage 与它的像素缓冲，两处都得用 XFree 还回去。
-				var header = Marshal.PtrToStructure<XImageHeader>(image);
 				XFree(header.Data);
 				XFree(image);
 			}
@@ -98,6 +99,7 @@ internal sealed partial class X11Backend : IComputerBackend
 	{
 		lock (_gate)
 		{
+			ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 			switch (action.Kind)
 			{
 				case ComputerActionKind.Move:
@@ -125,7 +127,8 @@ internal sealed partial class X11Backend : IComputerBackend
 			XFlush(_display);
 			XSync(_display, 0);
 			cancellationToken.ThrowIfCancellationRequested();
-			return Cursor();
+			// 读不到光标就把落点当结果：返回 (0,0) 会让模型以为指针跑到了左上角。
+			return Cursor(action.X, action.Y);
 		}
 	}
 
@@ -174,7 +177,7 @@ internal sealed partial class X11Backend : IComputerBackend
 		}
 
 		var button = deltaY > 0 ? WheelDownButton : WheelUpButton;
-		var steps = Math.Clamp(Math.Abs(deltaY) / WheelStepPixels, 1, 20);
+		var steps = Math.Clamp((int)Math.Min(Math.Abs((long)deltaY) / WheelStepPixels, 20), 1, 20);
 		for (var i = 0; i < steps; i++)
 		{
 			XTestFakeButtonEvent(_display, button, 1, 0);
@@ -345,15 +348,10 @@ internal sealed partial class X11Backend : IComputerBackend
 		throw new ComputerException($"键盘布局里没有这个键：{key}。");
 	}
 
-	private (int X, int Y) Cursor()
-	{
-		if (XQueryPointer(_display, _root, out _, out _, out var rootX, out var rootY, out _, out _, out _) == 0)
-		{
-			return (0, 0);
-		}
-
-		return (rootX, rootY);
-	}
+	private (int X, int Y) Cursor(int fallbackX, int fallbackY) =>
+		XQueryPointer(_display, _root, out _, out _, out var rootX, out var rootY, out _, out _, out _) == 0
+			? (fallbackX, fallbackY)
+			: (rootX, rootY);
 
 	private static int Button(string name) => name.ToLowerInvariant() switch
 	{
@@ -363,31 +361,87 @@ internal sealed partial class X11Backend : IComputerBackend
 		_ => throw new ComputerException($"不认识的鼠标键：{name}。可用 left、middle、right。"),
 	};
 
-	private static byte[] ToRgba(in XImageHeader header)
+	private static byte[] ToRgba(in XImageHeader header) =>
+		ToRgba(
+			new ReadOnlySpan<byte>((void*)header.Data, header.BytesPerLine * header.Height),
+			header.BytesPerLine,
+			header.Width,
+			header.Height,
+			header.BitsPerPixel,
+			(uint)header.RedMask,
+			(uint)header.GreenMask,
+			(uint)header.BlueMask,
+			header.ByteOrder == LSBFirst);
+
+	/// <summary>
+	/// 把 X 的像素行转成 RGBA8888。整屏 1920×1080 要转 200 多万个像素，
+	/// 所以最常见的小端 32bpp 真彩色走字节重排，其余格式用预解码的掩码表。
+	/// </summary>
+	internal static unsafe byte[] ToRgba(
+		ReadOnlySpan<byte> source,
+		int bytesPerLine,
+		int width,
+		int height,
+		int bitsPerPixel,
+		uint redMask,
+		uint greenMask,
+		uint blueMask,
+		bool littleEndian)
 	{
-		var bytesPerPixel = header.BitsPerPixel / 8;
-		if (bytesPerPixel is < 1 or > 4 || header.BytesPerLine <= 0)
+		var bytesPerPixel = bitsPerPixel / 8;
+		if (bytesPerPixel is < 1 or > 4 || bytesPerLine <= 0 || width <= 0 || height <= 0)
 		{
-			throw new ComputerException($"不支持的 X11 像素格式：{header.BitsPerPixel} bpp。");
+			throw new ComputerException($"不支持的 X11 像素格式：{bitsPerPixel} bpp。");
 		}
 
-		var target = new byte[(long)header.Width * header.Height * 4];
-		var source = new ReadOnlySpan<byte>((void*)header.Data, header.BytesPerLine * header.Height);
-		var littleEndian = header.ByteOrder == LSBFirst;
-		var redMask = (uint)header.RedMask;
-		var greenMask = (uint)header.GreenMask;
-		var blueMask = (uint)header.BlueMask;
-		var write = 0;
-		for (var y = 0; y < header.Height; y++)
+		var target = new byte[width * height * 4];
+		if (bytesPerPixel == 4)
 		{
-			var row = source.Slice(y * header.BytesPerLine, header.BytesPerLine);
-			for (var x = 0; x < header.Width; x++)
+			// X11 的 32bpp 真彩色只有两个常见布局：内存里的 B,G,R,X 与 R,G,B,X（大端时前置填充字节）。
+			// 这两种掩码固定，通道值就是字节本身，不用再移位、乘除。
+			var (red, green, blue) = (redMask, greenMask, blueMask) switch
+			{
+				(0x00ff0000u, 0x0000ff00u, 0x000000ffu) => littleEndian ? (2, 1, 0) : (1, 2, 3),
+				(0x000000ffu, 0x0000ff00u, 0x00ff0000u) => littleEndian ? (0, 1, 2) : (3, 2, 1),
+				_ => (-1, -1, -1),
+			};
+			if (red >= 0)
+			{
+				// 指针里跑：Span 索引每 4 字节要查一次边界，整屏就是 800 多万次检查。
+				fixed (byte* sourcePointer = source, targetPointer = target)
+				{
+					for (var y = 0; y < height; y++)
+					{
+						var line = sourcePointer + (y * bytesPerLine);
+						var write = targetPointer + (y * width * 4);
+						for (var x = 0; x < width * 4; x += 4)
+						{
+							write[x] = line[x + red];
+							write[x + 1] = line[x + green];
+							write[x + 2] = line[x + blue];
+							write[x + 3] = 255;
+						}
+					}
+				}
+
+				return target;
+			}
+		}
+
+		var redChannel = new ChannelDecoder(redMask);
+		var greenChannel = new ChannelDecoder(greenMask);
+		var blueChannel = new ChannelDecoder(blueMask);
+		var writeOffset = 0;
+		for (var y = 0; y < height; y++)
+		{
+			var row = source.Slice(y * bytesPerLine, bytesPerLine);
+			for (var x = 0; x < width; x++)
 			{
 				var pixel = ReadPixel(row.Slice(x * bytesPerPixel, bytesPerPixel), littleEndian);
-				target[write++] = Channel(pixel, redMask);
-				target[write++] = Channel(pixel, greenMask);
-				target[write++] = Channel(pixel, blueMask);
-				target[write++] = 255;
+				target[writeOffset++] = redChannel.Decode(pixel);
+				target[writeOffset++] = greenChannel.Decode(pixel);
+				target[writeOffset++] = blueChannel.Decode(pixel);
+				target[writeOffset++] = 255;
 			}
 		}
 
@@ -406,16 +460,31 @@ internal sealed partial class X11Backend : IComputerBackend
 		return value;
 	}
 
-	private static byte Channel(uint pixel, uint mask)
+	/// <summary>一个颜色通道的掩码、位移与满量程。整屏每个像素要解三次，先算好。</summary>
+	private readonly struct ChannelDecoder
 	{
-		if (mask == 0)
+		private readonly uint _mask;
+		private readonly int _shift;
+		private readonly uint _max;
+
+		public ChannelDecoder(uint mask)
 		{
-			return 0;
+			_mask = mask;
+			_shift = mask == 0 ? 0 : BitOperations.TrailingZeroCount(mask);
+			_max = mask >> _shift;
 		}
 
-		var shift = System.Numerics.BitOperations.TrailingZeroCount(mask);
-		var max = mask >> shift;
-		return (byte)(((pixel & mask) >> shift) * 255u / max);
+		public byte Decode(uint pixel)
+		{
+			if (_mask == 0)
+			{
+				return 0;
+			}
+
+			var value = (pixel & _mask) >> _shift;
+			// 8 位通道（绝大多数屏幕）不用缩放，省掉每像素一次除法。
+			return _max == 255 ? (byte)value : (byte)(value * 255u / _max);
+		}
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

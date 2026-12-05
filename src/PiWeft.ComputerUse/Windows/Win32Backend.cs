@@ -36,6 +36,9 @@ internal sealed partial class Win32Backend : IComputerBackend
 	private const ushort VkShift = 0x10;
 	private const ushort VkMenu = 0x12;
 	private const ushort VkLWin = 0x5B;
+	// x64 上 INPUT 是 40 字节（4 + 4 填充 + 32 的联合），x86 上是 28。
+	private static readonly int InputSize = Marshal.SizeOf<Input>();
+	private static readonly Input[] _inputBuffer = new Input[1];
 	private readonly Lock _gate = new();
 	private int _disposed;
 
@@ -100,8 +103,10 @@ internal sealed partial class Win32Backend : IComputerBackend
 						Compression = 0,
 					},
 				};
+				// GetDIBits 要求这张位图不在任何 DC 里：先放回原对象再取像素。
+				SelectObject(memory, previous);
 				var pixels = new byte[width * height * 4];
-				if (GetDIBits(memory, bitmap, 0, (uint)height, pixels, ref info, DibRgbColors) == 0)
+				if (GetDIBits(screen, bitmap, 0, (uint)height, pixels, ref info, DibRgbColors) == 0)
 				{
 					throw new ComputerException("GetDIBits 失败。");
 				}
@@ -153,7 +158,8 @@ internal sealed partial class Win32Backend : IComputerBackend
 					throw new ComputerException($"Win32 后端不认识动作 {action.Kind}。");
 			}
 
-			return Cursor();
+			// 读不到光标就把落点当结果，别报 (0,0) 误导模型。
+			return Cursor(action.X, action.Y);
 		}
 	}
 
@@ -196,7 +202,8 @@ internal sealed partial class Win32Backend : IComputerBackend
 		}
 
 		var steps = Math.Clamp(Math.Abs(deltaY) / 100, 1, 20);
-		var amount = (uint)(Math.Sign(deltaY) * WheelDelta * steps);
+		// mouseData 为正表示向前滚（内容上移），契约里正数是向下，所以取反。
+		var amount = unchecked((uint)(-Math.Sign(deltaY) * WheelDelta * steps));
 		SendMouse(MouseeventfWheel, amount);
 	}
 
@@ -232,12 +239,15 @@ internal sealed partial class Win32Backend : IComputerBackend
 			Send(new Input
 			{
 				Type = InputKeyboard,
-				Union = new InputUnion { Keyboard = new KeyboardInput { Scan = unit } },
+				Union = new InputUnion { Keyboard = new KeyboardInput { Scan = unit, Flags = KeyeventfUnicode } },
 			});
 			Send(new Input
 			{
 				Type = InputKeyboard,
-				Union = new InputUnion { Keyboard = new KeyboardInput { Scan = unit, Flags = KeyeventfKeyUp } },
+				Union = new InputUnion
+				{
+					Keyboard = new KeyboardInput { Scan = unit, Flags = KeyeventfUnicode | KeyeventfKeyUp },
+				},
 			});
 		}
 	}
@@ -301,23 +311,17 @@ internal sealed partial class Win32Backend : IComputerBackend
 
 	private static void Send(Input input)
 	{
-		var buffer = new Input[1];
-		buffer[0] = input;
-		if (SendInput(1, buffer, Marshal.SizeOf<Input>()) == 0)
+		// 每次打一个字符要发两个事件，缓存结构大小并复用同一个数组，别每事件都分配 + 反射。
+		_inputBuffer[0] = input;
+		if (SendInput(1, _inputBuffer, InputSize) == 0)
 		{
-			throw new ComputerException("SendInput 失败，可能被 UIPI 拦住了（目标窗口权限更高）。");
+			throw new ComputerException(
+				$"SendInput 失败（错误码 {Marshal.GetLastPInvokeError()}），可能被 UIPI 拦住了（目标窗口权限更高）。");
 		}
 	}
 
-	private static (int X, int Y) Cursor()
-	{
-		if (GetCursorPos(out var point) == 0)
-		{
-			return (0, 0);
-		}
-
-		return (point.X, point.Y);
-	}
+	private static (int X, int Y) Cursor(int fallbackX, int fallbackY) =>
+		GetCursorPos(out var point) == 0 ? (fallbackX, fallbackY) : (point.X, point.Y);
 
 	[StructLayout(LayoutKind.Sequential)]
 	private struct Point

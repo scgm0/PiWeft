@@ -66,6 +66,9 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 - 越界只报错不夹取。夹回边界会静默点到旁边的控件，比报错更糟。
 - 缩放发生在截图之后、编码之前（`ComputerOptions.MaxLongEdge`，长边上限 1600）；`Images.AutoResize` 关掉时也照做，因为这一步决定模型看到多大的图。
 - 放大图不改变坐标基准。`screenshot ref=e5` 只把那张图裁小，`computer_act` 的坐标仍是整屏像素；工具结果里写明这一点，否则模型会拿放大图里的相对坐标去点。
+- 树的坐标跟着截图缩。AT-SPI 报的是屏幕物理像素，截图缩到 1600 后两者差一个比例，所以渲染树时按 `_shownWidth / _screenWidth` 一起缩，模型抄下来的数字直接能用。
+- 只有树快照也能动坐标。`snapshot` 之后会话用树里最大的右下角当屏幕上界，不逼模型先截一张图；树的坐标本来就是屏幕像素，直通。
+- 模型最终看到的尺寸说了算。图交给模型前 pipeline 还会按模型上限缩一次，缩完的宽高回写会话（`AdjustViewSize`），坐标按那张图换算。
 
 ## 动作
 
@@ -84,15 +87,21 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 
 ## 各平台的坑
 
+**uinput 的鼠标按钮要单独开 keybit。** 普通键码在 256 以下，鼠标按钮是 272–274（`BTN_LEFT` 起）。按钮位没打开时，内核的 `input_get_disposition` 会把整个 `EV_KEY` 丢掉：光标能动，永远按不下。
+
 **Wayland 下打中文要过剪贴板。** `/dev/uinput` 只能发键码，发不了字符，所以 `type` 遇到非 ASCII（或换行、制表）时改成「写剪贴板 + Ctrl+V」。写剪贴板走 KDE 的 `org.kde.klipper.klipper.setClipboardContents`，纯 D-Bus 调用，不开子进程。GNOME 没有这个接口，那时报错让用户装 wl-clipboard，而不是静默失败。粘完要等 60 毫秒让剪贴板落地，紧接着发 Ctrl+V 会读到旧内容。
 
 **portal 截图是文件。** portal 把 PNG 写到临时目录再把 `file://` 递回来，读完就删。授权被拒时 portal 回错误码 1 或 2，工具把它翻译成中文。`interactive=false`：模型点不了「允许」，弹窗只会卡到超时。
 
 **X11 的键码依赖键盘布局。** ASCII 字符经 `XKeysymToKeycode` 查当前布局，查不到就报错。非 ASCII 走临时键位：找一个 level 0 与 level 1 都为空的键码，用 `XChangeKeyboardMapping` 映射成 `0x01000000 | 码点` 的 Unicode keysym，发一次键再恢复。改 keymap 会广播 `MappingNotify`，映射与恢复都在同一把锁里做完。XWayland 下这只对 X11 应用有效，原生 Wayland 应用走的是自己的键盘状态。
 
+**Windows 的 Unicode 输入必须带 `KEYEVENTF_UNICODE`。** 只填 `wScan` 时 `SendInput` 把它当硬件扫描码解释，打字变成乱码或什么都不发生，工具却照样回「Typed」。滚轮方向也要翻：`mouseData` 为正表示向前滚，契约里正数是向下。`GetDIBits` 要求位图不在任何 DC 里，取像素前先把原对象选回去。
+
 **Windows 多显示器按虚拟桌面坐标。** 绝对移动带 `MOUSEEVENTF_VIRTUALDESK`，坐标原点在虚拟桌面左上角，可能是负数。文本走 `KEYEVENTF_UNICODE`，不依赖键盘布局，中文可以打。
 
-**macOS 用 `CGRectInfinite` 抓所有显示器。** `CGWindowListCreateImage` 传无限矩形让系统自己拼整块桌面，副屏在主屏左边时图像原点对应负坐标，与 `CGEvent` 的全局坐标一致。截图先检查 `CGPreflightScreenCaptureAccess()`，没权限时直接说清楚去哪开，而不是返回一张全黑的图。
+**macOS 截图按「点」算，不按物理像素。** `CGGetActiveDisplayList` + `CGDisplayBounds` 算出所有显示器的并集，用这个矩形配 `kCGWindowImageNominalResolution` 截图：图像一像素等于一点，正好等于 `CGEvent` 的坐标单位。用 `BestResolution` 会拿到 Retina 的物理像素，模型量出的坐标当点发出去会缩到左上四分之一。副屏在主屏左边时并集原点是负的，事件坐标加上这个原点才是全局坐标，回读光标时再减回来。
+
+**macOS 注入前先查权限。** `CGPreflightScreenCaptureAccess()` 管截图，`AXIsProcessTrusted()` 管注入。没有辅助功能权限时 `CGEventCreate*` 照样成功、`CGEventPost` 静默丢弃，只有预检能把这件事说清楚。`CFRelease(NULL)` 会直接崩，错误路径上别踩。双击要设 `kCGMouseEventClickState`，否则 Finder 只当两次独立单击；`type` 按 rune 发整个代理对，拆成两个码元会得到两个半字符。
 
 ## 验证状态
 
@@ -101,6 +110,7 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 - Linux X11 与 Linux Wayland 都在本机实测：截图尺寸正确、`XTEST` 与 uinput 移动指针后回读位置一致。
 - 缩放换算实测：1920x1080 屏缩到 1600x900，动作给 (800, 400) 落到屏幕 (960, 480)，与 `xdotool` 回读一致。
 - Wayland 打中文真机验证过：真实 KDE 会话里写剪贴板、uinput 发 Ctrl+V，Tk 输入框收到「中文粘贴测试」。这条测试会往桌面注入按键，默认跳过，设 `PI_COMPUTER_PASTE_TEST=1` 才跑。
+- 像素转换实测：1920×1080 逐点转 RGBA，字节重排快路径 9.2 ms，掩码解码路径 101 ms。两条路径都有单测，大端与 RGB565 也覆盖。
 - Windows 与 macOS 的代码只保证编译通过，**没有在真机上跑过**。P/Invoke 签名与结构布局是对着官方文档写的，第一次实机运行时最可能出问题的地方是会崩或返回 0，而不是悄悄错位。
 
 ## 未做

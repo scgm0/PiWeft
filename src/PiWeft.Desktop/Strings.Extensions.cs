@@ -38,6 +38,7 @@ public static partial class Strings
 	public const string SettingsBuiltinToolSearchHint = "tool_search 工具；deferred exposure 的服务器依赖它。";
 	public const string SettingsBuiltinSubagentHint = "delegate 系列工具：把任务交给子代理，最终回复回到父会话。";
 	public const string SettingsBuiltinContextFoldHint = "上下文折叠：模型自己把已消费的区间压成可还原的摘要块，compress / decompress / search_context / acp_status 四个工具。";
+	public const string SettingsBuiltinComputerHint = "桌面操作：读屏幕截图与 Linux 无障碍元素树，把点击、键入、滚动注入真实桌面。默认关，打开后才有 computer_read 与 computer_act。";
 	public const string SettingsBuiltinBrowserHint = "浏览器：启动一个独立 profile 的 Chrome，用 CDP 把页面读成带 ref 的无障碍树，或截图。默认关，打开后才有 browser_read。";
 	public const string SettingsBrowserGroup = "浏览器";
 	public const string SettingsBrowserGroupHint = "builtin:browser 的启动参数与各项上限，写进 settings.json 的 browser。留空回到默认值，改动在下次新建会话生效。";

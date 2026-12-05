@@ -25,7 +25,8 @@ internal sealed partial class PortalScreenshot : IDisposable
 		{
 			var connection = await EnsureAsync(cancellationToken).ConfigureAwait(false);
 			var uri = await RequestAsync(connection, cancellationToken).ConfigureAwait(false);
-			return Load(uri);
+			// 解码一张 4K PNG 是上百毫秒的纯 CPU 活，别占着完成 await 的那个线程。
+			return await Task.Run(() => Load(uri), cancellationToken).ConfigureAwait(false);
 		}
 		finally
 		{
@@ -40,8 +41,15 @@ internal sealed partial class PortalScreenshot : IDisposable
 			return;
 		}
 
-		_connection?.Dispose();
-		_connection = null;
+		// 等正在跑的那次截图收尾再关连接，否则它的 finally 会撞上已释放的信号量，
+		// 把真正的失败原因盖成 ObjectDisposedException。
+		if (_gate.Wait(TimeSpan.FromSeconds(2)))
+		{
+			_connection?.Dispose();
+			_connection = null;
+			_gate.Release();
+		}
+
 		_gate.Dispose();
 	}
 
@@ -52,8 +60,23 @@ internal sealed partial class PortalScreenshot : IDisposable
 			return existing;
 		}
 
-		var connection = new DBusConnection(DBusAddress.Session!);
-		await connection.ConnectAsync().ConfigureAwait(false);
+		var address = DBusAddress.Session;
+		if (string.IsNullOrEmpty(address))
+		{
+			throw new ComputerException("没有会话总线，Wayland 截图要经过 portal，用不了。");
+		}
+
+		var connection = new DBusConnection(address);
+		try
+		{
+			await connection.ConnectAsync().ConfigureAwait(false);
+		}
+		catch
+		{
+			connection.Dispose();
+			throw;
+		}
+
 		_connection = connection;
 		return connection;
 	}
@@ -109,10 +132,17 @@ internal sealed partial class PortalScreenshot : IDisposable
 			call = writer.CreateMessage();
 		}
 
-		_ = await connection.CallMethodAsync(
+		var handle = await connection.CallMethodAsync(
 			call,
 			static (Message message, object? _) => message.GetBodyReader().ReadObjectPathAsString(),
 			null).WaitAsync(Timeout, cancellationToken).ConfigureAwait(false);
+
+		// portal 只允许那份请求句柄接 Response。真回了别的路径就别等满 60 秒，
+		// 那种情况等到超时反而看不到真实原因。
+		if (!string.Equals(handle, requestPath, StringComparison.Ordinal))
+		{
+			throw new ComputerException($"portal 给了另一个请求句柄（{handle}），不是预期的 {requestPath}。");
+		}
 
 		var response = await completion.Task.WaitAsync(Timeout, cancellationToken).ConfigureAwait(false);
 		if (response.Code != 0)
@@ -161,8 +191,9 @@ internal sealed partial class PortalScreenshot : IDisposable
 			{
 				File.Delete(path);
 			}
-			catch (IOException)
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 			{
+				// 删不掉只是留个临时文件，别让它盖掉上面真正的解码错误。
 			}
 		}
 	}

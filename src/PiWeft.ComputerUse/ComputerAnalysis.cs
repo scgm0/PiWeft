@@ -15,13 +15,21 @@ internal static class ComputerAnalysis
 			return false;
 		}
 
-		var step = Math.Max(1, total / Math.Max(1, samples));
+		// 按行采样，不要沿线性下标步进：步长与宽度不互素时只会落在少数几列上，
+		// 屏幕上一个中间的小窗口就容易被漏掉，整屏被判成「同色」。
+		var rows = Math.Min(image.Height, Math.Max(1, (int)Math.Sqrt(samples)));
+		var columns = Math.Max(1, samples / rows);
+		var rowStep = Math.Max(1, image.Height / rows);
+		var columnStep = Math.Max(1, image.Width / columns);
 		var first = Packed(image.Rgba, 0);
-		for (var index = step; index < total; index += step)
+		for (var y = 0; y < image.Height; y += rowStep)
 		{
-			if (Packed(image.Rgba, index) != first)
+			for (var x = 0; x < image.Width; x += columnStep)
 			{
-				return false;
+				if (Packed(image.Rgba, (y * image.Width) + x) != first)
+				{
+					return false;
+				}
 			}
 		}
 

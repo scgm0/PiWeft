@@ -14,8 +14,9 @@ internal static class ComputerScaling
 		}
 
 		var scale = (double)maxLongEdge / longEdge;
-		var width = Math.Max(1, (int)Math.Round(image.Width * scale));
-		var height = Math.Max(1, (int)Math.Round(image.Height * scale));
+		// 两边各自四舍五入，浮点边界上可能得到 maxLongEdge + 1，夹一下免得超预算。
+		var width = Math.Clamp((int)Math.Round(image.Width * scale), 1, maxLongEdge);
+		var height = Math.Clamp((int)Math.Round(image.Height * scale), 1, maxLongEdge);
 		return new ScreenImage(width, height, LanczosResampler.Resize(image.Rgba, image.Width, image.Height, width, height));
 	}
 }

@@ -27,17 +27,30 @@ internal sealed class ClipboardWriter : IDisposable
 		}
 
 		var connection = new DBusConnection(address);
+		var owned = true;
 		try
 		{
 			await connection.ConnectAsync().ConfigureAwait(false);
-			return await HasKlipperAsync(connection, cancellationToken).ConfigureAwait(false)
-				? new ClipboardWriter(connection)
-				: null;
+			if (!await HasKlipperAsync(connection, cancellationToken).ConfigureAwait(false))
+			{
+				return null;
+			}
+
+			var writer = new ClipboardWriter(connection);
+			owned = false;
+			return writer;
 		}
 		catch (Exception exception) when (exception is DBusConnectionException or IOException or TimeoutException)
 		{
-			connection.Dispose();
 			return null;
+		}
+		finally
+		{
+			// 没转交出去的连接要在这里关：没有 klipper 的机器每次建后端都会走到这条路径。
+			if (owned)
+			{
+				connection.Dispose();
+			}
 		}
 	}
 

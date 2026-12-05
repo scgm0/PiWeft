@@ -169,7 +169,7 @@ public sealed record ComputerTree
 	public bool Truncated { get; init; }
 }
 
-/// <summary>可配置项。默认值对齐 <c>ComputerSettings</c>，改一处要同步另一边。</summary>
+/// <summary>可配置项。默认值只写在这里，工具层的截图说明跟着它走。</summary>
 public sealed record ComputerOptions
 {
 	/// <summary>截图长边上限，超过就等比缩小。图片按像素计费，整屏 4K 缩到 1600 以内省一半以上。</summary>
@@ -180,7 +180,4 @@ public sealed record ComputerOptions
 
 	/// <summary>一次动作的总预算。</summary>
 	public int ActionTimeoutMs { get; init; } = 20_000;
-
-	/// <summary>是否让后端在每次动作前把光标移到目标点。</summary>
-	public bool MoveBeforeClick { get; init; } = true;
 }

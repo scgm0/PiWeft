@@ -6,6 +6,7 @@ namespace PiWeft.ComputerUse.Tests;
 
 /// <summary>真 X11 集成测试。没有 DISPLAY 时直接返回，与浏览器测试遇到没有 Chrome 时的处理一致。</summary>
 [SupportedOSPlatform("linux")]
+[Collection(X11DisplayCollection.Name)]
 public sealed class X11BackendTests
 {
 	[Fact]

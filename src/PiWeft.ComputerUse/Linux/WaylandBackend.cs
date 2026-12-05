@@ -99,8 +99,11 @@ internal sealed partial class WaylandBackend : IComputerBackend
 	{
 		if (!_clipboardTried)
 		{
+			// 先拿到结果再置 _clipboardTried：这次被取消就还能重试，
+			// 否则一次超时会让这个后端在剩下的会话里永远打不进中文。
+			var clipboard = await ClipboardWriter.TryCreateAsync(cancellationToken).ConfigureAwait(false);
+			_clipboard = clipboard;
 			_clipboardTried = true;
-			_clipboard = await ClipboardWriter.TryCreateAsync(cancellationToken).ConfigureAwait(false);
 		}
 
 		return _clipboard ?? throw new ComputerException(

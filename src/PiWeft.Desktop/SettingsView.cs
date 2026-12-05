@@ -1583,6 +1583,7 @@ public sealed class SettingsView
 		ExtensionRules.SubagentBuiltin => Strings.SettingsBuiltinSubagentHint,
 		ExtensionRules.ContextFoldBuiltin => Strings.SettingsBuiltinContextFoldHint,
 		ExtensionRules.BrowserBuiltin => Strings.SettingsBuiltinBrowserHint,
+		ExtensionRules.ComputerBuiltin => Strings.SettingsBuiltinComputerHint,
 		_ => string.Empty,
 	};
 

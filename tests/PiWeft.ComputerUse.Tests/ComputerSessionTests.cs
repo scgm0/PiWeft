@@ -6,6 +6,7 @@ namespace PiWeft.ComputerUse.Tests;
 
 /// 会话层的两条硬规则：没看过屏幕不许点，坐标超出屏幕就报错。
 [SupportedOSPlatform("linux")]
+[Collection(X11DisplayCollection.Name)]
 public sealed class ComputerSessionTests
 {
 	[Fact]
@@ -38,12 +39,12 @@ public sealed class ComputerSessionTests
 		var error = await Assert.ThrowsAsync<ComputerException>(() => session.ExecuteAsync(
 			new ComputerAction { Kind = ComputerActionKind.Click, X = screen.Width, Y = 10 },
 			CancellationToken.None));
-		Assert.Contains("超出截图范围", error.Message, StringComparison.Ordinal);
+		Assert.Contains("超出范围", error.Message, StringComparison.Ordinal);
 
 		var negative = await Assert.ThrowsAsync<ComputerException>(() => session.ExecuteAsync(
 			new ComputerAction { Kind = ComputerActionKind.Move, X = -1, Y = 10 },
 			CancellationToken.None));
-		Assert.Contains("超出截图范围", negative.Message, StringComparison.Ordinal);
+		Assert.Contains("超出范围", negative.Message, StringComparison.Ordinal);
 
 		// 越界的拖拽终点同样要拦住，否则会拖到屏幕外。
 		var drag = await Assert.ThrowsAsync<ComputerException>(() => session.ExecuteAsync(
@@ -73,17 +74,38 @@ public sealed class ComputerSessionTests
 	[Fact]
 	public async Task ReportsAUniformScreenAndStillReturnsIt()
 	{
-		if (!HasX11())
-		{
-			return;
-		}
-
-		// Xvfb 的 root 窗口没有任何窗口就是纯黑，正好是「整屏同色」这一条。
-		using var session = new ComputerSession(new X11Backend(NoScale), NoScale);
+		// 纯色屏用一个假后端造，别依赖 Xvfb 的根窗口：别的用例在屏幕上画了什么就判不出来了。
+		using var session = new ComputerSession(new FlatBackend(64, 32, null), NoScale);
 		var screen = await session.CaptureAsync(CancellationToken.None);
 
 		Assert.True(screen.Uniform);
 		Assert.True(screen.SnapshotId >= 1);
+		Assert.Equal(64, screen.Width);
+	}
+
+	[Fact]
+	public async Task FollowsTheSizeTheModelActuallySees()
+	{
+		// 工具层交给模型前还会缩一次图：缩完的尺寸要回写，否则坐标仍按缩之前的尺寸换算。
+		using var session = new ComputerSession(new FlatBackend(64, 32, null), NoScale);
+		await session.CaptureAsync(CancellationToken.None);
+		session.AdjustViewSize(32, 16);
+
+		var moved = await session.ExecuteAsync(
+			new ComputerAction { Kind = ComputerActionKind.Move, X = 16, Y = 8 },
+			CancellationToken.None);
+
+		Assert.Equal((32, 16), (moved.X, moved.Y));
+	}
+
+	[Fact]
+	public async Task SeesASmallWindowOnAnOtherwiseFlatScreen()
+	{
+		// 采样要按行铺开：只沿线性下标步进时，一个落在中间的窗口很容易被漏掉。
+		using var session = new ComputerSession(new FlatBackend(640, 480, (40, 30)), NoScale);
+		var screen = await session.CaptureAsync(CancellationToken.None);
+
+		Assert.False(screen.Uniform);
 	}
 
 	[Fact]
@@ -202,6 +224,42 @@ public sealed class ComputerSessionTests
 		var error = await Assert.ThrowsAsync<ComputerException>(
 			() => session.SetElementValueAsync(button.Ref, 5, CancellationToken.None));
 		Assert.Contains("不接受直接设值", error.Message, StringComparison.Ordinal);
+	}
+
+	/// <summary>纯色屏，可选在 (x, y) 起画一个 8×8 的异色方块。</summary>
+	private sealed class FlatBackend(int width, int height, (int X, int Y)? block) : IComputerBackend
+	{
+		public string Name => "flat";
+
+		public Task<ScreenImage> CaptureAsync(CancellationToken cancellationToken)
+		{
+			var pixels = new byte[width * height * 4];
+			Array.Fill(pixels, (byte)0);
+			for (var index = 3; index < pixels.Length; index += 4)
+			{
+				pixels[index] = 255;
+			}
+
+			if (block is { } spot)
+			{
+				for (var y = spot.Y; y < spot.Y + 8 && y < height; y++)
+				{
+					for (var x = spot.X; x < spot.X + 8 && x < width; x++)
+					{
+						pixels[(((y * width) + x) * 4) + 1] = 200;
+					}
+				}
+			}
+
+			return Task.FromResult(new ScreenImage(width, height, pixels));
+		}
+
+		public Task<(int X, int Y)> ExecuteAsync(ComputerAction action, CancellationToken cancellationToken) =>
+			Task.FromResult((action.X, action.Y));
+
+		public void Dispose()
+		{
+		}
 	}
 
 	private static bool HasX11() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"));

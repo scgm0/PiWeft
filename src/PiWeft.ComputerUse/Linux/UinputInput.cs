@@ -14,7 +14,6 @@ internal sealed partial class UinputInput : IDisposable
 	private const string LibC = "libc";
 	private const int OpenWriteOnly = 1;
 	private const int OpenNonBlock = 0x800;
-	private const int ClockMonotonic = 1;
 	private const int CloseOnExec = 0x80000;
 	private const ulong UiDevSetup = 0x405C5503;
 	private const ulong UiDevCreate = 0x5501;
@@ -27,10 +26,11 @@ internal sealed partial class UinputInput : IDisposable
 	private const ushort EvSyn = 0;
 	private const ushort EvKey = 1;
 	private const ushort EvRel = 2;
+	// sizeof(struct input_event) 在 64 位上是 24：两个 8 字节时间戳 + 两个 2 字节 + 一个 4 字节。
+	private const int InputEventSize = 24;
 	private const ushort EvAbs = 3;
 	private const ushort SynReport = 0;
 	private const ushort RelWheel = 8;
-	private const ushort RelHWheel = 6;
 	private const ushort RelX = 0;
 	private const ushort RelY = 1;
 	private const ushort AbsX = 0;
@@ -78,15 +78,20 @@ internal sealed partial class UinputInput : IDisposable
 			Set(EvRel);
 			Set(EvAbs);
 			Set(EvSyn);
+			// 普通键码都在 256 以下，鼠标按钮在 272–274（BTN_LEFT 起）。
+			// 按钮漏开时内核的 input_get_disposition 会把整个 EV_KEY 丢掉：光标能动，永远按不下。
 			for (var code = 0; code <= 255; code++)
 			{
 				Io(UiSetKeyBit, code);
 			}
 
+			Io(UiSetKeyBit, ButtonLeft);
+			Io(UiSetKeyBit, ButtonRight);
+			Io(UiSetKeyBit, ButtonMiddle);
+
 			Io(UiSetRelBit, RelX);
 			Io(UiSetRelBit, RelY);
 			Io(UiSetRelBit, RelWheel);
-			Io(UiSetRelBit, RelHWheel);
 			Io(UiSetAbsBit, AbsX);
 			Io(UiSetAbsBit, AbsY);
 
@@ -137,7 +142,13 @@ internal sealed partial class UinputInput : IDisposable
 
 	public void SetScreenSize(int width, int height)
 	{
-		if (width > 0 && height > 0)
+		if (width <= 0 || height <= 0)
+		{
+			return;
+		}
+
+		// 两个字段要一起换：截图线程写、动作线程读，中间读到新宽配旧高就偏一截。
+		lock (_gate)
 		{
 			_screenWidth = width;
 			_screenHeight = height;
@@ -208,7 +219,7 @@ internal sealed partial class UinputInput : IDisposable
 		lock (_gate)
 		{
 			// uinput 的滚轮按格算，一格约 100 像素。
-			var steps = Math.Clamp(Math.Abs(deltaY) / 100, 1, 20);
+			var steps = Math.Clamp((int)Math.Min(Math.Abs((long)deltaY) / 100, 20), 1, 20);
 			Emit(EvRel, RelWheel, Math.Sign(deltaY) * steps);
 			Sync();
 		}
@@ -362,37 +373,16 @@ internal sealed partial class UinputInput : IDisposable
 
 	private void Emit(ushort type, ushort code, int value)
 	{
-		var now = Now();
-		var input = new InputEvent
+		// 时间戳留 0：evdev 交给客户端前会用自己的 input_get_timestamp 覆盖它，
+		// 这里填什么都没人看，每事件省一次 clock_gettime。
+		var input = new InputEvent { Type = type, Code = code, Value = value };
+		if (write(_fd, ref input, InputEventSize) < 0)
 		{
-			Sec = (ulong)(now / 1_000_000),
-			Usec = (ulong)(now % 1_000_000),
-			Type = type,
-			Code = code,
-			Value = value,
-		};
-		if (write(_fd, ref input, Marshal.SizeOf<InputEvent>()) < 0)
-		{
-			throw new ComputerException("写 /dev/uinput 失败。");
+			throw new ComputerException($"写 /dev/uinput 失败（errno {Marshal.GetLastPInvokeError()}）。");
 		}
 	}
 
 	private void Sync() => Emit(EvSyn, SynReport, 0);
-
-	private static long Now()
-	{
-		var ts = default(Timespec);
-		return clock_gettime(ClockMonotonic, ref ts) == 0
-			? (ts.Seconds * 1_000_000) + (ts.Nanoseconds / 1_000)
-			: Environment.TickCount64 * 1_000;
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct Timespec
-	{
-		public long Seconds;
-		public long Nanoseconds;
-	}
 
 	[StructLayout(LayoutKind.Sequential)]
 	private struct InputEvent
@@ -458,6 +448,4 @@ internal sealed partial class UinputInput : IDisposable
 	[LibraryImport(LibC, SetLastError = true)]
 	private static partial nint write(int fd, ref InputEvent buffer, nint count);
 
-	[LibraryImport(LibC, SetLastError = true)]
-	private static partial int clock_gettime(int clockId, ref Timespec time);
 }

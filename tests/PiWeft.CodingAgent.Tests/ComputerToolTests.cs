@@ -153,6 +153,55 @@ public sealed class ComputerToolTests : IDisposable
 		Assert.Contains("(120, 90)", text, StringComparison.Ordinal);
 	}
 
+	[Theory]
+	[InlineData("type", null)]
+	[InlineData("scroll", null)]
+	[InlineData("set_value", null)]
+	public async Task RejectsAnActionMissingItsRequiredArgument(string action, string? _)
+	{
+		var arguments = new JsonObject { ["action"] = action };
+		if (action == "set_value")
+		{
+			arguments["ref"] = "e1";
+		}
+
+		var script = new ScriptedStreamFn();
+		script.EnqueueToolCall("c1", ComputerTools.ActName, arguments);
+		script.EnqueueText("done");
+
+		using var session = Create(EditorSettings() with { ExtensionRules = ComputerOn }, script);
+		await session.PromptAsync("do something useful");
+
+		var result = Assert.IsType<ToolResultMessage>(
+			script.Requests[1].Last(static message => message is ToolResultMessage));
+		var text = string.Join('\n', result.Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.True(result.IsError, text);
+		// 报错要说清楚缺哪个参数，别回一句「未知 action」。
+		Assert.Contains(action, text, StringComparison.Ordinal);
+		Assert.Contains("需要", text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public async Task RejectsSetValueWithoutARef()
+	{
+		var script = new ScriptedStreamFn();
+		script.EnqueueToolCall("c1", ComputerTools.ActName, new JsonObject
+		{
+			["action"] = "set_value",
+			["value"] = 5,
+		});
+		script.EnqueueText("done");
+
+		using var session = Create(EditorSettings() with { ExtensionRules = ComputerOn }, script);
+		await session.PromptAsync("set it");
+
+		var result = Assert.IsType<ToolResultMessage>(
+			script.Requests[1].Last(static message => message is ToolResultMessage));
+		var text = string.Join('\n', result.Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.True(result.IsError, text);
+		Assert.Contains("set_value 需要 ref", text, StringComparison.Ordinal);
+	}
+
 	/// 只能在 X11 上跑：Wayland 会话下截图会走 portal、输入会真的动用户的鼠标。
 	private static bool HasHeadlessX11() =>
 		!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&

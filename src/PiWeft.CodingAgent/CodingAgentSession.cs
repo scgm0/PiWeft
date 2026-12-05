@@ -490,7 +490,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				EnsureComputer,
 				() => _agent?.Model,
 				() => Settings.Images.AutoResize));
-			builtins.Add(ComputerTools.CreateAct(EnsureComputer));
+			builtins.Add(ComputerTools.CreateAct(EnsureComputer, () => _agent?.Model, () => Settings.Images.AutoResize));
 		}
 
 		// builtin:context-fold：上下文折叠层与四个基础工具；blockOpsEnabled 再加三个块操作。

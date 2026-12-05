@@ -49,7 +49,7 @@ public sealed class ComputerSession : IDisposable
 	// 无障碍树只在 Linux 上有；ref 到节点的映射跟最近一次快照同生死。
 	private readonly Dictionary<string, Linux.AtSpiNode> _refs = new(StringComparer.Ordinal);
 	private Linux.AtSpiClient? _atspi;
-	private bool _atspiTried;
+	private Task<Linux.AtSpiClient?>? _atspiTask;
 
 	/// <summary>绑定一个具体后端。生产路径走 <see cref="Create"/>，测试直接指定后端。</summary>
 	internal ComputerSession(IComputerBackend backend, ComputerOptions options)
@@ -77,6 +77,21 @@ public sealed class ComputerSession : IDisposable
 		finally
 		{
 			_gate.Release();
+		}
+	}
+
+	/// <summary>
+	/// 工具层把图交给模型前还会按模型上限缩一次，缩完的尺寸要回写进来，
+	/// 否则坐标仍按缩之前的尺寸换算，落点会偏。
+	/// </summary>
+	/// <param name="width">模型最终看到的宽。</param>
+	/// <param name="height">模型最终看到的高。</param>
+	public void AdjustViewSize(int width, int height)
+	{
+		if (width > 0 && height > 0 && _screenWidth > 0 && _screenHeight > 0)
+		{
+			_shownWidth = width;
+			_shownHeight = height;
 		}
 	}
 
@@ -179,7 +194,8 @@ public sealed class ComputerSession : IDisposable
 			Height = image.Height,
 			Rgba = image.Rgba,
 			Backend = _backend.Name,
-			Uniform = ComputerAnalysis.IsUniform(image),
+			// 放大图不判同色：白底输入框、空白画布本来就是一块纯色，判出来只会误报「屏幕可能锁了」。
+			Uniform = trackView && ComputerAnalysis.IsUniform(image),
 		};
 	}
 
@@ -220,6 +236,12 @@ public sealed class ComputerSession : IDisposable
 	}
 
 	/// <summary>
+	/// 这台机器能不能给 ref。只有 Linux 有 AT-SPI 总线，另两个平台的 ref 一律不存在。
+	/// 工具层据此把「ref 失效」和「这台机器没有元素树」分开报。
+	/// </summary>
+	public static bool SupportsReferences => OperatingSystem.IsLinux();
+
+	/// <summary>
 	/// 无障碍树快照：每行一个元素，能点的带 <c>[ref=eN]</c> 与屏幕坐标。
 	/// 没有 accessibility 总线时返回 null，调用方退回截图。
 	/// </summary>
@@ -238,7 +260,29 @@ public sealed class ComputerSession : IDisposable
 		try
 		{
 			var snapshot = await client.SnapshotAsync(new Linux.AtSpiLimits(), cancellationToken).ConfigureAwait(false);
-			var tree = Linux.AtSpiTree.Render(snapshot, maxChars);
+			// 元素的屏幕坐标要换到模型看到的那张图上：截过图才知道两边差多少。
+			var scale = _screenWidth > 0 && _shownWidth > 0
+				? _shownWidth / (double)_screenWidth
+				: 1d;
+			var tree = Linux.AtSpiTree.Render(snapshot, maxChars, scale);
+			// 只有树快照时也得有一套坐标基准，否则模型照树里的坐标点会被告知「还没截过图」。
+			// 用树里最大的右下角当屏幕上界：树的坐标本来就是屏幕像素，够做越界检查。
+			if (_screenWidth <= 0 || _shownWidth <= 0)
+			{
+				var right = 0;
+				var bottom = 0;
+				foreach (var node in snapshot.Nodes)
+				{
+					right = Math.Max(right, node.Bounds.X + node.Bounds.Width);
+					bottom = Math.Max(bottom, node.Bounds.Y + node.Bounds.Height);
+				}
+
+				if (right > 0 && bottom > 0)
+				{
+					_screenWidth = right;
+					_screenHeight = bottom;
+				}
+			}
 			_refs.Clear();
 			// 渲染可能截断，ref 只保留真的写进文本的那些。
 			var actable = snapshot.Nodes.Where(static node => node.CanAct).ToArray();
@@ -403,7 +447,8 @@ public sealed class ComputerSession : IDisposable
 		_atspi?.Dispose();
 		_atspi = null;
 		_backend.Dispose();
-		_gate.Dispose();
+		// 信号量不释放：SemaphoreSlim 没有非托管资源，而在飞调用的 finally 还会 Release，
+		// 先 Dispose 只会把一个正常结果盖成 ObjectDisposedException。
 	}
 
 	/// <summary>
@@ -417,8 +462,12 @@ public sealed class ComputerSession : IDisposable
 		{
 			await client.GrabFocusAsync(node, cancellationToken).ConfigureAwait(false);
 		}
-		catch (Exception exception) when (exception is Tmds.DBus.Protocol.DBusErrorReplyException or Tmds.DBus.Protocol.DBusConnectionException)
+		catch (Exception exception) when (
+			exception is Tmds.DBus.Protocol.DBusErrorReplyException or
+			Tmds.DBus.Protocol.DBusConnectionException or
+			TimeoutException)
 		{
+			// 拿不到焦点也得继续点：DoAction 对多数控件不依赖焦点。
 		}
 
 		return await client.InvokeAsync(node, cancellationToken).ConfigureAwait(false);
@@ -426,19 +475,19 @@ public sealed class ComputerSession : IDisposable
 
 	private async Task<Linux.AtSpiClient?> EnsureAtSpiAsync(CancellationToken cancellationToken)
 	{
-		if (_atspiTried)
+		// 三个入口都在会话锁外面调它：首发的并发请求必须等同一个初始化结果，
+		// 否则第二个调用者会看到「试过了、还没有」并谎报「这台机器没有无障碍总线」。
+		if (_atspiTask is { } started)
 		{
-			return _atspi;
+			return await started.WaitAsync(cancellationToken).ConfigureAwait(false);
 		}
 
-		_atspiTried = true;
-		if (!OperatingSystem.IsLinux())
-		{
-			return null;
-		}
-
-		_atspi = await Linux.AtSpiClient.TryCreateAsync(cancellationToken).ConfigureAwait(false);
-		return _atspi;
+		_atspiTask = OperatingSystem.IsLinux()
+			? Linux.AtSpiClient.TryCreateAsync(CancellationToken.None)
+			: Task.FromResult<Linux.AtSpiClient?>(null);
+		var client = await _atspiTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+		_atspi = client;
+		return client;
 	}
 
 	private void Validate(ComputerAction action)
@@ -449,25 +498,37 @@ public sealed class ComputerSession : IDisposable
 			return;
 		}
 
+		// 只有树快照、还没截过图时也算有基准：树的坐标就是屏幕像素，直通。
 		if (_shownWidth <= 0 || _shownHeight <= 0)
 		{
+			if (_screenWidth > 0 && _screenHeight > 0)
+			{
+				Check(action.X, action.Y, _screenWidth, _screenHeight, "x/y");
+				if (action.Kind == ComputerActionKind.Drag)
+				{
+					Check(action.ToX, action.ToY, _screenWidth, _screenHeight, "toX/toY");
+				}
+
+				return;
+			}
+
 			throw new ComputerException(
 				"还没有截过图。先用 computer_read 看一眼屏幕，坐标得从那张图上量。");
 		}
 
-		Check(action.X, action.Y, "x/y");
+		Check(action.X, action.Y, _shownWidth, _shownHeight, "x/y");
 		if (action.Kind == ComputerActionKind.Drag)
 		{
-			Check(action.ToX, action.ToY, "toX/toY");
+			Check(action.ToX, action.ToY, _shownWidth, _shownHeight, "toX/toY");
 		}
 	}
 
-	private void Check(int x, int y, string which)
+	private static void Check(int x, int y, int width, int height, string which)
 	{
-		if (x < 0 || y < 0 || x >= _shownWidth || y >= _shownHeight)
+		if (x < 0 || y < 0 || x >= width || y >= height)
 		{
 			throw new ComputerException(
-				$"{which} 是 ({x}, {y})，超出截图范围 0–{_shownWidth - 1}、0–{_shownHeight - 1}。");
+				$"{which} 是 ({x}, {y})，超出范围 0–{width - 1}、0–{height - 1}。");
 		}
 	}
 
@@ -480,7 +541,8 @@ public sealed class ComputerSession : IDisposable
 			return action;
 		}
 
-		if (_shownWidth == _screenWidth && _shownHeight == _screenHeight)
+		// 没截过图（只有树）或两边尺寸相同：坐标已经是屏幕像素，直通。
+		if (_shownWidth <= 0 || (_shownWidth == _screenWidth && _shownHeight == _screenHeight))
 		{
 			return action;
 		}

@@ -107,7 +107,10 @@ public static class ComputerTools
 			Snippet,
 			Guidelines);
 
-	public static BuiltinTool CreateAct(Func<ComputerSession> session) => new(
+	public static BuiltinTool CreateAct(
+		Func<ComputerSession> session,
+		Func<Model?>? model = null,
+		Func<bool>? autoResizeImages = null) => new(
 		new AgentTool
 		{
 			Name = ActName,
@@ -116,7 +119,7 @@ public static class ComputerTools
 			ExecutionMode = ToolExecutionMode.Sequential,
 			Description = ActDescription,
 			Parameters = ActParameters(),
-			Execute = invocation => ExecuteActAsync(session(), invocation),
+			Execute = invocation => ExecuteActAsync(session(), model, autoResizeImages, invocation),
 		},
 		ActSnippet,
 		ActGuidelines);
@@ -239,6 +242,7 @@ public static class ComputerTools
 				// 没有无障碍总线：截图是唯一能给的东西，明说一句免得模型以为树是空的。
 				var fallback = await session.CaptureAsync(invocation.CancellationToken).ConfigureAwait(false);
 				return ScreenResult(
+					session,
 					fallback,
 					model,
 					autoResizeImages,
@@ -252,20 +256,31 @@ public static class ComputerTools
 
 			if (JsonArgs.String(invocation.Arguments["ref"]) is { Length: > 0 } reference)
 			{
+				if (!ComputerSession.SupportsReferences)
+				{
+					return AgentToolResult.Error(
+						"这台机器没有无障碍元素树（只有 Linux 有），ref 用不了。要看清细节就先截整屏，再按坐标点。");
+				}
+
 				var zoomed = await session.ZoomAsync(reference, invocation.CancellationToken).ConfigureAwait(false);
 				var label =
 					$"Zoomed into {reference}: the region ({zoomed.X}, {zoomed.Y}) {zoomed.Width}x{zoomed.Height} " +
 					$"of a {zoomed.ScreenWidth}x{zoomed.ScreenHeight} screen. " +
 					"Coordinates in computer_act are still full-screen pixels, not pixels in this image.";
-				return ScreenResult(zoomed.Screen, model, autoResizeImages, label);
+				// 放大图不改变坐标基准，所以 trackView: false。
+				return ScreenResult(session, zoomed.Screen, model, autoResizeImages, label, trackView: false);
 			}
 
 			var screen = await session.CaptureAsync(invocation.CancellationToken).ConfigureAwait(false);
-			return ScreenResult(screen, model, autoResizeImages, "Screenshot of the desktop");
+			return ScreenResult(session, screen, model, autoResizeImages, "Screenshot of the desktop");
 		}
 		catch (ComputerException exception)
 		{
 			return AgentToolResult.Error(exception.Message);
+		}
+		catch (TimeoutException)
+		{
+			return AgentToolResult.Error("无障碍调用超时：目标应用没有响应。稍后再试，或者改用截图量坐标。");
 		}
 		catch (ObjectDisposedException)
 		{
@@ -303,22 +318,44 @@ public static class ComputerTools
 		};
 	}
 
-	private static async Task<AgentToolResult> ExecuteActAsync(ComputerSession session, AgentToolInvocation invocation)
+	private static async Task<AgentToolResult> ExecuteActAsync(
+		ComputerSession session,
+		Func<Model?>? model,
+		Func<bool>? autoResizeImages,
+		AgentToolInvocation invocation)
 	{
 		var action = JsonArgs.String(invocation.Arguments["action"])?.Trim().ToLowerInvariant() ?? string.Empty;
-		var reference = JsonArgs.String(invocation.Arguments["ref"]);
-		if (reference is { Length: > 0 } && action == "set_value")
+		if (action.Length == 0)
 		{
+			return AgentToolResult.Error("action 必填。可用：click、move、drag、type、key、scroll、set_value。");
+		}
+
+		var reference = JsonArgs.String(invocation.Arguments["ref"]);
+		if (reference is { Length: > 0 } && !ComputerSession.SupportsReferences)
+		{
+			return AgentToolResult.Error(
+				"这台机器没有无障碍元素树（只有 Linux 有），ref 用不了。先用 computer_read 截图，再按 x/y 点。");
+		}
+
+		if (action == "set_value")
+		{
+			if (reference is not { Length: > 0 })
+			{
+				return AgentToolResult.Error("action=set_value 需要 ref（要设值的元素编号）。");
+			}
+
 			try
 			{
 				var value = JsonArgs.Number(invocation.Arguments["value"])
 					?? throw new ComputerException("action=set_value 需要 value（目标数值）。");
 				var set = await session.SetElementValueAsync(reference, value, invocation.CancellationToken).ConfigureAwait(false);
-				return new AgentToolResult
-				{
-					Content = [new TextContent { Text = $"Set {reference} to {value:0.###}. Take a snapshot to see the result." }],
-					Details = Details(set),
-				};
+				return await FinishAsync(
+					session,
+					invocation,
+					$"Set {reference} to {value:0.###}. Take a snapshot to see the result.",
+					Details(set),
+					model,
+					autoResizeImages).ConfigureAwait(false);
 			}
 			catch (ComputerException exception)
 			{
@@ -332,6 +369,13 @@ public static class ComputerTools
 
 		if (reference is { Length: > 0 } && action is "click" or "type")
 		{
+			// 带 ref 但没给 text 时不要照发空串：AT-SPI 的 SetText 会把这个控件整段清掉。
+			if (action == "type" && JsonArgs.String(invocation.Arguments["text"]) is not { Length: > 0 })
+			{
+				return AgentToolResult.Error(
+					"action=type 需要 text。要清空输入框，先 click 进去，再 key 一个 Ctrl+A 加 Backspace。");
+			}
+
 			try
 			{
 				var targeted = await session.ActOnElementAsync(
@@ -339,19 +383,15 @@ public static class ComputerTools
 					type: action == "type",
 					text: JsonArgs.String(invocation.Arguments["text"]),
 					invocation.CancellationToken).ConfigureAwait(false);
-				return new AgentToolResult
-				{
-					Content =
-					[
-						new TextContent
-						{
-							Text = action == "type"
-								? $"Typed into {reference}. Take a snapshot to see the result."
-								: $"Clicked {reference}. Take a snapshot to see the result.",
-						},
-					],
-					Details = Details(targeted),
-				};
+				return await FinishAsync(
+					session,
+					invocation,
+					action == "type"
+						? $"Typed into {reference}. Take a snapshot to see the result."
+						: $"Clicked {reference}. Take a snapshot to see the result.",
+					Details(targeted),
+					model,
+					autoResizeImages).ConfigureAwait(false);
 			}
 			catch (ComputerException exception)
 			{
@@ -394,7 +434,9 @@ public static class ComputerTools
 				"type" => new ComputerAction
 				{
 					Kind = ComputerActionKind.Type,
-					Text = JsonArgs.String(invocation.Arguments["text"]) ?? string.Empty,
+					Text = JsonArgs.String(invocation.Arguments["text"]) is { Length: > 0 } text
+						? text
+						: throw new ComputerException("action=type 需要 text。"),
 				},
 				"key" => new ComputerAction
 				{
@@ -404,10 +446,12 @@ public static class ComputerTools
 				"scroll" => new ComputerAction
 				{
 					Kind = ComputerActionKind.Scroll,
-					DeltaY = JsonArgs.Int(invocation.Arguments["deltaY"]) ?? 0,
+					DeltaY = JsonArgs.Int(invocation.Arguments["deltaY"]) is { } delta && delta != 0
+						? delta
+						: throw new ComputerException("action=scroll 需要非零的 deltaY（正数向下）。"),
 				},
 				_ => throw new ComputerException(
-					$"未知 action：{action}。可用：click、move、drag、type、key、scroll。"),
+					$"未知 action：{action}。可用：click、move、drag、type、key、scroll、set_value。"),
 			};
 		}
 		catch (ComputerException exception)
@@ -418,22 +462,21 @@ public static class ComputerTools
 		try
 		{
 			var result = await session.ExecuteAsync(request, invocation.CancellationToken).ConfigureAwait(false);
-			var text = Describe(result);
-			if (JsonArgs.Bool(invocation.Arguments["screenshot"]) != true)
-			{
-				return new AgentToolResult
-				{
-					Content = [new TextContent { Text = text }],
-					Details = Details(result),
-				};
-			}
-
-			var screen = await session.CaptureAsync(invocation.CancellationToken).ConfigureAwait(false);
-			return ScreenResult(screen, model: null, autoResizeImages: null, caption: text, extra: Details(result));
+			return await FinishAsync(
+				session,
+				invocation,
+				Describe(result),
+				Details(result),
+				model,
+				autoResizeImages).ConfigureAwait(false);
 		}
 		catch (ComputerException exception)
 		{
 			return AgentToolResult.Error(exception.Message);
+		}
+		catch (TimeoutException)
+		{
+			return AgentToolResult.Error("无障碍调用超时：目标应用没有响应。稍后再试，或者改用截图量坐标。");
 		}
 		catch (ObjectDisposedException)
 		{
@@ -474,20 +517,62 @@ public static class ComputerTools
 		return text.ToString();
 	}
 
+	/// <summary>动作收尾：不截图就只回文字，截图就按模型上限编一张图。</summary>
+	private static async Task<AgentToolResult> FinishAsync(
+		ComputerSession session,
+		AgentToolInvocation invocation,
+		string caption,
+		JsonObject details,
+		Func<Model?>? model,
+		Func<bool>? autoResizeImages)
+	{
+		if (JsonArgs.Bool(invocation.Arguments["screenshot"]) != true)
+		{
+			return new AgentToolResult
+			{
+				Content = [new TextContent { Text = caption }],
+				Details = details,
+			};
+		}
+
+		var screen = await session.CaptureAsync(invocation.CancellationToken).ConfigureAwait(false);
+		var extra = new JsonObject { ["screenshot"] = true };
+		if (details["action"] is { } acted)
+		{
+			extra["acted"] = acted.DeepClone();
+		}
+
+		return ScreenResult(
+			session,
+			screen,
+			model,
+			autoResizeImages,
+			caption + " Screenshot after the action.",
+			extra,
+			trackView: true);
+	}
+
 	private static JsonObject Details(ComputerActionResult result) => new()
 	{
-		["action"] = result.Kind.ToString().ToLowerInvariant(),
+		// 枚举名是 SetValue，直接小写会得到 setvalue，和 action 参数对不上。
+		["action"] = result.Kind switch
+		{
+			ComputerActionKind.SetValue => "set_value",
+			_ => result.Kind.ToString().ToLowerInvariant(),
+		},
 		["x"] = result.X,
 		["y"] = result.Y,
 		["elapsedMs"] = result.ElapsedMs,
 	};
 
 	private static AgentToolResult ScreenResult(
+		ComputerSession session,
 		ComputerScreen screen,
 		Func<Model?>? model,
 		Func<bool>? autoResizeImages,
 		string caption,
-		JsonObject? extra = null)
+		JsonObject? extra = null,
+		bool trackView = true)
 	{
 		var png = ComputerImage.EncodePng(screen);
 		var processed = ImagePipeline.ProcessBytes(
@@ -501,6 +586,13 @@ public static class ComputerTools
 		}
 
 		var dimensions = processed.Dimensions;
+		// 模型最终看到的可能比这里截的更小（pipeline 还会按模型上限缩一次）：
+		// 把最终尺寸回写会话，后续坐标才按模型真正看到的那张图换算。
+		if (trackView)
+		{
+			session.AdjustViewSize(dimensions.Width, dimensions.Height);
+		}
+
 		var note = new StringBuilder(caption);
 		note.Append(" at ")
 			.Append(dimensions.Width.ToString(CultureInfo.InvariantCulture))
