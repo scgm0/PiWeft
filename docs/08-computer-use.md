@@ -93,6 +93,8 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 
 小图用 PNG，超过 `screenshotMaxPngBytes` 才改发 JPEG：文本界面两者体积相当且 PNG 无损，但游戏画面、照片、视频帧按 PNG 存能到 JPEG 的六七倍。一次会话里十几张这样的图会叠进同一个请求体，网关按字节数卡上限（实测 20,005,269 > 16,777,216 被拒），截图就再也发不出去。一轮里 12 张 1600×900 的游戏截图，PNG 合计 18.5 MiB base64，换成 JPEG q90 后约 10.9 MiB；把 `maxLongEdge` 降到 1200 还能再减一半。
 
+`settings.images.maxRequestBytes` 还有一层兜底：一次请求里图片 base64 合计超过 8 MiB 时，从最旧的开始把原图写进 `<agentDir>/attachments/`，上下文换成 `(image omitted: saved to <路径>)`。截图不再需要靠少发几张来腾空间。
+
 ## 动作
 
 | action | 参数 | 行为 |

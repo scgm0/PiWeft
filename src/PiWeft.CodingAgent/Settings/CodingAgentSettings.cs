@@ -24,12 +24,22 @@ public sealed record NoticeSettings
 
 public sealed record ImagesSettings
 {
+	public const int DefaultMaxRequestBytes = 8 * 1024 * 1024;
+
+	public const int MinMaxRequestBytes = 256 * 1024;
+
+	public const int MaxMaxRequestBytes = 256 * 1024 * 1024;
+
 	/// 对应 <c>settings.images.autoResize</c>：进上下文前按模型 <c>inputLimits.images.resize</c>
 	/// 缩放转码。关掉后仍做格式归一（AVIF/HEIC 转 PNG），尺寸与编码原样发送。
 	public bool AutoResize { get; init; } = true;
 
 	/// 对应 <c>settings.images.blockImages</c>：禁止任何图片进入模型上下文。
 	public bool BlockImages { get; init; }
+
+	/// 对应 <c>settings.images.maxRequestBytes</c>：一次请求里图片 base64 的合计上限。
+	/// 超了就从最旧的开始写到 <c>&lt;agentDir&gt;/attachments</c>，上下文只留路径。
+	public int MaxRequestBytes { get; init; } = DefaultMaxRequestBytes;
 }
 
 public sealed record CompactionModelOverride
@@ -568,11 +578,12 @@ public sealed record CodingAgentSettings
 			root["thinkingBudgets"] = levels;
 		}
 
-		if (file.Images is { } imageSettings && (imageSettings.AutoResize is not null || imageSettings.BlockImages is not null))
+		if (file.Images is { } imageSettings && (imageSettings.AutoResize is not null || imageSettings.BlockImages is not null || imageSettings.MaxRequestBytes is not null))
 		{
 			var images = root["images"] as JsonObject ?? [];
 			SetBool(images, "autoResize", imageSettings.AutoResize);
 			SetBool(images, "blockImages", imageSettings.BlockImages);
+			SetOrClear(images, "maxRequestBytes", imageSettings.MaxRequestBytes is { } maxRequestBytes ? JsonValue.Create(maxRequestBytes) : null);
 			root["images"] = images;
 		}
 		else if (root["images"] is JsonObject images)
@@ -1024,6 +1035,7 @@ public sealed record CodingAgentSettings
 		{
 			AutoResize = project?.Images?.AutoResize ?? global?.Images?.AutoResize ?? true,
 			BlockImages = project?.Images?.BlockImages ?? global?.Images?.BlockImages ?? false,
+			MaxRequestBytes = Clamp(project?.Images?.MaxRequestBytes, global?.Images?.MaxRequestBytes, ImagesSettings.DefaultMaxRequestBytes, ImagesSettings.MinMaxRequestBytes, ImagesSettings.MaxMaxRequestBytes),
 		},
 		ContextFold = MergeContextFold(global?.ContextFold, project?.ContextFold),
 		// 每个键都按「项目 > 全局 > 默认」取值；越界的数字夹到范围内，
@@ -1367,12 +1379,15 @@ public sealed record CodingAgentSettings
 			? new Dictionary<string, int>(settings.ThinkingBudgets, StringComparer.Ordinal)
 			: null,
 		// 只写改过的键：默认档（自动缩放开、不拦图）不写 images，让配置里看不出「本端口认为的默认值」。
-		Images = settings.Images is { AutoResize: true, BlockImages: false }
+		Images = settings.Images is { AutoResize: true, BlockImages: false, MaxRequestBytes: ImagesSettings.DefaultMaxRequestBytes }
 			? null
 			: new ImagesFile
 			{
 				AutoResize = settings.Images.AutoResize ? null : false,
 				BlockImages = settings.Images.BlockImages ? true : null,
+				MaxRequestBytes = settings.Images.MaxRequestBytes == ImagesSettings.DefaultMaxRequestBytes
+					? null
+					: settings.Images.MaxRequestBytes,
 			},
 		// 与 images 同一条规则：只写偏离默认的值。没配过 browser 的文件不该多出一个键，
 		// 也不该出现一份「本端口认为的默认值」清单。
@@ -1712,6 +1727,8 @@ public sealed record ImagesFile
 	public bool? AutoResize { get; init; }
 
 	public bool? BlockImages { get; init; }
+
+	public int? MaxRequestBytes { get; init; }
 }
 
 /// 生效值：<c>settings.browser</c> 的每个键都可配，默认值与 <c>BrowserOptions</c> 一致。

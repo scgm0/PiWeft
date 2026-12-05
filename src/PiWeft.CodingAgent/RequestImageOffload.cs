@@ -1,0 +1,188 @@
+using System.Security.Cryptography;
+using PiWeft.Ai;
+
+namespace PiWeft.CodingAgent;
+
+/// <summary>
+/// 请求体里的图片总量超上限时，把最旧的几张写到磁盘，上下文只留路径。
+/// </summary>
+/// <remarks>
+/// 只作用于请求投影：会话文件与界面里的原图不动。一次会话里累积十几张桌面截图，
+/// base64 就能顶到网关的请求体上限，此后每一轮都发不出去；把最旧的换掉既能让请求过，
+/// 也符合「越旧的画面越没用」这个事实。
+/// </remarks>
+internal static class RequestImageOffload
+{
+	/// <summary>落盘目录名，位于 agent 目录下。</summary>
+	public const string DirectoryName = "attachments";
+
+	/// <summary>
+	/// 从最旧开始，把超出 <paramref name="budget"/> 的图片写进
+	/// <c>&lt;agentDir&gt;/attachments</c> 并换成含路径的文本。
+	/// </summary>
+	/// <returns>替换后的消息；没有超预算、或一张都写不出去时返回原实例。</returns>
+	public static IReadOnlyList<Message> Apply(IReadOnlyList<Message> messages, int budget, string agentDir)
+	{
+		if (budget <= 0)
+		{
+			return messages;
+		}
+
+		var total = 0L;
+		foreach (var message in messages)
+		{
+			total += imageBytes(message);
+		}
+
+		if (total <= budget)
+		{
+			return messages;
+		}
+
+		var overflow = total - budget;
+		List<Message>? replaced = null;
+		for (var index = 0; index < messages.Count; index++)
+		{
+			var message = messages[index];
+			if (overflow <= 0 || imageBytes(message) == 0)
+			{
+				replaced?.Add(message);
+				continue;
+			}
+
+			var (next, dropped) = offload(message, ref overflow, agentDir);
+			if (next is null || dropped == 0)
+			{
+				replaced?.Add(message);
+				continue;
+			}
+
+			(replaced ??= [.. messages.Take(index)]).Add(next);
+		}
+
+		return replaced ?? messages;
+	}
+
+	/// <summary>按内容哈希命名落盘；同一张图重复调用只会写一次。</summary>
+	/// <returns>文件路径；写不出去时返回 <see langword="null"/>。</returns>
+	public static string? TrySave(string agentDir, ReadOnlySpan<byte> bytes, string mimeType)
+	{
+		var directory = Path.Combine(agentDir, DirectoryName);
+		var name = string.Concat(Convert.ToHexStringLower(SHA256.HashData(bytes)).AsSpan(0, 32), extension(mimeType));
+		var path = Path.Combine(directory, name);
+		if (File.Exists(path))
+		{
+			return path;
+		}
+
+		var temporary = path + ".tmp";
+		try
+		{
+			Directory.CreateDirectory(directory);
+			using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+			{
+				stream.Write(bytes);
+			}
+
+			File.Move(temporary, path, overwrite: true);
+			return path;
+		}
+		catch (IOException)
+		{
+			return discard(temporary);
+		}
+		catch (UnauthorizedAccessException)
+		{
+			return discard(temporary);
+		}
+
+		static string? discard(string temporary)
+		{
+			try
+			{
+				File.Delete(temporary);
+			}
+			catch (IOException)
+			{
+				// 临时文件残留只是脏磁盘，压过它也不再重试。
+			}
+			catch (UnauthorizedAccessException)
+			{
+			}
+
+			return null;
+		}
+	}
+
+	/// <summary>消息里图片的 base64 长度合计，与请求体口径一致。</summary>
+	public static long BytesOf(Message message) => imageBytes(message);
+
+	private static long imageBytes(Message message)
+	{
+		var total = 0L;
+		foreach (var block in blocks(message))
+		{
+			if (block is ImageContent image)
+			{
+				total += image.DataLength;
+			}
+		}
+
+		return total;
+	}
+
+	private static (Message? Message, int Dropped) offload(Message message, ref long overflow, string agentDir)
+	{
+		var source = blocks(message);
+		List<ContentBlock>? replaced = null;
+		var dropped = 0;
+		for (var index = 0; index < source.Count; index++)
+		{
+			var block = source[index];
+			if (overflow <= 0 || block is not ImageContent image)
+			{
+				replaced?.Add(block);
+				continue;
+			}
+
+			var note = image.TryGetBytes(out var bytes) && TrySave(agentDir, bytes.Span, image.MimeType) is { } path
+				? $"(image omitted: saved to {path})"
+				: "(image omitted: request image budget exceeded)";
+
+			overflow -= image.DataLength;
+			dropped++;
+			(replaced ??= [.. source.Take(index)]).Add(new TextContent { Text = note });
+		}
+
+		if (replaced is null)
+		{
+			return (null, 0);
+		}
+
+		return (message switch
+		{
+			UserMessage user => user with { Content = MessageContent.FromBlocks(replaced) },
+			ToolResultMessage result => result with { Content = replaced },
+			CustomMessage custom => custom with { Content = MessageContent.FromBlocks(replaced) },
+			_ => message,
+		}, dropped);
+	}
+
+	private static IReadOnlyList<ContentBlock> blocks(Message message) => message switch
+	{
+		UserMessage user => user.Content.Blocks ?? [],
+		ToolResultMessage result => result.Content,
+		CustomMessage custom => custom.Content.Blocks ?? [],
+		_ => [],
+	};
+
+	private static string extension(string mimeType) => mimeType switch
+	{
+		"image/png" => ".png",
+		"image/jpeg" or "image/jpg" => ".jpg",
+		"image/webp" => ".webp",
+		"image/gif" => ".gif",
+		"image/bmp" => ".bmp",
+		_ => ".bin",
+	};
+}

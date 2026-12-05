@@ -4871,7 +4871,9 @@ public sealed partial class CodingAgentSession : IDisposable
 			request = fold.Transform(projection.Messages, projection.EntryIds, out _);
 		}
 
-		return ValueTask.FromResult(LimitRequestImages(BlockRequestImages(request)));
+		var images = LimitRequestImages(BlockRequestImages(request));
+		return ValueTask.FromResult(
+			RequestImageOffload.Apply(images, Settings.Images.MaxRequestBytes, SessionPaths.GetAgentDir()));
 	}
 
 	/// <c>images.blockImages</c> 的请求层兜底，与 pi 在 <c>convertToLlm</c> 里的过滤同义：

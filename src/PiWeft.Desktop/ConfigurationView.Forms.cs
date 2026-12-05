@@ -866,6 +866,26 @@ internal sealed partial class ConfigurationView
 				Field(Strings.SettingsBrowserLaunchSeconds, browserLaunchSecondsInput, 180)),
 			Hint(Strings.SettingsBrowserRanges));
 
+		// 图片预算：逐键回写，边界与落盘单位（KB）在这里换算。
+		var imageChanged = new HashSet<string>(StringComparer.Ordinal);
+		var imagesAutoResize = SettingsUi.SwitchRow(Strings.SettingsImagesAutoResize, Strings.SettingsImagesAutoResizeHint,
+			ReadBool(_root, "images", "autoResize", ReadBool(global, "images", "autoResize", true)),
+			_ => { imageChanged.Add("autoResize"); SetDirty(true); }, out var imagesAutoResizeSwitch);
+		var imagesBlock = SettingsUi.SwitchRow(Strings.SettingsImagesBlock, Strings.SettingsImagesBlockHint,
+			ReadBool(_root, "images", "blockImages", ReadBool(global, "images", "blockImages", false)),
+			_ => { imageChanged.Add("blockImages"); SetDirty(true); }, out var imagesBlockSwitch);
+		var imagesMaxRequestKbInput = new TextBox().PrimarySelection()
+			.Text((ReadInt(_root, "images", "maxRequestBytes",
+				ReadInt(global, "images", "maxRequestBytes", ImagesSettings.DefaultMaxRequestBytes)) / 1024)
+				.ToString(CultureInfo.InvariantCulture)).MinWidth(180);
+		imagesMaxRequestKbInput.OnTextChanged(_ => { imageChanged.Add("maxRequestBytes"); SetDirty(true); });
+
+		var imagesCard = FormCard("file-image", Strings.SettingsImagesGroup, Strings.SettingsImagesGroupHint,
+			imagesAutoResize,
+			imagesBlock,
+			Field(Strings.SettingsImagesMaxRequestKb, imagesMaxRequestKbInput, 220),
+			Hint(Strings.SettingsImagesRanges));
+
 		var computerCard = FormCard("target", Strings.SettingsComputerGroup, Strings.SettingsComputerGroupHint,
 			SubLabel(Strings.SettingsComputerCapture),
 			Fields(
@@ -933,7 +953,8 @@ internal sealed partial class ConfigurationView
 				Hint(Strings.ConfigGoalMaxRoundsHint),
 				Hint(Strings.ConfigGoalMaxTokensHint)),
 			browserCard,
-			computerCard);
+			computerCard,
+			imagesCard);
 		RefreshTools();
 		_saveForm = () =>
 		{
@@ -1106,6 +1127,25 @@ internal sealed partial class ConfigurationView
 				}
 
 				if (section.Count == 0) next.Remove("browser"); else next["browser"] = section;
+			}
+			if (imageChanged.Count > 0)
+			{
+				var section = next["images"] as JsonObject ?? new JsonObject();
+				if (imageChanged.Contains("autoResize"))
+				{
+					PatchFlag(section, "autoResize", imagesAutoResizeSwitch.IsChecked == true, fallback: true);
+				}
+				if (imageChanged.Contains("blockImages"))
+				{
+					PatchFlag(section, "blockImages", imagesBlockSwitch.IsChecked == true, fallback: false);
+				}
+				if (imageChanged.Contains("maxRequestBytes"))
+				{
+					PatchNumber(section, "maxRequestBytes", imagesMaxRequestKbInput,
+						ImagesSettings.MinMaxRequestBytes / 1024, ImagesSettings.MaxMaxRequestBytes / 1024, 1024,
+						ImagesSettings.DefaultMaxRequestBytes, Strings.SettingsImagesMaxRequestKb);
+				}
+				next["images"] = section;
 			}
 			if (computerChanged.Count > 0)
 			{

@@ -305,15 +305,17 @@ public sealed class SettingsParityTests : IDisposable
 	[Fact]
 	public void ImagesAutoResizeIsReadWrittenAndMerged()
 	{
-		WriteGlobal("""{"images":{"autoResize":false,"blockImages":true}}""");
+		WriteGlobal("""{"images":{"autoResize":false,"blockImages":true,"maxRequestBytes":2097152}}""");
 
 		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
 		Assert.False(settings.Images.AutoResize);
 		Assert.True(settings.Images.BlockImages);
+		Assert.Equal(2_097_152, settings.Images.MaxRequestBytes);
 
 		var file = CodingAgentSettings.ToFile(settings);
 		Assert.False(file.Images!.AutoResize);
 		Assert.True(file.Images.BlockImages);
+		Assert.Equal(2_097_152, file.Images.MaxRequestBytes);
 
 		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
 		CodingAgentSettings.SaveProject(Project, settings);
@@ -321,13 +323,28 @@ public sealed class SettingsParityTests : IDisposable
 			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
 		Assert.False(written["images"]!["autoResize"]!.GetValue<bool>());
 		Assert.True(written["images"]!["blockImages"]!.GetValue<bool>());
+		Assert.Equal(2_097_152, written["images"]!["maxRequestBytes"]!.GetValue<int>());
 
-		// 项目覆盖优先；默认档（自动缩放开、不拦图）不写 images。
+		// 项目覆盖优先；默认档（自动缩放开、不拦图、预算用默认）不写 images。
 		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"images":{"autoResize":true}}""");
 		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
 		Assert.True(merged.Images.AutoResize);
 		Assert.True(merged.Images.BlockImages);
 		Assert.Null(CodingAgentSettings.ToFile(merged with { Images = new ImagesSettings() }).Images);
+	}
+
+	[Fact]
+	public void ImageRequestBudgetIsClampedToItsRange()
+	{
+		WriteGlobal("""{"images":{"maxRequestBytes":1}}""");
+		Assert.Equal(
+			ImagesSettings.MinMaxRequestBytes,
+			CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Images.MaxRequestBytes);
+
+		WriteGlobal("""{"images":{"maxRequestBytes":300000000}}""");
+		Assert.Equal(
+			ImagesSettings.MaxMaxRequestBytes,
+			CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Images.MaxRequestBytes);
 	}
 
 	[Fact]

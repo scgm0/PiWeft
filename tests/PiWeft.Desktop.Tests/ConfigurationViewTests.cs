@@ -96,9 +96,11 @@ public sealed class ConfigurationViewTests : IDisposable
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
 		await view.OpenAsync(ConfigFile.Settings);
 		Find<ComboBox>(view.View).First().SelectedIndex = 1;
-		// 「无头运行」默认是开的，其它开关默认关；这里只关心没有被继承值带成勾选。
+		// 「无头运行」与「按模型上限缩放转码」默认是开的，其它开关默认关；
+		// 这里只关心没有被继承值带成勾选。
+		var defaultOn = new[] { Strings.SettingsBrowserHeadless, Strings.SettingsImagesAutoResize };
 		Assert.All(Find<ToggleSwitch>(view.View)
-				.Where(toggle => AutomationProperties.GetName(toggle) != Strings.SettingsBrowserHeadless),
+				.Where(toggle => !defaultOn.Contains(AutomationProperties.GetName(toggle))),
 			toggle => Assert.False(toggle.IsChecked));
 		Find<TextBox>(view.View).First().Text = "local";
 		view.SaveDraft();
@@ -256,8 +258,8 @@ public sealed class ConfigurationViewTests : IDisposable
 		ConversationPerformanceTests.Layout(view.View, 640, 720);
 
 		// 浏览器卡片在桌面操作卡片之前：可执行文件、profile 目录，然后十个数字框。
-		// 末尾 10 个框属于桌面操作卡片，所以从倒数第 22 个取起。
-		var browserFields = Find<TextBox>(view.View).ToArray()[^22..^10];
+		// 末尾是桌面操作卡片（10 框）与图片卡片（1 框），所以从倒数第 23 个取起。
+		var browserFields = Find<TextBox>(view.View).ToArray()[^23..^11];
 		browserFields[0].Text = "/usr/bin/chromium";
 		browserFields[1].Text = "/tmp/piweft-profile";
 		browserFields[2].Text = "1440";
@@ -294,14 +296,30 @@ public sealed class ConfigurationViewTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ImageBudgetFormRoundTripsThroughSettingsJson()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Settings);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		// 图片卡片排在最后：一个数字框，按 KB 填。
+		Find<TextBox>(view.View).ToArray()[^1].Text = "4096";
+		Assert.True(view.IsDirty);
+		view.SaveDraft();
+
+		var images = Store.Read(ConfigFile.Settings).Parse()["images"]!.AsObject();
+		Assert.Equal(4096 * 1024, images["maxRequestBytes"]!.GetValue<int>());
+	}
+
+	[Fact]
 	public async Task ComputerLimitsFormRoundTripsThroughSettingsJson()
 	{
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
 		await view.OpenAsync(ConfigFile.Settings);
 		ConversationPerformanceTests.Layout(view.View, 640, 720);
 
-		// 桌面操作卡片排在最后：十个数字框，顺序跟界面一致。
-		var fields = Find<TextBox>(view.View).ToArray()[^10..];
+		// 桌面操作卡片紧挨着图片卡片：十个数字框，顺序跟界面一致。
+		var fields = Find<TextBox>(view.View).ToArray()[^11..^1];
 		fields[0].Text = "1280";
 		fields[1].Text = "200";
 		fields[2].Text = "30";

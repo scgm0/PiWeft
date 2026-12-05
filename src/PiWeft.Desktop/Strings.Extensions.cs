@@ -40,6 +40,22 @@ public static partial class Strings
 	public const string SettingsBuiltinContextFoldHint = "上下文折叠：模型自己把已消费的区间压成可还原的摘要块，compress / decompress / search_context / acp_status 四个工具。";
 	public const string SettingsBuiltinComputerHint = "桌面操作：读屏幕截图与 Linux 无障碍元素树，把点击、键入、滚动注入真实桌面。默认关，打开后才有 computer_read 与 computer_act。";
 	public const string SettingsBuiltinBrowserHint = "浏览器：启动一个独立 profile 的 Chrome，用 CDP 把页面读成带 ref 的无障碍树，或截图。默认关，打开后才有 browser_read。";
+	public const string SettingsImagesGroup = "图片";
+
+	public const string SettingsImagesGroupHint = "进上下文前怎么处理图片。请求体太大时，最旧的几张写到 agent 目录的 attachments 下，上下文只留路径。";
+
+	public const string SettingsImagesAutoResize = "按模型上限缩放转码";
+
+	public const string SettingsImagesAutoResizeHint = "关掉后仍把 AVIF/HEIC 转成 PNG，尺寸与编码原样发送。";
+
+	public const string SettingsImagesBlock = "禁止图片进上下文";
+
+	public const string SettingsImagesBlockHint = "打开后所有图片换成一句括注，包括历史里已有的。";
+
+	public const string SettingsImagesMaxRequestKb = "请求体图片上限（KB）";
+
+	public const string SettingsImagesRanges = "上限范围 256–262144 KB（256 KB 到 256 MB）。超出的图按从旧到新的顺序落盘，路径写进上下文。";
+
 	public const string SettingsBrowserGroup = "浏览器";
 	public const string SettingsBrowserGroupHint = "builtin:browser-user 的启动参数与各项上限，写进 settings.json 的 browser。留空回到默认值，改动在下次新建会话生效。";
 	public const string SettingsBrowserLaunch = "启动";
