@@ -28,6 +28,31 @@ public sealed class ComputerKeysTests
 		Assert.Throws<ComputerException>(() => ComputerKeys.Parse("   "));
 	}
 
+	[Fact]
+	public void KeepsPlusAsTheMainKey()
+	{
+		var chord = ComputerKeys.Parse("Ctrl++");
+
+		Assert.Equal(["Ctrl"], chord.Modifiers);
+		Assert.Equal("+", chord.Key);
+	}
+
+	[Fact]
+	public void RejectsAMisspelledModifierAtParseTime()
+	{
+		var error = Assert.Throws<ComputerException>(() => ComputerKeys.Parse("Ctrk+A"));
+
+		Assert.Contains("不认识的修饰键", error.Message, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void RejectsAChordWithoutAMainKey()
+	{
+		var error = Assert.Throws<ComputerException>(() => ComputerKeys.Parse("Ctrl+Shift"));
+
+		Assert.Contains("还缺一个主键", error.Message, StringComparison.Ordinal);
+	}
+
 	[Theory]
 	[InlineData("enter", "Return")]
 	[InlineData("pageup", "Prior")]

@@ -113,19 +113,48 @@ internal static class ComputerKeys
 			throw new ComputerException("按键是空的。");
 		}
 
-		var parts = value.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-		if (parts.Length == 0)
+		// "+" 自己也能当主键（Ctrl++）：先把它从尾巴上摘掉，剩下的才按 + 拆。
+		var key = string.Empty;
+		if (value.EndsWith("++", StringComparison.Ordinal) || value == "+")
 		{
-			throw new ComputerException($"看不懂这个按键：{value}。");
+			key = "+";
+			value = value.Length == 1 ? string.Empty : value[..^2].Trim();
 		}
 
-		if (parts.Length == 1)
+		var parts = value.Length == 0
+			? []
+			: value.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+		if (parts.Length == 0 && key.Length == 0)
 		{
-			return new KeyChord([], parts[0]);
+			throw new ComputerException($"看不懂这个按键：{text}。");
 		}
 
-		return new KeyChord(parts[..^1], parts[^1]);
+		var modifiers = key.Length > 0 ? parts : parts[..^1];
+		var main = key.Length > 0 ? key : parts[^1];
+		foreach (var modifier in modifiers)
+		{
+			// 拼错的修饰键在解析期就报，别拖到后端才说「不认识这个键」。
+			if (!IsModifier(modifier))
+			{
+				throw new ComputerException(
+					$"不认识的修饰键：{modifier}。可用 Ctrl、Alt、Shift、Meta，用 + 连起来再接主键。");
+			}
+		}
+
+		if (IsModifier(main))
+		{
+			throw new ComputerException($"{main} 是修饰键，还缺一个主键，例如 {main}+A。");
+		}
+
+		return new KeyChord(modifiers, main);
 	}
+
+	/// <summary>这个字是不是修饰键的名字。</summary>
+	public static bool IsModifier(string name) => name.ToLowerInvariant() switch
+	{
+		"ctrl" or "control" or "shift" or "alt" or "option" or "super" or "meta" or "win" or "cmd" or "command" => true,
+		_ => false,
+	};
 
 	/// <summary>X11 的 keysym 名。同一主键可能有多个可用名字。</summary>
 	public static string[] X11Names(string key) =>

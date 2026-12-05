@@ -144,9 +144,15 @@ internal sealed partial class AtSpiClient : IDisposable
 
 		try
 		{
+			// 两个应用可能叫同一个名字（同名进程、或都拿不到名字）：加序号，
+			// 否则树里合并成一组，AppCount 却报两个，模型没法区分。
+			var appLabels = new Dictionary<string, int>(StringComparer.Ordinal);
 			foreach (var (bus, path) in apps)
 			{
-				var app = await AppNameAsync(bus, path, budget.Token).ConfigureAwait(false);
+				var label = await AppNameAsync(bus, path, budget.Token).ConfigureAwait(false);
+				var seen = appLabels.TryGetValue(label, out var count) ? count + 1 : 1;
+				appLabels[label] = seen;
+				var app = seen > 1 ? $"{label} ({seen})" : label;
 				var appCap = Math.Min(limits.MaxNodes, nodes.Count + Math.Max(1, limits.PerAppNodes));
 				var (complete, budgetLeft) = await WalkAsync(
 					bus, path, app, 0, false, nodes, limits, appCap, budget.Token).ConfigureAwait(false);

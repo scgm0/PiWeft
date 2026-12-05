@@ -383,12 +383,19 @@ public static class ComputerTools
 					type: action == "type",
 					text: JsonArgs.String(invocation.Arguments["text"]),
 					invocation.CancellationToken).ConfigureAwait(false);
+				var caption = action == "type"
+					? $"Typed into {reference}. Take a snapshot to see the result."
+					: $"Clicked {reference}. Take a snapshot to see the result.";
+				if (JsonArgs.Int(invocation.Arguments["x"]) is not null || JsonArgs.Int(invocation.Arguments["y"]) is not null)
+				{
+					// ref 和 x/y 同时出现时 ref 生效，得说一声，别让模型以为坐标也用上了。
+					caption = $"Used {reference}; ignored x/y. " + caption;
+				}
+
 				return await FinishAsync(
 					session,
 					invocation,
-					action == "type"
-						? $"Typed into {reference}. Take a snapshot to see the result."
-						: $"Clicked {reference}. Take a snapshot to see the result.",
+					caption,
 					Details(targeted),
 					model,
 					autoResizeImages).ConfigureAwait(false);

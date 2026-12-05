@@ -43,6 +43,8 @@ Wayland 下不走 X11 路径：XWayland 的 root 窗口只包含 XWayland 应用
       - list item "Export" [ref=e9] (276, -149 183x181)
 ```
 
+两个应用同名（同名进程，或者都拿不到名字）时头里加序号：`# dolphin`、`# dolphin (2)`。不加的话它们会被合并成一组，而 `applications` 计数仍是两个。
+
 带 `[ref=eN]` 的是能操作的元素，后面的括号是它的屏幕坐标，`{active}` 是当前活动窗口，`{focused}` 是键盘焦点所在的控件。`computer_act` 的 `click` 与 `type` 收 ref：走 AT-SPI 的 `Action.DoAction` 与 `EditableText.SetTextContents`，不依赖元素此刻在最上层，也不会因为坐标换算点偏一格。
 
 树从 accessibility bus 读（`org.a11y.atspi.Registry` 的根往下）。无障碍关着时先把它打开，否则多数应用根本不注册树。几个实现细节：

@@ -29,6 +29,7 @@ internal static class AtSpiTree
 		var depths = new List<int>();
 		var line = new StringBuilder(160);
 
+
 		foreach (var node in snapshot.Nodes)
 		{
 			if (!string.Equals(currentApp, node.App, StringComparison.Ordinal))
