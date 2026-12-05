@@ -613,6 +613,8 @@ public sealed record CodingAgentSettings
 
 		SetOrClear(computer, "maxLongEdge", file.Computer?.MaxLongEdge is { } maxLongEdge ? JsonValue.Create(maxLongEdge) : null);
 		SetOrClear(computer, "settleMs", file.Computer?.SettleMs is { } settleMs ? JsonValue.Create(settleMs) : null);
+		SetOrClear(computer, "screenshotMaxPngBytes", file.Computer?.ScreenshotMaxPngBytes is { } computerMaxPngBytes ? JsonValue.Create(computerMaxPngBytes) : null);
+		SetOrClear(computer, "screenshotQuality", file.Computer?.ScreenshotQuality is { } computerQuality ? JsonValue.Create(computerQuality) : null);
 		SetOrClear(computer, "actionTimeoutMs", file.Computer?.ActionTimeoutMs is { } computerActionTimeoutMs ? JsonValue.Create(computerActionTimeoutMs) : null);
 		SetOrClear(computer, "treeMaxNodes", file.Computer?.TreeMaxNodes is { } treeMaxNodes ? JsonValue.Create(treeMaxNodes) : null);
 		SetOrClear(computer, "treeMaxDepth", file.Computer?.TreeMaxDepth is { } treeMaxDepth ? JsonValue.Create(treeMaxDepth) : null);
@@ -841,6 +843,8 @@ public sealed record CodingAgentSettings
 		{
 			MaxLongEdge = Diff(settings.MaxLongEdge, ComputerSettings.DefaultMaxLongEdge),
 			SettleMs = Diff(settings.SettleMs, ComputerSettings.DefaultSettleMs),
+			ScreenshotMaxPngBytes = Diff(settings.ScreenshotMaxPngBytes, ComputerSettings.DefaultScreenshotMaxPngBytes),
+			ScreenshotQuality = Diff(settings.ScreenshotQuality, ComputerSettings.DefaultScreenshotQuality),
 			ActionTimeoutMs = Diff(settings.ActionTimeoutMs, ComputerSettings.DefaultActionTimeoutMs),
 			TreeMaxNodes = Diff(settings.TreeMaxNodes, ComputerSettings.DefaultTreeMaxNodes),
 			TreeMaxDepth = Diff(settings.TreeMaxDepth, ComputerSettings.DefaultTreeMaxDepth),
@@ -1044,6 +1048,8 @@ public sealed record CodingAgentSettings
 		{
 			MaxLongEdge = Clamp(project?.Computer?.MaxLongEdge, global?.Computer?.MaxLongEdge, ComputerSettings.DefaultMaxLongEdge, ComputerSettings.MinMaxLongEdge, ComputerSettings.MaxMaxLongEdge),
 			SettleMs = Clamp(project?.Computer?.SettleMs, global?.Computer?.SettleMs, ComputerSettings.DefaultSettleMs, ComputerSettings.MinSettleMs, ComputerSettings.MaxSettleMs),
+			ScreenshotMaxPngBytes = Clamp(project?.Computer?.ScreenshotMaxPngBytes, global?.Computer?.ScreenshotMaxPngBytes, ComputerSettings.DefaultScreenshotMaxPngBytes, ComputerSettings.MinScreenshotMaxPngBytes, ComputerSettings.MaxScreenshotMaxPngBytes),
+			ScreenshotQuality = Clamp(project?.Computer?.ScreenshotQuality, global?.Computer?.ScreenshotQuality, ComputerSettings.DefaultScreenshotQuality, ComputerSettings.MinScreenshotQuality, ComputerSettings.MaxScreenshotQuality),
 			ActionTimeoutMs = Clamp(project?.Computer?.ActionTimeoutMs, global?.Computer?.ActionTimeoutMs, ComputerSettings.DefaultActionTimeoutMs, ComputerSettings.MinActionTimeoutMs, ComputerSettings.MaxActionTimeoutMs),
 			TreeMaxNodes = Clamp(project?.Computer?.TreeMaxNodes, global?.Computer?.TreeMaxNodes, ComputerSettings.DefaultTreeMaxNodes, ComputerSettings.MinTreeMaxNodes, ComputerSettings.MaxTreeMaxNodes),
 			TreeMaxDepth = Clamp(project?.Computer?.TreeMaxDepth, global?.Computer?.TreeMaxDepth, ComputerSettings.DefaultTreeMaxDepth, ComputerSettings.MinTreeMaxDepth, ComputerSettings.MaxTreeMaxDepth),
@@ -1836,6 +1842,10 @@ public sealed record ComputerSettings
 
 	public const int DefaultSettleMs = 120;
 
+	public const int DefaultScreenshotMaxPngBytes = 512 * 1024;
+
+	public const int DefaultScreenshotQuality = 90;
+
 	public const int DefaultActionTimeoutMs = 20_000;
 
 	public const int DefaultTreeMaxNodes = 800;
@@ -1851,6 +1861,14 @@ public sealed record ComputerSettings
 	public const int MinMaxLongEdge = 320;
 
 	public const int MaxMaxLongEdge = 7_680;
+
+	public const int MinScreenshotMaxPngBytes = 16 * 1024;
+
+	public const int MaxScreenshotMaxPngBytes = 64 * 1024 * 1024;
+
+	public const int MinScreenshotQuality = 1;
+
+	public const int MaxScreenshotQuality = 100;
 
 	public const int MinSettleMs = 0;
 
@@ -1886,6 +1904,12 @@ public sealed record ComputerSettings
 	/// <summary>动作之后等界面稳定的毫秒数。</summary>
 	public int SettleMs { get; init; } = DefaultSettleMs;
 
+	/// <summary>PNG 超过这个字节数就改发 JPEG。</summary>
+	public int ScreenshotMaxPngBytes { get; init; } = DefaultScreenshotMaxPngBytes;
+
+	/// <summary>回退到 JPEG 时的质量。</summary>
+	public int ScreenshotQuality { get; init; } = DefaultScreenshotQuality;
+
 	/// <summary>一次动作的总预算。</summary>
 	public int ActionTimeoutMs { get; init; } = DefaultActionTimeoutMs;
 
@@ -1911,6 +1935,10 @@ public sealed record ComputerFile
 	public int? MaxLongEdge { get; init; }
 
 	public int? SettleMs { get; init; }
+
+	public int? ScreenshotMaxPngBytes { get; init; }
+
+	public int? ScreenshotQuality { get; init; }
 
 	public int? ActionTimeoutMs { get; init; }
 

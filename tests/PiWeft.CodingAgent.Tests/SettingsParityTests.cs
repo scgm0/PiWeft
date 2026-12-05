@@ -243,7 +243,8 @@ public sealed class SettingsParityTests : IDisposable
 	public void ComputerLimitsAreReadClampedAndMerged()
 	{
 		WriteGlobal("""
-			{"computer":{"maxLongEdge":1280,"settleMs":200,"actionTimeoutMs":30000,
+			{"computer":{"maxLongEdge":1280,"settleMs":200,"screenshotMaxPngBytes":262144,
+			"screenshotQuality":80,"actionTimeoutMs":30000,
 			"treeMaxNodes":500,"treeMaxDepth":10,"treePerAppNodes":120,
 			"treeMaxChars":40000,"treeBudgetMs":8000}}
 			""");
@@ -251,6 +252,8 @@ public sealed class SettingsParityTests : IDisposable
 		var computer = CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Computer;
 		Assert.Equal(1280, computer.MaxLongEdge);
 		Assert.Equal(200, computer.SettleMs);
+		Assert.Equal(262144, computer.ScreenshotMaxPngBytes);
+		Assert.Equal(80, computer.ScreenshotQuality);
 		Assert.Equal(30000, computer.ActionTimeoutMs);
 		Assert.Equal(500, computer.TreeMaxNodes);
 		Assert.Equal(10, computer.TreeMaxDepth);
@@ -259,10 +262,16 @@ public sealed class SettingsParityTests : IDisposable
 		Assert.Equal(8000, computer.TreeBudgetMs);
 
 		// 越界夹到边界，非正数当没配。
-		WriteGlobal("""{"computer":{"maxLongEdge":10,"settleMs":90000,"treeMaxDepth":0,"treeBudgetMs":1}}""");
+		WriteGlobal(
+			"""
+			{"computer":{"maxLongEdge":10,"settleMs":90000,"screenshotMaxPngBytes":1,
+			"screenshotQuality":500,"treeMaxDepth":0,"treeBudgetMs":1}}
+			""");
 		var clamped = CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Computer;
 		Assert.Equal(ComputerSettings.MinMaxLongEdge, clamped.MaxLongEdge);
 		Assert.Equal(ComputerSettings.MaxSettleMs, clamped.SettleMs);
+		Assert.Equal(ComputerSettings.MinScreenshotMaxPngBytes, clamped.ScreenshotMaxPngBytes);
+		Assert.Equal(ComputerSettings.MaxScreenshotQuality, clamped.ScreenshotQuality);
 		Assert.Equal(ComputerSettings.DefaultTreeMaxDepth, clamped.TreeMaxDepth);
 		Assert.Equal(ComputerSettings.MinTreeBudgetMs, clamped.TreeBudgetMs);
 

@@ -76,6 +76,10 @@ public static partial class Strings
 
 	public const string SettingsComputerActionSeconds = "动作超时（秒）";
 
+	public const string SettingsComputerPngKb = "PNG 超过多少 KB 改发 JPEG";
+
+	public const string SettingsComputerQuality = "JPEG 质量";
+
 	public const string SettingsComputerTree = "无障碍树";
 
 	public const string SettingsComputerTreeMaxNodes = "总节点上限";

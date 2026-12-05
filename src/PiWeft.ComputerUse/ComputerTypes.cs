@@ -178,6 +178,15 @@ public sealed record ComputerOptions
 	/// <summary>点击后等待界面的毫秒数。</summary>
 	public int SettleMs { get; init; } = 120;
 
+	/// <summary>
+	/// PNG 超过这个字节数就改发 JPEG。桌面里的照片、视频、游戏画面 PNG 能到 JPEG 的六七倍，
+	/// 十几张截图叠进一次请求就会撑爆网关。
+	/// </summary>
+	public int ScreenshotMaxPngBytes { get; init; } = 512 * 1024;
+
+	/// <summary>回退到 JPEG 时的质量。</summary>
+	public int ScreenshotQuality { get; init; } = 90;
+
 	/// <summary>一次动作的总预算。</summary>
 	public int ActionTimeoutMs { get; init; } = 20_000;
 

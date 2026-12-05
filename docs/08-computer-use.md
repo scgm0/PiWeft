@@ -80,6 +80,8 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 | --- | --- | --- | --- |
 | `maxLongEdge` | 1600 | 320–7680 | 截图长边；实际还与模型 `inputLimits.images.resize` 取小 |
 | `settleMs` | 120 | 0–5000 | 动作之后等界面稳定的毫秒数 |
+| `screenshotMaxPngBytes` | 524288 | 16384–67108864 | PNG 超过这个字节数就改发 JPEG |
+| `screenshotQuality` | 90 | 1–100 | 回退到 JPEG 时的质量 |
 | `actionTimeoutMs` | 20000 | 500–600000 | 单次动作的总预算 |
 | `treeMaxNodes` | 800 | 1–100000 | 无障碍树最多输出多少节点 |
 | `treeMaxDepth` | 12 | 1–64 | 树相对应用根最多往下走几层 |
@@ -88,6 +90,8 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 | `treeBudgetMs` | 6000 | 1000–60000 | 抓整棵树的时间上限 |
 
 读侧越界夹到范围内、非正数当没配；写侧只保留偏离默认的键，等于默认就在文件里删掉。项目层逐键覆盖全局层。
+
+小图用 PNG，超过 `screenshotMaxPngBytes` 才改发 JPEG：文本界面两者体积相当且 PNG 无损，但游戏画面、照片、视频帧按 PNG 存能到 JPEG 的六七倍。一次会话里十几张这样的图会叠进同一个请求体，网关按字节数卡上限（实测 20,005,269 > 16,777,216 被拒），截图就再也发不出去。一轮里 12 张 1600×900 的游戏截图，PNG 合计 18.5 MiB base64，换成 JPEG q90 后约 10.9 MiB；把 `maxLongEdge` 降到 1200 还能再减一半。
 
 ## 动作
 

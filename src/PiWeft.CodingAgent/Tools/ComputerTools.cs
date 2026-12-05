@@ -581,10 +581,11 @@ public static class ComputerTools
 		JsonObject? extra = null,
 		bool trackView = true)
 	{
-		var png = ComputerImage.EncodePng(screen);
+		// 照片与游戏画面 PNG 能到 JPEG 的六七倍，一个会话叠十几张就会超过网关的请求上限。
+		var (bytes, mimeType) = ComputerImage.Encode(screen, session.ScreenshotMaxPngBytes, session.ScreenshotQuality);
 		var processed = ImagePipeline.ProcessBytes(
-			png,
-			"image/png",
+			bytes,
+			mimeType,
 			ImageResizeOptions.FromInputLimits(model?.Invoke()?.InputLimits),
 			autoResizeImages?.Invoke() ?? true);
 		if (!processed.Ok)

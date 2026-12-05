@@ -1,3 +1,4 @@
+using Sdcb.SimdCodecs.Jpeg;
 using Sdcb.SimdCodecs.Png;
 
 namespace PiWeft.ComputerUse;
@@ -10,5 +11,32 @@ public static class ComputerImage
 	{
 		ArgumentNullException.ThrowIfNull(screen);
 		return PngWriter.Encode(screen.Rgba, screen.Width, screen.Height);
+	}
+
+	/// <summary>
+	/// 编码一张截图：小图用 PNG，超过 <paramref name="maxPngBytes"/> 就改发 JPEG。
+	/// 文本界面上 PNG 与 JPEG q90 体积相当且无损，但照片、视频、游戏画面 PNG 能到 JPEG 的六七倍，
+	/// 十几张这样的图叠进一次请求就会超过网关上限。
+	/// </summary>
+	/// <param name="screen">截好的图。</param>
+	/// <param name="maxPngBytes">PNG 的字节上限，超过就换 JPEG。</param>
+	/// <param name="quality">JPEG 质量。</param>
+	public static (byte[] Bytes, string MimeType) Encode(ComputerScreen screen, int maxPngBytes, int quality)
+	{
+		ArgumentNullException.ThrowIfNull(screen);
+		var png = EncodePng(screen);
+		if (maxPngBytes <= 0 || png.Length <= maxPngBytes)
+		{
+			return (png, "image/png");
+		}
+
+		var jpeg = JpegEncoder.Encode(
+			screen.Rgba,
+			screen.Width,
+			screen.Height,
+			channels: 4,
+			new JpegEncodeOptions { Quality = Math.Clamp(quality, 1, 100) });
+		// 画面太碎时 JPEG 也可能更大：谁小用谁。
+		return jpeg.Length < png.Length ? (jpeg, "image/jpeg") : (png, "image/png");
 	}
 }

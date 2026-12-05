@@ -80,6 +80,12 @@ public sealed class ComputerSession : IDisposable
 		}
 	}
 
+	/// <summary>PNG 的字节上限，超过就改发 JPEG。</summary>
+	public int ScreenshotMaxPngBytes => _options.ScreenshotMaxPngBytes;
+
+	/// <summary>回退到 JPEG 时的质量。</summary>
+	public int ScreenshotQuality => _options.ScreenshotQuality;
+
 	/// <summary>
 	/// 工具层把图交给模型前还会按模型上限缩一次，缩完的尺寸要回写进来，
 	/// 否则坐标仍按缩之前的尺寸换算，落点会偏。

@@ -754,6 +754,10 @@ internal sealed partial class ConfigurationView
 			ComputerValue("maxLongEdge", ComputerSettings.DefaultMaxLongEdge));
 		var computerSettleInput = ComputerNumber("settleMs",
 			ComputerValue("settleMs", ComputerSettings.DefaultSettleMs));
+		var computerPngKbInput = ComputerNumber("screenshotMaxPngBytes",
+			Math.Max(1, ComputerValue("screenshotMaxPngBytes", ComputerSettings.DefaultScreenshotMaxPngBytes) / 1024));
+		var computerQualityInput = ComputerNumber("screenshotQuality",
+			ComputerValue("screenshotQuality", ComputerSettings.DefaultScreenshotQuality));
 		var computerActionSecondsInput = ComputerNumber("actionTimeoutMs",
 			Math.Max(1, ComputerValue("actionTimeoutMs", ComputerSettings.DefaultActionTimeoutMs) / 1000));
 		var computerTreeNodesInput = ComputerNumber("treeMaxNodes",
@@ -868,6 +872,9 @@ internal sealed partial class ConfigurationView
 				Field(Strings.SettingsComputerMaxLongEdge, computerLongEdgeInput, 180),
 				Field(Strings.SettingsComputerSettleMs, computerSettleInput, 180),
 				Field(Strings.SettingsComputerActionSeconds, computerActionSecondsInput, 180)),
+			Fields(
+				Field(Strings.SettingsComputerPngKb, computerPngKbInput, 200),
+				Field(Strings.SettingsComputerQuality, computerQualityInput, 180)),
 			SubLabel(Strings.SettingsComputerTree),
 			Fields(
 				Field(Strings.SettingsComputerTreeMaxNodes, computerTreeNodesInput, 180),
@@ -1115,6 +1122,20 @@ internal sealed partial class ConfigurationView
 						ComputerSettings.MinSettleMs, ComputerSettings.MaxSettleMs, 1,
 						ComputerSettings.DefaultSettleMs, Strings.SettingsComputerSettleMs);
 				}
+				// 界面上按 KB 输入，落盘换成字节。
+				if (computerChanged.Contains("screenshotMaxPngBytes"))
+				{
+					PatchNumber(section, "screenshotMaxPngBytes", computerPngKbInput,
+						ComputerSettings.MinScreenshotMaxPngBytes / 1024, ComputerSettings.MaxScreenshotMaxPngBytes / 1024, 1024,
+						ComputerSettings.DefaultScreenshotMaxPngBytes, Strings.SettingsComputerPngKb);
+				}
+				if (computerChanged.Contains("screenshotQuality"))
+				{
+					PatchNumber(section, "screenshotQuality", computerQualityInput,
+						ComputerSettings.MinScreenshotQuality, ComputerSettings.MaxScreenshotQuality, 1,
+						ComputerSettings.DefaultScreenshotQuality, Strings.SettingsComputerQuality);
+				}
+
 				// 动作超时与抓取预算界面上按秒输入，落盘换成毫秒。
 				if (computerChanged.Contains("actionTimeoutMs"))
 				{

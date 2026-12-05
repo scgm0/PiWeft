@@ -4847,6 +4847,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			MaxLongEdge = longEdge,
 			SettleMs = computer.SettleMs,
+			ScreenshotMaxPngBytes = computer.ScreenshotMaxPngBytes,
+			ScreenshotQuality = computer.ScreenshotQuality,
 			ActionTimeoutMs = computer.ActionTimeoutMs,
 			TreeMaxNodes = computer.TreeMaxNodes,
 			TreeMaxDepth = computer.TreeMaxDepth,
