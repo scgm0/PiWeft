@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
 using Xunit;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// AX 树渲染：压掉包装层、按父名去重、给可操作节点发 ref、按预算截断。
 /// 这些都是纯函数，不需要真的开浏览器。

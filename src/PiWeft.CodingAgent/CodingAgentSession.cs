@@ -176,7 +176,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	private SystemMessage? _projectedCachePrompt;
 	private FoldEngine? _contextFold;
 
-	private PiWeft.Browser.BrowserSession? _browser;
+	private PiWeft.BrowserUser.BrowserSession? _browser;
 
 	private PiWeft.ComputerUse.ComputerSession? _computer;
 	private readonly IDisposable _persistence;
@@ -465,7 +465,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			? new Lazy<AgentTool>(CreateToolSearchTool)
 			: null;
 
-		// builtin:browser：一个会话一个浏览器实例，首次调用工具时才启动 Chrome。
+		// builtin:browser-user：一个会话一个浏览器实例，首次调用工具时才启动 Chrome。
 		// 默认关：它会起外部浏览器进程、走网络，页面内容也是不可信输入。
 		builtins.RemoveAll(static tool =>
 			string.Equals(tool.Tool.Name, BrowserTools.ReadName, StringComparison.Ordinal) ||
@@ -479,7 +479,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			builtins.Add(BrowserTools.CreateAct(EnsureBrowser));
 		}
 
-		// builtin:computer：截屏与整台桌面的输入注入，同样首次调用才建后端。默认关：
+		// builtin:computer-user：截屏与整台桌面的输入注入，同样首次调用才建后端。默认关：
 		// 它会接管用户正在看的屏幕，误点一次就可能改掉真实文档。
 		builtins.RemoveAll(static tool =>
 			string.Equals(tool.Tool.Name, ComputerTools.ReadName, StringComparison.Ordinal) ||
@@ -4798,7 +4798,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 会话级的浏览器。首次调用工具才启动 Chrome；配置目录放在 agent 目录下，
 	/// 这样跨会话能复用登录态（与 pi-browser-use / pi-agent-browser-native 同一取舍）。
 	/// </summary>
-	private PiWeft.Browser.BrowserSession EnsureBrowser()
+	private PiWeft.BrowserUser.BrowserSession EnsureBrowser()
 	{
 		if (_browser is { } existing)
 		{
@@ -4807,7 +4807,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		// 每个限制都来自 settings.browser；可执行文件没配就交给环境变量与自动探测。
 		var settings = Settings.Browser;
-		var options = new PiWeft.Browser.BrowserOptions
+		var options = new PiWeft.BrowserUser.BrowserOptions
 		{
 			ExecutablePath = settings.ExecutablePath,
 			UserDataDir = settings.UserDataDir ?? Path.Combine(SessionPaths.GetAgentDir(), "browser-profile"),
@@ -4824,7 +4824,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			LaunchTimeoutMs = settings.LaunchTimeoutMs,
 		};
 
-		_browser = new PiWeft.Browser.BrowserSession(options.WithEnvironmentOverrides());
+		_browser = new PiWeft.BrowserUser.BrowserSession(options.WithEnvironmentOverrides());
 		return _browser;
 	}
 

@@ -1,7 +1,7 @@
 using System.Text;
 using Xunit;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// 截图响应解析：直接在 UTF-8 上解 Base64，不经过字符串。
 public sealed class ScreenshotPayloadTests

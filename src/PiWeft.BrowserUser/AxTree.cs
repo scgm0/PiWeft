@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>
 /// 把 <c>Accessibility.getFullAXTree</c> 的节点摊成给模型看的一棵树。

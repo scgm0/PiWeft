@@ -1,4 +1,4 @@
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>
 /// 页面地址的收敛规则，与 Anthropic 的 browser toolset 同义：没写 scheme 的按 https 处理，

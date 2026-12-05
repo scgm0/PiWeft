@@ -1,6 +1,6 @@
 using Xunit;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// 真开一个 Chrome 跑 CDP 的集成测试。机器上没有 Chromium 时直接返回：
 /// 这条要看的是「启动 → 附加 → 快照 → 截图」这条链，不是环境本身。

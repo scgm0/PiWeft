@@ -1,6 +1,6 @@
 using Xunit;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// 地址收敛：没写 scheme 的按 https，其余只认 http/https。
 /// 用 <see cref="Uri"/> 判而不是前缀判，下面几条就是前缀判会放过去的写法。

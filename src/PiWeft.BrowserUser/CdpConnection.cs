@@ -5,7 +5,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>
 /// Chrome DevTools Protocol 的最小客户端：一条 WebSocket、按 id 归还响应、按 method+sessionId 等事件。

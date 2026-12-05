@@ -1,4 +1,4 @@
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// 浏览器的启动与预算参数。
 /// <para>

@@ -2,12 +2,12 @@
 
 	<PropertyGroup>
 		<IsAotCompatible>true</IsAotCompatible>
-		<RootNamespace>PiWeft.Browser</RootNamespace>
-		<AssemblyName>PiWeft.Browser</AssemblyName>
+		<RootNamespace>PiWeft.BrowserUser</RootNamespace>
+		<AssemblyName>PiWeft.BrowserUser</AssemblyName>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<InternalsVisibleTo Include="PiWeft.Browser.Tests" />
+		<InternalsVisibleTo Include="PiWeft.BrowserUser.Tests" />
 	</ItemGroup>
 
 	<ItemGroup>

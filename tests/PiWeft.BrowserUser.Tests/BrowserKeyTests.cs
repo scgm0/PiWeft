@@ -1,6 +1,6 @@
 using Xunit;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// 按键组合的解析：全是纯字符串映射，不需要浏览器。
 public sealed class BrowserKeyTests

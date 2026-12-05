@@ -1,7 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Nodes;
 
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>
 /// 一个会话的浏览器。首次使用时启动 Chrome 并连上 CDP，之后所有操作串行执行：

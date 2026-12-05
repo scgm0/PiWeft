@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
 using Xunit;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// browser_act 的集成测试：真开 Chrome，点真实按钮、输真实文本。
 /// 机器上没有 Chromium 时直接返回，和 BrowserSessionTests 的口径一致。

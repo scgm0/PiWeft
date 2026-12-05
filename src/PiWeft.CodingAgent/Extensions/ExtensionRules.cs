@@ -29,10 +29,10 @@ public sealed class ExtensionRules
 	public const string ContextFoldBuiltin = "context-fold";
 
 	/// <summary>内置浏览器扩展名：CDP 驱动外部 Chrome 读网页，默认关。</summary>
-	public const string BrowserBuiltin = "browser";
+	public const string BrowserBuiltin = "browser-user";
 
-	/// <summary>内置的桌面操作扩展（<c>builtin:computer</c>）。</summary>
-	public const string ComputerBuiltin = "computer";
+	/// <summary>内置的桌面操作扩展（<c>builtin:computer-user</c>）。</summary>
+	public const string ComputerBuiltin = "computer-user";
 
 	/// <summary>随 CLI 分发的内置扩展，顺序与 pi 的配置界面一致。</summary>
 	public static IReadOnlyList<string> BuiltinNames { get; } =

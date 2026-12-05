@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
-using PiWeft.Browser;
+using PiWeft.BrowserUser;
 using PiWeft.Imaging;
 
 namespace PiWeft.CodingAgent.Tools;

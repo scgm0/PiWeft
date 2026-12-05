@@ -12,7 +12,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../../src/PiWeft.Browser/PiWeft.Browser.csproj" />
+		<ProjectReference Include="../../src/PiWeft.BrowserUser/PiWeft.BrowserUser.csproj" />
 	</ItemGroup>
 
 </Project>

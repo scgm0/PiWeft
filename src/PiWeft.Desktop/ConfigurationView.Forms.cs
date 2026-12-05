@@ -704,7 +704,7 @@ internal sealed partial class ConfigurationView
 		}
 
 		// 空输入框用占位符显示自动探测结果：留空就是用它，用户要能看见最终会启动哪个浏览器。
-		var detectedBrowser = PiWeft.Browser.ChromeLocator.Find();
+		var detectedBrowser = PiWeft.BrowserUser.ChromeLocator.Find();
 		var browserExecutableInput = new TextBox().PrimarySelection()
 			.Text(BrowserText("executablePath"))
 			.Placeholder(detectedBrowser ?? Strings.SettingsBrowserExecutableMissing).MinWidth(340);

@@ -9,11 +9,11 @@ using Xunit;
 
 namespace PiWeft.CodingAgent.Tests;
 
-/// builtin:computer 的接线：开关决定工具在不在，真调一次走完 工具 → 会话 → 桌面后端。
+/// builtin:computer-user 的接线：开关决定工具在不在，真调一次走完 工具 → 会话 → 桌面后端。
 [Collection("process-environment")]
 public sealed class ComputerToolTests : IDisposable
 {
-	private static readonly ExtensionRules ComputerOn = new([], ["+builtin:computer"]);
+	private static readonly ExtensionRules ComputerOn = new([], ["+builtin:computer-user"]);
 
 	private readonly string _root = Path.Combine(Path.GetTempPath(), "piweft-computer-tool-" + Guid.NewGuid().ToString("N")[..8]);
 	private readonly string? _previousAgentDir;

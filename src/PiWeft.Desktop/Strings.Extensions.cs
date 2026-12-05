@@ -41,7 +41,7 @@ public static partial class Strings
 	public const string SettingsBuiltinComputerHint = "桌面操作：读屏幕截图与 Linux 无障碍元素树，把点击、键入、滚动注入真实桌面。默认关，打开后才有 computer_read 与 computer_act。";
 	public const string SettingsBuiltinBrowserHint = "浏览器：启动一个独立 profile 的 Chrome，用 CDP 把页面读成带 ref 的无障碍树，或截图。默认关，打开后才有 browser_read。";
 	public const string SettingsBrowserGroup = "浏览器";
-	public const string SettingsBrowserGroupHint = "builtin:browser 的启动参数与各项上限，写进 settings.json 的 browser。留空回到默认值，改动在下次新建会话生效。";
+	public const string SettingsBrowserGroupHint = "builtin:browser-user 的启动参数与各项上限，写进 settings.json 的 browser。留空回到默认值，改动在下次新建会话生效。";
 	public const string SettingsBrowserLaunch = "启动";
 	public const string SettingsBrowserExecutable = "可执行文件";
 	public const string SettingsBrowserExecutableHint = "留空则自动探测 Chrome / Chromium / Edge / Brave；填绝对路径就用指定的浏览器。";

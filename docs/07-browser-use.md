@@ -1,4 +1,4 @@
-# 浏览器（builtin:browser）
+# 浏览器（builtin:browser-user）
 
 用 CDP 驱动一个外部 Chromium 内核浏览器，把页面读成带 ref 的无障碍树。默认关闭，因为它会起浏览器进程、走网络，页面内容也会作为上下文交给模型。
 
@@ -16,7 +16,7 @@
 
 ```jsonc
 {
-  "extensions": ["+builtin:browser"],
+  "extensions": ["+builtin:browser-user"],
   "browser": {
     "executablePath": "/usr/bin/chromium",
     "headless": false,
@@ -26,7 +26,7 @@
 }
 ```
 
-开关在设置 → 扩展 → `builtin:browser`，参数在设置 → Agent 设置 → 浏览器。配置只写偏离默认的键，改回默认值就把键删掉。改动在新建会话或重启后生效。
+开关在设置 → 扩展 → `builtin:browser-user`，参数在设置 → Agent 设置 → 浏览器。配置只写偏离默认的键，改回默认值就把键删掉。改动在新建会话或重启后生效。
 
 `browser.executablePath` 为空时按 `PI_BROWSER_CHROME` → 平台探测的顺序找浏览器。探测覆盖 Linux 的 `google-chrome`/`chromium`/`brave-browser`/`microsoft-edge`、macOS 的 Chrome/Chromium/Brave/Edge 应用包、Windows 的 Program Files 与 LocalAppData。Vivaldi、Opera、Helium 都是 Chromium 内核，填路径即可。
 

@@ -1,6 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>浏览器工具的可预期失败：找不到 Chrome、连不上调试端口、页面加载报错。
 /// 消息直接回给模型，所以写成人能照着修的一句话。</summary>

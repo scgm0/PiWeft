@@ -159,9 +159,9 @@ public sealed class SettingsParityTests : IDisposable
 	{
 		// 两边的默认值各写一份（BrowserOptions 是运行时兜底，BrowserSettings 是设置文件读侧）。
 		// 改一处忘了另一处，只有这条会报。
-		var options = new PiWeft.Browser.BrowserOptions();
+		var options = new PiWeft.BrowserUser.BrowserOptions();
 		var compared = 0;
-		foreach (var property in typeof(PiWeft.Browser.BrowserOptions).GetProperties())
+		foreach (var property in typeof(PiWeft.BrowserUser.BrowserOptions).GetProperties())
 		{
 			var field = typeof(PiWeft.CodingAgent.Settings.BrowserSettings).GetField(
 				"Default" + property.Name,

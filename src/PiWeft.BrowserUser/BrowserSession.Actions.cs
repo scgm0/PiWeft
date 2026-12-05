@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>
 /// <c>browser_act</c> 的动作执行：ref 定位、命中预检、输入注入。

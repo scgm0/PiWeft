@@ -13,11 +13,11 @@ using Xunit;
 
 namespace PiWeft.CodingAgent.Tests;
 
-/// builtin:browser 的接线：开关决定工具在不在，真调一次走完 工具 → 会话 → CDP → 页面。
+/// builtin:browser-user 的接线：开关决定工具在不在，真调一次走完 工具 → 会话 → CDP → 页面。
 [Collection("process-environment")]
 public sealed class BrowserToolTests : IDisposable
 {
-	private static readonly ExtensionRules BrowserOn = new([], ["+builtin:browser"]);
+	private static readonly ExtensionRules BrowserOn = new([], ["+builtin:browser-user"]);
 
 	private readonly string _root = Path.Combine(Path.GetTempPath(), "piweft-browser-tool-" + Guid.NewGuid().ToString("N")[..8]);
 	private readonly string? _previousAgentDir;
@@ -281,7 +281,7 @@ public sealed class BrowserToolTests : IDisposable
 			return configured;
 		}
 
-		if (PiWeft.Browser.ChromeLocator.Find() is { } system)
+		if (PiWeft.BrowserUser.ChromeLocator.Find() is { } system)
 		{
 			return system;
 		}

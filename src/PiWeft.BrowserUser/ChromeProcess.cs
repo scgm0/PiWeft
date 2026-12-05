@@ -5,7 +5,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>
 /// 一个受管的 Chrome 子进程。用 <c>--remote-debugging-port=0</c> 让浏览器自己挑端口，

@@ -1,9 +1,9 @@
-# 桌面操作（builtin:computer）
+# 桌面操作（builtin:computer-user）
 
 `computer_read` 读桌面（无障碍树或截图），`computer_act` 点、拖、打字、按键、滚动。默认关闭，打开方式：
 
 ```sh
-pi -e builtin:computer
+pi -e builtin:computer-user
 ```
 
 或在设置页「扩展」里打开 `computer`。工具分成两个是因为计划模式按工具名放行：计划只能看屏幕，不能动鼠标。

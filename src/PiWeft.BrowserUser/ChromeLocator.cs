@@ -1,4 +1,4 @@
-namespace PiWeft.Browser;
+namespace PiWeft.BrowserUser;
 
 /// <summary>找一个能开调试端口的 Chromium 内核浏览器。装多个时按「用户自己的浏览器」优先。</summary>
 public static class ChromeLocator

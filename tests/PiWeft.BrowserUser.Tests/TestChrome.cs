@@ -1,4 +1,4 @@
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// 集成测试找浏览器：PI_BROWSER_CHROME 优先，其次系统安装，最后是本机 Playwright/Puppeteer 下载的 Chromium。
 internal static class TestChrome

@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
-namespace PiWeft.Browser.Tests;
+namespace PiWeft.BrowserUser.Tests;
 
 /// <summary>
 /// 最小的本地 HTTP 服务：只回一个页面，给集成测试当夹具。
