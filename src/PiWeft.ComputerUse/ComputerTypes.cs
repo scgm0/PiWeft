@@ -180,4 +180,19 @@ public sealed record ComputerOptions
 
 	/// <summary>一次动作的总预算。</summary>
 	public int ActionTimeoutMs { get; init; } = 20_000;
+
+	/// <summary>树里最多输出多少个节点。</summary>
+	public int TreeMaxNodes { get; init; } = 800;
+
+	/// <summary>树里相对应用根最多往下走几层。</summary>
+	public int TreeMaxDepth { get; init; } = 12;
+
+	/// <summary>单个应用最多输出多少节点：一个文件网格能吃掉整份预算。</summary>
+	public int TreePerAppNodes { get; init; } = 200;
+
+	/// <summary>树文本的字符上限，超了就截断。</summary>
+	public int TreeMaxChars { get; init; } = 48_000;
+
+	/// <summary>整棵树抓取的时间上限，超了就返回已经拿到的部分。</summary>
+	public int TreeBudgetMs { get; init; } = 6_000;
 }

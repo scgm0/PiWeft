@@ -141,7 +141,7 @@ public sealed class ComputerSessionTests
 		}
 
 		using var session = new ComputerSession(new X11Backend(NoScale), NoScale);
-		var tree = await session.TreeAsync(48_000, CancellationToken.None);
+		var tree = await session.TreeAsync(CancellationToken.None);
 		if (tree is null)
 		{
 			// 没有 accessibility 总线：工具层会退回截图，这里不算失败。
@@ -163,7 +163,7 @@ public sealed class ComputerSessionTests
 		}
 
 		using var session = new ComputerSession(new X11Backend(NoScale), NoScale);
-		if (await session.TreeAsync(48_000, CancellationToken.None) is null)
+		if (await session.TreeAsync(CancellationToken.None) is null)
 		{
 			return;
 		}
@@ -208,7 +208,7 @@ public sealed class ComputerSessionTests
 		}
 
 		using var session = new ComputerSession(new X11Backend(NoScale), NoScale);
-		var tree = await session.TreeAsync(48_000, CancellationToken.None);
+		var tree = await session.TreeAsync(CancellationToken.None);
 		if (tree is null)
 		{
 			return;

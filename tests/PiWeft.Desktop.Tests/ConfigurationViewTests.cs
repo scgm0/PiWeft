@@ -255,8 +255,9 @@ public sealed class ConfigurationViewTests : IDisposable
 		await view.OpenAsync(ConfigFile.Settings);
 		ConversationPerformanceTests.Layout(view.View, 640, 720);
 
-		// 浏览器卡片排在最后：可执行文件、profile 目录，然后十个数字框。
-		var browserFields = Find<TextBox>(view.View).ToArray()[^12..];
+		// 浏览器卡片在桌面操作卡片之前：可执行文件、profile 目录，然后十个数字框。
+		// 末尾 8 个框属于桌面操作卡片，所以从倒数第 20 个取起。
+		var browserFields = Find<TextBox>(view.View).ToArray()[^20..^8];
 		browserFields[0].Text = "/usr/bin/chromium";
 		browserFields[1].Text = "/tmp/piweft-profile";
 		browserFields[2].Text = "1440";
@@ -290,6 +291,38 @@ public sealed class ConfigurationViewTests : IDisposable
 		Assert.Equal(25_000, browser["actionTimeoutMs"]!.GetValue<int>());
 		Assert.Equal(30_000, browser["launchTimeoutMs"]!.GetValue<int>());
 		Assert.False(browser["headless"]!.GetValue<bool>());
+	}
+
+	[Fact]
+	public async Task ComputerLimitsFormRoundTripsThroughSettingsJson()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Settings);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		// 桌面操作卡片排在最后：八个数字框。
+		var fields = Find<TextBox>(view.View).ToArray()[^8..];
+		fields[0].Text = "1280";
+		fields[1].Text = "200";
+		fields[2].Text = "30";
+		fields[3].Text = "500";
+		fields[4].Text = "120";
+		fields[5].Text = "10";
+		fields[6].Text = "40000";
+		fields[7].Text = "8";
+		Assert.True(view.IsDirty);
+		view.SaveDraft();
+
+		var computer = Store.Read(ConfigFile.Settings).Parse()["computer"]!.AsObject();
+		Assert.Equal(1280, computer["maxLongEdge"]!.GetValue<int>());
+		Assert.Equal(200, computer["settleMs"]!.GetValue<int>());
+		// 界面按秒填，落盘换成毫秒。
+		Assert.Equal(30_000, computer["actionTimeoutMs"]!.GetValue<int>());
+		Assert.Equal(500, computer["treeMaxNodes"]!.GetValue<int>());
+		Assert.Equal(120, computer["treePerAppNodes"]!.GetValue<int>());
+		Assert.Equal(10, computer["treeMaxDepth"]!.GetValue<int>());
+		Assert.Equal(40_000, computer["treeMaxChars"]!.GetValue<int>());
+		Assert.Equal(8_000, computer["treeBudgetMs"]!.GetValue<int>());
 	}
 
 	[Fact]

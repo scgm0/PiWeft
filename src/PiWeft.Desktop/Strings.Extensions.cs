@@ -64,6 +64,32 @@ public static partial class Strings
 	public const string SettingsBrowserNavigateSeconds = "导航超时 (秒)";
 	public const string SettingsBrowserActionSeconds = "动作超时 (秒)";
 	public const string SettingsBrowserLaunchSeconds = "启动超时 (秒)";
+	public const string SettingsComputerGroup = "桌面操作";
+
+	public const string SettingsComputerGroupHint = "computer_read 与 computer_act 的截图尺寸、动作等待与无障碍树预算。默认值适合大多数机器。";
+
+	public const string SettingsComputerCapture = "截图与动作";
+
+	public const string SettingsComputerMaxLongEdge = "长边像素";
+
+	public const string SettingsComputerSettleMs = "动作后等待（毫秒）";
+
+	public const string SettingsComputerActionSeconds = "动作超时（秒）";
+
+	public const string SettingsComputerTree = "无障碍树";
+
+	public const string SettingsComputerTreeMaxNodes = "总节点上限";
+
+	public const string SettingsComputerTreePerAppNodes = "每应用节点";
+
+	public const string SettingsComputerTreeMaxDepth = "最大深度";
+
+	public const string SettingsComputerTreeMaxChars = "文本字符上限";
+
+	public const string SettingsComputerTreeBudgetSeconds = "抓取预算（秒）";
+
+	public const string SettingsComputerRanges = "长边 320–7680（实际还会跟模型图片上限取小）；每应用节点不超过总上限才生效。超出范围会拒绝保存，清空则回到默认值。";
+
 	public const string SettingsBrowserRanges = "超出范围会拒绝保存；清空则回到默认值。截图质量 1–100，PNG 阈值 16–65536 KB。";
 	public static string SettingsBrowserRangeError(string label) => $"{label}超出允许范围。";
 

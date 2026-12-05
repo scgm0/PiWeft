@@ -245,9 +245,8 @@ public sealed class ComputerSession : IDisposable
 	/// 无障碍树快照：每行一个元素，能点的带 <c>[ref=eN]</c> 与屏幕坐标。
 	/// 没有 accessibility 总线时返回 null，调用方退回截图。
 	/// </summary>
-	/// <param name="maxChars">树文本的字符上限，超了就截断。</param>
 	/// <param name="cancellationToken">取消标记。</param>
-	public async Task<ComputerTree?> TreeAsync(int maxChars, CancellationToken cancellationToken)
+	public async Task<ComputerTree?> TreeAsync(CancellationToken cancellationToken)
 	{
 		ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 		var client = await EnsureAtSpiAsync(cancellationToken).ConfigureAwait(false);
@@ -259,12 +258,20 @@ public sealed class ComputerSession : IDisposable
 		await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 		try
 		{
-			var snapshot = await client.SnapshotAsync(new Linux.AtSpiLimits(), cancellationToken).ConfigureAwait(false);
+			var snapshot = await client.SnapshotAsync(
+				new Linux.AtSpiLimits
+				{
+					MaxNodes = _options.TreeMaxNodes,
+					MaxDepth = _options.TreeMaxDepth,
+					PerAppNodes = _options.TreePerAppNodes,
+					Budget = TimeSpan.FromMilliseconds(_options.TreeBudgetMs),
+				},
+				cancellationToken).ConfigureAwait(false);
 			// 元素的屏幕坐标要换到模型看到的那张图上：截过图才知道两边差多少。
 			var scale = _screenWidth > 0 && _shownWidth > 0
 				? _shownWidth / (double)_screenWidth
 				: 1d;
-			var tree = Linux.AtSpiTree.Render(snapshot, maxChars, scale);
+			var tree = Linux.AtSpiTree.Render(snapshot, _options.TreeMaxChars, scale);
 			// 只有树快照时也得有一套坐标基准，否则模型照树里的坐标点会被告知「还没截过图」。
 			// 用树里最大的右下角当屏幕上界：树的坐标本来就是屏幕像素，够做越界检查。
 			if (_screenWidth <= 0 || _shownWidth <= 0)

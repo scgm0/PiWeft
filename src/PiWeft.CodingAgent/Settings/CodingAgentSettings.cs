@@ -119,6 +119,9 @@ public sealed record CodingAgentSettings
 	/// 浏览器工具的参数，对应 <c>settings.browser</c>。空值→自动探测。
 	public BrowserSettings Browser { get; init; } = new();
 
+	/// 桌面操作工具的参数，对应 <c>settings.computer</c>。
+	public ComputerSettings Computer { get; init; } = new();
+
 	/// <summary>上下文折叠策略，对应 <c>settings.contextFold</c>。</summary>
 	public ContextFoldSettings ContextFold { get; init; } = new();
 
@@ -602,6 +605,20 @@ public sealed record CodingAgentSettings
 		SetOrClear(browser, "screenshotQuality", file.Browser?.ScreenshotQuality is { } screenshotQuality ? JsonValue.Create(screenshotQuality) : null);
 		SetOrClear(browser, "screenshotMaxPngBytes", file.Browser?.ScreenshotMaxPngBytes is { } screenshotMaxPngBytes ? JsonValue.Create(screenshotMaxPngBytes) : null);
 		SetOrClear(browser, "launchTimeoutMs", file.Browser?.LaunchTimeoutMs is { } launchTimeoutMs ? JsonValue.Create(launchTimeoutMs) : null);
+		// computer 同样按写侧形状落盘：没配的键删掉，未建模的键保持不动。
+		if (root["computer"] is not JsonObject computer)
+		{
+			computer = [];
+		}
+
+		SetOrClear(computer, "maxLongEdge", file.Computer?.MaxLongEdge is { } maxLongEdge ? JsonValue.Create(maxLongEdge) : null);
+		SetOrClear(computer, "settleMs", file.Computer?.SettleMs is { } settleMs ? JsonValue.Create(settleMs) : null);
+		SetOrClear(computer, "actionTimeoutMs", file.Computer?.ActionTimeoutMs is { } computerActionTimeoutMs ? JsonValue.Create(computerActionTimeoutMs) : null);
+		SetOrClear(computer, "treeMaxNodes", file.Computer?.TreeMaxNodes is { } treeMaxNodes ? JsonValue.Create(treeMaxNodes) : null);
+		SetOrClear(computer, "treeMaxDepth", file.Computer?.TreeMaxDepth is { } treeMaxDepth ? JsonValue.Create(treeMaxDepth) : null);
+		SetOrClear(computer, "treePerAppNodes", file.Computer?.TreePerAppNodes is { } treePerAppNodes ? JsonValue.Create(treePerAppNodes) : null);
+		SetOrClear(computer, "treeMaxChars", file.Computer?.TreeMaxChars is { } treeMaxChars ? JsonValue.Create(treeMaxChars) : null);
+		SetOrClear(computer, "treeBudgetMs", file.Computer?.TreeBudgetMs is { } treeBudgetMs ? JsonValue.Create(treeBudgetMs) : null);
 
 		if (browser.Count == 0)
 		{
@@ -817,6 +834,24 @@ public sealed record CodingAgentSettings
 		return file == new BrowserFile() ? null : file;
 	}
 
+	/// 写侧只保留偏离默认的键；全部等于默认时返回 <see langword="null"/>，整个 computer 块都不写。
+	public static ComputerFile? ToComputerFile(ComputerSettings settings)
+	{
+		var file = new ComputerFile
+		{
+			MaxLongEdge = Diff(settings.MaxLongEdge, ComputerSettings.DefaultMaxLongEdge),
+			SettleMs = Diff(settings.SettleMs, ComputerSettings.DefaultSettleMs),
+			ActionTimeoutMs = Diff(settings.ActionTimeoutMs, ComputerSettings.DefaultActionTimeoutMs),
+			TreeMaxNodes = Diff(settings.TreeMaxNodes, ComputerSettings.DefaultTreeMaxNodes),
+			TreeMaxDepth = Diff(settings.TreeMaxDepth, ComputerSettings.DefaultTreeMaxDepth),
+			TreePerAppNodes = Diff(settings.TreePerAppNodes, ComputerSettings.DefaultTreePerAppNodes),
+			TreeMaxChars = Diff(settings.TreeMaxChars, ComputerSettings.DefaultTreeMaxChars),
+			TreeBudgetMs = Diff(settings.TreeBudgetMs, ComputerSettings.DefaultTreeBudgetMs),
+		};
+
+		return file == new ComputerFile() ? null : file;
+	}
+
 	private static int? Diff(int value, int fallback) => value == fallback ? null : value;
 
 	private static void Write(JsonObject root, string name, List<string>? values)
@@ -1004,6 +1039,17 @@ public sealed record CodingAgentSettings
 			ScreenshotQuality = Clamp(project?.Browser?.ScreenshotQuality, global?.Browser?.ScreenshotQuality, BrowserSettings.DefaultScreenshotQuality, BrowserSettings.MinScreenshotQuality, BrowserSettings.MaxScreenshotQuality),
 			ScreenshotMaxPngBytes = Clamp(project?.Browser?.ScreenshotMaxPngBytes, global?.Browser?.ScreenshotMaxPngBytes, BrowserSettings.DefaultScreenshotMaxPngBytes, BrowserSettings.MinScreenshotMaxPngBytes, BrowserSettings.MaxScreenshotMaxPngBytes),
 			LaunchTimeoutMs = Clamp(project?.Browser?.LaunchTimeoutMs, global?.Browser?.LaunchTimeoutMs, BrowserSettings.DefaultLaunchTimeoutMs, BrowserSettings.MinLaunchTimeoutMs, BrowserSettings.MaxLaunchTimeoutMs),
+		},
+		Computer = new ComputerSettings
+		{
+			MaxLongEdge = Clamp(project?.Computer?.MaxLongEdge, global?.Computer?.MaxLongEdge, ComputerSettings.DefaultMaxLongEdge, ComputerSettings.MinMaxLongEdge, ComputerSettings.MaxMaxLongEdge),
+			SettleMs = Clamp(project?.Computer?.SettleMs, global?.Computer?.SettleMs, ComputerSettings.DefaultSettleMs, ComputerSettings.MinSettleMs, ComputerSettings.MaxSettleMs),
+			ActionTimeoutMs = Clamp(project?.Computer?.ActionTimeoutMs, global?.Computer?.ActionTimeoutMs, ComputerSettings.DefaultActionTimeoutMs, ComputerSettings.MinActionTimeoutMs, ComputerSettings.MaxActionTimeoutMs),
+			TreeMaxNodes = Clamp(project?.Computer?.TreeMaxNodes, global?.Computer?.TreeMaxNodes, ComputerSettings.DefaultTreeMaxNodes, ComputerSettings.MinTreeMaxNodes, ComputerSettings.MaxTreeMaxNodes),
+			TreeMaxDepth = Clamp(project?.Computer?.TreeMaxDepth, global?.Computer?.TreeMaxDepth, ComputerSettings.DefaultTreeMaxDepth, ComputerSettings.MinTreeMaxDepth, ComputerSettings.MaxTreeMaxDepth),
+			TreePerAppNodes = Clamp(project?.Computer?.TreePerAppNodes, global?.Computer?.TreePerAppNodes, ComputerSettings.DefaultTreePerAppNodes, ComputerSettings.MinTreePerAppNodes, ComputerSettings.MaxTreePerAppNodes),
+			TreeMaxChars = Clamp(project?.Computer?.TreeMaxChars, global?.Computer?.TreeMaxChars, ComputerSettings.DefaultTreeMaxChars, ComputerSettings.MinTreeMaxChars, ComputerSettings.MaxTreeMaxChars),
+			TreeBudgetMs = Clamp(project?.Computer?.TreeBudgetMs, global?.Computer?.TreeBudgetMs, ComputerSettings.DefaultTreeBudgetMs, ComputerSettings.MinTreeBudgetMs, ComputerSettings.MaxTreeBudgetMs),
 		},
 		Transport = NormalizeTransport(project?.Transport ?? global?.Transport),
 		Compaction = new CompactionSettings
@@ -1325,6 +1371,7 @@ public sealed record CodingAgentSettings
 		// 与 images 同一条规则：只写偏离默认的值。没配过 browser 的文件不该多出一个键，
 		// 也不该出现一份「本端口认为的默认值」清单。
 		Browser = ToBrowserFile(settings.Browser),
+		Computer = ToComputerFile(settings.Computer),
 		// 只写用户真正改过的值：默认形状每次保存都追加 transport / httpIdleTimeoutMs，
 		// 会把配置文件写成一份「本端口认为的默认值」清单，也让人 diff 不出自己改了什么。
 		Transport = settings.Transport == "auto" ? null : settings.Transport,
@@ -1505,6 +1552,8 @@ public sealed record SettingsFile
 	public ImagesFile? Images { get; init; }
 
 	public BrowserFile? Browser { get; init; }
+
+	public ComputerFile? Computer { get; init; }
 
 	public ContextFoldFile? ContextFold { get; init; }
 
@@ -1778,6 +1827,102 @@ public sealed record BrowserFile
 	public int? ScreenshotMaxPngBytes { get; init; }
 
 	public int? LaunchTimeoutMs { get; init; }
+}
+
+/// 桌面操作工具的参数，对应 <c>settings.computer</c>。默认值与 <c>ComputerOptions</c> 一致，改一处要同步另一边。
+public sealed record ComputerSettings
+{
+	public const int DefaultMaxLongEdge = 1_600;
+
+	public const int DefaultSettleMs = 120;
+
+	public const int DefaultActionTimeoutMs = 20_000;
+
+	public const int DefaultTreeMaxNodes = 800;
+
+	public const int DefaultTreeMaxDepth = 12;
+
+	public const int DefaultTreePerAppNodes = 200;
+
+	public const int DefaultTreeMaxChars = 48_000;
+
+	public const int DefaultTreeBudgetMs = 6_000;
+
+	public const int MinMaxLongEdge = 320;
+
+	public const int MaxMaxLongEdge = 7_680;
+
+	public const int MinSettleMs = 0;
+
+	public const int MaxSettleMs = 5_000;
+
+	public const int MinActionTimeoutMs = 500;
+
+	public const int MaxActionTimeoutMs = 600_000;
+
+	public const int MinTreeMaxNodes = 1;
+
+	public const int MaxTreeMaxNodes = 100_000;
+
+	public const int MinTreeMaxDepth = 1;
+
+	public const int MaxTreeMaxDepth = 64;
+
+	public const int MinTreePerAppNodes = 1;
+
+	public const int MaxTreePerAppNodes = 100_000;
+
+	public const int MinTreeMaxChars = 1_000;
+
+	public const int MaxTreeMaxChars = 1_000_000;
+
+	public const int MinTreeBudgetMs = 1_000;
+
+	public const int MaxTreeBudgetMs = 60_000;
+
+	/// <summary>截图长边上限，实际还会跟模型声明的图片上限取较小值。</summary>
+	public int MaxLongEdge { get; init; } = DefaultMaxLongEdge;
+
+	/// <summary>动作之后等界面稳定的毫秒数。</summary>
+	public int SettleMs { get; init; } = DefaultSettleMs;
+
+	/// <summary>一次动作的总预算。</summary>
+	public int ActionTimeoutMs { get; init; } = DefaultActionTimeoutMs;
+
+	/// <summary>无障碍树最多输出多少个节点。</summary>
+	public int TreeMaxNodes { get; init; } = DefaultTreeMaxNodes;
+
+	/// <summary>无障碍树相对应用根最多往下走几层。</summary>
+	public int TreeMaxDepth { get; init; } = DefaultTreeMaxDepth;
+
+	/// <summary>单个应用最多输出多少节点。</summary>
+	public int TreePerAppNodes { get; init; } = DefaultTreePerAppNodes;
+
+	/// <summary>树文本的字符上限。</summary>
+	public int TreeMaxChars { get; init; } = DefaultTreeMaxChars;
+
+	/// <summary>整棵树抓取的时间上限。</summary>
+	public int TreeBudgetMs { get; init; } = DefaultTreeBudgetMs;
+}
+
+/// <summary><c>settings.computer</c> 的写侧形状：全部可空，null 表示没配、用默认或继承。</summary>
+public sealed record ComputerFile
+{
+	public int? MaxLongEdge { get; init; }
+
+	public int? SettleMs { get; init; }
+
+	public int? ActionTimeoutMs { get; init; }
+
+	public int? TreeMaxNodes { get; init; }
+
+	public int? TreeMaxDepth { get; init; }
+
+	public int? TreePerAppNodes { get; init; }
+
+	public int? TreeMaxChars { get; init; }
+
+	public int? TreeBudgetMs { get; init; }
 }
 
 public sealed record CompactionModelOverrideFile

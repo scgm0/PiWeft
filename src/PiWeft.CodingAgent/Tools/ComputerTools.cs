@@ -233,7 +233,7 @@ public static class ComputerTools
 		{
 			if (action is "snapshot" or "")
 			{
-				var tree = await session.TreeAsync(48_000, invocation.CancellationToken).ConfigureAwait(false);
+				var tree = await session.TreeAsync(invocation.CancellationToken).ConfigureAwait(false);
 				if (tree is not null)
 				{
 					return TreeResult(tree);

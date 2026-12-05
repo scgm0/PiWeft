@@ -240,6 +240,60 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void ComputerLimitsAreReadClampedAndMerged()
+	{
+		WriteGlobal("""
+			{"computer":{"maxLongEdge":1280,"settleMs":200,"actionTimeoutMs":30000,
+			"treeMaxNodes":500,"treeMaxDepth":10,"treePerAppNodes":120,
+			"treeMaxChars":40000,"treeBudgetMs":8000}}
+			""");
+
+		var computer = CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Computer;
+		Assert.Equal(1280, computer.MaxLongEdge);
+		Assert.Equal(200, computer.SettleMs);
+		Assert.Equal(30000, computer.ActionTimeoutMs);
+		Assert.Equal(500, computer.TreeMaxNodes);
+		Assert.Equal(10, computer.TreeMaxDepth);
+		Assert.Equal(120, computer.TreePerAppNodes);
+		Assert.Equal(40000, computer.TreeMaxChars);
+		Assert.Equal(8000, computer.TreeBudgetMs);
+
+		// 越界夹到边界，非正数当没配。
+		WriteGlobal("""{"computer":{"maxLongEdge":10,"settleMs":90000,"treeMaxDepth":0,"treeBudgetMs":1}}""");
+		var clamped = CodingAgentSettings.Load(Project, AgentDir, includeProject: false).Computer;
+		Assert.Equal(ComputerSettings.MinMaxLongEdge, clamped.MaxLongEdge);
+		Assert.Equal(ComputerSettings.MaxSettleMs, clamped.SettleMs);
+		Assert.Equal(ComputerSettings.DefaultTreeMaxDepth, clamped.TreeMaxDepth);
+		Assert.Equal(ComputerSettings.MinTreeBudgetMs, clamped.TreeBudgetMs);
+
+		// 全默认不写进文件。
+		WriteGlobal("{}");
+		var fresh = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Null(CodingAgentSettings.ToFile(fresh).Computer);
+
+		// 项目层逐键覆盖全局层。
+		WriteGlobal("""{"computer":{"maxLongEdge":1280,"settleMs":200}}""");
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"computer":{"maxLongEdge":900}}""");
+		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+		Assert.Equal(900, merged.Computer.MaxLongEdge);
+		Assert.Equal(200, merged.Computer.SettleMs);
+
+		// 写回只带偏离默认的键，未建模的键保留。
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"computer":{"custom":"keep"}}""");
+		CodingAgentSettings.SaveProject(Project, merged);
+		var written = System.Text.Json.Nodes.JsonNode.Parse(
+			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
+		Assert.Equal(900, written["computer"]!["maxLongEdge"]!.GetValue<int>());
+		Assert.Equal(200, written["computer"]!["settleMs"]!.GetValue<int>());
+		Assert.Equal("keep", written["computer"]!["custom"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void ImagesAutoResizeIsReadWrittenAndMerged()
 	{
 		WriteGlobal("""{"images":{"autoResize":false,"blockImages":true}}""");

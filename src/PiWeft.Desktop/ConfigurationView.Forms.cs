@@ -738,6 +738,35 @@ internal sealed partial class ConfigurationView
 		var browserLaunchSecondsInput = BrowserNumber("launchTimeoutMs",
 			Math.Max(1, BrowserValue("launchTimeoutMs", BrowserSettings.DefaultLaunchTimeoutMs) / 1000));
 
+		// 桌面操作参数：同样逐键回写。界面按秒与毫秒输入，落盘统一是毫秒。
+		var computerChanged = new HashSet<string>(StringComparer.Ordinal);
+		int ComputerValue(string key, int fallback) =>
+			ReadInt(_root, "computer", key, ReadInt(global, "computer", key, fallback));
+		TextBox ComputerNumber(string key, int value)
+		{
+			var box = new TextBox().PrimarySelection()
+				.Text(value.ToString(CultureInfo.InvariantCulture)).MinWidth(160);
+			box.OnTextChanged(_ => { computerChanged.Add(key); SetDirty(true); });
+			return box;
+		}
+
+		var computerLongEdgeInput = ComputerNumber("maxLongEdge",
+			ComputerValue("maxLongEdge", ComputerSettings.DefaultMaxLongEdge));
+		var computerSettleInput = ComputerNumber("settleMs",
+			ComputerValue("settleMs", ComputerSettings.DefaultSettleMs));
+		var computerActionSecondsInput = ComputerNumber("actionTimeoutMs",
+			Math.Max(1, ComputerValue("actionTimeoutMs", ComputerSettings.DefaultActionTimeoutMs) / 1000));
+		var computerTreeNodesInput = ComputerNumber("treeMaxNodes",
+			ComputerValue("treeMaxNodes", ComputerSettings.DefaultTreeMaxNodes));
+		var computerTreePerAppInput = ComputerNumber("treePerAppNodes",
+			ComputerValue("treePerAppNodes", ComputerSettings.DefaultTreePerAppNodes));
+		var computerTreeDepthInput = ComputerNumber("treeMaxDepth",
+			ComputerValue("treeMaxDepth", ComputerSettings.DefaultTreeMaxDepth));
+		var computerTreeCharsInput = ComputerNumber("treeMaxChars",
+			ComputerValue("treeMaxChars", ComputerSettings.DefaultTreeMaxChars));
+		var computerTreeBudgetSecondsInput = ComputerNumber("treeBudgetMs",
+			Math.Max(1, ComputerValue("treeBudgetMs", ComputerSettings.DefaultTreeBudgetMs) / 1000));
+
 		provider.Width(320);
 		model.Width(320);
 		budgetInput.Width(180);
@@ -833,6 +862,22 @@ internal sealed partial class ConfigurationView
 				Field(Strings.SettingsBrowserLaunchSeconds, browserLaunchSecondsInput, 180)),
 			Hint(Strings.SettingsBrowserRanges));
 
+		var computerCard = FormCard("target", Strings.SettingsComputerGroup, Strings.SettingsComputerGroupHint,
+			SubLabel(Strings.SettingsComputerCapture),
+			Fields(
+				Field(Strings.SettingsComputerMaxLongEdge, computerLongEdgeInput, 180),
+				Field(Strings.SettingsComputerSettleMs, computerSettleInput, 180),
+				Field(Strings.SettingsComputerActionSeconds, computerActionSecondsInput, 180)),
+			SubLabel(Strings.SettingsComputerTree),
+			Fields(
+				Field(Strings.SettingsComputerTreeMaxNodes, computerTreeNodesInput, 180),
+				Field(Strings.SettingsComputerTreePerAppNodes, computerTreePerAppInput, 180),
+				Field(Strings.SettingsComputerTreeMaxDepth, computerTreeDepthInput, 180)),
+			Fields(
+				Field(Strings.SettingsComputerTreeMaxChars, computerTreeCharsInput, 180),
+				Field(Strings.SettingsComputerTreeBudgetSeconds, computerTreeBudgetSecondsInput, 180)),
+			Hint(Strings.SettingsComputerRanges));
+
 		var defaultsCard = FormCard("settings", Strings.ConfigDefaults, Strings.ConfigDefaultsHint, [.. defaultFields]);
 		_body.Children(
 			defaultsCard,
@@ -880,7 +925,8 @@ internal sealed partial class ConfigurationView
 					Field(Strings.ConfigGoalMaxTokens, goalTokensInput, 220)),
 				Hint(Strings.ConfigGoalMaxRoundsHint),
 				Hint(Strings.ConfigGoalMaxTokensHint)),
-			browserCard);
+			browserCard,
+			computerCard);
 		RefreshTools();
 		_saveForm = () =>
 		{
@@ -1053,6 +1099,61 @@ internal sealed partial class ConfigurationView
 				}
 
 				if (section.Count == 0) next.Remove("browser"); else next["browser"] = section;
+			}
+			if (computerChanged.Count > 0)
+			{
+				var section = next["computer"] as JsonObject ?? new JsonObject();
+				if (computerChanged.Contains("maxLongEdge"))
+				{
+					PatchNumber(section, "maxLongEdge", computerLongEdgeInput,
+						ComputerSettings.MinMaxLongEdge, ComputerSettings.MaxMaxLongEdge, 1,
+						ComputerSettings.DefaultMaxLongEdge, Strings.SettingsComputerMaxLongEdge);
+				}
+				if (computerChanged.Contains("settleMs"))
+				{
+					PatchNumber(section, "settleMs", computerSettleInput,
+						ComputerSettings.MinSettleMs, ComputerSettings.MaxSettleMs, 1,
+						ComputerSettings.DefaultSettleMs, Strings.SettingsComputerSettleMs);
+				}
+				// 动作超时与抓取预算界面上按秒输入，落盘换成毫秒。
+				if (computerChanged.Contains("actionTimeoutMs"))
+				{
+					PatchNumber(section, "actionTimeoutMs", computerActionSecondsInput,
+						1, ComputerSettings.MaxActionTimeoutMs / 1000, 1000,
+						ComputerSettings.DefaultActionTimeoutMs, Strings.SettingsComputerActionSeconds);
+				}
+				if (computerChanged.Contains("treeMaxNodes"))
+				{
+					PatchNumber(section, "treeMaxNodes", computerTreeNodesInput,
+						ComputerSettings.MinTreeMaxNodes, ComputerSettings.MaxTreeMaxNodes, 1,
+						ComputerSettings.DefaultTreeMaxNodes, Strings.SettingsComputerTreeMaxNodes);
+				}
+				if (computerChanged.Contains("treePerAppNodes"))
+				{
+					PatchNumber(section, "treePerAppNodes", computerTreePerAppInput,
+						ComputerSettings.MinTreePerAppNodes, ComputerSettings.MaxTreePerAppNodes, 1,
+						ComputerSettings.DefaultTreePerAppNodes, Strings.SettingsComputerTreePerAppNodes);
+				}
+				if (computerChanged.Contains("treeMaxDepth"))
+				{
+					PatchNumber(section, "treeMaxDepth", computerTreeDepthInput,
+						ComputerSettings.MinTreeMaxDepth, ComputerSettings.MaxTreeMaxDepth, 1,
+						ComputerSettings.DefaultTreeMaxDepth, Strings.SettingsComputerTreeMaxDepth);
+				}
+				if (computerChanged.Contains("treeMaxChars"))
+				{
+					PatchNumber(section, "treeMaxChars", computerTreeCharsInput,
+						ComputerSettings.MinTreeMaxChars, ComputerSettings.MaxTreeMaxChars, 1,
+						ComputerSettings.DefaultTreeMaxChars, Strings.SettingsComputerTreeMaxChars);
+				}
+				if (computerChanged.Contains("treeBudgetMs"))
+				{
+					PatchNumber(section, "treeBudgetMs", computerTreeBudgetSecondsInput,
+						ComputerSettings.MinTreeBudgetMs / 1000, ComputerSettings.MaxTreeBudgetMs / 1000, 1000,
+						ComputerSettings.DefaultTreeBudgetMs, Strings.SettingsComputerTreeBudgetSeconds);
+				}
+
+				if (section.Count == 0) next.Remove("computer"); else next["computer"] = section;
 			}
 			Save(next);
 		};
