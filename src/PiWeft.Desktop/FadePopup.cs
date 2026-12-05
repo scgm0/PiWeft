@@ -150,8 +150,9 @@ internal sealed class FadePopup : IDisposable
 
 		_clock.Duration = TimeSpan.FromMilliseconds(durationMs);
 		_clock.EasingFunction = easing;
-		// 附着到正在淡的元素：只有它所在窗口吃这几帧，弹层窗口不跟着每帧重绘。
-		_clock.AttachTo(surface);
+		// 这个时钟不附着：附着后淡入只走 retained 重绘，弹层子树不会被重新录制，
+		// 屏上停在淡入早期那一帧（卡片发黑、文字发灰），要等指针移到弹层上把内容标脏才恢复。
+		// 代价是这几百毫秒里所有窗口陪着重绘，比弹层看起来开不出来小得多。
 		_clock.Start();
 	}
 

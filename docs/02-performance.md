@@ -49,9 +49,9 @@
 | CLI NativeAOT 产物（linux-x64，Release） | 当前提交 31,671,672 B。runtime-async 的 A/B 在同一棵树上量：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
 | `SessionManager.Open` 46 MB / 26,984 行（只读+建索引，9 轮中位） | `List<object>` 管线 402 ms / 249.2 MiB → `List<SessionLine>` union 管线 403 ms / 249.2 MiB（各 5 次采样，无差异） |
 | SSE 事件解析 | 192 B/事件 → 72 B/事件，快 15–20% |
-| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 84.3 MiB（88,405,600 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
+| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 84.7 MiB（88,814,384 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。连量两次一致。旧记录 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
 | 桌面托盘驻留的产物体积代价 | 同一份代码只加托盘入口：86,539,488 B → 86,706,856 B，+167,368 B（+0.19%）。托盘后端此前已由 X11 宿主带进产物，增量是 `TrayIcon` 实例、菜单与设置项 |
-| MewUI 子模块更新（2f6943d → 84dd74c8）的产物体积代价 | 同一份项目代码只换子模块（旧子模块那一份也含本轮项目改动）：88,255,824 B → 88,405,600 B，+149,776 B（+0.17%）。45 个提交里进产物的主要是 MewVG 按最终缩放栅格化文字（`TextRasterScale`、字形图集分线性/非线性格）与 `ItemsLayout`、`TreeView` 行容器重写；DirectWrite 的字形提取只有 Windows 后端可达 |
+| MewUI 子模块更新（2f6943d → 84dd74c8）的产物体积代价 | 88,255,824 B → 88,814,384 B，+558,560 B（+0.63%）。两份都是增量发布的产物（先用旧子模块量一次，换新子模块后连量两次一致），差额里同时含本轮几十行项目改动。45 个提交里进产物的主要是 MewVG 按最终缩放栅格化文字（`TextRasterScale`、字形图集分线性/非线性格）与 `ItemsLayout`、`TreeView` 行容器重写；DirectWrite 的字形提取只有 Windows 后端可达 |
 | MewUI 子模块更新（c2cd7ef → 2f6943d）的产物体积代价 | 86,926,312 B → 86,926,248 B，-64 B。6 个提交落在窗口后端（X11 撤销后重新映射、macOS orderOut 的状态记录）与 Direct2D 的裁剪读取、DWrite 字族回退，Linux 的 MewVG 产物没有新增符号；同期删掉的 `X11WindowMapping` 也在这一份差额里 |
 | MewUI 子模块更新（45428e1 → c2cd7ef）的产物体积代价 | 同一份代码只换子模块：86,067,872 B → 86,539,488 B，+471,616 B（+0.55%）。11 个提交新增 Linux 托盘（StatusNotifierItem）与应用标识；托盘后端挂在 `X11PlatformHost` 上，产物里保留了 `Tmds.DBus.Protocol` 与 `TrayIcon` 符号，AT-SPI2 关闭已不足以把 DBus 栈裁掉 |
 | MewUI 子模块更新（553f28d → 45428e1）的产物体积代价 | 同一份代码只换子模块：85,719,760 B → 86,067,872 B，+348,112 B（+0.41%）。新增的 system backdrop、托盘、多源绑定与自动化代码在不引用时不进产物；增量来自 retained 渲染（组合层缓存、backdrop pass）与 MewVG 0.11.1 |
@@ -149,12 +149,13 @@
 ## MewUI 84dd74c8 升级记录
 
 - MewUI 子模块 2f6943d → 84dd74c8（45 个提交）。要改代码才能构建：`MouseEnter`/`MouseLeave` 现在带 `MouseEventArgs`（7 个文件里的订阅、`PaneSash` 与 `MarkdownParagraphView` 的重写）；`ItemsControl`/`TreeView` 的 `FixedHeightPresenter(...)` 与 `ItemHeight` 换成 `ItemsLayout`（8 处，`RowsLayout { ItemHeight = ... }`，默认 `Anchor = Top` 与旧扩展一致）。
-- 已采用 `AnimationClock.AttachTo(Element)`（本轮转公开）：`SmoothScroll`、`StreamPump`、`MarqueeLine` 扫光、`OverlayFade`、`FadePopup` 的时钟都附着到目标元素。未附着的时钟把渲染需求标成「全应用」，流式、滚动、淡出期间每个窗口都逐帧重绘；附着后只有元素所在窗口重绘。`NeedsFrames` 那几道闸保留：附着只管重绘需求，回调仍会每帧跑。
+- 已采用 `AnimationClock.AttachTo(Element)`（本轮转公开）：`SmoothScroll`、`StreamPump`、`MarqueeLine` 扫光、`OverlayFade` 的时钟附着到目标元素。未附着的时钟把渲染需求标成「全应用」，流式、滚动、淡出期间每个窗口都逐帧重绘；附着后只有元素所在窗口重绘。`NeedsFrames` 那几道闸保留：附着只管重绘需求，回调仍会每帧跑。
+- `FadePopup` 的时钟没有附着，这是踩过的坑：附着后淡入只走 retained 重绘，弹层子树不会被重新录制，屏上停在淡入早期那一帧（卡片发黑、文字发灰），指针移到弹层上才恢复。200/120 ms 内所有窗口陪着重绘的代价可以接受；`OverlayFade` 不适用这个结论，它在设置页与命令面板（两种都是静态内容）上实测淡入完成后的帧与「无附着」一致。
 - 已采用 `Window.CaptureMouse(UIElement, Action?)`：`PaneSash` 拖动与 `MarkdownView` 拖选在捕获被抢走或平台收回时收尾，不再把 `_dragging`/`_dragSelecting` 留在「正在拖」。`PaneSash` 因此删掉 `OnMewPropertyChanged` 重写。
 - 已采用 `Window.PreviewMouseDown`：`HoverHints` 改在预览阶段取消。内层控件把按下标成已处理后冒泡就断了，窗口的 `MouseDown` 收不到，提示会一直留到指针离开。
 - 不改代码就得到的：Linux MewVG 的文字按最终缩放栅格化，缩放或变换下的文本不再从 1x 位图放大；`Lerp.Color` 改在预乘 alpha 下插值，样式颜色过渡不再经过透明色的色相；「溢出型缓动提前结束动画」修的是 `PropertyAnimator` 按 progress 判完成，本项目时钟走线性与自定义 ease，不受影响。
 - 未采纳：`Panel.ZIndex`（层级都靠固定的 `Grid`/`DockPanel` 子序）；`ScrollMode.Hidden`（滚动宿主依赖滚动条槽位与 `AutoHideScrollBars`，隐藏滚动条会改布局）；`Style.Conditions`、`StateTrigger.Transitions`、`Transition.Delay`（选中态靠两个命名样式切换，条件触发器要求先把它写成属性）；`TextElement.LineHeight`/`LetterSpacing`（Markdown 自己排版，走 `TextParagraphStyle.LineSpacing`）；`TextHintingMode`（项目没有会动的 transform）；automation 附加属性（`Aprillz.MewUI.Automation.Enabled=false` 已把整条链裁掉）；`MewObject.ObserveProperty`（`PrimarySelectionText` 那两处绑定的值没人读，能少两个属性注册，但改的是 Linux PRIMARY 的触发路径，不值）；`ImageSource.TryDecode`、`ScrollViewer.Extent*`（`SmoothScroll.Maximum()` 现在读滚动条 `Maximum`，与 `GetMaxDip` 是同一份取整结果，换 extent 会引入亚 DIP 偏差，边界与跟底容差要重测）；`GridView` 列对象化（项目不用 `GridView`）。
-- 验证：`dotnet build PiWeft.slnx` 0 警告 0 错误；桌面 1571 项测试通过；xvfb 下 `--ui-smoke` 与 `--smoke-tab settings` 起窗截图核对起始页、设置页与展开的侧栏；AOT 体积见上表。
+- 验证：`dotnet build PiWeft.slnx` 0 警告 0 错误；桌面 1573 项测试通过；xvfb 下 `--ui-smoke` 与 `--smoke-tab settings` 起窗截图核对起始页、设置页、展开的侧栏、Git 面板、命令面板，滚动与弹层淡入逐帧对齐；AOT 体积见上表。
 
 ## MewUI 2f6943d 升级记录
 
