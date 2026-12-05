@@ -4839,7 +4839,13 @@ public sealed partial class CodingAgentSession : IDisposable
 			return existing;
 		}
 
-		_computer = PiWeft.ComputerUse.ComputerSession.Create() ?? throw new PiWeft.ComputerUse.ComputerException(
+		// 长边跟模型上限取小：缩在图交给模型之前做一次就够，缩两次只会让文字更糊。
+		var resize = PiWeft.Imaging.ImageResizeOptions.FromInputLimits(_agent?.Model?.InputLimits);
+		var longEdge = Math.Max(320, Math.Min(1_600, Math.Min(resize.MaxWidth, resize.MaxHeight)));
+		_computer = PiWeft.ComputerUse.ComputerSession.Create(new PiWeft.ComputerUse.ComputerOptions
+		{
+			MaxLongEdge = longEdge,
+		}) ?? throw new PiWeft.ComputerUse.ComputerException(
 			"没有可用的桌面后端：Linux 需要 DISPLAY 或 WAYLAND_DISPLAY，Windows 与 macOS 需要交互式登录会话。");
 		return _computer;
 	}

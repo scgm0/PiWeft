@@ -66,7 +66,7 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 
 - 没有截图就不许动坐标。`computer_act` 在 `_shownWidth` 还是 0 时直接拒绝，提示先 `computer_read`。
 - 越界只报错不夹取。夹回边界会静默点到旁边的控件，比报错更糟。
-- 缩放发生在截图之后、编码之前（`ComputerOptions.MaxLongEdge`，长边上限 1600）；`Images.AutoResize` 关掉时也照做，因为这一步决定模型看到多大的图。
+- 缩放发生在截图之后、编码之前（`ComputerOptions.MaxLongEdge`，取 1600 与模型 `inputLimits.images.resize` 的较小值）；`Images.AutoResize` 关掉时也照做，因为这一步决定模型看到多大的图。缩一次就够，缩两次只会让文字更糊。
 - 放大图不改变坐标基准。`screenshot ref=e5` 只把那张图裁小，`computer_act` 的坐标仍是整屏像素；工具结果里写明这一点，否则模型会拿放大图里的相对坐标去点。
 - 树的坐标跟着截图缩。AT-SPI 报的是屏幕物理像素，截图缩到 1600 后两者差一个比例，所以渲染树时按 `_shownWidth / _screenWidth` 一起缩，模型抄下来的数字直接能用。
 - 只有树快照也能动坐标。`snapshot` 之后会话用树里最大的右下角当屏幕上界，不逼模型先截一张图；树的坐标本来就是屏幕像素，直通。

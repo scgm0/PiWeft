@@ -523,8 +523,9 @@ internal sealed partial class AtSpiClient : IDisposable
 	{
 		"push button" or "button" or "toggle button" or "check box" or "radio button"
 			or "menu item" or "check menu item" or "radio menu item" or "link" or "entry"
-			or "text" or "combo box" or "list item" or "tab" or "page tab" or "slider"
-			or "spin button" or "tree item" or "table cell" or "menu" => true,
+			or "combo box" or "list item" or "tab" or "page tab" or "slider"
+			// 不要收 "text"：正文里的每一段都是 text 角色，收进来会让 ref 全是不可点的静态文字。
+			or "spin button" or "tree item" or "table cell" => true,
 		_ => false,
 	};
 
