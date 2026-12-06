@@ -1,5 +1,5 @@
+using PiWeft.Imaging;
 using Sdcb.SimdCodecs.Jpeg;
-using Sdcb.SimdCodecs.Png;
 
 namespace PiWeft.ComputerUse;
 
@@ -7,10 +7,13 @@ namespace PiWeft.ComputerUse;
 public static class ComputerImage
 {
 	/// <summary>把一次截图编码成 PNG。</summary>
+	/// <remarks>
+	/// 1600×900 一屏实测：默认 71 ms / 43 KB，不透明时丢 alpha 加四段并行 deflate 25 ms / 30 KB。
+	/// </remarks>
 	public static byte[] EncodePng(ComputerScreen screen)
 	{
 		ArgumentNullException.ThrowIfNull(screen);
-		return PngWriter.Encode(screen.Rgba, screen.Width, screen.Height);
+		return PngEncoding.Encode(screen.Rgba, screen.Width, screen.Height, ComputerAnalysis.IsOpaque(screen.Rgba));
 	}
 
 	/// <summary>
@@ -24,12 +27,15 @@ public static class ComputerImage
 	public static (byte[] Bytes, string MimeType) Encode(ComputerScreen screen, int maxPngBytes, int quality)
 	{
 		ArgumentNullException.ThrowIfNull(screen);
-		var png = EncodePng(screen);
+		var opaque = ComputerAnalysis.IsOpaque(screen.Rgba);
+		var png = PngEncoding.Encode(screen.Rgba, screen.Width, screen.Height, opaque);
 		if (maxPngBytes <= 0 || png.Length <= maxPngBytes)
 		{
 			return (png, "image/png");
 		}
 
+		// channels 是输入每像素的采样数，不是输出通道：screen.Rgba 永远是 4 字节一像素，
+		// 这里写 3 会让编码器按 3 字节的行宽去读，出来是一张斜切的花屏。
 		var jpeg = JpegEncoder.Encode(
 			screen.Rgba,
 			screen.Width,

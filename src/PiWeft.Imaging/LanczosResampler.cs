@@ -428,15 +428,15 @@ internal static class LanczosResampler
 
 	/// 整幅扫描 alpha 通道，判断是否需要预乘。绝大多数照片/截图都不透明，
 	/// 省掉预乘能让水平重采样少一半乘法。
-	private static bool HasTransparency(byte[] rgba)
+	internal static bool HasTransparency(ReadOnlySpan<byte> rgba)
 	{
-		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
+		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(rgba);
 		var alphaMask = new Vector<uint>(BitConverter.IsLittleEndian ? 0xFF000000u : 0x000000FFu);
 		var opaque = new Vector<uint>(BitConverter.IsLittleEndian ? 0xFF000000u : 0x000000FFu);
 		var index = 0;
 		for (; index <= words.Length - Vector<uint>.Count; index += Vector<uint>.Count)
 		{
-			var masked = new Vector<uint>(words[index..]) & alphaMask;
+			var masked = new Vector<uint>(words[index..(index + Vector<uint>.Count)]) & alphaMask;
 			if (!Vector.EqualsAll(masked, opaque))
 			{
 				return true;

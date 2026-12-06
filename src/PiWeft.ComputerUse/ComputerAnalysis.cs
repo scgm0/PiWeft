@@ -41,4 +41,11 @@ internal static class ComputerAnalysis
 		var offset = index * 4;
 		return (rgba[offset] << 16) | (rgba[offset + 1] << 8) | rgba[offset + 2];
 	}
+
+	/// <summary>
+	/// 整张图是否完全不透明。桌面截图基本都是，确认之后 PNG 与 JPEG 都能少写一个通道。
+	/// </summary>
+	/// <param name="pixels">RGBA 像素，长度是 4 的倍数。</param>
+	public static bool IsOpaque(ReadOnlySpan<byte> pixels) =>
+		!PiWeft.Imaging.LanczosResampler.HasTransparency(pixels);
 }

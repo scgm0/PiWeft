@@ -1,7 +1,6 @@
 using System.Globalization;
 using Sdcb.SimdCodecs.Abstractions;
 using Sdcb.SimdCodecs.Jpeg;
-using Sdcb.SimdCodecs.Png;
 
 namespace PiWeft.Imaging;
 
@@ -170,7 +169,8 @@ public static class ImagePipeline
 			var resized = currentWidth == width && currentHeight == height
 				? rgba
 				: LanczosResampler.Resize(rgba, width, height, currentWidth, currentHeight);
-			var png = PngWriter.Encode(resized, currentWidth, currentHeight);
+			var png = PngEncoding.Encode(resized, currentWidth, currentHeight);
+			// channels 是输入采样数：resized 永远是 RGBA，写 3 会让编码器按错误行宽读。
 			var jpeg = JpegEncoder.Encode(
 				resized,
 				currentWidth,
@@ -255,7 +255,7 @@ public static class ImagePipeline
 		convertedFrom = normalizedMime.Length > 0 ? normalizedMime : null;
 
 		(rgba, width, height) = OrientationTransform.Apply(rgba, width, height, orientation);
-		normalized = PngWriter.Encode(rgba, width, height);
+		normalized = PngEncoding.Encode(rgba, width, height);
 		normalizedMime = "image/png";
 		return true;
 	}
