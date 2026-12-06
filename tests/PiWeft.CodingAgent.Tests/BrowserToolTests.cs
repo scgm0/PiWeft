@@ -147,7 +147,7 @@ public sealed class BrowserToolTests : IDisposable
 		var text = string.Join('\n', second.Content.OfType<TextContent>().Select(static block => block.Text));
 		Assert.Contains("0 changed", text, StringComparison.Ordinal);
 		Assert.Contains("unchanged since the last read", text, StringComparison.Ordinal);
-		Assert.Contains("still on the page with the same ref", text, StringComparison.Ordinal);
+		Assert.Contains("either did not change or is gone", text, StringComparison.Ordinal);
 	}
 
 	[Fact]

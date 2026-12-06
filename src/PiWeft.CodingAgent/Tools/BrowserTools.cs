@@ -533,9 +533,17 @@ public static class BrowserTools
 		}
 
 		text.Append('\n');
-		if (snapshot.Diff && snapshot.Unchanged > 0)
+		if (snapshot.Diff && (snapshot.Unchanged > 0 || snapshot.Removed > 0))
 		{
-			text.Append("Rows that did not change are left out. A control that is not listed is still on the page with the same ref.\n");
+			// 不写这句的话，正文里没出现的控件会被当成消失；写「一定还在」又会被删除的行骗过去。
+			text.Append("Rows that did not change are left out: a control that is not listed either did not change or is gone.\n");
+		}
+
+		if (snapshot.Removed > 0)
+		{
+			text.Append('(')
+				.Append(snapshot.Removed.ToString(CultureInfo.InvariantCulture))
+				.Append(" element(s) from the last read are gone; their refs no longer work)\n");
 		}
 
 		if (snapshot.Truncated)

@@ -310,4 +310,92 @@ public sealed class AxTreeTests
 		Assert.Equal(string.Empty, AxTree.FromJsonArray(null, new BrowserOptions()).Text);
 		Assert.Equal(string.Empty, AxTree.FromJsonArray(new JsonArray(), new BrowserOptions()).Text);
 	}
+
+	[Fact]
+	public void VanishedNodesAreCountedAndTheirRefsAreDropped()
+	{
+		var state = new AxTreeState();
+		AxTree.FromJsonArray(
+			Tree(
+				Node("1", "RootWebArea", "Example", backend: 1, children: ["2", "3"]),
+				Node("2", "link", "Docs", backend: 5, parent: "1"),
+				Node("3", "button", "Search", backend: 6, parent: "1")),
+			new BrowserOptions(),
+			state);
+
+		var second = AxTree.FromJsonArray(
+			Tree(
+				Node("1", "RootWebArea", "Example", backend: 1, children: ["2"]),
+				Node("2", "link", "Docs", backend: 5, parent: "1")),
+			new BrowserOptions(),
+			state);
+
+		Assert.Equal(1, second.Removed);
+		Assert.Equal(0, second.Changed);
+		// 按钮没了，它的号不能留在表里——同一个号回来时会指向别的元素。
+		Assert.False(second.Refs.ContainsKey("e3"));
+		Assert.Equal(2, second.Refs.Count);
+	}
+
+	[Fact]
+	public void ATruncatedPageStaysTruncatedOnASubsequentUnchangedRead()
+	{
+		var nodes = new List<JsonObject>();
+		for (var index = 0; index < 40; index++)
+		{
+			nodes.Add(Node((index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), "link",
+				$"link number {index} with a long enough name", backend: index + 2));
+		}
+
+		var state = new AxTreeState();
+		var options = new BrowserOptions { MaxSnapshotChars = 600 };
+		var first = AxTree.FromJsonArray(Tree([.. nodes.Select(static node => (JsonObject)node.DeepClone())]), options, state);
+		Assert.True(first.Truncated);
+
+		var second = AxTree.FromJsonArray(Tree([.. nodes.Select(static node => (JsonObject)node.DeepClone())]), options, state);
+		// 第二次正文是空的，但页面的大小没变，截断标记必须还在。
+		Assert.Empty(second.Text);
+		Assert.True(second.Truncated);
+		Assert.Equal(first.ElementCount, second.ElementCount);
+	}
+
+	[Fact]
+	public void MultipleRootsWithoutBackendIdsDoNotShareKeys()
+	{
+		var state = new AxTreeState();
+		var tree = Tree(
+			Node("1", "RootWebArea", "First", children: ["2"]),
+			Node("2", "link", "Docs", parent: "1"),
+			Node("3", "RootWebArea", "Second", children: ["4"]),
+			Node("4", "link", "Mail", parent: "3"));
+
+		var first = AxTree.FromJsonArray(tree, new BrowserOptions(), state);
+		Assert.Equal(4, first.Changed);
+
+		var second = AxTree.FromJsonArray(tree, new BrowserOptions(), state);
+		Assert.Equal(0, second.Changed);
+		Assert.Equal(4, second.Unchanged);
+	}
+
+	[Fact]
+	public void AnEmptyTreeForgetsThePreviousOne()
+	{
+		var state = new AxTreeState();
+		AxTree.FromJsonArray(
+			Tree(Node("1", "button", "Go", backend: 1)),
+			new BrowserOptions(),
+			state);
+
+		var empty = AxTree.FromJsonArray(null, new BrowserOptions(), state);
+		Assert.True(empty.Diff);
+		Assert.Empty(empty.Refs);
+
+		// 文档回来时按新文档处理，不从旧行里认领「没变」。
+		var again = AxTree.FromJsonArray(
+			Tree(Node("1", "button", "Go", backend: 1)),
+			new BrowserOptions(),
+			state);
+		Assert.Equal(1, again.Changed);
+		Assert.Contains("Go", again.Text, StringComparison.Ordinal);
+	}
 }

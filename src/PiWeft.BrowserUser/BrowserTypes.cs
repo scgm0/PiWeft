@@ -53,6 +53,9 @@ public sealed record BrowserSnapshot
 	/// <summary>与上一次读取相同、被省略的行数。</summary>
 	public int Unchanged { get; init; }
 
+	/// <summary>上一份快照里有、这次已经消失的元素数。</summary>
+	public int Removed { get; init; }
+
 	/// <summary>是否只返回了变化部分。</summary>
 	public bool Diff { get; init; }
 

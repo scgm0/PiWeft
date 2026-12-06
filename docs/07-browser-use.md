@@ -119,12 +119,20 @@ viewport 1280x800, 132 element(s), snapshot 3
 ```
 # Documentation — https://example.com/docs
 viewport 1280x800, 132 element(s), snapshot 4, 0 changed, 132 unchanged since the last read
-Rows that did not change are left out. A control that is not listed is still on the page with the same ref.
+Rows that did not change are left out: a control that is not listed either did not change or is gone.
+```
+
+消失的节点会单独报一行，编号一并作废：
+
+```
+(2 element(s) from the last read are gone; their refs no longer work)
 ```
 
 行按「节点身份 + 整行内容」比较。节点身份优先用 `backendDOMNodeId`；AX 树自己生成的容器没有这个字段，退回树里的结构路径——AX 自己的 `nodeId` 每次 `getFullAXTree` 都会重新编号，当不了键。整行内容含 name、value、description、状态和 ref，任何一项变了都会重新给出那一行。
 
-导航会丢掉整份状态：换页面之后旧编号不再指同一个元素，下一次读取回到全量。截断的读取也保留状态——只看到前段树时清状态，会把切口之后的活元素当成消失。
+导航会丢掉整份状态：换页面之后旧编号不再指同一个元素，下一次读取回到全量。页面自己跳走（meta refresh、JS 重定向）也算——每次快照先读位置，跟上一份比过才决定用不用旧状态。截断的读取也保留状态——只看到前段树时清状态，会把切口之后的活元素当成消失。
+
+没有 `backendDOMNodeId` 的节点（AX 树自己生成的容器）退回结构路径当身份，父级里插一行会让它后面那段的键全部平移、当成新增重发。带 id 的节点不受影响，可操作元素基本都有。
 
 实测 400 行表格（1250 个 ref、16,238 字符）：第二次读取正文 **0 字符**，1250 个 ref 全部保留。
 

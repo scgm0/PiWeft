@@ -364,14 +364,20 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		var width = ReadInt(viewport?["clientWidth"]) ?? _options.ViewportWidth;
 		var height = ReadInt(viewport?["clientHeight"]) ?? _options.ViewportHeight;
 
+		// 位置先读再渲染：页面可能自己跳走（meta refresh、JS 重定向），那时上一份状态属于别的文档。
+		var (url, title) = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
+		var location = ToUri(url);
+		if (_url != location)
+		{
+			_axState = null;
+		}
+
+		_url = location;
+
 		// 走原始字节：这条响应动辄几 MB，建 JsonNode 会把内存吃掉十倍。
 		var tree = await cdp.SendRawAsync("Accessibility.getFullAXTree", null, sessionId, cancellationToken)
 			.ConfigureAwait(false);
 		var render = AxTree.Render(tree, _options, _axState ??= new AxTreeState());
-
-		var (url, title) = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
-		var location = ToUri(url);
-		_url = location;
 		var frames = await ReadCrossOriginFramesAsync(cdp, cancellationToken).ConfigureAwait(false);
 		_snapshotId++;
 		_refs = render.Refs;
@@ -387,6 +393,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			Truncated = render.Truncated,
 			Changed = render.Changed,
 			Unchanged = render.Unchanged,
+			Removed = render.Removed,
 			Diff = render.Diff,
 			Refs = render.Refs,
 			CrossOriginFrames = frames,

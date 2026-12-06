@@ -267,7 +267,9 @@ public sealed partial class BrowserSession
 		if (navigated)
 		{
 			// 先作废旧编号：新文档里它们可能指向别的节点，等页面加载完再清就晚了一步。
+			// 快照状态一起丢：旧文档的行拿去 diff，新页结构相似就会被判成「未变」。
 			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+			_axState = null;
 			await WaitForLoadAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
 			after = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
 			afterUrl = ToUri(after.Url);

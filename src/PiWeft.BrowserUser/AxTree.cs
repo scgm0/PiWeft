@@ -44,7 +44,15 @@ internal static class AxTree
 		var order = new List<string>();
 		if (payload.IsEmpty)
 		{
-			return new AxRender(string.Empty, new Dictionary<string, int>(StringComparer.Ordinal), 0, false);
+			// 空树说明这个 target 上没有文档：上一份状态留着，下一次读会把整页判成未变。
+			state?.Lines.Clear();
+			state?.Refs.Clear();
+			return new AxRender(
+				string.Empty,
+				new Dictionary<string, int>(StringComparer.Ordinal),
+				0,
+				false,
+				Diff: state is not null);
 		}
 
 		// 直接流式读进 AxNode，不建 JsonNode。整页 AX 树有 3 MB 原始 JSON，DOM 化会吃掉十倍内存。
@@ -76,11 +84,16 @@ internal static class AxTree
 
 		var renderer = new Renderer(nodes, options, state);
 		// 根 = 父节点不在树里的节点。ParentId 解析时已经拿到了，不用再从 childIds 反推。
+		// 多个根各自带一个路径前缀，否则它们（以及它们的子孙）在没有 backendNodeId 时会共用键。
+		var root = 0;
 		foreach (var id in order)
 		{
 			if (nodes[id].ParentId is not { } parentId || !nodes.ContainsKey(parentId))
 			{
-				renderer.Walk(id, 0);
+				renderer.Walk(
+					id,
+					0,
+					string.Concat("/r", (root++).ToString(System.Globalization.CultureInfo.InvariantCulture)));
 			}
 		}
 
@@ -492,8 +505,9 @@ internal static class AxTree
 		private readonly bool _diff = state is { Lines.Count: > 0 };
 		private readonly AxTreeState? _state = state;
 		// diff 模式下的行缓冲：一行先拼成字符串比较，确认变了才写进正文。
-		private readonly StringBuilder _line = new(200);
-		private readonly HashSet<string> _seen = new(nodes.Count, StringComparer.Ordinal);
+		// 没有状态时（测试、直接调 Render）这两样都不建。
+		private readonly StringBuilder? _line = state is null ? null : new StringBuilder(200);
+		private readonly HashSet<string>? _seen = state is null ? null : new HashSet<string>(nodes.Count, StringComparer.Ordinal);
 		private int _changed;
 		private int _unchanged;
 
@@ -505,6 +519,9 @@ internal static class AxTree
 		// StaticText 判定要拿父节点的名字做比较，同一个父节点会被几十个子节点问一遍。
 		private readonly Dictionary<string, string> _names = new(nodes.Count, StringComparer.Ordinal);
 		private int _elements;
+		// 渲染过的正文总量（含被 diff 省略的行）。截断判据必须量页面大小，不能量这次输出：
+		// 连读一个超长页面时第二次正文是空的，用 _text.Length 会判成没截断。
+		private int _renderedChars;
 		private int _refIndex;
 		private bool _truncated;
 
@@ -514,21 +531,31 @@ internal static class AxTree
 
 		public AxRender Result()
 		{
-			if (_state is not null && !_truncated)
+			var removed = 0;
+			if (_state is not null && !_truncated && _seen is not null)
 			{
 				// 截断的这次读只看到前半棵树，清状态会把后半截的活元素当成消失。
+				// 消失的节点连编号一起丢掉：它回来时应拿新号，旧 ref 不再指向任何东西。
 				foreach (var stale in _state.Lines.Keys.Where(key => !_seen.Contains(key)).ToArray())
 				{
 					_state.Lines.Remove(stale);
+					_state.Refs.Remove(stale);
+					removed++;
 				}
 			}
 
-			return new AxRender(_text.ToString(), _refs, _elements, _truncated, _changed, _unchanged, _diff);
+			return new AxRender(
+				_text.ToString(),
+				_refs,
+				_elements,
+				_truncated,
+				_changed,
+				_unchanged,
+				_diff,
+				removed);
 		}
 
-		public void Walk(string id, int depth) => Walk(id, depth, string.Empty);
-
-		private void Walk(string id, int depth, string path)
+		public void Walk(string id, int depth, string path)
 		{
 			if (_truncated || !nodes.TryGetValue(id, out var node))
 			{
@@ -545,7 +572,7 @@ internal static class AxTree
 			var role = node.Role.Length == 0 ? "node" : node.Role;
 			if (ShouldRender(node, role, name))
 			{
-				if (_elements >= MaxElements || _text.Length >= MaxChars)
+				if (_elements >= MaxElements || _renderedChars >= MaxChars)
 				{
 					_truncated = true;
 					return;
@@ -613,7 +640,7 @@ internal static class AxTree
 		private void AppendLine(AxNode node, string role, string name, int depth, string path)
 		{
 			// 有状态时整行先拼到缓冲里比较；没有状态（直接调 Render）时直接写正文。
-			var target = _state is null ? _text : _line;
+			var target = _state is null ? _text : _line!;
 			if (_state is not null)
 			{
 				target.Clear();
@@ -649,7 +676,7 @@ internal static class AxTree
 			if (_state is not null)
 			{
 				key = Key(node, path);
-				_seen.Add(key);
+				_seen?.Add(key);
 			}
 
 			if (node.BackendNodeId is { } backendNodeId)
@@ -665,11 +692,13 @@ internal static class AxTree
 			if (_state is null)
 			{
 				_changed++;
+				_renderedChars += target.Length;
 				target.Append('\n');
 				return;
 			}
 
 			var content = target.ToString();
+			_renderedChars += content.Length + 1;
 			if (_diff && _state.Lines.TryGetValue(key, out var known) && known == content)
 			{
 				_unchanged++;
@@ -712,7 +741,8 @@ internal sealed record AxRender(
 	bool Truncated,
 	int Changed = 0,
 	int Unchanged = 0,
-	bool Diff = false);
+	bool Diff = false,
+	int Removed = 0);
 
 /// <summary>
 /// 上一份浏览器快照：行内容与元素编号。需要跨读取保持 ref 稳定和 diff 时才会建。
