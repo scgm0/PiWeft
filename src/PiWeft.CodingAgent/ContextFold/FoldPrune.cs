@@ -21,10 +21,16 @@ public static class FoldPrune
 		// 已经折过（哪怕当前都停用）仍走完整流程，外部改写留下的孤儿工具结果要剔掉。
 		if (state.Blocks.Count == 0)
 		{
-			return items as List<FoldItem> ?? [.. items];
+			covered ??= state.CoveredMessageIds();
+			return FoldCcr.Apply(
+				items as List<FoldItem> ?? [.. items],
+				config,
+				FoldProtect.ComputeProtectedRefs(items, state, config, covered),
+				out _);
 		}
 
 		covered ??= state.CoveredMessageIds();
+		var zoneRefs = FoldProtect.ComputeProtectedRefs(items, state, config, covered);
 		var firstUserIndex = -1;
 		var lastUserIndex = -1;
 		for (var index = 0; index < items.Count; index++)
@@ -182,7 +188,8 @@ public static class FoldPrune
 			warnings.Add($"{droppedResults} tool result(s) had no visible call after folding and were left out of the view.");
 		}
 
-		return stripped;
+		// CCR 在剪枝之后跑：大体积工具结果换成占位符，原文仍在条目上供回取。
+		return FoldCcr.Apply(stripped, config, zoneRefs, out _);
 	}
 
 	/// <summary>渲染一条摘要消息（仅请求视图，不写会话文件）。</summary>

@@ -61,6 +61,12 @@ public static class FoldReport
 			lines.Add($"  Top tools: {string.Join(", ", tally.TopTools.Select(pair => $"{pair.Key} ({Percent(pair.Value, visibleTotal)}%)"))}");
 		}
 
+		if (view.Any(static item => item.IsMasked))
+		{
+			var stored = view.Count(static item => item.IsMasked);
+			lines.Add($"  {stored} tool result(s) stored behind [acp-stored] placeholders — {FoldCcr.RetrieveToolName}({{ blockId }}) returns one.");
+		}
+
 		var blocks = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();
 		var retired = blocks.Where(static block => block.Retired).ToList();
 		blocks = blocks.Where(static block => !block.Retired).ToList();

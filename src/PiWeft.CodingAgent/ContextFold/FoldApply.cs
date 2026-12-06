@@ -10,6 +10,19 @@ public static class FoldApply
 {
 	private sealed record Classified(FoldRangeSpec Spec, FoldProjection Projection, int Start, int End);
 
+	/// <summary>严缩小门的最小适用体积；低于它不判，微小折叠本来就省不下东西。</summary>
+	private const long ShrinkGateFloor = 256;
+
+	/// <summary>已通过全部门禁的区间：摘要成品、被替换体积、待消费的下级块。</summary>
+	private sealed record Prepared(
+		FoldRangeSpec Spec,
+		FoldProjection Projection,
+		HashSet<string> DirectIds,
+		List<FoldItem> DirectItems,
+		List<FoldBlock> ConsumedBlocks,
+		long CompressedTokens,
+		string Summary);
+
 	/// <summary>应用一批压缩区间：建块、消费下级块、重置 nudge 基线。整批失败时零提交。</summary>
 	public static FoldCompressResult Apply(
 		IReadOnlyList<FoldItem> items,
@@ -115,51 +128,16 @@ public static class FoldApply
 			return Result(state, 0, 0, errors, warnings, noop: false);
 		}
 
-		// 摘要长度先整批检查：一超长让整批零提交，模型重试只付一次折缝。
+		// 逐区间先算完整摘要与体积，整批都过门才落地：半批提交会多付一次前缀重写。
+		var prepared = new List<Prepared>(accepted.Count);
 		var summaryErrors = new List<string>();
+		var auditErrors = new List<string>();
 		var combinedSummary = 0;
 		foreach (var entry in accepted)
 		{
-			var summary = entry.Spec.Summary;
-			if (string.IsNullOrWhiteSpace(summary))
-			{
-				summaryErrors.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] summary is empty.");
-				continue;
-			}
+			CheckSummary(entry.Spec, config, single: accepted.Count == 1, summaryErrors);
+			combinedSummary += entry.Spec.Summary.Length;
 
-			combinedSummary += summary.Length;
-			if (config.MaxSummaryChars > 0 && summary.Length > config.MaxSummaryChars)
-			{
-				summaryErrors.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] summary too long ({summary.Length} chars, max {config.MaxSummaryChars}).");
-			}
-		}
-
-		if (config.MinSummaryChars > 0)
-		{
-			if (accepted.Count == 1 && accepted[0].Spec.Summary.Length is > 0 and var single &&
-				single < config.MinSummaryChars)
-			{
-				summaryErrors.Add($"[{accepted[0].Spec.StartRef}..{accepted[0].Spec.EndRef}] summary too short ({single} chars, min {config.MinSummaryChars}).");
-			}
-			else if (accepted.Count > 1 && combinedSummary < config.MinSummaryChars)
-			{
-				summaryErrors.Add($"Combined summaries too short ({combinedSummary} chars, min {config.MinSummaryChars}).");
-			}
-		}
-
-		if (summaryErrors.Count > 0)
-		{
-			errors.AddRange(summaryErrors);
-			errors.Add("[Compression FAILED: nothing was folded; no prefix was rewritten.]");
-			return Result(state, 0, 0, errors, warnings, noop: false);
-		}
-
-		var created = new List<FoldBlock>();
-		var consumed = new List<string>();
-		long tokensCompressed = 0;
-
-		foreach (var entry in accepted)
-		{
 			var direct = new HashSet<string>(entry.Projection.DirectMessageIds, StringComparer.Ordinal);
 			var directItems = new List<FoldItem>();
 			var compressedTokens = 0L;
@@ -175,24 +153,77 @@ public static class FoldApply
 			var consumedBlocks = new List<FoldBlock>();
 			foreach (var blockId in entry.Projection.ConsumedBlockIds)
 			{
-				if (state.BlockById(blockId) is not { } consumedBlock)
+				if (state.BlockById(blockId) is not { } consumedBlock || consumedBlocks.Contains(consumedBlock))
 				{
 					continue;
 				}
 
 				consumedBlocks.Add(consumedBlock);
 				compressedTokens += consumedBlock.SummaryTokens;
-				consumedBlock.Active = false;
-				if (!consumed.Contains(blockId))
-				{
-					consumed.Add(blockId);
-				}
 			}
 
 			// 图片引用由宿主机械补齐，不依赖模型照抄；蒸馏时从被消费块的摘要里继承。
 			var summary = FoldMediaRefs.Apply(
 				entry.Spec.Summary.Trim(),
 				FoldMediaRefs.Collect(directItems, consumedBlocks));
+			// 用户原话同样机械追加：模型把一句约束转述错，任务目标就位移了。
+			summary = FoldAnchors.Apply(summary, FoldAnchors.Collect(directItems, consumedBlocks, config, compressedTokens));
+
+			if (config.AuditConstraints)
+			{
+				foreach (var conflict in FoldAudit.Conflicts(directItems, summary))
+				{
+					auditErrors.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] {conflict}");
+				}
+
+				foreach (var unknown in FoldAudit.UnknownRefs(summary, items))
+				{
+					warnings.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] summary cites {unknown} — no such message in the current view; fix the ref or drop it.");
+				}
+			}
+
+			// 严缩小门：追加了锚点的摘要如果仍不比原文小，这次折叠反而在涨上下文。
+			// 小于 ShrinkGateFloor 的区间不看这条：真实配置下字符门已经挡住这种微小折叠。
+			var summaryTokens = Compaction.ContextTokens.EstimateTextTokens(summary);
+			if (compressedTokens >= ShrinkGateFloor && summaryTokens >= compressedTokens)
+			{
+				summaryErrors.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] summary would not shrink the range (~{summaryTokens} tokens vs ~{compressedTokens} replaced); write a shorter summary or fold a larger range.");
+			}
+
+			prepared.Add(new Prepared(entry.Spec, entry.Projection, direct, directItems, consumedBlocks, compressedTokens, summary));
+		}
+
+		if (config.MinSummaryChars > 0 && accepted.Count > 1 && combinedSummary < config.MinSummaryChars)
+		{
+			summaryErrors.Add($"Combined summaries too short ({combinedSummary} chars, min {config.MinSummaryChars}).");
+		}
+
+		if (summaryErrors.Count > 0 || auditErrors.Count > 0)
+		{
+			errors.AddRange(summaryErrors);
+			errors.AddRange(auditErrors);
+			errors.Add("[Compression FAILED: nothing was folded; no prefix was rewritten.]");
+			return Result(state, 0, 0, errors, warnings, noop: false);
+		}
+
+		var created = new List<FoldBlock>();
+		var consumed = new List<string>();
+		long tokensCompressed = 0;
+
+		foreach (var entry in prepared)
+		{
+			foreach (var consumedBlock in entry.ConsumedBlocks)
+			{
+				consumedBlock.Active = false;
+				if (!consumed.Contains(consumedBlock.BlockId))
+				{
+					consumed.Add(consumedBlock.BlockId);
+				}
+			}
+
+			var summary = entry.Summary;
+			var direct = entry.DirectIds;
+			var compressedTokens = entry.CompressedTokens;
 
 			// 解压过的叶子块被同一段覆盖重新压回去时原地更新：块 id 不变，模型手里的引用继续有效。
 			var refold = state.Blocks.FirstOrDefault(candidate =>
@@ -320,6 +351,27 @@ public static class FoldApply
 		builder.Append("\n\nCompressed blocks: ").Append(id)
 			.Append(". Use decompress({ blockId }) if you need the originals; search_context finds them by keyword.");
 		return builder.ToString();
+	}
+
+	private static void CheckSummary(FoldRangeSpec spec, FoldConfig config, bool single, List<string> errors)
+	{
+		var range = $"[{spec.StartRef}..{spec.EndRef}]";
+		var summary = spec.Summary;
+		if (string.IsNullOrWhiteSpace(summary))
+		{
+			errors.Add($"{range} summary is empty.");
+			return;
+		}
+
+		if (config.MaxSummaryChars > 0 && summary.Length > config.MaxSummaryChars)
+		{
+			errors.Add($"{range} summary too long ({summary.Length} chars, max {config.MaxSummaryChars}).");
+		}
+
+		if (config.MinSummaryChars > 0 && single && summary.Length < config.MinSummaryChars)
+		{
+			errors.Add($"{range} summary too short ({summary.Length} chars, min {config.MinSummaryChars}).");
+		}
 	}
 
 	private static FoldState Clone(FoldState source)

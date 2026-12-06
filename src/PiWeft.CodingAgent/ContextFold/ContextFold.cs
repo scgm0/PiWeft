@@ -181,14 +181,15 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var rendered = new List<Message>(turn.View.Count + 1);
 		foreach (var item in turn.View)
 		{
-			if (item.Message is null)
+			var message = FoldCcr.ViewMessage(item);
+			if (message is null)
 			{
 				continue;
 			}
 
 			rendered.Add(item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? FoldText.WithTag(item.Message, reference, item.Tokens, FoldText.TypeName(item))
-				: item.Message);
+				? FoldText.WithTag(message, reference, item.Tokens, FoldText.TypeName(item))
+				: message);
 		}
 
 		if (nudgeText.Length > 0)
@@ -250,14 +251,15 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var rendered = new List<Message>(turn.View.Count);
 		foreach (var item in turn.View)
 		{
-			if (item.Message is null)
+			var message = FoldCcr.ViewMessage(item);
+			if (message is null)
 			{
 				continue;
 			}
 
 			rendered.Add(item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? FoldText.WithTag(item.Message, reference, item.Tokens, FoldText.TypeName(item))
-				: item.Message);
+				? FoldText.WithTag(message, reference, item.Tokens, FoldText.TypeName(item))
+				: message);
 		}
 
 		return rendered;

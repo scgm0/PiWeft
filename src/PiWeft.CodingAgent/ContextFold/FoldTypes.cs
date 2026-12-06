@@ -251,6 +251,12 @@ public sealed class FoldItem
 	/// <summary>可见文本的字符数；未物化时按块长度计算，不解码延迟存储的正文。</summary>
 	public int TextLength => _text?.Length ?? (Message is null ? 0 : FoldText.TextLength(Message));
 
+	/// <summary>视图里真正渲染的正文；CCR 占位符存在时它与消息原文不同。</summary>
+	public string? MaskedText { get; init; }
+
+	/// <summary>该条目已被换成占位符；原文仍在 <see cref="Message"/> 上，可回取。</summary>
+	public bool IsMasked => MaskedText is not null;
+
 	public string? ToolName { get; init; }
 
 	public string? ToolCallId { get; init; }
@@ -321,6 +327,24 @@ public sealed record FoldConfig
 	public int PreserveRecentMessages { get; init; } = 3;
 
 	public int PreserveRecentTokens { get; init; } = 5_000;
+
+	/// <summary>每条摘要机械追加的用户原话条数上限。</summary>
+	public int PreserveAnchorMessages { get; init; } = 4;
+
+	/// <summary>原话锚点的 token 预算；超出预算时先淘汰较早的引文。</summary>
+	public int PreserveAnchorTokens { get; init; } = 960;
+
+	/// <summary>压缩前做窄语法约束审计（开关极性翻转、引用不存在的消息号）。</summary>
+	public bool AuditConstraints { get; init; } = true;
+
+	/// <summary>大体积工具结果在进入视图时换成可回取占位符。</summary>
+	public bool CcrEnabled { get; init; }
+
+	/// <summary>触发占位符的最小工具结果 token 数。</summary>
+	public int CcrMinToolTokens { get; init; } = 4_000;
+
+	/// <summary>占位符里保留的单行预览字符数。</summary>
+	public int CcrMaxHeadChars { get; init; } = 96;
 
 	/// <summary>硬保护的工具名，支持尾部 <c>*</c> 前缀匹配。</summary>
 	public IReadOnlyList<string> ProtectedTools { get; init; } = [];

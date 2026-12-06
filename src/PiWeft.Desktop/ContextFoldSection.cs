@@ -88,6 +88,18 @@ internal sealed class ContextFoldSection
 					List(Strings.SettingsContextFoldProtectedTools, Strings.SettingsContextFoldProtectedToolsHint, _settings.ProtectedTools, "protectedTools"),
 					List(Strings.SettingsContextFoldProtectedLatest, Strings.SettingsContextFoldProtectedLatestHint, _settings.ProtectedLatestTools, "protectedLatestTools"),
 				])),
+			SettingsUi.Group(
+				"list-checks",
+				Strings.SettingsContextFoldAudit,
+				SettingsUi.Rows(
+				[
+					Switch(Strings.SettingsContextFoldAuditSwitch, Strings.SettingsContextFoldAuditSwitchHint, _settings.AuditConstraints, "auditConstraints"),
+					Int(Strings.SettingsContextFoldAnchors, Strings.SettingsContextFoldAnchorsHint, _settings.PreserveAnchorMessages, 0, 50, "preserveAnchorMessages"),
+					Int(Strings.SettingsContextFoldAnchorTokens, Strings.SettingsContextFoldAnchorTokensHint, _settings.PreserveAnchorTokens, 0, 100_000, "preserveAnchorTokens"),
+					Switch(Strings.SettingsContextFoldCcr, Strings.SettingsContextFoldCcrHint, _settings.CcrEnabled, "ccrEnabled"),
+					Int(Strings.SettingsContextFoldCcrMin, Strings.SettingsContextFoldCcrMinHint, _settings.CcrMinToolTokens, 100, 1_000_000, "ccrMinToolTokens"),
+					Int(Strings.SettingsContextFoldCcrHead, Strings.SettingsContextFoldCcrHeadHint, _settings.CcrMaxHeadChars, 0, 2_000, "ccrMaxHeadChars"),
+				])),
 			new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2).Children(
 				AppIcons.TextButton("rotate-ccw", Strings.SettingsContextFoldReset, Reset),
 				new TextBlock().Text(Strings.SettingsContextFoldResetHint).FontSize(AppTheme.FontSizeMicro).SubtleText()

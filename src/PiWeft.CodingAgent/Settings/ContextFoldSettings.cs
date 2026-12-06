@@ -66,6 +66,24 @@ public sealed record ContextFoldSettings
 	/// <summary>块存活多少轮后算老世代。</summary>
 	public int PromotionThreshold { get; init; } = 5;
 
+	/// <summary>每条摘要机械追加的用户原话条数上限。</summary>
+	public int PreserveAnchorMessages { get; init; } = 4;
+
+	/// <summary>原话锚点的 token 预算。</summary>
+	public int PreserveAnchorTokens { get; init; } = 960;
+
+	/// <summary>压缩前做窄语法约束审计。</summary>
+	public bool AuditConstraints { get; init; } = true;
+
+	/// <summary>把大体积工具结果换成可回取占位符。</summary>
+	public bool CcrEnabled { get; init; }
+
+	/// <summary>触发占位符的最小工具结果 token 数。</summary>
+	public int CcrMinToolTokens { get; init; } = 4_000;
+
+	/// <summary>占位符里保留的单行预览字符数。</summary>
+	public int CcrMaxHeadChars { get; init; } = 96;
+
 	/// <summary>硬保护的工具名，支持尾部 <c>*</c> 前缀匹配。</summary>
 	public IReadOnlyList<string> ProtectedTools { get; init; } = [];
 
@@ -115,6 +133,18 @@ public sealed record ContextFoldFile
 	public double? TruncateThreshold { get; init; }
 
 	public int? PromotionThreshold { get; init; }
+
+	public int? PreserveAnchorMessages { get; init; }
+
+	public int? PreserveAnchorTokens { get; init; }
+
+	public bool? AuditConstraints { get; init; }
+
+	public bool? CcrEnabled { get; init; }
+
+	public int? CcrMinToolTokens { get; init; }
+
+	public int? CcrMaxHeadChars { get; init; }
 
 	public List<string>? ProtectedTools { get; init; }
 

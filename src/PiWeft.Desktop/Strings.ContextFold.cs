@@ -60,4 +60,17 @@ public static partial class Strings
 	public const string SettingsContextFoldProtectedToolsHint = "逗号分隔；支持尾部 * 前缀匹配。";
 	public const string SettingsContextFoldProtectedLatest = "保护最新调用";
 	public const string SettingsContextFoldProtectedLatestHint = "逗号分隔；只保护每个工具最近一次调用。";
+	public const string SettingsContextFoldAudit = "审计与锚点";
+	public const string SettingsContextFoldAnchors = "原话锚点数";
+	public const string SettingsContextFoldAnchorsHint = "每条摘要由引擎逐字贴回的近期用户原话条数上限。";
+	public const string SettingsContextFoldAnchorTokens = "原话锚点预算";
+	public const string SettingsContextFoldAnchorTokensHint = "原话锚点的 token 预算，超出时先淘汰较早的引文。";
+	public const string SettingsContextFoldAuditSwitch = "约束审计";
+	public const string SettingsContextFoldAuditSwitchHint = "摘要把 key=true/false 写成相反值时拒折，要求模型重写。";
+	public const string SettingsContextFoldCcr = "存储大工具结果";
+	public const string SettingsContextFoldCcrHint = "超过阈值的大工具结果在视图里换成 [acp-stored] 占位符，模型用 acp_retrieve 按引用取回原文。";
+	public const string SettingsContextFoldCcrMin = "占位符阈值";
+	public const string SettingsContextFoldCcrMinHint = "工具结果达到多少 token 才换成占位符。";
+	public const string SettingsContextFoldCcrHead = "占位符预览";
+	public const string SettingsContextFoldCcrHeadHint = "占位符里保留的单行预览字符数。";
 }

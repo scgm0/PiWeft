@@ -1266,7 +1266,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "needle-xyz", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["needle-xyz"], 5, order: null);
 		Assert.Contains("b1", results, StringComparison.Ordinal);
 		Assert.Contains("needle-xyz", results, StringComparison.Ordinal);
 		// 命中行带归属块，模型可以直接 decompress b1。
@@ -1288,7 +1288,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "the", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["the"], 5, order: null);
 
 		var wholeWord = results.IndexOf("m00003", StringComparison.Ordinal);
 		var substring = results.IndexOf("m00001", StringComparison.Ordinal);
@@ -1326,7 +1326,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "缓存", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["缓存"], 5, order: null);
 
 		Assert.Contains("m00002", results, StringComparison.Ordinal);
 		Assert.Contains("登录缓存与令牌", results, StringComparison.Ordinal);
@@ -1346,7 +1346,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "compresing", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["compresing"], 5, order: null);
 
 		Assert.Contains("m00002", results, StringComparison.Ordinal);
 		Assert.Contains("compression pipeline", results, StringComparison.Ordinal);
@@ -1368,7 +1368,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "uniqueNeedle", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["uniqueNeedle"], 5, order: null);
 
 		Assert.Contains("m00002", results, StringComparison.Ordinal);
 	}
@@ -1387,7 +1387,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "compressing", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["compressing"], 5, order: null);
 
 		Assert.Contains("m00002", results, StringComparison.Ordinal);
 		Assert.Contains("compression pipeline", results, StringComparison.Ordinal);
@@ -1419,7 +1419,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "needle-xyz", 5);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["needle-xyz"], 5, order: null);
 
 		Assert.Contains("m00002", results, StringComparison.Ordinal);
 		Assert.Contains("needle-xyz lives here", results, StringComparison.Ordinal);
@@ -1441,7 +1441,7 @@ public sealed class ContextFoldTests : IDisposable
 		engine.Commit(applied.State);
 
 		var snapshot = engine.Snapshot();
-		var results = FoldActions.Search(snapshot.State, snapshot.Items, "alpha", 10);
+		var results = FoldActions.Search(snapshot.State, snapshot.Items, ["alpha"], 10, order: null);
 
 		var user = results.IndexOf("m00001", StringComparison.Ordinal);
 		var tool = results.IndexOf("m00003", StringComparison.Ordinal);

@@ -991,6 +991,12 @@ public sealed record CodingAgentSettings
 			EmergencyThresholdPct = project?.EmergencyThresholdPct ?? global?.EmergencyThresholdPct ?? defaults.EmergencyThresholdPct,
 			TruncateThreshold = project?.TruncateThreshold ?? global?.TruncateThreshold ?? defaults.TruncateThreshold,
 			PromotionThreshold = project?.PromotionThreshold ?? global?.PromotionThreshold ?? defaults.PromotionThreshold,
+			PreserveAnchorMessages = project?.PreserveAnchorMessages ?? global?.PreserveAnchorMessages ?? defaults.PreserveAnchorMessages,
+			PreserveAnchorTokens = project?.PreserveAnchorTokens ?? global?.PreserveAnchorTokens ?? defaults.PreserveAnchorTokens,
+			AuditConstraints = project?.AuditConstraints ?? global?.AuditConstraints ?? defaults.AuditConstraints,
+			CcrEnabled = project?.CcrEnabled ?? global?.CcrEnabled ?? defaults.CcrEnabled,
+			CcrMinToolTokens = project?.CcrMinToolTokens ?? global?.CcrMinToolTokens ?? defaults.CcrMinToolTokens,
+			CcrMaxHeadChars = project?.CcrMaxHeadChars ?? global?.CcrMaxHeadChars ?? defaults.CcrMaxHeadChars,
 			ProtectedTools = project?.ProtectedTools is { } projectTools
 				? [.. projectTools]
 				: global?.ProtectedTools is { } globalTools ? [.. globalTools] : defaults.ProtectedTools,

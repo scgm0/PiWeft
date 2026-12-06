@@ -33,9 +33,44 @@
 | 工具 | 作用 |
 | --- | --- |
 | `compress` | `content` 是一整段字符串，每个块一行 `m00150–m00220 主题` 头，后面跟摘要。一次调用可以带多个区间。 |
-| `decompress` | 按 `blockId` 恢复：默认恢复一层（tier-2 还原成 tier-1 摘要），`full:true` 恢复原文，`toFile` 写到文件。`blockId` 也可以传被折叠消息的引用（如 `m00123`），自动找到所属块。 |
-| `search_context` | 在摘要块与被折叠的原文里按关键词检索；命中片段取自实际消息文本并围绕第一个命中词，消息行带归属块，按用户 1.5 / 助手 1.0 / 工具 0.6 加权。排序用 BM25 词频/IDF/长度归一，混合字符 bigram fuzzy 与整词优先的子串回退；拉丁词干扩展，CJK 按二元组分词（`compressing`、近似拼写都能找到 `compression`）。 |
+| `decompress` | 按 `blockId` 恢复：默认恢复一层（tier-2 还原成 tier-1 摘要），`full:true` 恢复原文，`toFile` 写到文件。`blockId` 也可以传被折叠消息的引用（如 `m00123`），自动找到所属块；引用指向被占位符顶掉的工具结果时直接返回原文。 |
+| `search_context` | 在摘要块、被折叠原文与被占位符顶掉的原文里按关键词检索；`queries[]` 一次最多 4 条并查，`order:"chronological"` 按时间升序而不是相关度排序。命中片段取自实际消息文本并围绕第一个命中词，消息行带归属块，按用户 1.5 / 助手 1.0 / 工具 0.6 加权。排序用 BM25 词频/IDF/长度归一，混合字符 bigram fuzzy 与整词优先的子串回退；拉丁词干扩展，CJK 按二元组分词（`compressing`、近似拼写都能找到 `compression`）。 |
+| `acp_retrieve` | 按引用取回被占位符顶掉的工具结果原文（`ccrEnabled` 打开时才注册）。返回内容按不可信数据处理，`toFile` 可改成落盘。 |
 | `acp_status` | 上下文构成、块账本、可压缩区间；`scope:"uncompressed"` + `view:"messages"` 逐条列引用。CLI 里用 `/acp [compressed|uncompressed|messages]` 看同一份报告。 |
+
+## 三道门：严缩小、原话锚点、约束审计
+
+参考 weave 的校验层与 VCC 一类的零模型折叠，落地了三道不依赖模型自觉的门。
+
+**严缩小门（`FoldApply`）**。逐块比较成品摘要与被替换体积的 token 估算，摘要不小于原文就整批拒绝，错误里给出两边的数值。加了图片引用与锚点之后仍然要变小：把 8000 字符的工具输出折成 12000 字符的摘要，那是负收益。小于 256 token 的区间不判，真实配置下 `minCompressRange` 已经挡住这种微小折叠。
+
+**原话锚点（`FoldAnchors`）**。摘要由模型写，原话不由模型转述。引擎按预算把区间内的用户原话逐字贴进摘要末尾：
+
+```
+VERBATIM USER QUOTES (engine-filled; preserve verbatim when distilling):
+- m00132: "不要动 runner 的并发上限"
+- m00148: "ship it tonight"
+```
+
+带约束语法的消息先进预算（开关、禁止词、上限/必须），其余按新旧补位；总条数与 token 预算由 `preserveAnchorMessages` / `preserveAnchorTokens` 控制，并夹在区间体积的 1/5 以内——300 token 的折叠不该带 4 条 900 token 的引文。蒸馏时从被消费块的同名段落继承，按引用去重。
+
+**窄语法审计（`FoldAudit`）**。只认机器能判定的两件事：
+
+- 开关极性翻转。原文里 `caching=true`，摘要写成 `caching=false`，拒折并要求重写。原文两种取值都出现过（改前改后都在区间里）不算翻转。
+- 引用了不存在的消息号。摘要是重写的，里面的 `mNNNNN` 可能是编的；不存在于当前视图的编号进 warning，不进拒绝。
+
+散文正则不做。weave 的 0.8.0 把 LLM 二审与散文正则整块删掉，理由是误杀多于收益；这里同样只留窄集，`auditConstraints: false` 可整段关闭。
+
+## 存储大工具结果（CCR）
+
+`ccrEnabled` 打开后，视图里超过 `ccrMinToolTokens`（默认 4000）的工具结果换成两行占位符：
+
+```
+📦 [acp-stored m00423 · shell output · 12,345 tok] `pytest -q`
+   → acp_retrieve("m00423") returns the full text; search_context finds it by keyword
+```
+
+原文不搬家：仍在会话文件里，`acp_retrieve`、`search_context`、`decompress` 都能取回。占位符只由消息内容决定，同一消息每轮渲染出同一串字节，前缀缓存不因为这项功能抖动。报错结果、受保护工具、ACP 自身工具的结果不换。默认关闭：大输出直接消失会逼模型多跑一次取回。
 
 ## 块操作
 
@@ -84,6 +119,12 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 | `maxContextLimitPct` | 0.75 | 高压提醒线 |
 | `emergencyThresholdPct` | 0.95 | 紧急提醒线 |
 | `truncateThreshold` | 0.95 | 应急截断线 |
+| `preserveAnchorMessages` | 4 | 每条摘要机械追加的用户原话条数上限 |
+| `preserveAnchorTokens` | 960 | 原话锚点的 token 预算，夹在区间体积 1/5 以内 |
+| `auditConstraints` | true | 窄语法约束审计（开关极性翻转、幽灵引用） |
+| `ccrEnabled` | false | 大工具结果换成 `[acp-stored]` 占位符，按引用取回 |
+| `ccrMinToolTokens` | 4000 | 触发占位符的最小工具结果 token 数 |
+| `ccrMaxHeadChars` | 96 | 占位符里保留的单行预览字符数 |
 | `promotionThreshold` | 5 | 块存活多少轮后算老世代 |
 | `blockOpsEnabled` | false | 启用 `acp_retire` / `acp_restore` / `acp_rewrite` |
 | `leanPrompts` | false | 启用精简提示词包，压缩规则、系统提示与工具说明换成 lean 版 |
@@ -116,7 +157,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 - 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放。打开会话时 `SessionJsonReader` 不为这类条目解析 `data`，只留行偏移；`FoldStore` 第一次要状态（统计、下一轮请求、恢复分支）时才回读最后一份，旧快照始终不解析。正文仍在文件里，格式与 pi 无关，写回或 fork 前会先按偏移读回。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
 - `search_context` 已有 BM25、字符 bigram fuzzy、英文词干、CJK 二元组分词、子串回退，以及按正文内容缓存的 2 MiB / 256 条有界 LRU 文档特征；超过 128 KiB 的单条正文不建全量词表，只为当前查询计数，超过 2 MB 跳过 fuzzy。仍没有上游的完整词法分词与向量/语义检索。
-- `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。没有 `ccr` / `absorb` / `crush`，也没有缓存账本。
+- `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。CCR 只做了上游「到达时替换 + 按引用取回」这一半：原文留在会话里，没有单独的 content store，也没有把大件导出成文件再用 read 分页，需要落盘时靠 `acp_retrieve` 的 `toFile`。没有 `absorb` / `crush`，也没有缓存账本。
 
 ## 没有移植的部分
 
