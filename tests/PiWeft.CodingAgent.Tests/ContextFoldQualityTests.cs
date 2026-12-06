@@ -150,6 +150,29 @@ public sealed class ContextFoldQualityTests : IDisposable
 	}
 
 	[Fact]
+	public void Anchors_TruncateLongQuotesAndKeepTheCap()
+	{
+		// 粘贴几万字的消息只该贡献开头一段；引文行有硬上限，不然锚点会把摘要顶大。
+		var session = NewSession(
+			User(new string('q', 20_000) + "TAIL-MARKER"),
+			Call("c1", "bash"),
+			Result("c1", "bash", Blob(8_000, 'x')),
+			User("continue"));
+		var config = Config();
+		var engine = Engine(session, config);
+		var turn = engine.Snapshot();
+		var ranges = FoldParser.Parse("m00001–m00003\n" + new string('s', 400));
+
+		var result = FoldApply.Apply(turn.Items, turn.State, config, ranges, turn.RawTokens);
+
+		Assert.Equal(1, result.BlocksCreated);
+		var quotes = FoldAnchors.Parse(result.Created[0].Summary);
+		Assert.Single(quotes);
+		Assert.True(quotes[0].Text.Length <= 601, $"anchor line too long: {quotes[0].Text.Length}");
+		Assert.DoesNotContain("TAIL-MARKER", result.Created[0].Summary, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void Anchors_AreSkippedWhenTheRangeIsSmall()
 	{
 		var session = NewSession(

@@ -34,11 +34,13 @@ internal static class FoldAnchors
 		var section = new StringBuilder(Marker, MaxSectionChars);
 		foreach (var quote in quotes)
 		{
-			section.Append('\n').Append("- ").Append(quote);
-			if (section.Length >= MaxSectionChars)
+			// 先判再加：事后判会让最后一条把硬顶撑出几百字符。
+			if (section.Length + quote.Length + 3 > MaxSectionChars)
 			{
 				break;
 			}
+
+			section.Append('\n').Append("- ").Append(quote);
 		}
 
 		return baseText.Length == 0 ? section.ToString() : baseText + "\n\n" + section.ToString();
@@ -81,7 +83,11 @@ internal static class FoldAnchors
 				continue;
 			}
 
-			var text = Normalize(FoldText.VisibleText(item.Message));
+			// 长粘贴只取开头：引文上限 600 字符，为此把整段正文解出来不值得。
+			var source = FoldText.TextLength(item.Message) > MaxQuoteChars * 4
+				? FoldText.StripTags(FoldText.Prefix(item.Message, MaxQuoteChars * 4))
+				: FoldText.VisibleText(item.Message);
+			var text = Normalize(source);
 			if (text.Length == 0)
 			{
 				continue;
@@ -98,18 +104,19 @@ internal static class FoldAnchors
 		}
 
 		var ordered = quotes.Values.OrderByDescending(static quote => quote.Index).ToList();
-		var selected = new List<Quote>(config.PreserveAnchorMessages);
+		var selected = new List<(Quote Quote, string Line)>(config.PreserveAnchorMessages);
 		var used = 0L;
 		// 两趟：带约束的原话先进预算，其余按新旧补位。预算吃紧时先淘汰最早的。
 		foreach (var pass in (ReadOnlySpan<bool>)[true, false])
 		{
 			foreach (var quote in ordered)
 			{
-				if (quote.IsConstraint != pass || selected.Contains(quote))
+				if (quote.IsConstraint != pass || selected.Exists(picked => ReferenceEquals(picked.Quote, quote)))
 				{
 					continue;
 				}
 
+				// 行只拼一次：估算与最终输出共用同一份字符串。
 				var line = quote.Ref + ": \"" + quote.Text + "\"";
 				var cost = Compaction.ContextTokens.EstimateTextTokens(line);
 				if (selected.Count >= config.PreserveAnchorMessages)
@@ -122,13 +129,13 @@ internal static class FoldAnchors
 					continue;
 				}
 
-				selected.Add(quote);
+				selected.Add((quote, line));
 				used += cost;
 			}
 		}
 
-		selected.Sort(static (left, right) => left.Index.CompareTo(right.Index));
-		return [.. selected.Select(static quote => quote.Ref + ": \"" + quote.Text + "\"")];
+		selected.Sort(static (left, right) => left.Quote.Index.CompareTo(right.Quote.Index));
+		return [.. selected.Select(static picked => picked.Line)];
 	}
 
 	/// <summary>解析摘要里的锚点段；没有该段时返回空。</summary>
