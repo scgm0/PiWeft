@@ -19,6 +19,10 @@ public sealed partial class BrowserSession : IAsyncDisposable
 	private int _snapshotId;
 	private int _disposed;
 	private IReadOnlyDictionary<string, int> _refs = new Dictionary<string, int>(StringComparer.Ordinal);
+
+	// 上一份快照的行与编号：连读同一页面时只回变化的行，ref 编号也跨读取保留。
+	// 页面导航后整棵树换了身份，这里必须丢掉。
+	private AxTreeState? _axState;
 	// 上一次知道的页面地址。动作前后要比较它来判断有没有导航，缓存住就省一次 Page.getNavigationHistory
 	// （那条响应带整段历史，最多五十项）。null 表示还没查过，冷启动那一次仍然真去问。
 	private Uri? _url;
@@ -44,6 +48,8 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		try
 		{
 			var (cdp, sessionId) = await EnsureAsync(cancellationToken).ConfigureAwait(false);
+			// 换页面之后旧快照的行与编号都不再指同一个元素。
+			_axState = null;
 
 			// 先挂事件再导航：load 可能在 navigate 的响应回来之前就触发。
 			var load = cdp.WaitForEventAsync(
@@ -238,6 +244,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			}
 
 			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+			_axState = null;
 			_url = null;
 		}
 		finally
@@ -259,6 +266,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		_cdp?.Abort();
 		_cdp = null;
 		_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+		_axState = null;
 		_url = null;
 	}
 
@@ -282,6 +290,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			}
 
 			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+			_axState = null;
 			_url = null;
 		}
 
@@ -358,7 +367,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		// 走原始字节：这条响应动辄几 MB，建 JsonNode 会把内存吃掉十倍。
 		var tree = await cdp.SendRawAsync("Accessibility.getFullAXTree", null, sessionId, cancellationToken)
 			.ConfigureAwait(false);
-		var render = AxTree.Render(tree, _options);
+		var render = AxTree.Render(tree, _options, _axState ??= new AxTreeState());
 
 		var (url, title) = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
 		var location = ToUri(url);
@@ -376,6 +385,9 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			Text = render.Text,
 			ElementCount = render.ElementCount,
 			Truncated = render.Truncated,
+			Changed = render.Changed,
+			Unchanged = render.Unchanged,
+			Diff = render.Diff,
 			Refs = render.Refs,
 			CrossOriginFrames = frames,
 		};

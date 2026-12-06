@@ -97,7 +97,7 @@ viewport 1280x800, 132 element(s), snapshot 3
 ```
 
 - 节点行：`role "accessible name" = "value" {state} [ref=eN]`。
-- ref 每次快照重新发号，映射到 `backendDOMNodeId`；导航或新快照会让旧 ref 失效。
+- ref 映射到 `backendDOMNodeId`，编号按节点身份分配并在多次读取之间保留；导航会清空编号表，旧 ref 随之失效。
 - 无障碍名折叠空白并截到 `maxNameChars`（默认 200 字符）。
 - 名字为空的包装层压掉，子节点顶替它的层级。不带名字的地标（`main`/`navigation`/`region`）也不保留：它们只贡献缩进。
 - `StaticText` 的文本与父节点名字相同时丢弃，避免按钮名重复一遍。
@@ -111,6 +111,22 @@ viewport 1280x800, 132 element(s), snapshot 3
 ```
 
 不写这句，登录框、嵌入式播放器、支付表单看上去就是空白。合并子帧留到阶段 2，那时才需要把 ref 和它所在的 session 配对。
+
+### 连读同一页面只回变化
+
+再读一次没变化的页面，正文是空的，头里报计数：
+
+```
+# Documentation — https://example.com/docs
+viewport 1280x800, 132 element(s), snapshot 4, 0 changed, 132 unchanged since the last read
+Rows that did not change are left out. A control that is not listed is still on the page with the same ref.
+```
+
+行按「节点身份 + 整行内容」比较。节点身份优先用 `backendDOMNodeId`；AX 树自己生成的容器没有这个字段，退回树里的结构路径——AX 自己的 `nodeId` 每次 `getFullAXTree` 都会重新编号，当不了键。整行内容含 name、value、description、状态和 ref，任何一项变了都会重新给出那一行。
+
+导航会丢掉整份状态：换页面之后旧编号不再指同一个元素，下一次读取回到全量。截断的读取也保留状态——只看到前段树时清状态，会把切口之后的活元素当成消失。
+
+实测 400 行表格（1250 个 ref、16,238 字符）：第二次读取正文 **0 字符**，1250 个 ref 全部保留。
 
 ## 预算
 

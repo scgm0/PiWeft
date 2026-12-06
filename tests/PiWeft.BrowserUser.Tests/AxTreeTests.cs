@@ -51,6 +51,54 @@ public sealed class AxTreeTests
 		return node;
 	}
 
+	[Fact]
+	public void ReadingTheSameTreeTwiceWithAStateReturnsNoRows()
+	{
+		var tree = Tree(
+			Node("1", "RootWebArea", "Example", backend: 1, children: ["2", "3"]),
+			Node("2", "link", "Docs", backend: 5, parent: "1"),
+			Node("3", "button", "Search", backend: 6, parent: "1"));
+		var state = new AxTreeState();
+
+		var first = AxTree.FromJsonArray(tree, new BrowserOptions(), state);
+		Assert.False(first.Diff);
+		Assert.Equal(3, first.Changed);
+
+		var second = AxTree.FromJsonArray(tree, new BrowserOptions(), state);
+		Assert.True(second.Diff);
+		Assert.Equal(0, second.Changed);
+		Assert.Equal(3, second.Unchanged);
+		Assert.Equal(string.Empty, second.Text.TrimEnd('\n'));
+		// 编号跨读取保留，模型手里的 e2 还是那个链接。
+		Assert.Equal(5, second.Refs["e2"]);
+	}
+
+	[Fact]
+	public void OnlyTheChangedNodeReappearsAndKeepsItsRef()
+	{
+		var state = new AxTreeState();
+		AxTree.FromJsonArray(
+			Tree(
+				Node("1", "RootWebArea", "Example", backend: 1, children: ["2", "3"]),
+				Node("2", "link", "Docs", backend: 5, parent: "1"),
+				Node("3", "button", "Search", backend: 6, parent: "1")),
+			new BrowserOptions(),
+			state);
+
+		var second = AxTree.FromJsonArray(
+			Tree(
+				Node("1", "RootWebArea", "Example", backend: 1, children: ["2", "3"]),
+				Node("2", "link", "Docs", backend: 5, parent: "1"),
+				Node("3", "button", "Submit", backend: 6, parent: "1")),
+			new BrowserOptions(),
+			state);
+
+		Assert.Equal(1, second.Changed);
+		var line = Assert.Single(second.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+		Assert.Equal("  - button \"Submit\" [ref=e3]", line);
+		Assert.Equal(6, second.Refs["e3"]);
+	}
+
 	private static JsonArray Tree(params JsonObject[] nodes)
 	{
 		var array = new JsonArray();

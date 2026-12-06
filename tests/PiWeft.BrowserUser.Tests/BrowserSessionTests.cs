@@ -23,6 +23,57 @@ public sealed class BrowserSessionTests
 	}
 
 	[Fact]
+	public async Task ReadingTheSamePageTwiceReportsOnlyChangesAndNavigationStartsOver()
+	{
+		var chrome = FindChrome();
+		if (chrome is null)
+		{
+			return;
+		}
+
+		var profile = Path.Combine(Path.GetTempPath(), "piweft-browser-diff-" + Guid.NewGuid().ToString("N")[..8]);
+		try
+		{
+			await using var browser = new BrowserSession(new BrowserOptions
+			{
+				ExecutablePath = chrome,
+				Headless = true,
+				UserDataDir = profile,
+			});
+			using var page = new LoopbackPage(
+				"<!doctype html><html><head><title>Diff</title></head>" +
+				"<body><h1>Hello</h1><button>Search</button><a href=\"/inner\">Docs</a></body></html>",
+				"<html><head><title>Inner</title></head><body><p>inner</p></body></html>");
+
+			var first = await browser.NavigateAsync(page.Url, CancellationToken.None);
+			Assert.False(first.Diff);
+			Assert.Contains("Search", first.Text, StringComparison.Ordinal);
+
+			var second = await browser.SnapshotAsync(CancellationToken.None);
+			Assert.True(second.Diff);
+			Assert.Empty(second.Text);
+			Assert.True(second.Unchanged >= 3);
+			// 没变的页面里 ref 还是原来那批，模型可以接着用。
+			Assert.Equal(first.Refs.Count, second.Refs.Count);
+
+			// 换页面之后旧索引不再指同一个元素，必须回到全量。
+			var navigated = await browser.NavigateAsync(page.UrlFor("/inner", "127.0.0.1"), CancellationToken.None);
+			Assert.False(navigated.Diff);
+			Assert.Contains("inner", navigated.Text, StringComparison.Ordinal);
+		}
+		finally
+		{
+			try
+			{
+				Directory.Delete(profile, true);
+			}
+			catch (IOException)
+			{
+			}
+		}
+	}
+
+	[Fact]
 	public async Task NavigatesSnapshotsAndScreenshotsALocalPage()
 	{
 		var chrome = FindChrome();

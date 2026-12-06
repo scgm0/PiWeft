@@ -115,6 +115,42 @@ public sealed class BrowserToolTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ReadingTheSamePageAgainThroughTheToolOnlyReturnsTheChanges()
+	{
+		var chrome = FindChrome();
+		if (chrome is null)
+		{
+			return;
+		}
+
+		using var page = new LoopbackPage(
+			"<!doctype html><html><head><title>Fixture</title></head>" +
+			"<body><h1>Hello</h1><button>Search</button></body></html>");
+		var script = new ScriptedStreamFn();
+		script.EnqueueToolCall("c1", BrowserTools.ReadName, new JsonObject
+		{
+			["action"] = "navigate",
+			["url"] = page.Url,
+		});
+		script.EnqueueToolCall("c2", BrowserTools.ReadName, new JsonObject { ["action"] = "snapshot" });
+		script.EnqueueText("done");
+
+		using var session = Create(
+			EditorSettings() with { ExtensionRules = BrowserOn },
+			script,
+			new BrowserSettings { ExecutablePath = chrome });
+
+		await session.PromptAsync("open the fixture twice");
+
+		var second = Assert.IsType<ToolResultMessage>(
+			script.Requests[2].Last(static message => message is ToolResultMessage));
+		var text = string.Join('\n', second.Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.Contains("0 changed", text, StringComparison.Ordinal);
+		Assert.Contains("unchanged since the last read", text, StringComparison.Ordinal);
+		Assert.Contains("still on the page with the same ref", text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public async Task ClosingThroughTheToolLetsItStartAgain()
 	{
 		var chrome = FindChrome();

@@ -38,7 +38,7 @@ internal static class AxTree
 	};
 
 	/// <summary>从 <c>Accessibility.getFullAXTree</c> 的原始 UTF-8 字节渲染。</summary>
-	public static AxRender Render(ReadOnlySpan<byte> payload, BrowserOptions options)
+	public static AxRender Render(ReadOnlySpan<byte> payload, BrowserOptions options, AxTreeState? state = null)
 	{
 		var nodes = new Dictionary<string, AxNode>(StringComparer.Ordinal);
 		var order = new List<string>();
@@ -74,7 +74,7 @@ internal static class AxTree
 			}
 		}
 
-		var renderer = new Renderer(nodes, options);
+		var renderer = new Renderer(nodes, options, state);
 		// 根 = 父节点不在树里的节点。ParentId 解析时已经拿到了，不用再从 childIds 反推。
 		foreach (var id in order)
 		{
@@ -88,10 +88,11 @@ internal static class AxTree
 	}
 
 	/// <summary>从内存里的 JsonArray 渲染。测试与已经在手上的树走这条。</summary>
-	public static AxRender FromJsonArray(JsonArray? rawNodes, BrowserOptions options) =>
+	public static AxRender FromJsonArray(JsonArray? rawNodes, BrowserOptions options, AxTreeState? state = null) =>
 		Render(
 			rawNodes is null ? ReadOnlySpan<byte>.Empty : Encoding.UTF8.GetBytes(rawNodes.ToJsonString()),
-			options);
+			options,
+			state);
 
 	private static void ReadNodes(ref Utf8JsonReader reader, Dictionary<string, AxNode> nodes, List<string> order)
 	{
@@ -485,8 +486,17 @@ internal static class AxTree
 		public HashSet<string>? States { get; init; }
 	}
 
-	private sealed class Renderer(Dictionary<string, AxNode> nodes, BrowserOptions options)
+	private sealed class Renderer(Dictionary<string, AxNode> nodes, BrowserOptions options, AxTreeState? state)
 	{
+		// 有上一份树时只输出变化的行：同一页面连读两次，48k 字符的表格会白烧一遍。
+		private readonly bool _diff = state is { Lines.Count: > 0 };
+		private readonly AxTreeState? _state = state;
+		// diff 模式下的行缓冲：一行先拼成字符串比较，确认变了才写进正文。
+		private readonly StringBuilder _line = new(200);
+		private readonly HashSet<string> _seen = new(nodes.Count, StringComparer.Ordinal);
+		private int _changed;
+		private int _unchanged;
+
 		// 按节点数估正文：一行几十个字符。上下都夹住，小页面不白占一大块，大页面少扩容几次。
 		// 下限跟着配置走：maxSnapshotChars 可以低到 1000，Math.Clamp 在 min > max 时会抛。
 		private readonly StringBuilder _text = new(
@@ -502,9 +512,23 @@ internal static class AxTree
 
 		private int MaxChars => options.MaxSnapshotChars;
 
-		public AxRender Result() => new(_text.ToString(), _refs, _elements, _truncated);
+		public AxRender Result()
+		{
+			if (_state is not null && !_truncated)
+			{
+				// 截断的这次读只看到前半棵树，清状态会把后半截的活元素当成消失。
+				foreach (var stale in _state.Lines.Keys.Where(key => !_seen.Contains(key)).ToArray())
+				{
+					_state.Lines.Remove(stale);
+				}
+			}
 
-		public void Walk(string id, int depth)
+			return new AxRender(_text.ToString(), _refs, _elements, _truncated, _changed, _unchanged, _diff);
+		}
+
+		public void Walk(string id, int depth) => Walk(id, depth, string.Empty);
+
+		private void Walk(string id, int depth, string path)
 		{
 			if (_truncated || !nodes.TryGetValue(id, out var node))
 			{
@@ -513,7 +537,7 @@ internal static class AxTree
 
 			if (node.Ignored)
 			{
-				WalkChildren(node, depth);
+				WalkChildren(node, depth, path);
 				return;
 			}
 
@@ -528,25 +552,25 @@ internal static class AxTree
 				}
 
 				_elements++;
-				AppendLine(node, role, name, depth);
-				WalkChildren(node, depth + 1);
+				AppendLine(node, role, name, depth, path);
+				WalkChildren(node, depth + 1, path);
 				return;
 			}
 
 			// 名字为空的包装层：子节点顶替它的层级，树保持扁平。
-			WalkChildren(node, depth);
+			WalkChildren(node, depth, path);
 		}
 
-		private void WalkChildren(AxNode node, int depth)
+		private void WalkChildren(AxNode node, int depth, string path)
 		{
 			if (node.Children is not { } children)
 			{
 				return;
 			}
 
-			foreach (var child in children)
+			for (var index = 0; index < children.Count; index++)
 			{
-				Walk(child, depth);
+				Walk(children[index], depth, string.Concat(path, "/", index.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 				if (_truncated)
 				{
 					return;
@@ -586,18 +610,25 @@ internal static class AxTree
 			return InteractiveRoles.Contains(role) || StructuralRoles.Contains(role);
 		}
 
-		private void AppendLine(AxNode node, string role, string name, int depth)
+		private void AppendLine(AxNode node, string role, string name, int depth, string path)
 		{
-			_text.Append(' ', depth * 2).Append("- ").Append(role);
+			// 有状态时整行先拼到缓冲里比较；没有状态（直接调 Render）时直接写正文。
+			var target = _state is null ? _text : _line;
+			if (_state is not null)
+			{
+				target.Clear();
+			}
+
+			target.Append(' ', depth * 2).Append("- ").Append(role);
 			if (name.Length > 0)
 			{
-				_text.Append(" \"").Append(name).Append('"');
+				target.Append(" \"").Append(name).Append('"');
 			}
 
 			var value = Collapse(node.Value, options.MaxNameChars);
 			if (value.Length > 0 && value != name)
 			{
-				_text.Append(" = \"").Append(value).Append('"');
+				target.Append(" = \"").Append(value).Append('"');
 			}
 
 			if (node.Description.Length > 0 && role is "button" or "link" or "textbox" or "img" or "image")
@@ -605,27 +636,96 @@ internal static class AxTree
 				var description = Collapse(node.Description, options.MaxNameChars);
 				if (description.Length > 0 && description != name)
 				{
-					_text.Append(" (").Append(description).Append(')');
+					target.Append(' ').Append('(').Append(description).Append(')');
 				}
 			}
 
 			if (node.States is { Count: > 0 } states)
 			{
-				_text.Append(" {").Append(string.Join(' ', states)).Append('}');
+				target.Append(" {").Append(string.Join(' ', states)).Append('}');
+			}
+
+			var key = string.Empty;
+			if (_state is not null)
+			{
+				key = Key(node, path);
+				_seen.Add(key);
 			}
 
 			if (node.BackendNodeId is { } backendNodeId)
 			{
-				var reference = string.Create(
-					System.Globalization.CultureInfo.InvariantCulture, $"e{++_refIndex}");
+				// 编号按节点身份分配并跨读取保留：同一控件还是同一个号，旧 ref 照样能点。
+				var reference = _state is null
+					? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"e{++_refIndex}")
+					: Reference(key);
 				_refs[reference] = backendNodeId;
-				_text.Append(" [ref=").Append(reference).Append(']');
+				target.Append(" [ref=").Append(reference).Append(']');
 			}
 
-			_text.Append('\n');
+			if (_state is null)
+			{
+				_changed++;
+				target.Append('\n');
+				return;
+			}
+
+			var content = target.ToString();
+			if (_diff && _state.Lines.TryGetValue(key, out var known) && known == content)
+			{
+				_unchanged++;
+				return;
+			}
+
+			// 首次读取也要记下来，下一次才知道哪些行没变。
+			_state.Lines[key] = content;
+			_changed++;
+			_text.Append(content).Append('\n');
 		}
+
+		/// <summary>
+		/// 节点身份：<c>backendNodeId</c> 跨快照稳定，优先用它；没有的（AX 树自己生成的容器）
+		/// 退回树里的结构路径——AX 自己的 <c>nodeId</c> 每次 <c>getFullAXTree</c> 都会重新编号，不能当键。
+		/// </summary>
+		private static string Key(AxNode node, string path) => node.BackendNodeId is { } backendNodeId
+			? string.Concat("b", backendNodeId.ToString(System.Globalization.CultureInfo.InvariantCulture))
+			: string.Concat("p", path);
+
+		private string Reference(string key)
+		{
+			if (!_state!.Refs.TryGetValue(key, out var number))
+			{
+				number = _state.Next++;
+				_state.Refs[key] = number;
+			}
+
+			return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"e{number}");
+		}
+
 	}
 }
 
 /// <summary>一次渲染的结果：文本、ref 表、渲染了多少个节点、有没有被预算截断。</summary>
-internal sealed record AxRender(string Text, IReadOnlyDictionary<string, int> Refs, int ElementCount, bool Truncated);
+internal sealed record AxRender(
+	string Text,
+	IReadOnlyDictionary<string, int> Refs,
+	int ElementCount,
+	bool Truncated,
+	int Changed = 0,
+	int Unchanged = 0,
+	bool Diff = false);
+
+/// <summary>
+/// 上一份浏览器快照：行内容与元素编号。需要跨读取保持 ref 稳定和 diff 时才会建。
+/// </summary>
+/// <remarks>页面导航后整棵树换了身份，调用方应丢弃这个状态。</remarks>
+internal sealed class AxTreeState
+{
+	/// <summary>节点身份（backendNodeId 或 AX id）到上次那一行的内容。</summary>
+	public Dictionary<string, string> Lines { get; } = new(StringComparer.Ordinal);
+
+	/// <summary>节点身份到 ref 编号。</summary>
+	public Dictionary<string, int> Refs { get; } = new(StringComparer.Ordinal);
+
+	/// <summary>下一个待分配的编号。</summary>
+	public int Next { get; set; } = 1;
+}

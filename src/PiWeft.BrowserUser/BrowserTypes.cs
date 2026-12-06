@@ -47,6 +47,15 @@ public sealed record BrowserSnapshot
 
 	public bool Truncated { get; init; }
 
+	/// <summary>这次出现（新增或变化）的行数。首次读取等于全部行。</summary>
+	public int Changed { get; init; }
+
+	/// <summary>与上一次读取相同、被省略的行数。</summary>
+	public int Unchanged { get; init; }
+
+	/// <summary>是否只返回了变化部分。</summary>
+	public bool Diff { get; init; }
+
 	/// <summary>跨进程 iframe（OOPIF）的地址。它们的无障碍树不在主帧的
 	/// <c>Accessibility.getFullAXTree</c> 里，快照里只能看到一个空的 Iframe 节点。</summary>
 	public IReadOnlyList<string> CrossOriginFrames { get; init; } = [];

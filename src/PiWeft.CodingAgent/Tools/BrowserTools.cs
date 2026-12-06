@@ -522,8 +522,22 @@ public static class BrowserTools
 			.Append(", ")
 			.Append(snapshot.ElementCount.ToString(CultureInfo.InvariantCulture))
 			.Append(" element(s), snapshot ")
-			.Append(snapshot.SnapshotId.ToString(CultureInfo.InvariantCulture))
-			.Append('\n');
+			.Append(snapshot.SnapshotId.ToString(CultureInfo.InvariantCulture));
+		if (snapshot.Diff)
+		{
+			text.Append(", ")
+				.Append(snapshot.Changed.ToString(CultureInfo.InvariantCulture))
+				.Append(" changed, ")
+				.Append(snapshot.Unchanged.ToString(CultureInfo.InvariantCulture))
+				.Append(" unchanged since the last read");
+		}
+
+		text.Append('\n');
+		if (snapshot.Diff && snapshot.Unchanged > 0)
+		{
+			text.Append("Rows that did not change are left out. A control that is not listed is still on the page with the same ref.\n");
+		}
+
 		if (snapshot.Truncated)
 		{
 			text.Append("(tree truncated by the snapshot budget: this page is longer than one snapshot)\n");
