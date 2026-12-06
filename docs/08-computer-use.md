@@ -110,11 +110,15 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 
 `computer_act` 默认动作后**不**截图；传 `screenshot=true` 才多返回一张图。多数流程是「看 → 动一次 → 再看」，自动截图会让每步都多一份图片成本。
 
+带 `ref` 的动作先直接调元素的默认动作，失败才给焦点重试。多数控件不需要前台焦点，先抢焦点会把用户正在用的窗口切走。坐标动作没有这层保护：它打到指针下面的窗口，可能不是你想要的那个。
+
+`type` 在 Wayland 走剪贴板时会先记下原来的文本，粘完 200 毫秒再写回去。借了用户的剪贴板就得还；原内容是图片之类非文本时读回来是空串，这种情况不还原，免得把图片顶掉。多数流程是「看 → 动一次 → 再看」，自动截图会让每步都多一份图片成本。
+
 ## 各平台的坑
 
 **uinput 的鼠标按钮要单独开 keybit。** 普通键码在 256 以下，鼠标按钮是 272–274（`BTN_LEFT` 起）。按钮位没打开时，内核的 `input_get_disposition` 会把整个 `EV_KEY` 丢掉：光标能动，永远按不下。
 
-**Wayland 下打中文要过剪贴板。** `/dev/uinput` 只能发键码，发不了字符，所以 `type` 遇到非 ASCII（或换行、制表）时改成「写剪贴板 + Ctrl+V」。写剪贴板走 KDE 的 `org.kde.klipper.klipper.setClipboardContents`，纯 D-Bus 调用，不开子进程。GNOME 没有这个接口，那时报错让用户装 wl-clipboard，而不是静默失败。粘完要等 60 毫秒让剪贴板落地，紧接着发 Ctrl+V 会读到旧内容。
+**Wayland 下打中文要过剪贴板。** `/dev/uinput` 只能发键码，发不了字符，所以 `type` 遇到非 ASCII（或换行、制表）时改成「写剪贴板 + Ctrl+V」。写剪贴板走 KDE 的 `org.kde.klipper.klipper.setClipboardContents`，纯 D-Bus 调用，不开子进程。GNOME 没有这个接口，那时报错让用户装 wl-clipboard，而不是静默失败。粘完要等 60 毫秒让剪贴板落地，紧接着发 Ctrl+V 会读到旧内容；之后还要等 200 毫秒让目标应用把数据取走，才轮到把原来的剪贴板内容写回去。
 
 **portal 截图是文件。** portal 把 PNG 写到临时目录再把 `file://` 递回来，读完就删。授权被拒时 portal 回错误码 1 或 2，工具把它翻译成中文。`interactive=false`：模型点不了「允许」，弹窗只会卡到超时。
 
@@ -137,6 +141,22 @@ Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 
 - Wayland 打中文真机验证过：真实 KDE 会话里写剪贴板、uinput 发 Ctrl+V，Tk 输入框收到「中文粘贴测试」。这条测试会往桌面注入按键，默认跳过，设 `PI_COMPUTER_PASTE_TEST=1` 才跑。
 - 像素转换实测：1920×1080 逐点转 RGBA，字节重排快路径 9.2 ms，掩码解码路径 101 ms。两条路径都有单测，大端与 RGB565 也覆盖。
 - Windows 与 macOS 的代码只保证编译通过，**没有在真机上跑过**。P/Invoke 签名与结构布局是对着官方文档写的，第一次实机运行时最可能出问题的地方是会崩或返回 0，而不是悄悄错位。
+
+## 与 deepseek-harness cua 的对照
+
+`packages/experimental/cua`（含 `cua-macos`、`cua-windows` 两个原生提供者）是目前读到最完整的一份实现，比我们这套细。以下几条看过但没抄，连同原因：
+
+| 它们有 | 这里为什么不做 |
+| --- | --- |
+| 相对坐标 `relative: true`，0–999 千分比 | 我们需要「模型看到的图」与坐标同尺度，`ToScreen` 已经按展示尺寸换算。再加一层千分比只会多一个易错的口径 |
+| `getAccessibilityTree({ showDiff })` 只返回变化的子树 | 收益最大但成本也最大：要稳定的节点身份（AT-SPI 的 `bus + path` 可以）、上一份树缓存、diff 渲染。当前 310 个 ref / 21k 字符一次全量，先记着 |
+| `toggleMouse` 跨调用按住、`holdMs` 长按 | `drag` 已经覆盖「按住并移动」；跨调用的按住状态要处理清理与提醒，Multi-turn 状态不值得为少见场景引入 |
+| `WINDOW_OBSCURED`：点位被别的窗口盖住时拒绝并给出替代路径 | 浏览器侧有 `elementFromPoint` 那套，桌面侧要读窗口栈（X11 `XQueryTree` 可以，Wayland 没有对应物）。先靠 `ref` 优先的指引绕开 |
+| 应用级 consent（每个应用单独授权、按会话持久化、可撤销） | 任何应用都能操作，没有白名单；加一层授权是一整块产品功能，不在当前范围 |
+| `SESSION_LOCKED` 锁屏检测 | 锁屏时坐标动作会打到锁屏界面。Linux 可以读 logind 的 `LockedHint`，但要拿到 session path 才准，还没做 |
+| `hasUnreadableElements` 标记 | 我们读失败的节点直接跳过，不报告。加计数要改所有 `Safe*` 的返回路径，收益是一句提示 |
+
+抄了的两条已经在上面：`invoke` 不抢焦点、粘贴后还原剪贴板。
 
 ## 未做
 

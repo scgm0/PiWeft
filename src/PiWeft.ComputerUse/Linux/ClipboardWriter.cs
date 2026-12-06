@@ -54,6 +54,25 @@ internal sealed class ClipboardWriter : IDisposable
 		}
 	}
 
+	/// <summary>读当前剪贴板文本。剪贴板里是图片或读不到时返回 <see langword="null"/>。</summary>
+	public async Task<string?> ReadAsync(CancellationToken cancellationToken)
+	{
+		ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+		try
+		{
+			var text = await CallAsync(
+				_connection, Klipper, KlipperPath, KlipperInterface, "getClipboardContents", string.Empty,
+				static (ref MessageWriter _) => { },
+				static (Message message, object? _) => message.GetBodyReader().ReadString(),
+				cancellationToken).ConfigureAwait(false);
+			return string.IsNullOrEmpty(text) ? null : text;
+		}
+		catch (Exception exception) when (exception is DBusErrorReplyException or DBusConnectionException or TimeoutException or OperationCanceledException)
+		{
+			return null;
+		}
+	}
+
 	/// <summary>写入剪贴板；klipper 拒绝时返回 false。</summary>
 	public async Task<bool> WriteAsync(string text, CancellationToken cancellationToken)
 	{

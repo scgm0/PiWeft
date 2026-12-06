@@ -67,6 +67,69 @@ public sealed class WaylandPasteTests
 		}
 	}
 
+	[Fact]
+	public async Task RestoresTheClipboardAfterPasting()
+	{
+		if (!OperatingSystem.IsLinux() ||
+			Environment.GetEnvironmentVariable("PI_COMPUTER_PASTE_TEST") != "1" ||
+			string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
+		{
+			return;
+		}
+
+		using var clipboard = await ClipboardWriter.TryCreateAsync(CancellationToken.None);
+		if (clipboard is null)
+		{
+			// 没有 klipper 的桌面走不到粘贴这条路，也就没有要还原的东西。
+			return;
+		}
+
+		var original = "piweft-original-" + Guid.NewGuid().ToString("N");
+		Assert.True(await clipboard.WriteAsync(original, CancellationToken.None));
+
+		var output = Path.Combine(Path.GetTempPath(), $"piweft-paste-{Guid.NewGuid():N}.txt");
+		using var entry = Process.Start(new ProcessStartInfo("python3", ["-c", EntryScript, output])
+		{
+			UseShellExecute = false,
+			RedirectStandardError = true,
+		});
+		Assert.NotNull(entry);
+
+		try
+		{
+			await Task.Delay(2_000);
+			if (!ActivateWindow())
+			{
+				return;
+			}
+
+			await Task.Delay(500);
+
+			using var session = new ComputerSession(new WaylandBackend(NoScale), NoScale);
+			await session.ExecuteAsync(
+				new ComputerAction { Kind = ComputerActionKind.Type, Text = "piweft pasted" },
+				CancellationToken.None);
+
+			for (var attempt = 0; attempt < 25 && ReadOutput(output) is null; attempt++)
+			{
+				await Task.Delay(200);
+			}
+
+			Assert.Equal("piweft pasted", ReadOutput(output));
+			await Task.Delay(500);
+			Assert.Equal(original, await clipboard.ReadAsync(CancellationToken.None));
+		}
+		finally
+		{
+			if (!entry.HasExited)
+			{
+				entry.Kill();
+			}
+
+			File.Delete(output);
+		}
+	}
+
 	private static bool ActivateWindow()
 	{
 		using var search = Process.Start(new ProcessStartInfo(

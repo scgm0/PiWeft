@@ -470,7 +470,13 @@ public sealed class ComputerSession : IDisposable
 	/// </summary>
 	private async Task<bool> InvokeAsync(Linux.AtSpiClient client, Linux.AtSpiNode node, CancellationToken cancellationToken)
 	{
-		// 有些应用只在拿到焦点后才让 Action 生效，先给焦点，失败也继续。
+		// 先直接调默认动作：多数控件不需要前台焦点，而抢焦点会把用户正在用的窗口切走。
+		// 只有这一步失败时才去要焦点重试，这时多打断一次换来能把事做成。
+		if (await TryInvokeAsync(client, node, cancellationToken).ConfigureAwait(false))
+		{
+			return true;
+		}
+
 		try
 		{
 			await client.GrabFocusAsync(node, cancellationToken).ConfigureAwait(false);
@@ -483,7 +489,24 @@ public sealed class ComputerSession : IDisposable
 			// 拿不到焦点也得继续点：DoAction 对多数控件不依赖焦点。
 		}
 
-		return await client.InvokeAsync(node, cancellationToken).ConfigureAwait(false);
+		return await TryInvokeAsync(client, node, cancellationToken).ConfigureAwait(false);
+	}
+
+	private static async Task<bool> TryInvokeAsync(
+		Linux.AtSpiClient client, Linux.AtSpiNode node, CancellationToken cancellationToken)
+	{
+		try
+		{
+			return await client.InvokeAsync(node, cancellationToken).ConfigureAwait(false);
+		}
+		catch (Exception exception) when (
+			exception is Tmds.DBus.Protocol.DBusErrorReplyException or
+			Tmds.DBus.Protocol.DBusConnectionException or
+			TimeoutException)
+		{
+			// 这个控件没实现 Action 接口：按「没有默认动作」处理，别把 D-Bus 错误直接抛给模型。
+			return false;
+		}
 	}
 
 	private async Task<Linux.AtSpiClient?> EnsureAtSpiAsync(CancellationToken cancellationToken)

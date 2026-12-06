@@ -43,6 +43,9 @@ internal sealed partial class WaylandBackend : IComputerBackend
 	{
 		var input = _input ?? throw new ComputerException(_inputError);
 		var clipboard = await EnsureClipboardAsync(cancellationToken).ConfigureAwait(false);
+		// 借了用户的剪贴板就得还：先记下原来的文本，粘完写回去。
+		// 原来放的是图片之类非文本内容时读回来是空串，这时不还原，免得把图片顶掉。
+		var previous = await clipboard.ReadAsync(cancellationToken).ConfigureAwait(false);
 		if (!await clipboard.WriteAsync(text, cancellationToken).ConfigureAwait(false))
 		{
 			throw new ComputerException("剪贴板写入失败：klipper 拒绝了请求。");
@@ -51,6 +54,15 @@ internal sealed partial class WaylandBackend : IComputerBackend
 		// 剪贴板写入是异步落地的，紧接着发 Ctrl+V 可能读到旧内容。
 		await Task.Delay(60, cancellationToken).ConfigureAwait(false);
 		input.PressChord("ctrl+v");
+
+		if (previous is not { Length: > 0 } restored || string.Equals(restored, text, StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		// 等目标应用把数据取走再还原；应用读剪贴板是同步的，200ms 足够。
+		await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+		await clipboard.WriteAsync(restored, cancellationToken).ConfigureAwait(false);
 	}
 
 	public async Task<ScreenImage> CaptureAsync(CancellationToken cancellationToken)
