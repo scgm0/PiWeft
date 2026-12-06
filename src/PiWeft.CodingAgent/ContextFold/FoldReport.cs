@@ -64,7 +64,7 @@ public static class FoldReport
 		if (view.Any(static item => item.IsMasked))
 		{
 			var stored = view.Count(static item => item.IsMasked);
-			lines.Add($"  {stored} tool result(s) stored behind [acp-stored] placeholders — {FoldCcr.RetrieveToolName}({{ blockId }}) returns one.");
+			lines.Add($"  {stored} tool result(s) stored behind [acp-stored] placeholders — {FoldCcr.RetrieveToolName}(blockId: \"m00423\") returns one.");
 		}
 
 		var blocks = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();

@@ -218,6 +218,28 @@ public sealed class ContextFoldQualityTests : IDisposable
 	}
 
 	[Fact]
+	public void Ccr_LeavesResultsWithoutAResolvableRefAlone()
+	{
+		// 没有可解析引用的条目换占位符等于把正文丢掉：acp_retrieve 只认 mNNNNN。
+		var item = new FoldItem
+		{
+			Id = "id-c1",
+			Ref = null,
+			Message = Result("c1", "bash", Blob(4_000, 'x')),
+			Kind = FoldKind.ToolResult,
+			ToolName = "bash",
+			ToolCallId = "c1",
+			Tokens = 1_200,
+		};
+		var config = Config(ccr: true);
+
+		var view = FoldCcr.Apply([item], config, new HashSet<string>(StringComparer.Ordinal), out var count);
+
+		Assert.Equal(0, count);
+		Assert.False(view[0].IsMasked);
+	}
+
+	[Fact]
 	public void Ccr_ReplacesLargeResultsWithAStablePlaceholder()
 	{
 		var item = Item("c1", "bash", Blob(4_000, 'x'), tokens: 1_200);

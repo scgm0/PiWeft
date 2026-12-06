@@ -128,6 +128,13 @@ public static class FoldApply
 			return Result(state, 0, 0, errors, warnings, noop: false);
 		}
 
+		// 条目按 id 索引一次：一提交多区间时逐区间扫全表会退化成 O(区间×消息)。
+		var itemsById = new Dictionary<string, FoldItem>(items.Count, StringComparer.Ordinal);
+		foreach (var item in items)
+		{
+			itemsById[item.Id] = item;
+		}
+
 		// 逐区间先算完整摘要与体积，整批都过门才落地：半批提交会多付一次前缀重写。
 		var prepared = new List<Prepared>(accepted.Count);
 		var summaryErrors = new List<string>();
@@ -139,11 +146,11 @@ public static class FoldApply
 			combinedSummary += entry.Spec.Summary.Length;
 
 			var direct = new HashSet<string>(entry.Projection.DirectMessageIds, StringComparer.Ordinal);
-			var directItems = new List<FoldItem>();
+			var directItems = new List<FoldItem>(direct.Count);
 			var compressedTokens = 0L;
-			foreach (var item in items)
+			foreach (var id in entry.Projection.DirectMessageIds)
 			{
-				if (direct.Contains(item.Id))
+				if (itemsById.TryGetValue(id, out var item))
 				{
 					directItems.Add(item);
 					compressedTokens += item.Tokens;

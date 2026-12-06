@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using PiWeft.Ai;
@@ -16,15 +17,16 @@ internal static class FoldCcr
 
 	public const string RetrieveToolName = "acp_retrieve";
 
-	private static readonly HashSet<string> AcpTools = new(StringComparer.OrdinalIgnoreCase)
+	// 静态查找表用 Frozen：每个工具结果每轮都要查一次，构建一次换更快的读取。
+	private static readonly FrozenSet<string> AcpTools = new[]
 	{
 		"acp_retire",
 		"acp_restore",
 		"acp_rewrite",
 		RetrieveToolName,
-	};
+	}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-	private static readonly Dictionary<string, string> KindByTool = new(StringComparer.OrdinalIgnoreCase)
+	private static readonly FrozenDictionary<string, string> KindByTool = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 	{
 		["bash"] = "shell output",
 		["shell"] = "shell output",
@@ -41,7 +43,7 @@ internal static class FoldCcr
 		["webfetch"] = "web fetch",
 		["fetch"] = "web fetch",
 		["curl"] = "web fetch",
-	};
+	}.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>工具名到人类可读类别的映射；未知工具统一叫 tool result。</summary>
 	public static string KindLabel(string? toolName) =>
@@ -75,7 +77,15 @@ internal static class FoldCcr
 				continue;
 			}
 
-			if (item.Ref is { Length: > 0 } protectedReference && protectedRefs.Contains(protectedReference))
+			// 体积先判：读大正文是这段代码最贵的动作，条件不成立就别碰它。
+			if (item.Tokens < config.CcrMinToolTokens)
+			{
+				continue;
+			}
+
+			// 没有可解析的引用就没法回取，这时换占位符等于把内容丢掉。
+			if (item.Ref is not { Length: > 0 } reference || !FoldRefs.TryParse(reference, out _) ||
+				protectedRefs.Contains(reference))
 			{
 				continue;
 			}
@@ -85,48 +95,58 @@ internal static class FoldCcr
 				continue;
 			}
 
-			var text = item.Text;
-			if (text.Length == 0 || IsPlaceholder(text))
+			// 只解码开头一小段：整段正文在这里没有用处。
+			if (FoldText.StartsWithText(item.Message, Marker))
 			{
 				continue;
 			}
 
-			if (item.Tokens < config.CcrMinToolTokens)
-			{
-				continue;
-			}
-
-			var reference = item.Ref ?? item.Id;
 			output ??= [.. items];
-			var placeholder = BuildPlaceholder(reference, toolResult.ToolName, item.Tokens, text, config.CcrMaxHeadChars);
-			output[index] = new FoldItem
+			// 占位符由正文与前缀上限共同决定；上限没变就复用上一轮造好的副本，
+			// 连同它的标签缓存一起复用，避免每轮为每条大输出重新分配。
+			if (item.MaskedView is not { } masked || item.MaskedViewHeadChars != config.CcrMaxHeadChars)
 			{
-				Id = item.Id,
-				Ref = item.Ref,
-				Message = item.Message,
-				Kind = item.Kind,
-				ToolName = item.ToolName,
-				ToolCallId = item.ToolCallId,
-				ToolCallIds = item.ToolCallIds,
-				Text = placeholder,
-				MaskedText = placeholder,
-				Tokens = Compaction.ContextTokens.EstimateTextTokens(placeholder),
-				Index = item.Index,
-				IsAuthoredUser = false,
-				IsCompressTool = false,
-				IsCheckpoint = false,
-			};
+				masked = BuildMasked(item, reference, toolResult.ToolName, config);
+				item.MaskedView = masked;
+				item.MaskedViewHeadChars = config.CcrMaxHeadChars;
+			}
+
+			output[index] = masked;
 			placeholderCount++;
 		}
 
 		return output ?? (items as List<FoldItem> ?? [.. items]);
 	}
 
+	private static FoldItem BuildMasked(FoldItem item, string reference, string? toolName, FoldConfig config)
+	{
+		var limit = Math.Max(config.CcrMaxHeadChars, 0);
+		// 折叠空白会缩短预览，多取几倍字符才够填满一行。
+		var head = NormalizeHead(FoldText.Prefix(item.Message!, (limit * 4) + 8), limit);
+		var placeholder = BuildPlaceholder(reference, toolName, item.Tokens, head);
+		return new FoldItem
+		{
+			Id = item.Id,
+			Ref = item.Ref,
+			Message = item.Message,
+			Kind = item.Kind,
+			ToolName = item.ToolName,
+			ToolCallId = item.ToolCallId,
+			ToolCallIds = item.ToolCallIds,
+			Text = placeholder,
+			MaskedText = placeholder,
+			Tokens = Compaction.ContextTokens.EstimateTextTokens(placeholder),
+			Index = item.Index,
+			IsAuthoredUser = false,
+			IsCompressTool = false,
+			IsCheckpoint = false,
+		};
+	}
+
 	/// <summary>占位符原文：两行，稳定的字节，不含时间戳与随机量。</summary>
-	public static string BuildPlaceholder(string reference, string? toolName, long tokens, string text, int maxHeadChars)
+	public static string BuildPlaceholder(string reference, string? toolName, long tokens, string head)
 	{
 		var kind = KindLabel(toolName);
-		var head = NormalizeHead(text, maxHeadChars);
 		var builder = new StringBuilder();
 		builder.Append(Marker).Append(' ').Append(reference).Append(" · ").Append(kind).Append(" · ")
 			.Append(tokens.ToString("N0", CultureInfo.InvariantCulture)).Append(" tok]");
@@ -139,8 +159,6 @@ internal static class FoldCcr
 			.Append("\") returns the full text; search_context finds it by keyword");
 		return builder.ToString();
 	}
-
-	public static bool IsPlaceholder(string text) => text.StartsWith(Marker, StringComparison.Ordinal);
 
 	/// <summary>占位符只改视图里渲染的正文，消息本体仍是原文（检索与回取都靠它）。</summary>
 	public static Message? ViewMessage(FoldItem item)

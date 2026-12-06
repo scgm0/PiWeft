@@ -30,10 +30,25 @@ public static class FoldProtect
 	}
 
 	/// <summary>应用了零个区间的 compress 回执不是承重元数据，可以折。</summary>
-	public static bool IsFailedCompressResult(FoldItem item) =>
-		item.Kind == FoldKind.ToolResult &&
-		string.Equals(item.ToolName, FoldItems.CompressToolName, StringComparison.OrdinalIgnoreCase) &&
-		FailedCompressPrefixes.Any(prefix => item.Text.StartsWith(prefix, StringComparison.Ordinal));
+	public static bool IsFailedCompressResult(FoldItem item)
+	{
+		if (item.Kind != FoldKind.ToolResult ||
+			!string.Equals(item.ToolName, FoldItems.CompressToolName, StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+
+		var text = item.Text;
+		foreach (var prefix in FailedCompressPrefixes)
+		{
+			if (text.StartsWith(prefix, StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	/// <summary>旧到可以折叠的压缩交换（保留最新 N 次以便模型看到自己刚做了什么）。</summary>
 	public static HashSet<string> CollectAgedCompressCallIds(
@@ -43,13 +58,16 @@ public static class FoldProtect
 		var order = new List<string>();
 		foreach (var item in items)
 		{
+			// IsCompressTool 在建条目时就算好了：这段不必再看每条消息的内容。
+			if (!item.IsCompressTool)
+			{
+				continue;
+			}
+
 			foreach (var callId in item.ToolCallIds)
 			{
-				var isCompress = item.Message is Ai.AssistantMessage assistant &&
-					assistant.Content.Any(block => block is Ai.ToolCall call &&
-						string.Equals(call.Id, callId, StringComparison.Ordinal) &&
-						string.Equals(call.Name, FoldItems.CompressToolName, StringComparison.OrdinalIgnoreCase));
-				if (!isCompress)
+				// 一条 assistant 可能并行调用多个工具：只记 compress 的那几个。
+				if (!IsCompressCall(item, callId))
 				{
 					continue;
 				}
@@ -135,9 +153,10 @@ public static class FoldProtect
 		// assistant 消息的正文与工具调用捆在一起：任一调用受保护，整条消息都不能折。
 		if (item.Message is Ai.AssistantMessage assistant)
 		{
-			foreach (var block in assistant.Content)
+			var blocks = assistant.Content;
+			for (var index = 0; index < blocks.Count; index++)
 			{
-				if (block is Ai.ToolCall call && MatchesProtected(call.Name, config))
+				if (blocks[index] is Ai.ToolCall call && MatchesProtected(call.Name, config))
 				{
 					return true;
 				}
@@ -218,9 +237,7 @@ public static class FoldProtect
 					continue;
 				}
 
-				var matched = item.Message is Ai.AssistantMessage assistant &&
-					assistant.Content.Any(block => block is Ai.ToolCall call && MatchToolPattern(call.Name, pattern));
-				if (!matched)
+				if (!HasToolCallMatching(item, pattern))
 				{
 					continue;
 				}
@@ -237,29 +254,94 @@ public static class FoldProtect
 		return ids;
 	}
 
+	private static bool IsCompressCall(FoldItem item, string callId)
+	{
+		if (item.Message is not Ai.AssistantMessage assistant)
+		{
+			return false;
+		}
+
+		var blocks = assistant.Content;
+		for (var index = 0; index < blocks.Count; index++)
+		{
+			if (blocks[index] is Ai.ToolCall call && string.Equals(call.Id, callId, StringComparison.Ordinal))
+			{
+				return string.Equals(call.Name, FoldItems.CompressToolName, StringComparison.OrdinalIgnoreCase);
+			}
+		}
+
+		return false;
+	}
+
+	private static bool HasToolCallMatching(FoldItem item, string pattern)
+	{
+		if (item.Message is not Ai.AssistantMessage assistant)
+		{
+			return false;
+		}
+
+		var blocks = assistant.Content;
+		for (var index = 0; index < blocks.Count; index++)
+		{
+			if (blocks[index] is Ai.ToolCall call && MatchToolPattern(call.Name, pattern))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	public static bool IsPairProtected(FoldItem item, HashSet<string> protectedCallIds) =>
 		item.ToolCallId is { Length: > 0 } callId && protectedCallIds.Contains(callId);
 
 	public static bool IsLatestProtected(FoldItem item, HashSet<string> latestCallIds) =>
 		item.ToolCallId is { Length: > 0 } callId && latestCallIds.Contains(callId);
 
+	/// <summary>去掉 <see cref="FoldConfig.PreserveRecentTools"/> 之后真正生效的名单；每轮算一次。</summary>
+	public static string[] EffectiveNeverPreserve(FoldConfig config)
+	{
+		var patterns = config.NeverPreserveRecentTools ?? NeverPreserveRecentTools;
+		if (config.PreserveRecentTools.Count == 0)
+		{
+			return patterns as string[] ?? [.. patterns];
+		}
+
+		var effective = new List<string>(patterns.Count);
+		foreach (var pattern in patterns)
+		{
+			var keep = false;
+			foreach (var candidate in config.PreserveRecentTools)
+			{
+				if (MatchToolPattern(pattern, candidate))
+				{
+					keep = true;
+					break;
+				}
+			}
+
+			if (!keep)
+			{
+				effective.Add(pattern);
+			}
+		}
+
+		return [.. effective];
+	}
+
 	/// <summary>大输出工具不占最近区保护名额。</summary>
-	public static bool IsNeverPreserveRecent(FoldItem item, FoldConfig config)
+	public static bool IsNeverPreserveRecent(FoldItem item, FoldConfig config) =>
+		IsNeverPreserveRecent(item, EffectiveNeverPreserve(config));
+
+	public static bool IsNeverPreserveRecent(FoldItem item, IReadOnlyList<string> patterns)
 	{
 		if (item.ToolName is not { Length: > 0 } name)
 		{
 			return false;
 		}
 
-		var patterns = config.NeverPreserveRecentTools ?? NeverPreserveRecentTools;
-		var preserved = config.PreserveRecentTools;
 		foreach (var pattern in patterns)
 		{
-			if (preserved.Any(keep => MatchToolPattern(pattern, keep)))
-			{
-				continue;
-			}
-
 			if (MatchToolPattern(name, pattern))
 			{
 				return true;
@@ -291,10 +373,12 @@ public static class FoldProtect
 		IReadOnlyList<FoldItem> items,
 		FoldState state,
 		FoldConfig config,
-		IReadOnlySet<string>? covered = null)
+		IReadOnlySet<string>? covered = null,
+		IReadOnlyList<string>? neverPreserve = null)
 	{
 		var result = new HashSet<string>(StringComparer.Ordinal);
 		covered ??= state.CoveredMessageIds();
+		var patterns = neverPreserve ?? EffectiveNeverPreserve(config);
 		var visible = new List<FoldItem>();
 		foreach (var item in items)
 		{
@@ -308,7 +392,7 @@ public static class FoldProtect
 				continue;
 			}
 
-			if (IsNeverPreserveRecent(item, config))
+			if (IsNeverPreserveRecent(item, patterns))
 			{
 				continue;
 			}
@@ -318,9 +402,11 @@ public static class FoldProtect
 
 		if (config.PreserveRecentMessages > 0)
 		{
-			foreach (var item in visible.TakeLast(config.PreserveRecentMessages))
+			// 倒序取末 N 条：TakeLast 会多分配一个迭代器，这段每轮都跑。
+			var first = Math.Max(0, visible.Count - config.PreserveRecentMessages);
+			for (var index = first; index < visible.Count; index++)
 			{
-				result.Add(item.Ref!);
+				result.Add(visible[index].Ref!);
 			}
 
 			var anchor = LastUserAnchor(items, covered);
@@ -341,9 +427,8 @@ public static class FoldProtect
 		}
 
 		// 配对对称：调用或结果任一半被保护，两半都留，避免跨范围切开工具交换。
-		var callRefByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
-		var resultRefByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
-		var itemByRef = new Dictionary<string, FoldItem>(StringComparer.Ordinal);
+		// 只有带工具调用的条目会参与配对，映射也只建这些；没有交叉时一份都不建。
+		var toolItems = new List<FoldItem>();
 		foreach (var item in items)
 		{
 			if (string.IsNullOrEmpty(item.Ref) || item.Ref == FoldRefs.Blocked)
@@ -351,19 +436,54 @@ public static class FoldProtect
 				continue;
 			}
 
-			itemByRef[item.Ref] = item;
+			if (item.ToolCallIds.Count == 0 && item.ToolCallId is not { Length: > 0 })
+			{
+				continue;
+			}
+
+			toolItems.Add(item);
+		}
+
+		var crossesPair = false;
+		foreach (var item in toolItems)
+		{
+			if (result.Contains(item.Ref!))
+			{
+				crossesPair = true;
+				break;
+			}
+		}
+
+		// 保护区没碰到任何工具交换时整段省掉：这里的三份字典只在要配对时才建。
+		if (!crossesPair)
+		{
+			return result;
+		}
+
+		var itemByRef = new Dictionary<string, FoldItem>(toolItems.Count, StringComparer.Ordinal);
+		foreach (var item in toolItems)
+		{
+			itemByRef[item.Ref!] = item;
+		}
+
+		var callRefByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
+		var resultRefByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var item in toolItems)
+		{
 			if (item.ToolCallId is { Length: > 0 } resultCall)
 			{
-				resultRefByCallId.TryAdd(resultCall, item.Ref);
+				resultRefByCallId.TryAdd(resultCall, item.Ref!);
 			}
 
 			foreach (var call in item.ToolCallIds)
 			{
-				callRefByCallId[call] = item.Ref;
+				callRefByCallId[call] = item.Ref!;
 			}
 		}
 
-		foreach (var reference in result.ToArray())
+		// 先快照一轮已保护区：遍历中往同一个集合加元素会抛。
+		var pending = new List<string>(result);
+		foreach (var reference in pending)
 		{
 			if (!itemByRef.TryGetValue(reference, out var item))
 			{

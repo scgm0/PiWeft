@@ -13,34 +13,44 @@ public static class FoldIntegrity
 		IReadOnlySet<string> foldedIds,
 		IReadOnlySet<string> invisibleIds)
 	{
-		var remaining = new HashSet<string>(foldedIds, StringComparer.Ordinal);
-		var withdrawn = new HashSet<string>(StringComparer.Ordinal);
-
 		var callItemByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
 		var resultItemByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
-		var callIdsByItemId = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+		// 条目表只在真的发生撤回时才需要：多数范围整段配对，一次都用不上。
+		Dictionary<string, FoldItem>? itemById = null;
 		foreach (var item in items)
 		{
 			foreach (var callId in item.ToolCallIds)
 			{
 				callItemByCallId.TryAdd(callId, item.Id);
-				Link(callIdsByItemId, item.Id, callId);
 			}
 
 			if (item.ToolCallId is { Length: > 0 } resultCall)
 			{
 				resultItemByCallId.TryAdd(resultCall, item.Id);
-				Link(callIdsByItemId, item.Id, resultCall);
 			}
 		}
 
-		// 队列只重查被移除条目关联的调用：原来每轮重扫全表，级联撤回时会退化成平方。
-		var queue = new Queue<string>(callItemByCallId.Keys);
-		var pending = new HashSet<string>(queue, StringComparer.Ordinal);
-		while (queue.Count > 0)
+		// 没有调用或没有结果时不可能切开配对，直接返回，省掉整轮集合构建。
+		if (callItemByCallId.Count == 0 || resultItemByCallId.Count == 0)
 		{
-			var callId = queue.Dequeue();
-			pending.Remove(callId);
+			return [];
+		}
+
+		var remaining = new HashSet<string>(foldedIds, StringComparer.Ordinal);
+		var withdrawn = new HashSet<string>(StringComparer.Ordinal);
+
+		// 队列只重查被移除条目关联的调用：原来每轮重扫全表，级联撤回时会退化成平方。
+		// 条目自己的 ToolCallIds 就是关联表，不必再建一份 id → 调用列表的字典。
+		var queue = new List<string>(callItemByCallId.Keys);
+		var pending = new HashSet<string>(queue, StringComparer.Ordinal);
+		for (var cursor = 0; cursor < queue.Count; cursor++)
+		{
+			var callId = queue[cursor];
+			if (!pending.Remove(callId))
+			{
+				continue;
+			}
+
 			if (!callItemByCallId.TryGetValue(callId, out var callItemId) ||
 				!resultItemByCallId.TryGetValue(callId, out var resultItemId))
 			{
@@ -52,9 +62,7 @@ public static class FoldIntegrity
 				continue;
 			}
 
-			var callFolded = remaining.Contains(callItemId);
-			var resultFolded = remaining.Contains(resultItemId);
-			if (callFolded == resultFolded)
+			if (remaining.Contains(callItemId) == remaining.Contains(resultItemId))
 			{
 				continue;
 			}
@@ -70,34 +78,32 @@ public static class FoldIntegrity
 
 		return withdrawn;
 
-		void Link(Dictionary<string, List<string>> map, string itemId, string callId)
-		{
-			if (!map.TryGetValue(itemId, out var calls))
-			{
-				calls = [];
-				map[itemId] = calls;
-			}
-
-			if (!calls.Contains(callId))
-			{
-				calls.Add(callId);
-			}
-		}
-
 		void EnqueueRelated(string itemId)
 		{
-			if (!callIdsByItemId.TryGetValue(itemId, out var related))
+			itemById ??= BuildItemIndex();
+			if (!itemById.TryGetValue(itemId, out var item) || item.ToolCallIds.Count == 0)
 			{
 				return;
 			}
 
-			foreach (var relatedCallId in related)
+			foreach (var relatedCallId in item.ToolCallIds)
 			{
 				if (callItemByCallId.ContainsKey(relatedCallId) && pending.Add(relatedCallId))
 				{
-					queue.Enqueue(relatedCallId);
+					queue.Add(relatedCallId);
 				}
 			}
+		}
+
+		Dictionary<string, FoldItem> BuildItemIndex()
+		{
+			var index = new Dictionary<string, FoldItem>(items.Count, StringComparer.Ordinal);
+			foreach (var item in items)
+			{
+				index[item.Id] = item;
+			}
+
+			return index;
 		}
 	}
 }

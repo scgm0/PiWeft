@@ -79,6 +79,13 @@ public sealed class FoldBlock
 
 	public bool OldGeneration { get; set; }
 
+	/// <summary>摘要消息在请求视图里的副本；内容没变就复用，避免每轮重估 token。</summary>
+	internal FoldItem? ViewItem { get; set; }
+
+	internal string? ViewItemSummaryKey { get; set; }
+
+	internal string? ViewItemTopicKey { get; set; }
+
 	public bool Active { get; set; } = true;
 
 	/// <summary>用户显式解压过的块，sync 不得把它重新激活。</summary>
@@ -173,15 +180,23 @@ public sealed class FoldState
 
 	public IEnumerable<FoldBlock> ActiveBlocks => Blocks.Where(static block => block.Active);
 
+	private Dictionary<string, FoldBlock>? _index;
+	private Dictionary<string, FoldBlock>.AlternateLookup<ReadOnlySpan<char>> _spanIndex;
+	private int _indexedBlocks;
+	private HashSet<string>? _covered;
+	private long _coveredFingerprint = -1;
+
+	/// <summary>按块 id 取块。块只追加、id 不变，所以按数量判断索引是否过期。</summary>
 	public FoldBlock? BlockById(string blockId)
 	{
-		var trimmed = blockId.Trim();
-		if (trimmed.Length == 0)
+		var trimmed = blockId.AsSpan().Trim();
+		if (trimmed.IsEmpty)
 		{
 			return null;
 		}
 
-		if (Find(trimmed) is { } exact)
+		EnsureIndex();
+		if (_spanIndex.TryGetValue(trimmed, out var exact))
 		{
 			return exact;
 		}
@@ -189,25 +204,72 @@ public sealed class FoldState
 		// 工具调用里的块 id 允许简写：5、b5、b005 都指向 b5（本端口的规范是 b1、b2，不补零）。
 		// 上游用 b001，这里两种写法都认，模型不必先复制 acp_status 里的编号。
 		var digits = trimmed[0] is 'b' or 'B' ? trimmed[1..] : trimmed;
-		if (digits.Length == 0 || digits.AsSpan().ContainsAnyExceptInRange('0', '9'))
+		if (digits.IsEmpty || digits.ContainsAnyExceptInRange('0', '9'))
 		{
 			return null;
 		}
 
 		var bare = digits.TrimStart('0');
-		if (bare.Length == 0)
+		if (bare.IsEmpty)
 		{
 			bare = "0";
 		}
 
-		return Find("b" + bare) ?? Find("b" + digits.PadLeft(3, '0'));
+		return FindExact(string.Concat("b", bare)) ??
+			FindExact("b" + digits.ToString().PadLeft(3, '0'));
 	}
 
-	private FoldBlock? Find(string blockId) =>
-		Blocks.FirstOrDefault(block => string.Equals(block.BlockId, blockId, StringComparison.OrdinalIgnoreCase));
+	private void EnsureIndex()
+	{
+		if (_index is not null && _indexedBlocks == Blocks.Count)
+		{
+			return;
+		}
 
+		var index = new Dictionary<string, FoldBlock>(Blocks.Count, StringComparer.OrdinalIgnoreCase);
+		foreach (var block in Blocks)
+		{
+			index[block.BlockId] = block;
+		}
+
+		_index = index;
+		// 键是已 Trim 的块 id：调用方传进来的字符串不必再 Trim 一次分配。
+		_spanIndex = index.GetAlternateLookup<ReadOnlySpan<char>>();
+		_indexedBlocks = Blocks.Count;
+	}
+
+	private FoldBlock? FindExact(string blockId)
+	{
+		EnsureIndex();
+		return _index!.TryGetValue(blockId, out var found) ? found : null;
+	}
+
+	/// <summary>
+	/// 被块覆盖的条目 id。请求路径每轮都要这份集合，块多时就是几千个 id；
+	/// 块只追加、覆盖不变，所以按块状态算一个指纹，没变就复用上一份。
+	/// </summary>
 	public HashSet<string> CoveredMessageIds()
 	{
+		// 滚动哈希而不是求和：块数与顺序都稳定，求和会被「两个块互换覆盖数」骗过。
+		var fingerprint = 17L + Blocks.Count;
+		foreach (var block in Blocks)
+		{
+			if (!block.Active)
+			{
+				continue;
+			}
+
+			fingerprint = (fingerprint * 31) + block.EffectiveMessageIds.Count;
+			if (block.EffectiveMessageIds.Count > 0)
+			{
+				fingerprint = (fingerprint * 31) + block.EffectiveMessageIds[0].GetHashCode(StringComparison.Ordinal);
+			}
+		}
+		if (_covered is { } cached && _coveredFingerprint == fingerprint)
+		{
+			return cached;
+		}
+
 		var covered = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var block in Blocks)
 		{
@@ -222,6 +284,8 @@ public sealed class FoldState
 			}
 		}
 
+		_covered = covered;
+		_coveredFingerprint = fingerprint;
 		return covered;
 	}
 }
@@ -279,6 +343,45 @@ public sealed class FoldItem
 	public bool IsTool => Kind == FoldKind.ToolResult;
 
 	public bool IsSynthetic => Kind is FoldKind.Summary or FoldKind.Nudge;
+
+	/// <summary>CCR 占位符副本：占位符只由正文与体积决定，同一消息只需造一次。</summary>
+	internal FoldItem? MaskedView { get; set; }
+
+	/// <summary>造 <see cref="MaskedView"/> 时的前缀上限；设置改了就重建。</summary>
+	internal int MaskedViewHeadChars { get; set; } = -1;
+
+	private string? _tagReference;
+	private string? _tagType;
+	private long _tagTokens;
+	private Message? _taggedMessage;
+
+	/// <summary>
+	/// 带 ACP 标签的消息。请求视图每轮都给每条消息贴标签，模型没看到的轮次之间
+	/// 消息本体不变；不清缓存就等于每轮克隆整份历史，几百条消息就是几百个新对象。
+	/// 键按字段比，不拼字符串：这条路径每轮每条消息都走一次。
+	/// </summary>
+	public Message? Tagged(string reference, long tokens, string type)
+	{
+		if (Message is null)
+		{
+			return null;
+		}
+
+		if (_taggedMessage is not null &&
+			_tagTokens == tokens &&
+			string.Equals(_tagReference, reference, StringComparison.Ordinal) &&
+			string.Equals(_tagType, type, StringComparison.Ordinal))
+		{
+			return _taggedMessage;
+		}
+
+		// 视图正文可能已被 CCR 换成占位符：贴标签要贴在那份正文上。
+		_taggedMessage = FoldText.WithTag(FoldCcr.ViewMessage(this) ?? Message, reference, tokens, type);
+		_tagReference = reference;
+		_tagType = type;
+		_tagTokens = tokens;
+		return _taggedMessage;
+	}
 }
 
 /// <summary>折叠策略。默认值与 billion-context 的 <c>defaultConfig</c> 一致。</summary>

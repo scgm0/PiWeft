@@ -160,7 +160,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var recommendation = FoldRanges.Build(items, _state, current, covered);
 			var rawTokens = FoldItems.SumTokens(items);
 			var warnings = new List<string>();
-			var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
+			var view = FoldPrune.BuildView(items, _state, current, warnings, covered, recommendation.ZoneRefs);
 			var viewTokens = FoldItems.SumTokens(view);
 			if (FoldActions.ShouldTruncate(current, viewTokens))
 			{
@@ -188,7 +188,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			rendered.Add(item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? FoldText.WithTag(message, reference, item.Tokens, FoldText.TypeName(item))
+				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item)) ?? message
 				: message);
 		}
 
@@ -236,6 +236,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			};
 			var nudge = new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
 			var warnings = new List<string>();
+			// 保温不需要推荐，但保护区必须真算：空集合会把最近区的大输出也换掉。
 			var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
 			var rawTokens = FoldItems.SumTokens(items);
 			var viewTokens = FoldItems.SumTokens(view);
@@ -258,7 +259,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			rendered.Add(item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? FoldText.WithTag(message, reference, item.Tokens, FoldText.TypeName(item))
+				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item)) ?? message
 				: message);
 		}
 
@@ -337,7 +338,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var recommendation = FoldRanges.Build(items, _state, current, covered);
 		var rawTokens = FoldItems.SumTokens(items);
 		var warnings = new List<string>();
-		var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
+		var view = FoldPrune.BuildView(items, _state, current, warnings, covered, recommendation.ZoneRefs);
 		var viewTokens = FoldItems.SumTokens(view);
 		if (FoldActions.ShouldTruncate(current, viewTokens))
 		{
@@ -406,7 +407,17 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 	private static void SyncBlocks(FoldState state, IReadOnlyList<FoldItem> items)
 	{
-		var present = new HashSet<string>(items.Select(static item => item.Id), StringComparer.Ordinal);
+		if (state.Blocks.Count == 0)
+		{
+			return;
+		}
+
+		var present = new HashSet<string>(items.Count, StringComparer.Ordinal);
+		foreach (var item in items)
+		{
+			present.Add(item.Id);
+		}
+
 		foreach (var block in state.Blocks)
 		{
 			if (!block.Active)

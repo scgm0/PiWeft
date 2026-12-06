@@ -63,31 +63,26 @@ internal static partial class FoldAudit
 	/// <summary>摘要里引用了不存在于当前视图的消息号：多半是重写摘要时编的。</summary>
 	public static IReadOnlyList<string> UnknownRefs(string summary, IReadOnlyList<FoldItem> items)
 	{
-		var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var known = new HashSet<int>();
 		foreach (var item in items)
 		{
-			if (item.Ref is { Length: > 0 } reference)
+			if (item.Ref is { Length: > 0 } reference && FoldRefs.TryParse(reference, out var itemIndex))
 			{
-				known.Add(reference);
+				known.Add(itemIndex);
 			}
 		}
 
 		var unknown = new List<string>();
+		var seen = new HashSet<int>();
 		foreach (Match match in MessageRef().Matches(summary))
 		{
-			var reference = "m" + match.Groups[1].Value.TrimStart('0');
-			if (reference == "m")
+			// 视图里的编号是补零形态；比序号而不是比字符串，m12 与 m00012 是同一处。
+			if (!FoldRefs.TryParse("m" + match.Groups[1].Value, out var index) || known.Contains(index) || !seen.Add(index))
 			{
 				continue;
 			}
 
-			// 视图里的编号是补零形态；用解析后的序号比较，避免 m12 与 m00012 误判。
-			var parsed = FoldRefs.TryParse(reference, out var index);
-			var found = parsed && items.Any(item => item.Ref is { } itemRef && FoldRefs.TryParse(itemRef, out var itemIndex) && itemIndex == index);
-			if (!found && !unknown.Contains(reference, StringComparer.OrdinalIgnoreCase))
-			{
-				unknown.Add(reference);
-			}
+			unknown.Add(FoldRefs.IndexToRef(index));
 		}
 
 		return unknown;

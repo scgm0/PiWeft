@@ -34,7 +34,12 @@ public static class FoldRanges
 		IReadOnlySet<string>? covered = null)
 	{
 		covered ??= state.CoveredMessageIds();
-		var zoneRefs = FoldProtect.ComputeProtectedRefs(items, state, config, covered);
+		var zoneRefs = FoldProtect.ComputeProtectedRefs(
+			items,
+			state,
+			config,
+			covered,
+			FoldProtect.EffectiveNeverPreserve(config));
 		var aged = FoldProtect.CollectAgedCompressCallIds(items);
 		var failed = FoldProtect.CollectFailedCompressCallIds(items);
 		var compressCalls = FoldProtect.CollectCompressCallIds(items);

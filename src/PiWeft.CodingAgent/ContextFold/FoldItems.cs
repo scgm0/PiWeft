@@ -1,6 +1,9 @@
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Compaction;
 
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace PiWeft.CodingAgent.ContextFold;
 
 /// <summary>把投影消息转换成折叠层可寻址的条目。</summary>
@@ -42,16 +45,19 @@ public static class FoldItems
 			var cacheKey = entryId ?? id;
 			var reference = refs.RefOf(entryId);
 
-			if (cache is not null &&
-				cache.TryGetValue(cacheKey, out var cached) &&
-				ReferenceEquals(cached.Message, message))
+			if (cache is not null)
 			{
-				// 条目位置会随分支/压缩变化；正文、类型与 token 只跟消息本体走。
-				cached.Index = index;
-				cached.Ref = reference;
-				items.Add(cached);
-				seen!.Add(cacheKey);
-				continue;
+				// 缓存命中率接近 100%：按引用取到槽位，命中就原地更新，不再查第二次。
+				ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(cache, cacheKey);
+				if (!Unsafe.IsNullRef(ref slot) && ReferenceEquals(slot.Message, message))
+				{
+					// 条目位置会随分支/压缩变化；正文、类型与 token 只跟消息本体走。
+					slot.Index = index;
+					slot.Ref = reference;
+					items.Add(slot);
+					seen!.Add(cacheKey);
+					continue;
+				}
 			}
 
 			var item = new FoldItem
@@ -72,7 +78,8 @@ public static class FoldItems
 			items.Add(item);
 			if (cache is not null)
 			{
-				cache[cacheKey] = item;
+				// 上面已经查过一次；这里只写不查，别再哈希一遍。
+				CollectionsMarshal.GetValueRefOrAddDefault(cache, cacheKey, out _) = item;
 				seen!.Add(cacheKey);
 			}
 		}

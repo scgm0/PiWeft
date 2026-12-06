@@ -15,7 +15,8 @@ public static class FoldPrune
 		FoldState state,
 		FoldConfig config,
 		List<string> warnings,
-		IReadOnlySet<string>? covered = null)
+		IReadOnlySet<string>? covered = null,
+		IReadOnlySet<string>? zoneRefs = null)
 	{
 		// 从没折叠过：无覆盖、无锚点、无孤儿，视图就是原样。
 		// 已经折过（哪怕当前都停用）仍走完整流程，外部改写留下的孤儿工具结果要剔掉。
@@ -25,12 +26,13 @@ public static class FoldPrune
 			return FoldCcr.Apply(
 				items as List<FoldItem> ?? [.. items],
 				config,
-				FoldProtect.ComputeProtectedRefs(items, state, config, covered),
+				zoneRefs ?? FoldProtect.ComputeProtectedRefs(items, state, config, covered),
 				out _);
 		}
 
 		covered ??= state.CoveredMessageIds();
-		var zoneRefs = FoldProtect.ComputeProtectedRefs(items, state, config, covered);
+		// 保护区的计算每轮一次就够：调用方（引擎）已经把推荐里的同一份结果传进来。
+		zoneRefs ??= FoldProtect.ComputeProtectedRefs(items, state, config, covered);
 		var firstUserIndex = -1;
 		var lastUserIndex = -1;
 		for (var index = 0; index < items.Count; index++)
@@ -195,8 +197,18 @@ public static class FoldPrune
 	/// <summary>渲染一条摘要消息（仅请求视图，不写会话文件）。</summary>
 	public static FoldItem SummaryItem(FoldBlock block)
 	{
+		// 摘要内容不变时复用上一轮的条目：每轮重建要给每块重新估一次 token，
+		// 块多时这段比折叠本身还贵。
+		if (block.ViewItem is { } cached &&
+			ReferenceEquals(block.ViewItemSummaryKey, block.Summary) &&
+			ReferenceEquals(block.ViewItemTopicKey, block.Topic))
+		{
+			return cached;
+		}
+
+		var summary = block.Summary.Trim();
 		var header = block.Topic is { Length: > 0 } topic ? $"{SummaryHeader} — {topic}" : SummaryHeader;
-		var text = block.Summary.Trim().Length == 0 ? header : header + "\n" + block.Summary.Trim();
+		var text = summary.Length == 0 ? header : header + "\n" + summary;
 		var message = new UserMessage
 		{
 			Content = MessageContent.FromText(text),
@@ -204,7 +216,7 @@ public static class FoldPrune
 			Display = false,
 			Timestamp = block.CreatedAt,
 		};
-		return new FoldItem
+		var item = new FoldItem
 		{
 			Id = "acp_summary_" + block.BlockId,
 			Message = message,
@@ -213,5 +225,9 @@ public static class FoldPrune
 			Tokens = Compaction.ContextTokens.EstimateTokens(message),
 			SummaryOfBlockId = block.BlockId,
 		};
+		block.ViewItem = item;
+		block.ViewItemSummaryKey = block.Summary;
+		block.ViewItemTopicKey = block.Topic;
+		return item;
 	}
 }

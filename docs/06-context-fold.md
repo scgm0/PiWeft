@@ -157,6 +157,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 - 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放。打开会话时 `SessionJsonReader` 不为这类条目解析 `data`，只留行偏移；`FoldStore` 第一次要状态（统计、下一轮请求、恢复分支）时才回读最后一份，旧快照始终不解析。正文仍在文件里，格式与 pi 无关，写回或 fork 前会先按偏移读回。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
 - `search_context` 已有 BM25、字符 bigram fuzzy、英文词干、CJK 二元组分词、子串回退，以及按正文内容缓存的 2 MiB / 256 条有界 LRU 文档特征；超过 128 KiB 的单条正文不建全量词表，只为当前查询计数，超过 2 MB 跳过 fuzzy。仍没有上游的完整词法分词与向量/语义检索。
+- 请求视图按条目缓存：消息对象、正文、token 估算、ACP 标签、CCR 占位符与摘要消息都不每轮重建，块 id 索引与覆盖集合按状态指纹复用。360 条消息的会话上组装一轮视图约 0.9 ms、0.22 MB 分配，逐项重建时是 4.3 ms、0.7 MB。
 - `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。CCR 只做了上游「到达时替换 + 按引用取回」这一半：原文留在会话里，没有单独的 content store，也没有把大件导出成文件再用 read 分页，需要落盘时靠 `acp_retrieve` 的 `toFile`。没有 `absorb` / `crush`，也没有缓存账本。
 
 ## 没有移植的部分
