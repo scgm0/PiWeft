@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using PiWeft.Ai;
 
@@ -18,6 +19,10 @@ internal static class RequestImageOffload
 
 	/// <summary>目录里保留的文件数上限。超过就从最旧的开始删。</summary>
 	public const int MaxFiles = 400;
+
+	// 长会话里同一批图每轮都要重新投影一次。投影复用的是同一批 ImageContent 实例，
+	// 按实例记住落盘路径，省掉每轮把几十 MB 附件读一遍再算一次 SHA256。
+	private static readonly ConditionalWeakTable<ImageContent, string> _savedPaths = new();
 
 	/// <summary>
 	/// 从最旧开始，把超出 <paramref name="budget"/> 的图片写进
@@ -181,7 +186,7 @@ internal static class RequestImageOffload
 				continue;
 			}
 
-			var note = image.TryGetBytes(out var bytes) && TrySave(agentDir, bytes.Span, image.MimeType) is { } path
+			var note = SavedPath(agentDir, image) is { } path
 				? $"(image omitted: saved to {path})"
 				: "(image omitted: request image budget exceeded)";
 
@@ -202,6 +207,28 @@ internal static class RequestImageOffload
 			CustomMessage custom => custom with { Content = MessageContent.FromBlocks(replaced) },
 			_ => message,
 		}, dropped);
+	}
+
+	/// <summary>落盘路径。缓存命中但文件已被 trim 删掉时重写一次。</summary>
+	private static string? SavedPath(string agentDir, ImageContent image)
+	{
+		if (_savedPaths.TryGetValue(image, out var cached) && File.Exists(cached))
+		{
+			return cached;
+		}
+
+		if (!image.TryGetBytes(out var bytes))
+		{
+			return null;
+		}
+
+		var path = TrySave(agentDir, bytes.Span, image.MimeType);
+		if (path is not null)
+		{
+			_savedPaths.AddOrUpdate(image, path);
+		}
+
+		return path;
 	}
 
 	private static IReadOnlyList<ContentBlock> blocks(Message message) => message switch

@@ -179,4 +179,20 @@ public sealed class RequestImageOffloadTests : IDisposable
 	{
 		Content = MessageContent.FromBlocks([new TextContent { Text = text }, Image(size)]),
 	};
+
+	[Fact]
+	public void RewritesTheFileWhenTheCachedOneWasTrimmedAway()
+	{
+		var messages = new Message[] { UserWithImage("cached", 400) };
+		var first = RequestImageOffload.Apply(messages, 400, _agentDir);
+		var path = Assert.Single(Directory.GetFiles(Path.Combine(_agentDir, RequestImageOffload.DirectoryName)));
+		Assert.Contains(path, noteOf(first[0]), StringComparison.Ordinal);
+
+		// 缓存的路径记在实例上；文件被 trim 删掉后必须能重新写出来，而不是给出一个空路径。
+		File.Delete(path);
+		var second = RequestImageOffload.Apply(messages, 400, _agentDir);
+
+		Assert.True(File.Exists(path));
+		Assert.Contains(path, noteOf(second[0]), StringComparison.Ordinal);
+	}
 }
