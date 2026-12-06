@@ -11,6 +11,33 @@ namespace PiWeft.ComputerUse.Tests;
 public sealed class AtSpiClientTests(ITestOutputHelper output)
 {
 	[Fact]
+	public async Task ReadingTheDesktopTwiceOnlyReportsTheRowsThatChanged()
+	{
+		using var client = await AtSpiClient.TryCreateAsync(CancellationToken.None);
+		if (client is null)
+		{
+			// 没有 a11y 总线的环境（CI、xvfb）没有树可读。
+			return;
+		}
+
+		var limits = new AtSpiLimits();
+		var state = new AtSpiTreeState();
+		var first = AtSpiTree.Render(await client.SnapshotAsync(limits, CancellationToken.None), 100_000, 1, state);
+		if (first.Elements.Count == 0)
+		{
+			return;
+		}
+
+		var second = AtSpiTree.Render(await client.SnapshotAsync(limits, CancellationToken.None), 100_000, 1, state);
+		output.WriteLine(
+			$"first={first.Text.Length} chars, second={second.Text.Length} chars, " +
+			$"changed={second.Changed} unchanged={second.Unchanged}");
+		Assert.True(second.Diff);
+		Assert.True(second.Unchanged > 0);
+		Assert.True(second.Text.Length < first.Text.Length);
+	}
+
+	[Fact]
 	public async Task ReadsTheAccessibilityBusAddress()
 	{
 		var address = Tmds.DBus.Protocol.DBusAddress.Session;

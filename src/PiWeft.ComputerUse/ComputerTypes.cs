@@ -167,6 +167,15 @@ public sealed record ComputerTree
 
 	/// <summary>因为字符数或节点数上限而被截断。</summary>
 	public bool Truncated { get; init; }
+
+	/// <summary>这次出现（新增或变化）的行数。首次读取等于全部行。</summary>
+	public int Changed { get; init; }
+
+	/// <summary>与上一次读取相同、被省略的行数。</summary>
+	public int Unchanged { get; init; }
+
+	/// <summary>是否只返回了变化部分。</summary>
+	public bool Diff { get; init; }
 }
 
 /// <summary>可配置项。默认值只写在这里，工具层的截图说明跟着它走。</summary>

@@ -297,14 +297,29 @@ public static class ComputerTools
 			.Append(tree.AppCount.ToString(CultureInfo.InvariantCulture))
 			.Append(" application(s), ")
 			.Append(tree.Elements.Count.ToString(CultureInfo.InvariantCulture))
-			.AppendLine(" element(s) with refs");
+			.Append(" element(s) with refs");
+		if (tree.Diff)
+		{
+			text.Append(", ")
+				.Append(tree.Changed.ToString(CultureInfo.InvariantCulture))
+				.Append(" changed, ")
+				.Append(tree.Unchanged.ToString(CultureInfo.InvariantCulture))
+				.Append(" unchanged since the last read");
+		}
+
+		text.AppendLine();
+		if (tree.Diff && tree.Unchanged > 0)
+		{
+			text.AppendLine("Rows that did not change are left out. A control that is not listed is still on screen with the same ref.");
+		}
+
 		text.AppendLine(tree.Text);
 		if (tree.Truncated)
 		{
 			text.AppendLine("The tree was cut short. The rest of the screen is still there: take a screenshot, or act on what is listed.");
 		}
 
-		text.Append("Refs belong to this snapshot only. Click or type with them in computer_act; the (x, y WxH) after a ref is the fallback pixel target.");
+		text.Append("Refs stay valid until the next read replaces them, and a control keeps its number across reads. Click or type with them in computer_act; the (x, y WxH) after a ref is the fallback pixel target.");
 
 		return new AgentToolResult
 		{
@@ -314,6 +329,8 @@ public static class ComputerTools
 				["action"] = "snapshot",
 				["applications"] = tree.AppCount,
 				["elements"] = tree.Elements.Count,
+				["changed"] = tree.Changed,
+				["unchanged"] = tree.Unchanged,
 				["truncated"] = tree.Truncated,
 			},
 		};

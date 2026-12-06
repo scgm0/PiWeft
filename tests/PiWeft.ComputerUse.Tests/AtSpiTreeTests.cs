@@ -69,6 +69,88 @@ public sealed class AtSpiTreeTests
 		Assert.Contains("\n  - push button \"b\"", tree.Text, StringComparison.Ordinal);
 	}
 
+	[Fact]
+	public void SecondReadOfTheSameDesktopReturnsOnlyChanges()
+	{
+		var nodes = new[]
+		{
+			Node("frame", "win", 0, 0, 800, 600, path: "/w", canAct: false),
+			Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok"),
+			Node("push button", "Cancel", 100, 10, 80, 40, path: "/w/cancel"),
+		};
+		var state = new AtSpiTreeState();
+
+		var first = AtSpiTree.Render(Snapshot(nodes), 4_000, 1, state);
+		Assert.False(first.Diff);
+		Assert.Equal(2, first.Elements.Count);
+		Assert.Contains("push button \"OK\"", first.Text, StringComparison.Ordinal);
+
+		var second = AtSpiTree.Render(Snapshot(nodes), 4_000, 1, state);
+		Assert.True(second.Diff);
+		Assert.Equal(0, second.Changed);
+		Assert.Equal(3, second.Unchanged);
+		Assert.Equal(string.Empty, second.Text);
+		// 没变的控件仍留在元素列表里：模型手里还有上一份快照的 ref。
+		Assert.Equal(first.Elements.Select(static element => element.Ref), second.Elements.Select(static element => element.Ref));
+	}
+
+	[Fact]
+	public void OnlyTheChangedRowIsListedAndItsRefStaysTheSame()
+	{
+		var nodes = new[]
+		{
+			Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok"),
+			Node("push button", "Cancel", 100, 10, 80, 40, path: "/w/cancel"),
+		};
+		var state = new AtSpiTreeState();
+		var first = AtSpiTree.Render(Snapshot(nodes), 4_000, 1, state);
+
+		var renamed = new[]
+		{
+			Node("push button", "Apply", 10, 10, 80, 40, path: "/w/ok"),
+			Node("push button", "Cancel", 100, 10, 80, 40, path: "/w/cancel"),
+		};
+		var second = AtSpiTree.Render(Snapshot(renamed), 4_000, 1, state);
+
+		Assert.Equal(1, second.Changed);
+		Assert.Equal(1, second.Unchanged);
+		Assert.Contains("Apply", second.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("Cancel", second.Text, StringComparison.Ordinal);
+		Assert.Equal(first.Elements[0].Ref, second.Elements[0].Ref);
+	}
+
+	[Fact]
+	public void ARefComesBackWhenItsNodeReappears()
+	{
+		var ok = Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok");
+		var state = new AtSpiTreeState();
+		var first = AtSpiTree.Render(Snapshot(ok), 4_000, 1, state);
+
+		// 中间读一次别的窗口：这个按钮不在这次快照里，下次回来要按「新增」报出来。
+		AtSpiTree.Render(Snapshot(Node("frame", "other", 0, 0, 10, 10, path: "/o", canAct: false)), 4_000, 1, state);
+		var again = AtSpiTree.Render(Snapshot(ok), 4_000, 1, state);
+
+		Assert.Equal(1, again.Changed);
+		Assert.Equal(first.Elements[0].Ref, again.Elements[0].Ref);
+	}
+
+	[Fact]
+	public void MovingAWindowKeepsTheRowOutOfTheDiffButRefreshesTheCoordinates()
+	{
+		var state = new AtSpiTreeState();
+		AtSpiTree.Render(Snapshot(Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok")), 4_000, 1, state);
+
+		// 坐标不算「变化」：窗口被拖动时整屏都在动，算进去 diff 就永远对不上。
+		// 元素列表仍回报新坐标，ref 动作本来也不看它。
+		var moved = AtSpiTree.Render(
+			Snapshot(Node("push button", "OK", 40, 60, 80, 40, path: "/w/ok")), 4_000, 1, state);
+
+		Assert.Equal(0, moved.Changed);
+		Assert.Empty(moved.Text);
+		Assert.Equal(40, moved.Elements[0].X);
+		Assert.Equal(60, moved.Elements[0].Y);
+	}
+
 	private static AtSpiSnapshot Snapshot(params AtSpiNode[] nodes) => new(nodes, nodes.Select(static node => node.App).Distinct().Count(), false);
 
 	private static AtSpiNode Node(
@@ -82,6 +164,7 @@ public sealed class AtSpiTreeTests
 		int depth = 1,
 		bool canAct = true,
 		bool focused = false,
-		bool active = false) =>
-		new(":1.1", "/x", app, depth, role, name, new AtSpiRect(x, y, width, height), canAct, focused, active);
+		bool active = false,
+		string path = "/x") =>
+		new(":1.1", path, app, depth, role, name, new AtSpiRect(x, y, width, height), canAct, focused, active);
 }

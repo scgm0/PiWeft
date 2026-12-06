@@ -56,6 +56,28 @@ Wayland 下不走 X11 路径：XWayland 的 root 窗口只包含 XWayland 应用
 - **预算**：800 个节点、每应用 200 个、48k 字符、6 秒。按应用封顶是因为一个文件网格能吃掉整份预算，让其余窗口一个都看不见。实测 25 个应用里 301 个 ref、21k 字符，抓树 774 ms，渲染 2 ms。成本几乎全在跨进程往返，所以每节点的五条查询（子节点、角色、名字、状态、范围）一起发出去，各自降级。
 - **跨进程**：节点分散在各应用的连接上，所有调用都是 D-Bus 往返。同一个节点的四条查询并发发出，否则一棵 800 节点的树要两秒多。
 
+### 连续两次读只回变化
+
+桌面反复看同一屏时，第二次起只输出变化的行，头里报 `N changed, M unchanged since the last read`：
+
+```
+# 3 application(s), 285 element(s) with refs, 2 changed, 283 unchanged since the last read
+Rows that did not change are left out. A control that is not listed is still on screen with the same ref.
+# konsole
+  - text "…"
+```
+
+未列出的控件仍在屏幕上，`ref` 编号也照旧能用：编号按节点的 `bus + path` 分配并跨读取保留，新出现的才拿新号。元素列表里保留全部可操作元素，包括这轮没输出的那些，所以 `computer_act` 用旧编号照样定位得到。
+
+两处刻意的取舍：
+
+- **坐标不参与「有没有变」的比较。** 窗口被拖动时整屏都在动，把坐标算进去 diff 就永远对不上。元素列表仍回报新坐标，而 ref 动作本来不看坐标。
+- **行内容按 `role`、`name`、`{active}`、`{focused}` 比对。** 控件文字变了、焦点移了、窗口切了，都会重新给出那一行。
+
+实测：25 个应用、285 个元素、17,292 字符的桌面，静止时再读一次输出 **0 字符**，标 285 行未变。动画时钟、光标这类每帧都变的东西会让对应行持续出现，这属于正常——它们确实变了。
+
+编号表超过 4000 项时清掉这轮没出现的键，否则长会话会一直累加。
+
 Windows 与 macOS 没有接入无障碍 API（UIA / AXUIElement），`snapshot` 在那里退回截图并说明原因。
 
 ## 坐标

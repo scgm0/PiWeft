@@ -37,6 +37,9 @@ public sealed class ComputerSession : IDisposable
 	private readonly IComputerBackend _backend;
 	private readonly ComputerOptions _options;
 	private readonly SemaphoreSlim _gate = new(1, 1);
+
+	/// <summary>上一次读到的树，用于只输出变化行、并让 ref 编号跨读取稳定。</summary>
+	private Linux.AtSpiTreeState? _treeState;
 	private int _snapshotId;
 	private int _disposed;
 	// 最近一张截图的原始尺寸（缩放前）与展示尺寸（缩放后，也就是模型看到的）。
@@ -277,7 +280,9 @@ public sealed class ComputerSession : IDisposable
 			var scale = _screenWidth > 0 && _shownWidth > 0
 				? _shownWidth / (double)_screenWidth
 				: 1d;
-			var tree = Linux.AtSpiTree.Render(snapshot, _options.TreeMaxChars, scale);
+			// 交给上一次的状态：只输出变化的行，ref 编号跨读取保持稳定。
+			_treeState ??= new Linux.AtSpiTreeState();
+			var tree = Linux.AtSpiTree.Render(snapshot, _options.TreeMaxChars, scale, _treeState);
 			// 只有树快照时也得有一套坐标基准，否则模型照树里的坐标点会被告知「还没截过图」。
 			// 用树里最大的右下角当屏幕上界：树的坐标本来就是屏幕像素，够做越界检查。
 			if (_screenWidth <= 0 || _shownWidth <= 0)
