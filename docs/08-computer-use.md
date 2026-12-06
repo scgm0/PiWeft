@@ -62,12 +62,15 @@ Wayland 下不走 X11 路径：XWayland 的 root 窗口只包含 XWayland 应用
 
 ```
 # 3 application(s), 285 element(s) with refs, 2 changed, 283 unchanged since the last read
-Rows that did not change are left out. A control that is not listed is still on screen with the same ref.
+(1 element(s) from the last read are gone)
+Rows that did not change are left out: a control that is not listed either did not change or is gone.
 # konsole
   - text "…"
 ```
 
-未列出的控件仍在屏幕上，`ref` 编号也照旧能用：编号按节点的 `bus + path` 分配并跨读取保留，新出现的才拿新号。元素列表里保留全部可操作元素，包括这轮没输出的那些，所以 `computer_act` 用旧编号照样定位得到。
+消失的控件单独报一行。它的 `ref` 在消失期间点不到（元素表里已经没有它），但编号不销毁：同一路径的控件回来时还是原来那个号。
+
+没消失、只是没变的那批，`ref` 照旧能用：编号按节点的 `bus + path` 分配并跨读取保留，新出现的才拿新号。元素列表里保留全部可操作元素，包括这轮没输出的那些，所以 `computer_act` 用旧编号照样定位得到。
 
 有三处细节：
 

@@ -189,4 +189,22 @@ public sealed class AtSpiTreeTests
 		bool active = false,
 		string path = "/x") =>
 		new(":1.1", path, app, depth, role, name, new AtSpiRect(x, y, width, height), canAct, focused, active);
+
+	[Fact]
+	public void ANodeThatDisappearsIsCountedButKeepsItsNumber()
+	{
+		var ok = Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok");
+		var cancel = Node("push button", "Cancel", 100, 10, 80, 40, path: "/w/cancel");
+		var state = new AtSpiTreeState();
+		var first = AtSpiTree.Render(Snapshot(ok, cancel), 4_000, 1, state);
+		var okRef = first.Elements[0].Ref;
+
+		var second = AtSpiTree.Render(Snapshot(ok), 4_000, 1, state);
+
+		Assert.Equal(1, second.Removed);
+		Assert.Equal(0, second.Changed);
+		Assert.Single(second.Elements);
+		// 同一个控件回来还是同一个号：路径没变，模型手里的 ref 不该白扔。
+		Assert.Equal(okRef, second.Elements[0].Ref);
+	}
 }

@@ -308,9 +308,16 @@ public static class ComputerTools
 		}
 
 		text.AppendLine();
-		if (tree.Diff && tree.Unchanged > 0)
+		if (tree.Diff && (tree.Unchanged > 0 || tree.Removed > 0))
 		{
-			text.AppendLine("Rows that did not change are left out. A control that is not listed is still on screen with the same ref.");
+			text.AppendLine("Rows that did not change are left out: a control that is not listed either did not change or is gone.");
+		}
+
+		if (tree.Removed > 0)
+		{
+			text.Append('(')
+				.Append(tree.Removed.ToString(CultureInfo.InvariantCulture))
+				.AppendLine(" element(s) from the last read are gone)");
 		}
 
 		text.AppendLine(tree.Text);

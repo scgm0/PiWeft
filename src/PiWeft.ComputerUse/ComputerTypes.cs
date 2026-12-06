@@ -176,6 +176,9 @@ public sealed record ComputerTree
 
 	/// <summary>是否只返回了变化部分。</summary>
 	public bool Diff { get; init; }
+
+	/// <summary>上一次读取里有、这次已经消失的元素数。</summary>
+	public int Removed { get; init; }
 }
 
 /// <summary>可配置项。默认值只写在这里，工具层的截图说明跟着它走。</summary>

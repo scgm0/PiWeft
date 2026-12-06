@@ -11,6 +11,7 @@ internal static class AtSpiTree
 	/// <summary>编号表的上限，超过就清掉这次没出现的键。</summary>
 	private const int RefCapacity = 4_000;
 
+
 	/// <summary>
 	/// 渲染成文本。
 	/// </summary>
@@ -142,17 +143,19 @@ internal static class AtSpiTree
 			}
 		}
 
+		var removed = 0;
 		// 截断的这次读只看到前一段树：seen 不完整，清状态会把切口之后的活控件当成消失。
 		if (state is not null && !truncated && !snapshot.Truncated)
 		{
 			// 这次没出现的键要从「上一次的行」里清掉，否则下次回来会被当成没变。
+			// 编号留着：控件关掉再开回来还是同一个控件（路径没变），旧号照样能点。
+			// 但只增不减的表要压住，长会话里见过的控件不该无限累加。
 			foreach (var stale in state.Lines.Keys.Where(key => !seen.Contains(key)).ToArray())
 			{
 				state.Lines.Remove(stale);
+				removed++;
 			}
 
-			// 编号表只增不减，长会话里见过的控件会一直累加。超过上限时丢掉这次没出现的，
-			// 那几个控件下次重现会拿新编号，代价只是多一次「已失效」提示。
 			if (state.Refs.Count > RefCapacity)
 			{
 				foreach (var stale in state.Refs.Keys.Where(key => !seen.Contains(key)).ToArray())
@@ -168,6 +171,7 @@ internal static class AtSpiTree
 			Elements = elements,
 			AppCount = snapshot.AppCount,
 			Truncated = truncated || snapshot.Truncated,
+			Removed = removed,
 			Changed = changed,
 			Unchanged = unchanged,
 			Diff = diff,
