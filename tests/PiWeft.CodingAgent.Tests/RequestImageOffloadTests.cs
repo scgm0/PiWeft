@@ -101,6 +101,28 @@ public sealed class RequestImageOffloadTests : IDisposable
 	}
 
 	[Fact]
+	public void TrimsTheAttachmentDirectoryWhenItGrowsTooLarge()
+	{
+		var directory = Path.Combine(_agentDir, RequestImageOffload.DirectoryName);
+		Directory.CreateDirectory(directory);
+		for (var index = 0; index <= RequestImageOffload.MaxFiles; index++)
+		{
+			var path = Path.Combine(directory, $"seed{index}.png");
+			File.WriteAllBytes(path, [1]);
+			File.SetLastWriteTimeUtc(path, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(index));
+		}
+
+		var messages = new Message[] { UserWithImage("oldest", 400), UserWithImage("newest", 400) };
+		RequestImageOffload.Apply(messages, 400, _agentDir);
+
+		var files = Directory.GetFiles(directory);
+		Assert.Equal(RequestImageOffload.MaxFiles, files.Length);
+		// 按修改时间从旧到新删，刚写进去的那张一定还在。
+		Assert.DoesNotContain(files, file => file.EndsWith("seed0.png", StringComparison.Ordinal));
+		Assert.Contains(files, file => file.EndsWith(".png", StringComparison.Ordinal) && !file.Contains("seed", StringComparison.Ordinal));
+	}
+
+	[Fact]
 	public void CoversToolResultAndCustomMessages()
 	{
 		var messages = new Message[]

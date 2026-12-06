@@ -8,6 +8,12 @@ internal static class ComputerCropping
 {
 	public static (int X, int Y, int Width, int Height) Clamp(int x, int y, int width, int height, int imageWidth, int imageHeight)
 	{
+		// 空图没有可裁的区域。不先挡掉的话 Math.Clamp 的 min > max 会直接抛出来。
+		if (imageWidth <= 0 || imageHeight <= 0)
+		{
+			return (0, 0, 0, 0);
+		}
+
 		var left = Math.Clamp(x, 0, imageWidth - 1);
 		var top = Math.Clamp(y, 0, imageHeight - 1);
 		var right = Math.Clamp(x + Math.Max(width, 1), left + 1, imageWidth);
@@ -17,6 +23,11 @@ internal static class ComputerCropping
 
 	public static ScreenImage Crop(ScreenImage image, int x, int y, int width, int height)
 	{
+		if (image is not { Width: > 0, Height: > 0 })
+		{
+			return image;
+		}
+
 		var (left, top, w, h) = Clamp(x, y, width, height, image.Width, image.Height);
 		if (left == 0 && top == 0 && w == image.Width && h == image.Height)
 		{

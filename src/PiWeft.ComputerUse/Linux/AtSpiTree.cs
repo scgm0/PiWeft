@@ -29,7 +29,8 @@ internal static class AtSpiTree
 	{
 		var limit = Math.Max(1_000, maxChars);
 		var text = new StringBuilder(Math.Min(limit, 48_000));
-		var elements = new List<ComputerElement>();
+		// 一次快照几百个节点：容量按节点数一次给够，省掉中途扩容时的整块复制。
+		var elements = new List<ComputerElement>(snapshot.Nodes.Count);
 		var truncated = false;
 		string? currentApp = null;
 		// 被过滤掉的中间层没有输出行，直接用节点深度当缩进会出现 2 → 8 的跳格。
@@ -40,19 +41,20 @@ internal static class AtSpiTree
 		var diff = state is { Lines.Count: > 0 };
 		var changed = 0;
 		var unchanged = 0;
-		var seen = new HashSet<string>(StringComparer.Ordinal);
+		var seen = new HashSet<string>(snapshot.Nodes.Count, StringComparer.Ordinal);
 
 
+		var headerPrinted = false;
 		foreach (var node in snapshot.Nodes)
 		{
 			var key = string.Concat(node.Bus, "|", node.Path);
 			seen.Add(key);
 
-			var appHeader = !string.Equals(currentApp, node.App, StringComparison.Ordinal);
-			if (appHeader)
+			if (!string.Equals(currentApp, node.App, StringComparison.Ordinal))
 			{
 				currentApp = node.App;
 				depths.Clear();
+				headerPrinted = false;
 			}
 
 			while (depths.Count > 0 && depths[^1] >= node.Depth)
@@ -61,7 +63,7 @@ internal static class AtSpiTree
 			}
 
 			line.Clear();
-			var indent = depths.Count;
+			var indent = Math.Min(depths.Count, 24) * 2;
 			depths.Add(node.Depth);
 			line.Append("- ").Append(node.Role.Length > 0 ? node.Role : "unknown");
 			if (node.Name.Length > 0)
@@ -80,13 +82,10 @@ internal static class AtSpiTree
 				line.Append(" {focused}");
 			}
 
-			// 行内容（不含缩进与 ref）就是「有没有变」的比较对象：窗口挪动也算变，
-			// 否则模型手里会留着一份过期的坐标。
-			var content = line.ToString();
-
+			// 编号跨读取稳定：同一个控件还是同一个号，所以编号可以直接参与「有没有变」的比较。
+			var reference = node.CanAct ? (state is null ? $"e{elements.Count + 1}" : Reference(key, state)) : string.Empty;
 			if (node.CanAct)
 			{
-				var reference = state is null ? $"e{elements.Count + 1}" : Reference(key, state);
 				line.Append(" [ref=").Append(reference).Append(']');
 				// 坐标是给 ref 点的兜底：无障碍动作失败时还能按坐标点。
 				if (node.Bounds.IsVisible)
@@ -94,53 +93,38 @@ internal static class AtSpiTree
 					line.Append(" (").Append(Scale(node.Bounds.X)).Append(", ").Append(Scale(node.Bounds.Y))
 						.Append(' ').Append(Scale(node.Bounds.Width)).Append('x').Append(Scale(node.Bounds.Height)).Append(')');
 				}
-
-				// 未变的行不写进文本，但元素要留着：模型手里可能还有上一份快照里的 ref。
-				if (diff && state!.Lines.TryGetValue(key, out var known) && known == content)
-				{
-					state.Lines[key] = content;
-					unchanged++;
-					elements.Add(Element(reference, node));
-					continue;
-				}
-
-				if (appHeader && !AppendText($"# {(node.App.Length > 0 ? node.App : "(unnamed application)")}"))
-				{
-					break;
-				}
-
-				line.Insert(0, new string(' ', Math.Min(indent, 24) * 2));
-				// 先确认这行塞得下再加元素：否则最后一个 ref 进了列表却没进文本，
-				// 模型数出来的编号和实际列表错开一位。
-				if (!AppendLine(line))
-				{
-					break;
-				}
-
-				// 首次渲染也要记下来：下一次读取才知道哪些行没变。
-				if (state is not null)
-				{
-					state.Lines[key] = content;
-				}
-
-				changed++;
-				elements.Add(Element(reference, node));
-				continue;
 			}
 
-			if (diff && state!.Lines.TryGetValue(key, out var knownRow) && knownRow == content)
+			// 整行（含编号与坐标）就是比较对象：窗口被拖动时坐标必须重新给出来，
+			// 否则模型手里留着旧坐标，ref 失效后按坐标点会点到别处。
+			var content = line.ToString();
+			if (diff && state!.Lines.TryGetValue(key, out var known) && known == content)
 			{
 				state.Lines[key] = content;
 				unchanged++;
+				if (node.CanAct)
+				{
+					elements.Add(Element(reference, node));
+				}
+
 				continue;
 			}
 
-			if (appHeader && !AppendText($"# {(node.App.Length > 0 ? node.App : "(unnamed application)")}"))
+			// 有变化行才输出应用表头，但必须是一条：省略了窗口标题行时，
+			// 后面的控件不能挂到上一个应用名下。
+			if (!headerPrinted)
 			{
-				break;
+				if (!AppendText($"# {(node.App.Length > 0 ? node.App : "(unnamed application)")}"))
+				{
+					break;
+				}
+
+				headerPrinted = true;
 			}
 
-			line.Insert(0, new string(' ', Math.Min(indent, 24) * 2));
+			line.Insert(0, new string(' ', indent));
+			// 先确认这行塞得下再加元素：否则最后一个 ref 进了列表却没进文本，
+			// 模型数出来的编号和实际列表错开一位。
 			if (!AppendLine(line))
 			{
 				break;
@@ -152,9 +136,14 @@ internal static class AtSpiTree
 			}
 
 			changed++;
+			if (node.CanAct)
+			{
+				elements.Add(Element(reference, node));
+			}
 		}
 
-		if (state is not null)
+		// 截断的这次读只看到前一段树：seen 不完整，清状态会把切口之后的活控件当成消失。
+		if (state is not null && !truncated && !snapshot.Truncated)
 		{
 			// 这次没出现的键要从「上一次的行」里清掉，否则下次回来会被当成没变。
 			foreach (var stale in state.Lines.Keys.Where(key => !seen.Contains(key)).ToArray())

@@ -16,11 +16,17 @@ internal static class RequestImageOffload
 	/// <summary>落盘目录名，位于 agent 目录下。</summary>
 	public const string DirectoryName = "attachments";
 
+	/// <summary>目录里保留的文件数上限。超过就从最旧的开始删。</summary>
+	public const int MaxFiles = 400;
+
 	/// <summary>
 	/// 从最旧开始，把超出 <paramref name="budget"/> 的图片写进
 	/// <c>&lt;agentDir&gt;/attachments</c> 并换成含路径的文本。
 	/// </summary>
-	/// <returns>替换后的消息；没有超预算、或一张都写不出去时返回原实例。</returns>
+	/// <returns>
+	/// 替换后的消息。没有超预算时返回原实例；落盘失败时仍然替换，
+	/// 只是括注里没有路径（「request image budget exceeded」），请求体一样能降下来。
+	/// </returns>
 	public static IReadOnlyList<Message> Apply(IReadOnlyList<Message> messages, int budget, string agentDir)
 	{
 		if (budget <= 0)
@@ -75,7 +81,8 @@ internal static class RequestImageOffload
 			return path;
 		}
 
-		var temporary = path + ".tmp";
+		// 临时名要唯一：两个会话同时落盘同一张图时，同名临时文件会在对方 File.Move 之前被删掉。
+		var temporary = string.Concat(path, ".", Guid.NewGuid().ToString("N"), ".tmp");
 		try
 		{
 			Directory.CreateDirectory(directory);
@@ -85,6 +92,7 @@ internal static class RequestImageOffload
 			}
 
 			File.Move(temporary, path, overwrite: true);
+			trim(directory);
 			return path;
 		}
 		catch (IOException)
@@ -111,6 +119,34 @@ internal static class RequestImageOffload
 			}
 
 			return null;
+		}
+
+		// 附件只被写它的那次请求用到，留着超过几百张就是白占磁盘。删最旧的，
+		// 上下文里那些路径会失效，但模型要图本来也得重新截一次。
+		static void trim(string directory)
+		{
+			try
+			{
+				var files = Directory.GetFiles(directory);
+				if (files.Length <= MaxFiles)
+				{
+					return;
+				}
+
+				foreach (var file in files
+					.OrderBy(static file => File.GetLastWriteTimeUtc(file))
+					.Take(files.Length - MaxFiles))
+				{
+					File.Delete(file);
+				}
+			}
+			catch (IOException)
+			{
+				// 清理失败不影响这次落盘。
+			}
+			catch (UnauthorizedAccessException)
+			{
+			}
 		}
 	}
 

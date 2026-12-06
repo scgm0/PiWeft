@@ -135,20 +135,42 @@ public sealed class AtSpiTreeTests
 	}
 
 	[Fact]
-	public void MovingAWindowKeepsTheRowOutOfTheDiffButRefreshesTheCoordinates()
+	public void MovingAWindowShowsTheRowAgainWithFreshCoordinates()
 	{
 		var state = new AtSpiTreeState();
 		AtSpiTree.Render(Snapshot(Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok")), 4_000, 1, state);
 
-		// 坐标不算「变化」：窗口被拖动时整屏都在动，算进去 diff 就永远对不上。
-		// 元素列表仍回报新坐标，ref 动作本来也不看它。
+		// 坐标参与 diff：窗口被拖动后模型手里的旧坐标会点偏，这一行必须重新给出来。
 		var moved = AtSpiTree.Render(
 			Snapshot(Node("push button", "OK", 40, 60, 80, 40, path: "/w/ok")), 4_000, 1, state);
 
-		Assert.Equal(0, moved.Changed);
-		Assert.Empty(moved.Text);
+		Assert.Equal(1, moved.Changed);
+		Assert.Contains("(40, 60 80x40)", moved.Text, StringComparison.Ordinal);
 		Assert.Equal(40, moved.Elements[0].X);
-		Assert.Equal(60, moved.Elements[0].Y);
+	}
+
+	[Fact]
+	public void TheApplicationHeaderComesBackWithTheFirstChangedRow()
+	{
+		var state = new AtSpiTreeState();
+		var nodes = new[]
+		{
+			Node("frame", "win", 0, 0, 800, 600, path: "/w", canAct: false),
+			Node("push button", "OK", 10, 10, 80, 40, path: "/w/ok"),
+		};
+		AtSpiTree.Render(Snapshot(nodes), 4_000, 1, state);
+
+		// 窗口标题行没变、按钮变了：省略标题行之后控件不能失去它所属的应用。
+		var changed = new[]
+		{
+			nodes[0],
+			Node("push button", "Apply", 10, 10, 80, 40, path: "/w/ok"),
+		};
+		var second = AtSpiTree.Render(Snapshot(changed), 4_000, 1, state);
+
+		Assert.Equal(1, second.Changed);
+		Assert.StartsWith("# app", second.Text, StringComparison.Ordinal);
+		Assert.Contains("Apply", second.Text, StringComparison.Ordinal);
 	}
 
 	private static AtSpiSnapshot Snapshot(params AtSpiNode[] nodes) => new(nodes, nodes.Select(static node => node.App).Distinct().Count(), false);
