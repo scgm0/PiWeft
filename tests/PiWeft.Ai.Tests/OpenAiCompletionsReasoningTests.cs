@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using PiWeft.Ai;
 using PiWeft.Ai.Providers.OpenAi;
+using PiWeft.Ai.Utils;
 using Xunit;
 
 namespace PiWeft.Ai.Tests;
@@ -262,6 +263,58 @@ public class OpenAiCompletionsReasoningTests
 		Assert.Equal("plan more", assistant.GetProperty("reasoning_details")[0].GetProperty("text").GetString());
 		Assert.False(assistant.TryGetProperty("reasoning", out _));
 		Assert.False(assistant.TryGetProperty("reasoning_text", out _));
+	}
+
+	[Fact]
+	public async Task GroqModelsGetNonStrictTools()
+	{
+		// Groq 只对 response_format 做约束解码：严格工具会让省略的可选参数变成 400
+		// （`missing properties: 'timeout'`）。目录里已把 supportsStrictMode 关掉，这里锁住线上结果。
+		var model = ModelRegistry.LoadDefault().Get("groq", "openai/gpt-oss-120b");
+		Assert.NotNull(model);
+		Assert.False(ModelCompat.FlagOr(model!, "supportsStrictMode", true));
+
+		var handler = new FakeHttpHandler { Responder = _ => Sse("data: [DONE]\n\n") };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var tool = new Tool
+		{
+			Name = "read",
+			Description = "read a file",
+			Parameters = new System.Text.Json.Nodes.JsonObject
+			{
+				["type"] = "object",
+				["properties"] = new System.Text.Json.Nodes.JsonObject
+				{
+					["path"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string" },
+					["offset"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "number" },
+				},
+				["required"] = new System.Text.Json.Nodes.JsonArray("path"),
+			},
+			ConstrainedSampling = new System.Text.Json.Nodes.JsonObject
+			{
+				["type"] = "json_schema",
+				["strict"] = "prefer",
+			},
+		};
+
+		var stream = provider.Stream(
+			model!,
+			new Context
+			{
+				Messages = [new UserMessage { Content = MessageContent.FromText("hi") }],
+				Tools = [tool],
+			},
+			new StreamOptions { ApiKey = "k" });
+		await foreach (var _ in stream)
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var function = document.RootElement.GetProperty("tools")[0].GetProperty("function");
+		Assert.False(function.TryGetProperty("strict", out _));
+		Assert.Equal(
+			"path",
+			string.Join(",", function.GetProperty("parameters").GetProperty("required").EnumerateArray().Select(static value => value.GetString())));
 	}
 
 	[Fact]
