@@ -59,7 +59,9 @@ public class SkillsTests : IDisposable
 		var skill = Assert.Single(skills, s => s.Name == "pdf-tools");
 		Assert.Equal("Extract text and tables from PDF files. Use when reading PDFs.", skill.Description);
 		Assert.Equal(Path.GetFullPath(path), skill.FilePath);
-		Assert.Contains("Run `pdftotext`", skill.Body);
+		// 发现阶段不驻留正文：多个活会话各存一份 SKILL.md 是纯浪费。
+		Assert.Equal(string.Empty, skill.Body);
+		Assert.Contains("Run `pdftotext`", CodingAgent.Skills.Skills.ReadBody(skill));
 		Assert.Contains("pdf-tools", skill.BaseDirectory);
 	}
 
@@ -172,7 +174,7 @@ public class SkillsTests : IDisposable
 			.EnumerateDirectories(userSkills)
 			.Select(dir => Path.Combine(dir, "SKILL.md"))
 			.Where(File.Exists)
-			.Select(CodingAgent.Skills.Skills.ParseFile)
+			.Select(static path => CodingAgent.Skills.Skills.ParseFile(path))
 			.Where(static skill => skill is not null)
 			.Select(static skill => skill!)
 			.ToList();

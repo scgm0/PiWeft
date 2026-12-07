@@ -99,7 +99,7 @@ public static partial class Skills
 				continue;
 			}
 
-			var body = skill.Body.Trim();
+			var body = ReadBody(skill).Trim();
 			var block = $"<skill name=\"{skill.Name}\" location=\"{skill.FilePath}\">\nReferences are relative to {skill.BaseDirectory}.\n\n{body}\n</skill>";
 			return args.Length > 0 ? $"{block}\n\n{args}" : block;
 		}
@@ -139,7 +139,11 @@ public static partial class Skills
 		return builder.ToString();
 	}
 
-	public static Skill? ParseFile(string path)
+	/// <param name="includeBody">
+	/// 是否把技能正文一起带上。发现流程传 <see langword="false"/>：每个活着的会话都会持有整份
+	/// 技能列表，正文常驻内存等于每个会话各存一份 SKILL.md；正文只在展开 <c>/skill:</c> 时才读。
+	/// </param>
+	public static Skill? ParseFile(string path, bool includeBody = true)
 	{
 		string text;
 		try
@@ -182,8 +186,27 @@ public static partial class Skills
 			BaseDirectory = directory,
 			DisableModelInvocation = fields.TryGetValue("disable-model-invocation", out var disabled) &&
 				disabled.Equals("true", StringComparison.OrdinalIgnoreCase),
-			Body = body,
+			Body = includeBody ? body : string.Empty,
 		};
+	}
+
+	/// 技能的正文：发现时不留，展开命令时按需从文件读一次。
+	public static string ReadBody(Skill skill)
+	{
+		if (skill.Body.Length > 0)
+		{
+			return skill.Body;
+		}
+
+		try
+		{
+			var (fields, body) = ParseFrontmatter(File.ReadAllText(skill.FilePath));
+			return fields is null ? string.Empty : body;
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			return string.Empty;
+		}
 	}
 
 	public static (Dictionary<string, string>? Fields, string Body) ParseFrontmatter(string text)
@@ -254,7 +277,7 @@ public static partial class Skills
 			return;
 		}
 
-		var skill = ParseFile(full);
+		var skill = ParseFile(full, includeBody: false);
 		if (skill is null)
 		{
 			return;
