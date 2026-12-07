@@ -29,6 +29,12 @@ public sealed partial class CodingAgentSession
 			return enabled ? "任务板已经开着。" : "任务板已经关着。";
 		}
 
+		// 运行中换工具面会让这一轮后半段看到另一套声明：与 /team 一样等收尾。
+		if (IsStreaming || IsCompacting)
+		{
+			return "Wait for the current response to finish before switching the task board.";
+		}
+
 		ApplyTeamMode(enabled, persist: true);
 		return enabled
 			? "任务板已打开：父会话与之后开出的子代理都有 team_task_*；已经开着的子代理保持原来的工具集。"
@@ -58,9 +64,13 @@ public sealed partial class CodingAgentSession
 		bool? persisted = null;
 		foreach (var entry in Session.GetBranch())
 		{
-			if (entry is CustomEntry { CustomType: TeamEntryType } custom && custom.Data is JsonObject data)
+			// 手改过的会话文件不能把会话打开搞崩：类型不对就当没写。
+			if (entry is CustomEntry { CustomType: TeamEntryType } custom &&
+				custom.Data is JsonObject data &&
+				data["enabled"] is JsonValue enabledValue &&
+				enabledValue.TryGetValue(out bool enabled))
 			{
-				persisted = data["enabled"]?.GetValue<bool>();
+				persisted = enabled;
 			}
 		}
 

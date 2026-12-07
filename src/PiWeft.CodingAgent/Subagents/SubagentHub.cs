@@ -588,8 +588,11 @@ public sealed class SubagentHub : IDisposable
 	private readonly int _maxActive;
 	private readonly int _maxSpawns;
 	private readonly int _depth;
-	// 运行期可开关：/team 与卡片上的开关都落在这里，React 引用一次赋值即可。
-	private volatile TeamBoard? _team;
+	// 运行期可开关：/team 与卡片上的开关都落在这里。
+	// 板子对象一次建好就不再换：已经拿着它的子代理工具闭包会一直写同一份，
+	// 换新实例会让旧闭包把旧 revision 写回会话文件，重启后任务倒退。
+	private volatile TeamBoard? _teamBoard;
+	private volatile bool _teamEnabled;
 	private readonly TimeSpan _coalesce;
 	private readonly Lock _gate = new();
 	private readonly Dictionary<string, RunState> _runs = new(StringComparer.Ordinal);
@@ -619,34 +622,33 @@ public sealed class SubagentHub : IDisposable
 		_maxSpawns = Math.Max(1, _limits.MaxSpawns);
 		_coalesce = coalesce ?? TimeSpan.FromMilliseconds(200);
 		Restore();
-		_team = _limits.Team ? new TeamBoard(owner, IsTeamMember, SessionIdOfMember) : null;
+		_teamEnabled = _limits.Team;
+		if (_teamEnabled)
+		{
+			_teamBoard = new TeamBoard(owner, IsTeamMember, SessionIdOfMember);
+		}
 	}
 
-	/// <summary>共享任务板；Team 模式关闭时为 null。</summary>
-	public TeamBoard? Team => _team;
+	/// <summary>共享任务板；Team 模式关闭时为 null。关掉只关工具与界面，板子实例仍在。</summary>
+	public TeamBoard? Team => _teamEnabled ? _teamBoard : null;
 
 	/// <summary>开关任务板。关掉时丢弃内存中的板子，任务快照仍在会话文件里，再打开时按快照恢复。</summary>
 	/// <returns>打开后是否有板子。</returns>
 	public bool SetTeamEnabled(bool enabled)
 	{
-		bool result;
 		lock (_gate)
 		{
 			if (enabled)
 			{
-				_team ??= new TeamBoard(_owner, IsTeamMember, SessionIdOfMember);
-			}
-			else
-			{
-				_team = null;
+				_teamBoard ??= new TeamBoard(_owner, IsTeamMember, SessionIdOfMember);
 			}
 
-			result = _team is not null;
+			_teamEnabled = enabled;
 		}
 
 		// 通知放在锁外：订阅方会往 UI 线程派发，不能在 hub 的锁里跑。
 		Changed?.Invoke();
-		return result;
+		return enabled;
 	}
 
 	/// <summary>成员名字 → 子会话 id；重新指派时一起记下，任务不会因为同名被认错人。</summary>
@@ -1775,8 +1777,11 @@ public sealed class SubagentHub : IDisposable
 
 			// 严格模式：同一工作目录的写子代理串行。默认 0 表示不限；隔离副本不占父工作区名额。
 			var writer = IsWriter(definition);
+			// 会话 id 可能为空或很短（外部工具写出的会话）：切片前先看一眼长度。
+			var ownerSessionId = _owner.Session.SessionId;
+			var shortOwnerId = ownerSessionId is { Length: >= 8 } ? ownerSessionId[..8] : ownerSessionId;
 			worktreeBranch = worktree
-				? $"piweft/{name}-{_owner.Session.SessionId[..8]}"
+				? $"piweft/{name}-{shortOwnerId}"
 				: null;
 			IDisposable? writerLease = null;
 			if (writer && !worktree && !WorkspaceWriterGate.TryAcquire(_owner.Cwd, _limits.MaxWriters, out writerLease))
@@ -2340,12 +2345,12 @@ public sealed class SubagentHub : IDisposable
 	/// 任务板没开时返回 null，不占字段。
 	private JsonArray? TeamTasksJson(string owner)
 	{
-		if (_team is null)
+		if (Team is not { } team)
 		{
 			return null;
 		}
 
-		var tasks = _team.Tasks
+		var tasks = team.Tasks
 			.Where(task => task.Status == TeamTaskStatus.InProgress &&
 				string.Equals(task.Owner, owner, StringComparison.Ordinal))
 			.ToArray();

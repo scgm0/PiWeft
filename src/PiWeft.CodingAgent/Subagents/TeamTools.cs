@@ -243,6 +243,12 @@ public static class TeamTools
 
 	private static IReadOnlyList<string>? ReadStrings(JsonNode? node)
 	{
+		// 单个字符串当一项：模型写 `blocked_by: "task-1"` 时不该静默变成「没有依赖」。
+		if (node is JsonValue single && single.TryGetValue<string>(out var one))
+		{
+			return one.Length > 0 ? [one] : null;
+		}
+
 		if (node is not JsonArray array)
 		{
 			return null;

@@ -138,6 +138,7 @@ public sealed class TeamBoard
 			return Fail("description must be at most 16384 characters", "TEAM_INVALID_ARGUMENT");
 		}
 
+		TeamOutcome outcome;
 		lock (_gate)
 		{
 			if (_tasks.Count(static task => task.Status != TeamTaskStatus.Deleted) >= MaxTasks)
@@ -170,8 +171,12 @@ public sealed class TeamBoard
 				UpdatedAt = now,
 			};
 			_tasks.Add(task);
-			return Success(task, Persist(task));
+			outcome = Success(task, Persist(task));
 		}
+
+		// 通知在锁外：订阅方会往 UI 线程派发，不能在板子的锁里跑。
+		Changed?.Invoke();
+		return outcome;
 	}
 
 	/// <summary>列出未删除任务；status / owner / unowned 过滤。</summary>
@@ -265,6 +270,12 @@ public sealed class TeamBoard
 		string? callerSessionId = null)
 	{
 		var verb = (action ?? string.Empty).Trim().ToLowerInvariant();
+		// 重新指派要问 hub 谁能当成员：必须在拿板子锁之前问，否则与 hub 的锁形成 ABBA。
+		var reassignTarget = verb == "reassign" ? (owner ?? string.Empty).Trim() : null;
+		var reassignMember = reassignTarget is not { Length: > 0 } || _isMember(reassignTarget);
+		var reassignSessionId = reassignTarget is { Length: > 0 } ? _sessionIdOf?.Invoke(reassignTarget) : null;
+
+		TeamOutcome outcome;
 		lock (_gate)
 		{
 			var task = FindLocked(id);
@@ -278,6 +289,12 @@ public sealed class TeamBoard
 				return Fail(
 					$"stale team task \"{id}\" revision {expectedRevision}; current revision is {task.Revision}",
 					"TEAM_TASK_STALE_REVISION");
+			}
+
+			// 墓碑只认 reopen / delete：否则删掉的任务能被改回 completed，从列表里冒出来。
+			if (task.Status == TeamTaskStatus.Deleted && verb is not ("reopen" or "delete"))
+			{
+				return Fail($"task {task.Id} is deleted; reopen it before changing it", "TEAM_TASK_DELETED");
 			}
 
 			var isLead = string.Equals(caller, "lead", StringComparison.Ordinal);
@@ -422,8 +439,8 @@ public sealed class TeamBoard
 						return Fail("only the lead can reassign tasks", "TEAM_UNAUTHORIZED");
 					}
 
-					var target = (owner ?? string.Empty).Trim();
-					if (target.Length > 0 && !_isMember(target))
+					var target = reassignTarget!;
+					if (target.Length > 0 && !reassignMember)
 					{
 						return Fail($"unknown team member \"{target}\"", "TEAM_INVALID_ARGUMENT");
 					}
@@ -432,7 +449,7 @@ public sealed class TeamBoard
 						? task with
 						{
 							Owner = target,
-							OwnerSessionId = _sessionIdOf?.Invoke(target),
+							OwnerSessionId = reassignSessionId,
 							Status = TeamTaskStatus.InProgress,
 						}
 						: task with { Owner = null, OwnerSessionId = null, Status = TeamTaskStatus.Pending };
@@ -463,8 +480,11 @@ public sealed class TeamBoard
 			};
 			var index = _tasks.FindIndex(candidate => string.Equals(candidate.Id, task.Id, StringComparison.Ordinal));
 			_tasks[index] = next;
-			return Success(next, Persist(next));
+			outcome = Success(next, Persist(next));
 		}
+
+		Changed?.Invoke();
+		return outcome;
 	}
 
 	/// <summary>任务是否 pending 且依赖全部完成。</summary>
@@ -476,9 +496,11 @@ public sealed class TeamBoard
 		}
 	}
 
+	// 依赖被删掉时不再挡着：墓碑永远不会 completed，按完成算（或整条移除，见 ValidateDependencies）。
 	private bool ReadyLocked(TeamTask task) =>
 		task.Status == TeamTaskStatus.Pending &&
-		task.BlockedBy.All(id => FindLocked(id) is { Status: TeamTaskStatus.Completed });
+		task.BlockedBy.All(id => FindLocked(id) is not { } dependency ||
+			dependency.Status is TeamTaskStatus.Completed or TeamTaskStatus.Deleted);
 
 	private TeamTask? FindLocked(string id)
 	{
@@ -511,9 +533,14 @@ public sealed class TeamBoard
 				return ("a task cannot depend on itself", []);
 			}
 
-			if (FindLocked(id) is null)
+			if (FindLocked(id) is not { } dependency)
 			{
 				return ($"dependency \"{id}\" not found", []);
+			}
+
+			if (dependency.Status == TeamTaskStatus.Deleted)
+			{
+				return ($"dependency \"{id}\" was deleted", []);
 			}
 
 			if (!ids.Contains(id, StringComparer.Ordinal))
@@ -718,12 +745,12 @@ public sealed class TeamBoard
 				["createdAt"] = task.CreatedAt,
 				["updatedAt"] = task.UpdatedAt,
 			});
-			Changed?.Invoke();
 			return true;
 		}
-		catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException)
+		catch (Exception)
 		{
 			// 落盘失败不丢内存里的任务，也不假装成功：调用方把「未确认」写进结果。
+			// 不按异常类型挑：只读文件、路径被删、会话已释放都表现为写不进去，结果一样。
 			return false;
 		}
 	}

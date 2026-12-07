@@ -24,7 +24,9 @@ public sealed partial class CodingAgentSession
 	/// 上一次落盘的目标全文：目标不变时条目省略 objective，避免 32 轮堆 32 份原文。
 	/// 只在 <see cref="_goalGate"/> 内读写。
 	private string _persistedGoalObjective = string.Empty;
-	private volatile bool _pendingModeTurn;
+	/// 0/1：有待跑的续轮。读与清用 Interlocked：volatile bool 的「读后置 false」
+	/// 会丢掉恰好落在这两步之间的生产者。
+	private int _pendingModeTurn;
 	/// 0/1：续轮循环单入。两次 Prompt 收尾与后台恢复可能同时进来。
 	private int _drainingModeTurn;
 
@@ -36,7 +38,8 @@ public sealed partial class CodingAgentSession
 	private volatile bool _planToolSubmitted;
 
 	/// 计划评审选单里的修改意见：它要起一轮普通回复，不受「目标暂停/执行结束」栅栏约束。
-	private volatile bool _pendingFeedbackTurn;
+	/// 0/1：有待跑的评审意见轮；与 _pendingModeTurn 同样的读清竞态。
+	private int _pendingFeedbackTurn;
 
 	/// 最新一条目标续轮消息的条目 id。续轮每轮写一条，历史里会堆 Round 行；
 	/// 追加新的一条时把旧的从模型投影里摘掉，会话文件不动。
@@ -62,7 +65,7 @@ public sealed partial class CodingAgentSession
 		_planExecution = true;
 		// ApplyTools 会重建系统提示，此时 execution 段与步骤都已就位。
 		ApplyTools();
-		_pendingModeTurn = true;
+		Interlocked.Exchange(ref _pendingModeTurn, 1);
 		PublishPlanWidget();
 		PersistPlanState();
 
@@ -150,7 +153,7 @@ public sealed partial class CodingAgentSession
 
 		_planExecution = false;
 		// 已排上的执行轮不再起跑：结束执行后不该再自动发一轮请求。
-		_pendingModeTurn = false;
+		Interlocked.Exchange(ref _pendingModeTurn, 0);
 		if (!keepSteps)
 		{
 			_planSteps.Clear();
@@ -656,8 +659,8 @@ public sealed partial class CodingAgentSession
 					Content = MessageContent.FromText(feedback),
 					Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 				});
-				_pendingFeedbackTurn = true;
-				_pendingModeTurn = true;
+				Interlocked.Exchange(ref _pendingFeedbackTurn, 1);
+				Interlocked.Exchange(ref _pendingModeTurn, 1);
 				return;
 			}
 
@@ -900,7 +903,7 @@ public sealed partial class CodingAgentSession
 			GoalMode.ContinueRole,
 			MessageContent.FromText(GoalMode.ContinuationText(_goal)),
 			display: false);
-		_pendingModeTurn = true;
+		Interlocked.Exchange(ref _pendingModeTurn, 1);
 		if (previous is { Length: > 0 })
 		{
 			DropGoalContinuation(previous);
@@ -984,7 +987,7 @@ public sealed partial class CodingAgentSession
 	/// 计划执行要一轮新的模型请求：本轮已经完全收尾后才能开始。
 	private async Task RunPendingModeTurnAsync(CancellationToken cancellationToken)
 	{
-		if (!_pendingModeTurn || Interlocked.CompareExchange(ref _drainingModeTurn, 1, 0) == 1)
+		if (Volatile.Read(ref _pendingModeTurn) == 0 || Interlocked.CompareExchange(ref _drainingModeTurn, 1, 0) == 1)
 		{
 			return;
 		}
@@ -992,11 +995,9 @@ public sealed partial class CodingAgentSession
 		{
 			// 一轮接一轮：嵌套的 ContinueAsync 走到这里会直接返回（防重入），
 			// 由最外层循环继续把新排上的续轮跑完，否则第三轮起会停住。
-			while (_pendingModeTurn)
+			while (Interlocked.Exchange(ref _pendingModeTurn, 0) == 1)
 			{
-				_pendingModeTurn = false;
-				var feedback = _pendingFeedbackTurn;
-				_pendingFeedbackTurn = false;
+				var feedback = Interlocked.Exchange(ref _pendingFeedbackTurn, 0) == 1;
 				// 排队后用户可能已经暂停/清除目标或结束了计划执行：这一轮不再起跑。
 				// 不复查的话，暂停后仍会多跑一轮，表现为「停了还在动」。
 				// 计划评审意见是用户主动提交的，放行。
@@ -1017,7 +1018,7 @@ public sealed partial class CodingAgentSession
 		}
 
 		// 生产者在循环退出与复位之间置的 pending 不能丢：复位后复查一次。
-		if (_pendingModeTurn)
+		if (Volatile.Read(ref _pendingModeTurn) == 1)
 		{
 			await RunPendingModeTurnAsync(cancellationToken).ConfigureAwait(false);
 		}
