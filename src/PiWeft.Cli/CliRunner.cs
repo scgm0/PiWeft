@@ -373,6 +373,74 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		return 0;
 	}
 
+	/// OSC 7577 的发送端：只在命令变化时发；退出时清除并给用户打印可抄的命令。
+	private sealed class ProgramResumeReporter(string token, TextWriter output)
+	{
+		private string? _reported;
+
+		public void Report(CodingAgentSession session)
+		{
+			var argv = ResumeArgv(session);
+			var key = argv is null ? string.Empty : string.Join("\u0000", argv);
+			if (key == _reported)
+			{
+				return;
+			}
+
+			_reported = key;
+			output.Write(argv is null || argv.Length == 0
+				? ProgramResume.Clear(token)
+				: ProgramResume.Report(token, argv, session.Cwd));
+			output.Flush();
+		}
+
+		public void Finish(CodingAgentSession session)
+		{
+			output.Write(ProgramResume.Clear(token));
+			output.Flush();
+			if (ResumeArgv(session) is { Length: > 0 } argv)
+			{
+				output.WriteLine($"To resume this session:\n{ProgramResume.FormatCommand(argv)}");
+			}
+		}
+
+		/// 与 pi 相同：非默认 agent 目录、自定义 session 目录都写回参数；会话目录里按 id 找，
+		/// 从别处打开的文件按路径找（id 只在会话目录里搜）。
+		private static string[]? ResumeArgv(CodingAgentSession session)
+		{
+			var file = session.Session.SessionFile;
+			if (file is null || !File.Exists(file))
+			{
+				return null;
+			}
+
+			var argv = new List<string> { "pi" };
+			if (Environment.GetEnvironmentVariable(SessionPaths.EnvAgentDir) is { Length: > 0 } agentDir)
+			{
+				argv.Add("--agent-dir");
+				argv.Add(agentDir);
+			}
+
+			var sessionDir = session.Session.SessionDir;
+			if (!string.Equals(
+				Path.GetFullPath(sessionDir),
+				Path.GetFullPath(SessionPaths.GetDefaultSessionDir(session.Cwd)),
+				StringComparison.Ordinal))
+			{
+				argv.Add("--session-dir");
+				argv.Add(sessionDir);
+			}
+
+			var inSessionDir = string.Equals(
+				Path.GetFullPath(Path.GetDirectoryName(file)!),
+				Path.GetFullPath(sessionDir),
+				StringComparison.Ordinal);
+			argv.Add("--session");
+			argv.Add(inSessionDir ? session.Session.SessionId : file);
+			return [.. argv];
+		}
+	}
+
 	public const string RpcContractVersion = "1.3.0";
 
 	/// `--version` 报告的是**兼容的 pi 版本**，不是本端口的契约版本：PiDeck 拿它做功能门槛
@@ -1624,6 +1692,11 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 	private async Task<int> RunInteractiveAsync(CliArguments arguments, string cwd, TextReader input, CancellationToken cancellationToken)
 	{
+		// 终端给了 OSC 7577 的 token 才报告：没 token 就没人校验，不发序列。
+		var resumeReporter = ProgramResume.TakeToken() is { } resumeToken
+			? new ProgramResumeReporter(resumeToken, output)
+			: null;
+
 		using var session = environment.CreateSession(
 			arguments,
 			cwd,
@@ -1637,6 +1710,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		ReportWarnings(session);
 
 		error.WriteLine($"pi (PiWeft) — model {session.Model.Provider}/{session.Model.Id}. Type /exit to quit.");
+		resumeReporter?.Report(session);
 
 		// 交互模式不读管道 stdin（会把 TTY 阻塞），但 <c>@file</c> 附件仍作为第一条提示发出。
 		if (arguments.FileArgs.Count > 0)
@@ -1647,6 +1721,9 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 		while (!cancellationToken.IsCancellationRequested)
 		{
+			// 会话文件在第一条消息写入后才出现，切换会话后命令也会变：每轮看一眼，只在变化时发。
+			resumeReporter?.Report(session);
+
 			error.Write("> ");
 			error.Flush();
 
@@ -1823,6 +1900,8 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 			// 技能命令与提示词模板由 session.PromptAsync 展开，交互模式不再重复展开。
 			await RunAndPrintAsync(session, trimmed, cancellationToken).ConfigureAwait(false);
 		}
+
+		resumeReporter?.Finish(session);
 
 		return 0;
 	}
