@@ -475,6 +475,68 @@ public sealed class CodeModeToolTests : IDisposable
 		Assert.Contains("context.state", Text(result));
 	}
 
+	private sealed class CapturingImagesProvider(List<ImageGenerationRequest> captured) : IImageApiProvider
+	{
+		public const string ApiId = "fake-images-api";
+
+		public string Api => ApiId;
+
+		public Task<ImageGenerationResult> GenerateAsync(
+			Model model,
+			ImageGenerationRequest request,
+			ProviderRequestOptions options,
+			CancellationToken cancellationToken = default)
+		{
+			captured.Add(request);
+			return Task.FromResult(new ImageGenerationResult
+			{
+				Api = model.Api,
+				Provider = model.Provider,
+				Model = model.Id,
+			});
+		}
+	}
+
+	[Fact]
+	public async Task Execute_GenerateImagesForwardsAspectRatioAndSize()
+	{
+		var captured = new List<ImageGenerationRequest>();
+		var images = new ImagesGateway();
+		images.Register(new CapturingImagesProvider(captured));
+		using var session = CreateSession(ModelCallRegistry(), images: images);
+		var codemode = session.Tools.Single(static tool => tool.Name == CodeModeTool.Name);
+
+		var result = await codemode.Execute(Invoke(CodeModeTool.Name, """
+			const imageModel = models.getModelOfType("image", "test", "fake-image");
+			await models.generateImages(
+			  imageModel,
+			  { input: [{ type: "text", text: "a cat" }] },
+			  { aspectRatio: "16:9", size: "2K" });
+			"""));
+
+		Assert.False(result.IsError, Text(result));
+		var request = Assert.Single(captured);
+		Assert.Equal("16:9", request.AspectRatio);
+		Assert.Equal("2K", request.Size);
+	}
+
+	[Fact]
+	public async Task Execute_GenerateImagesRejectsUnknownOptions()
+	{
+		var images = new ImagesGateway();
+		images.Register(new FakeImagesProvider());
+		using var session = CreateSession(ModelCallRegistry(), images: images);
+		var codemode = session.Tools.Single(static tool => tool.Name == CodeModeTool.Name);
+
+		var result = await codemode.Execute(Invoke(CodeModeTool.Name, """
+			const imageModel = models.getModelOfType("image", "test", "fake-image");
+			await models.generateImages(imageModel, { input: [{ type: "text", text: "a cat" }] }, { seed: 1 });
+			"""));
+
+		Assert.True(result.IsError);
+		Assert.Contains("does not accept options.seed", Text(result));
+	}
+
 	[Fact]
 	public async Task Execute_SavesImagesBesideTheirPathLabel()
 	{

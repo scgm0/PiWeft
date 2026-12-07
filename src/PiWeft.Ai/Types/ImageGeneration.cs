@@ -5,6 +5,12 @@ namespace PiWeft.Ai;
 public sealed record ImageGenerationRequest
 {
 	public IReadOnlyList<ContentBlock> Input { get; init; } = [];
+
+	/// 供应商原样收下的宽高比，如 <c>16:9</c>；取值取决于模型。
+	public string? AspectRatio { get; init; }
+
+	/// 分辨率档位，如 <c>1K</c> / <c>2K</c>；供应商原样收下。
+	public string? Size { get; init; }
 }
 
 public sealed record ImageGenerationResult
@@ -102,5 +108,82 @@ internal static class ImageJson
 
 		var semicolon = url.IndexOf(';', StringComparison.Ordinal);
 		return semicolon > 5 ? url[5..semicolon] : null;
+	}
+
+	/// <summary>OpenRouter 风格的错误体：<c>{"message":"..."}</c> 或 <c>{"code":...}</c>。</summary>
+	public static string? ErrorMessage(JsonNode? error) =>
+		String(error?["message"])?.Trim() is { Length: > 0 } message
+			? message
+			: String(error?["code"])?.Trim() is { Length: > 0 } code
+				? $"Provider error ({code})"
+				: null;
+
+	/// <summary>
+	/// 用量：prompt/completion 与缓存字段按 pi 的口径拆开。
+	/// <paramref name="allowDirectCost"/> 对应 POST /images 可能直接给 <c>usage.cost</c> 的情形。
+	/// </summary>
+	public static Usage ParseUsage(JsonNode? raw, Model model, bool allowDirectCost = false)
+	{
+		var prompt = Long(raw?["prompt_tokens"]);
+		var completion = Long(raw?["completion_tokens"]);
+		var cacheWrite = Long(raw?["prompt_tokens_details"]?["cache_write_tokens"]);
+		var cached = Long(raw?["prompt_tokens_details"]?["cached_tokens"]);
+		var cacheRead = Math.Max(0, cached - cacheWrite);
+		var input = prompt > 0 ? Math.Max(0, prompt - cacheRead - cacheWrite) : 0;
+		var usage = CostCalculator.Calculate(model, new Usage
+		{
+			Input = input,
+			Output = completion,
+			CacheRead = cacheRead,
+			CacheWrite = cacheWrite,
+			TotalTokens = Math.Max(0, prompt) + Math.Max(0, completion),
+		});
+
+		if (allowDirectCost && raw?["is_byok"] is null && raw?["cost"] is JsonValue cost &&
+			cost.TryGetValue<double>(out var total) && total >= 0)
+		{
+			// 没有 is_byok 时直接报的是总价，不做逐项拆分。
+			usage = usage with { Cost = usage.Cost with { Total = total } };
+		}
+
+		return usage;
+	}
+
+	public static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
+	{
+		foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+		{
+			request.Headers.TryAddWithoutValidation(name, value);
+		}
+	}
+
+	public static void ApplyNullableHeaders(
+		HttpRequestMessage request,
+		IReadOnlyDictionary<string, string?>? headers)
+	{
+		foreach (var (name, value) in headers ?? new Dictionary<string, string?>())
+		{
+			if (value is null)
+			{
+				request.Headers.Remove(name);
+			}
+			else
+			{
+				request.Headers.TryAddWithoutValidation(name, value);
+			}
+		}
+	}
+
+	/// <summary>构造 OpenAI 兼容 JSON 请求头：bearer、accept、user-agent、模型头与会话头。</summary>
+	public static void ApplyJsonRequestHeaders(
+		HttpRequestMessage request,
+		string apiKey,
+		Model model,
+		ProviderRequestOptions options)
+	{
+		request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+		request.Headers.TryAddWithoutValidation("accept", "application/json");
+		ApplyHeaders(request, model.Headers);
+		ApplyNullableHeaders(request, options.Headers);
 	}
 }

@@ -247,13 +247,13 @@ public class ModelsFileTests : IDisposable
 			"""
 			{
 			  "modelOverrides": {
-			    "claude-sonnet-4-5": { "name": "Sonnet (proxied)", "maxTokens": 1234 }
+			    "claude-sonnet-5": { "name": "Sonnet (proxied)", "maxTokens": 1234 }
 			  }
 			}
 			""");
 
 		var registry = ModelRegistry.LoadDefault();
-		var before = registry.Resolve("anthropic", "claude-sonnet-4-5");
+		var before = registry.Resolve("anthropic", "claude-sonnet-5");
 		Assert.NotNull(before);
 
 		var applied = ModelsFileLoader.ApplyOverrides(
@@ -264,7 +264,7 @@ public class ModelsFileTests : IDisposable
 		// The id may exist on several providers; each match is overridden.
 		Assert.True(applied >= 1);
 
-		var after = registry.Resolve("anthropic", "claude-sonnet-4-5")!;
+		var after = registry.Resolve("anthropic", "claude-sonnet-5")!;
 		Assert.Equal("Sonnet (proxied)", after.Name);
 		Assert.Equal(1234, after.MaxTokens);
 		// Fields the override does not mention are untouched.
@@ -297,7 +297,7 @@ public class ModelsFileTests : IDisposable
 			  "providers": {
 			    "anthropic": {
 			      "modelOverrides": {
-			        "claude-sonnet-4-5": { "name": "Provider override", "maxTokens": 777 }
+			        "claude-sonnet-5": { "name": "Provider override", "maxTokens": 777 }
 			      }
 			    }
 			  }
@@ -308,7 +308,7 @@ public class ModelsFileTests : IDisposable
 		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir));
 
 		Assert.True(ModelsFileLoader.ApplyOverrides(registry, file, null) >= 1);
-		var model = registry.Resolve("anthropic", "claude-sonnet-4-5")!;
+		var model = registry.Resolve("anthropic", "claude-sonnet-5")!;
 		Assert.Equal("Provider override", model.Name);
 		Assert.Equal(777, model.MaxTokens);
 	}
@@ -322,7 +322,7 @@ public class ModelsFileTests : IDisposable
 		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir));
 		Assert.True(ModelsFileLoader.ApplyProviderSettings(registry, file, null) > 0);
 
-		Assert.Equal("https://proxy.example.test/v1", registry.Resolve("anthropic", "claude-sonnet-4-5")!.BaseUrl);
+		Assert.Equal("https://proxy.example.test/v1", registry.Resolve("anthropic", "claude-sonnet-5")!.BaseUrl);
 	}
 
 	[Fact]
@@ -334,7 +334,7 @@ public class ModelsFileTests : IDisposable
 		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir));
 		Assert.True(ModelsFileLoader.ApplyProviderSettings(registry, file, null) > 0);
 
-		var model = registry.Resolve("anthropic", "claude-sonnet-4-5")!;
+		var model = registry.Resolve("anthropic", "claude-sonnet-5")!;
 		Assert.Equal("https://piweft.example/", model.Headers!["X-App-URL"]);
 		Assert.Equal("yes", model.Headers["X-Provider"]);
 	}
@@ -347,7 +347,7 @@ public class ModelsFileTests : IDisposable
 		var registry = ModelRegistry.LoadDefault();
 		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir));
 		Assert.True(ModelsFileLoader.ApplyProviderSettings(registry, file, null) > 0);
-		Assert.True(registry.Resolve("anthropic", "claude-sonnet-4-5")!.AuthHeader);
+		Assert.True(registry.Resolve("anthropic", "claude-sonnet-5")!.AuthHeader);
 
 		var custom = ModelsFileLoader.Load(AgentDir, AgentDir).Models.Single(model => model.Id == "custom-with-auth");
 		Assert.True(custom.AuthHeader);
@@ -383,7 +383,7 @@ public class ModelsFileTests : IDisposable
 	public void PartialCostOverrideKeepsUnmentionedRates()
 	{
 		var registry = ModelRegistry.LoadDefault();
-		var before = registry.Resolve("anthropic", "claude-sonnet-4-5")!;
+		var before = registry.Resolve("anthropic", "claude-sonnet-5")!;
 		var file = new ModelsFile
 		{
 			Providers = new Dictionary<string, ModelsProviderEntry>
@@ -392,14 +392,14 @@ public class ModelsFileTests : IDisposable
 				{
 					ModelOverrides = new Dictionary<string, ModelsOverrideEntry>
 					{
-						["claude-sonnet-4-5"] = new() { Cost = new ModelCostPatch { Input = 99 } },
+						["claude-sonnet-5"] = new() { Cost = new ModelCostPatch { Input = 99 } },
 					},
 				},
 			},
 		};
 
 		ModelsFileLoader.ApplyOverrides(registry, file, null);
-		var after = registry.Resolve("anthropic", "claude-sonnet-4-5")!;
+		var after = registry.Resolve("anthropic", "claude-sonnet-5")!;
 
 		Assert.Equal(99, after.Cost.Input);
 		Assert.Equal(before.Cost.Output, after.Cost.Output);

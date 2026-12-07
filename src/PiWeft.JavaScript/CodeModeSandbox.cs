@@ -310,7 +310,18 @@ public sealed class CodeModeSandbox
 			};
 			lock (modelCalls) modelCalls.Add(record);
 			Interlocked.Increment(ref pendingCalls);
-			_ = InvokeModelAsync(modelCall, operation, args.At(1).AsString(), args.At(2).AsString(), args.At(3).AsString(), record, manual, token);
+			// 第五个参数是生图的 options（aspectRatio / size）；不是每次都传。
+			var optionsJson = args.Length > 4 && args.At(4).IsString() ? args.At(4).AsString() : null;
+			_ = InvokeModelAsync(
+				modelCall,
+				operation,
+				args.At(1).AsString(),
+				args.At(2).AsString(),
+				args.At(3).AsString(),
+				optionsJson,
+				record,
+				manual,
+				token);
 			return manual.Promise;
 		}));
 
@@ -320,6 +331,7 @@ public sealed class CodeModeSandbox
 			string provider,
 			string id,
 			string contextJson,
+			string? optionsJson,
 			ModelCallRecord record,
 			Jint.Native.Promise.ManualPromise manual,
 			CancellationToken cancellationToken)
@@ -337,6 +349,7 @@ public sealed class CodeModeSandbox
 						Provider = provider,
 						Id = id,
 						Context = context,
+						Options = optionsJson is null ? null : ParseContextJson(optionsJson),
 					}, cancellationToken).ConfigureAwait(false);
 
 					record.Status = result.Status;

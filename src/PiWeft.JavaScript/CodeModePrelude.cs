@@ -249,7 +249,7 @@ internal static class CodeModePrelude
 			}
 
 			// 分类与生图：模型对象来自上面的目录查询，context 形状由宿主校验。
-			function modelCall(operation, model, context) {
+			function modelCall(operation, model, context, options) {
 				const label = "models." + operation;
 				if (model === undefined || model === null || typeof model !== "object" || Array.isArray(model) ||
 					typeof model.provider !== "string" || typeof model.id !== "string") {
@@ -261,7 +261,40 @@ internal static class CodeModePrelude
 				} catch (error) {
 					throw new TypeErrorCtor(label + "() context is not JSON-serializable: " + format(error));
 				}
-				return hostModelCall(operation, model.provider, model.id, json === undefined ? "null" : json).then(parse);
+				let optionsJson;
+				if (options !== undefined && options !== null) {
+					const checked = imagesOptions(label, options);
+					try {
+						optionsJson = stringify(checked);
+					} catch (error) {
+						throw new TypeErrorCtor(label + "() options are not JSON-serializable: " + format(error));
+					}
+				}
+				return hostModelCall(
+					operation,
+					model.provider,
+					model.id,
+					json === undefined ? "null" : json,
+					optionsJson === undefined ? null : optionsJson).then(parse);
+			}
+
+			// pi 1.8：生图只收 aspectRatio 与 size，其余字段当场报错，不悄悄忽略。
+			function imagesOptions(label, options) {
+				if (typeof options !== "object" || Array.isArray(options)) {
+					throw new TypeErrorCtor(label + "() expects an options object as its third argument: { aspectRatio?, size? }");
+				}
+				const checked = {};
+				for (const key of Object.keys(options)) {
+					if (key !== "aspectRatio" && key !== "size") {
+						throw new TypeErrorCtor(label + "() does not accept options." + key + ". Expected options: { aspectRatio?, size? }");
+					}
+					const value = options[key];
+					if (typeof value !== "string" || value.trim().length === 0) {
+						throw new TypeErrorCtor(label + "() options." + key + " must be a non-empty string");
+					}
+					checked[key] = value.trim();
+				}
+				return checked;
 			}
 
 			const models = Object.freeze({
@@ -281,8 +314,8 @@ internal static class CodeModePrelude
 				classify: function (model, context) {
 					return modelCall("classify", model, context);
 				},
-				generateImages: function (model, context) {
-					return modelCall("generateImages", model, context);
+				generateImages: function (model, context, options) {
+					return modelCall("generateImages", model, context, options);
 				},
 			});
 

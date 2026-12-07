@@ -91,6 +91,9 @@ public sealed record CodeModeModelCall
 	public required string Id { get; init; }
 
 	public JsonNode? Context { get; init; }
+
+	/// 生图的第三参数：<c>{ aspectRatio?, size? }</c>。
+	public JsonNode? Options { get; init; }
 }
 
 public sealed record CodeModeModelCallResult

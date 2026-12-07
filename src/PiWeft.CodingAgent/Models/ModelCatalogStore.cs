@@ -45,6 +45,8 @@ public static class ModelCatalogStore
 				continue;
 			}
 
+			MigrateOpenRouterChatImages(models);
+
 			foreach (var raw in models)
 			{
 				if (raw is not JsonObject obj)
@@ -79,6 +81,31 @@ public static class ModelCatalogStore
 		}
 
 		return added;
+	}
+
+	/// <summary>
+	/// pi 1.7 及更早把 OpenRouter 的 chat completions 图像模型存成 <c>openrouter-images</c>；
+	/// 这个名字现在指 POST /images。存下的列表里同时没有新名字时，整份旧列表按 chat 图像改回来；
+	/// 重命名之后存的列表一定带 <c>openrouter-chat-images</c>，不会被误改。
+	/// </summary>
+	private static void MigrateOpenRouterChatImages(JsonArray models)
+	{
+		static string? ApiOf(JsonNode? node) => node?["api"]?.GetValue<string>();
+
+		var nodes = models.OfType<JsonObject>().ToArray();
+		if (!nodes.Any(node => ApiOf(node) == "openrouter-images") ||
+			nodes.Any(node => ApiOf(node) == "openrouter-chat-images"))
+		{
+			return;
+		}
+
+		foreach (var node in nodes)
+		{
+			if (ApiOf(node) == "openrouter-images")
+			{
+				node["api"] = "openrouter-chat-images";
+			}
+		}
 	}
 
 	public static async Task<bool> RefreshAccountCatalogAsync(

@@ -5,12 +5,13 @@ using PiWeft.Ai.Json;
 
 namespace PiWeft.Ai.Providers.OpenAi;
 
-public sealed class OpenRouterImagesProvider : IImageApiProvider
+public sealed class OpenRouterChatImagesProvider : IImageApiProvider
 {
-	public const string ApiId = "openrouter-images";
+	/// OpenRouter 的 chat completions 图像生成，旧名 <c>openrouter-images</c> 现在指 POST /images。
+	public const string ApiId = "openrouter-chat-images";
 	private readonly HttpClient _http;
 
-	public OpenRouterImagesProvider(HttpClient? httpClient = null) => _http = httpClient ?? SharedHttpClient.Instance;
+	public OpenRouterChatImagesProvider(HttpClient? httpClient = null) => _http = httpClient ?? SharedHttpClient.Instance;
 
 	public string Api => ApiId;
 
@@ -91,6 +92,22 @@ public sealed class OpenRouterImagesProvider : IImageApiProvider
 				["modalities"] = outputModalities,
 			};
 
+			var imageConfig = new JsonObject();
+			if (request.AspectRatio is { Length: > 0 } aspectRatio)
+			{
+				imageConfig["aspect_ratio"] = aspectRatio;
+			}
+
+			if (request.Size is { Length: > 0 } size)
+			{
+				imageConfig["image_size"] = size;
+			}
+
+			if (imageConfig.Count > 0)
+			{
+				body["image_config"] = imageConfig;
+			}
+
 			if (options.OnPayload?.Invoke(body, model) is { } replaced)
 			{
 				body = (JsonObject)replaced;
@@ -99,15 +116,12 @@ public sealed class OpenRouterImagesProvider : IImageApiProvider
 			var baseUrl = string.IsNullOrEmpty(model.BaseUrl)
 				? "https://openrouter.ai/api/v1"
 				: ProviderEnvironment.ExpandBaseUrl(model.Provider, model.BaseUrl).TrimEnd('/');
-			using var httpRequest = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/chat/completions")
-			{
-				Content = new StringContent(body.ToJsonString(PiJson.NodeOptions), Encoding.UTF8, "application/json"),
-			};
-			httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-			httpRequest.Headers.TryAddWithoutValidation("accept", "application/json");
-			httpRequest.Headers.TryAddWithoutValidation("user-agent", SharedHttpClient.UserAgent);
-			ApplyHeaders(httpRequest, model.Headers);
-			ApplyNullableHeaders(httpRequest, options.Headers);
+			using var httpRequest = ImageWire.CreateJsonRequest(
+				baseUrl + "/chat/completions",
+				apiKey,
+				model,
+				options,
+				body);
 
 			using var timeout = options.TimeoutMs is > 0
 				? new CancellationTokenSource(TimeSpan.FromMilliseconds(options.TimeoutMs.Value))
@@ -158,7 +172,7 @@ public sealed class OpenRouterImagesProvider : IImageApiProvider
 			{
 				Output = output,
 				ResponseId = ImageJson.String(root?["id"]),
-				Usage = ParseUsage(root?["usage"], model),
+				Usage = ImageJson.ParseUsage(root?["usage"], model),
 			};
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -173,46 +187,5 @@ public sealed class OpenRouterImagesProvider : IImageApiProvider
 		{
 			return result with { StopReason = StopReason.Error, ErrorMessage = exception.Message };
 		}
-	}
-
-	private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
-	{
-		foreach (var (name, value) in headers ?? new Dictionary<string, string>())
-		{
-			request.Headers.TryAddWithoutValidation(name, value);
-		}
-	}
-
-	private static void ApplyNullableHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string?>? headers)
-	{
-		foreach (var (name, value) in headers ?? new Dictionary<string, string?>())
-		{
-			if (value is null)
-			{
-				request.Headers.Remove(name);
-			}
-			else
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
-	}
-
-	private static Usage ParseUsage(JsonNode? raw, Model model)
-	{
-		var prompt = ImageJson.Long(raw?["prompt_tokens"]);
-		var completion = ImageJson.Long(raw?["completion_tokens"]);
-		var cacheWrite = ImageJson.Long(raw?["prompt_tokens_details"]?["cache_write_tokens"]);
-		var cached = ImageJson.Long(raw?["prompt_tokens_details"]?["cached_tokens"]);
-		var cacheRead = Math.Max(0, cached - cacheWrite);
-		var input = prompt > 0 ? Math.Max(0, prompt - cacheRead - cacheWrite) : 0;
-		return CostCalculator.Calculate(model, new Usage
-		{
-			Input = input,
-			Output = completion,
-			CacheRead = cacheRead,
-			CacheWrite = cacheWrite,
-			TotalTokens = Math.Max(0, prompt) + Math.Max(0, completion),
-		});
 	}
 }

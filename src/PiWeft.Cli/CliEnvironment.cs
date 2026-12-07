@@ -62,6 +62,7 @@ public sealed class CliEnvironment
 	{
 		var gateway = new ModelsGateway(registry);
 		var images = new ImagesGateway();
+		images.Register(new OpenRouterChatImagesProvider());
 		images.Register(new OpenRouterImagesProvider());
 		var classifiers = new ClassifiersGateway();
 		classifiers.Register(new OpenAiDecisionsProvider());
@@ -168,6 +169,7 @@ public sealed class CliEnvironment
 		gateway.Register(new OpenAiCodexResponsesProvider(httpClient));
 
 		var images = new ImagesGateway();
+		images.Register(new OpenRouterChatImagesProvider(httpClient));
 		images.Register(new OpenRouterImagesProvider(httpClient));
 		var classifiers = new ClassifiersGateway();
 		classifiers.Register(new OpenAiDecisionsProvider(httpClient));
@@ -221,7 +223,7 @@ public sealed class CliEnvironment
 		new Dictionary<string, string>(StringComparer.Ordinal)
 		{
 		["amazon-bedrock"] = "us.anthropic.claude-opus-5-5",
-		["ant-ling"] = "Ring-2.6-1T",
+		["ant-ling"] = "Ling-3.1-flash",
 		["anthropic"] = "claude-opus-5-5",
 		["openai"] = "gpt-6.2-sol",
 		["azure"] = "gpt-6.2-sol",
@@ -239,7 +241,7 @@ public sealed class CliEnvironment
 		["cerebras"] = "gpt-oss-120b",
 		["zai"] = "glm-5.3",
 		["zai-coding-cn"] = "glm-5.3",
-		["mistral"] = "devstral-medium-latest",
+		["mistral"] = "mistral-medium-latest",
 		["minimax"] = "MiniMax-M3",
 		["minimax-cn"] = "MiniMax-M3",
 		["moonshotai"] = "kimi-k2.7-code",
@@ -248,12 +250,12 @@ public sealed class CliEnvironment
 		["fireworks"] = "accounts/fireworks/models/kimi-k3",
 		["together"] = "moonshotai/Kimi-K3",
 		["baseten"] = "zai-org/GLM-5.3",
-		["opencode"] = "kimi-k2.7-code",
+		["opencode"] = "kimi-k3.1-pro",
 		["opencode-go"] = "kimi-k3.1-pro",
 		["kimi-coding"] = "kimi-for-coding",
 		["meta"] = "muse-spark-1.3",
-		["cloudflare-workers-ai"] = "@cf/moonshotai/kimi-k2.7-code",
-		["cloudflare-ai-gateway"] = "workers-ai/@cf/moonshotai/kimi-k2.7-code",
+		["cloudflare-workers-ai"] = "@cf/zai-org/glm-5.3",
+		["cloudflare-ai-gateway"] = "workers-ai/@cf/zai-org/glm-5.3",
 		["qwen-token-plan"] = "qwen3.8-max",
 		["qwen-token-plan-cn"] = "qwen3.8-max",
 		["qwen-token-plan-individual"] = "qwen3.8-max",
@@ -811,17 +813,29 @@ public sealed class CliEnvironment
 			extraTools,
 			context.Parent.Tools,
 			context.Parent.PlanModeEnabled);
-		// ask_parent 是委派边界的一部分，不进角色白名单：角色文件写什么都能问父会话。
+		// ask_parent 与树内互通是委派边界的一部分，不进角色白名单：角色文件写什么都能用。
 		// 但 --tools none 与显式的排除项仍然优先，工具实例要绑到子会话本身，先用闭包占位。
 		CodingAgentSession? childSession = null;
-		var askParentExcluded =
+		var boundaryToolExcluded = (string name) =>
 			arguments.NoTools ||
-			arguments.ExcludeTools.Any(pattern => MatchesName(pattern, SubagentTools.AskParentName)) ||
-			arguments.Tools.Any(entry =>
-				entry.Length > 1 && entry[0] == '-' && MatchesName(entry[1..], SubagentTools.AskParentName));
-		if (context.Parent.Subagents is not null && !askParentExcluded)
+			arguments.ExcludeTools.Any(pattern => MatchesName(pattern, name)) ||
+			arguments.Tools.Any(entry => entry.Length > 1 && entry[0] == '-' && MatchesName(entry[1..], name));
+		if (context.Parent.Subagents is not null && !boundaryToolExcluded(SubagentTools.AskParentName))
 		{
 			tools = [.. tools, SubagentTools.CreateAskParent(() => childSession)];
+		}
+
+		if (context.Parent.Subagents is { } tree)
+		{
+			// 父会话是唯一创建者；子代理只拿到发消息与看成员这两件，不再往下一层派活。
+			var peerTools = SubagentPeerTools.Create(tree.CreatePeer(context.Name));
+			foreach (var tool in peerTools)
+			{
+				if (!boundaryToolExcluded(tool.Tool.Name))
+				{
+					tools = [.. tools, tool.Tool];
+				}
+			}
 		}
 
 		if (context.Parent.Subagents?.Team is { } team)

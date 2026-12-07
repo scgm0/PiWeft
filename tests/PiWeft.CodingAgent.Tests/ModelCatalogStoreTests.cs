@@ -167,6 +167,44 @@ public sealed class ModelCatalogStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void CachedOpenRouterChatImageModelsAreMigratedToTheRenamedApi()
+	{
+		// pi 1.7 存的 chat 图像模型叫 openrouter-images；这个名字现在指 POST /images。
+		File.WriteAllText(
+			Path.Combine(_root, "models-store.json"),
+			"""
+			{"providers":{"openrouter":{"models":[
+			  {"id":"openai/gpt-image-2","name":"GPT Image 2","provider":"openrouter","api":"openrouter-images","type":"image","baseUrl":"https://openrouter.ai/api/v1"}
+			]}}}
+			""");
+
+		var registry = ModelRegistry.LoadDefault();
+		ModelCatalogStore.LoadCached(registry, _root);
+
+		Assert.Equal("openrouter-chat-images", registry.Resolve("openrouter", "openai/gpt-image-2")!.Api);
+	}
+
+	[Fact]
+	public void CachedOpenRouterImagesEndpointModelsAreKept()
+	{
+		// 重命名后存的列表带 openrouter-chat-images，其中的 openrouter-images 是真正的 /images 模型。
+		File.WriteAllText(
+			Path.Combine(_root, "models-store.json"),
+			"""
+			{"providers":{"openrouter":{"models":[
+			  {"id":"chat-image","name":"Chat","provider":"openrouter","api":"openrouter-chat-images","type":"image"},
+			  {"id":"endpoint-image","name":"Endpoint","provider":"openrouter","api":"openrouter-images","type":"image"}
+			]}}}
+			""");
+
+		var registry = ModelRegistry.LoadDefault();
+		ModelCatalogStore.LoadCached(registry, _root);
+
+		Assert.Equal("openrouter-chat-images", registry.Resolve("openrouter", "chat-image")!.Api);
+		Assert.Equal("openrouter-images", registry.Resolve("openrouter", "endpoint-image")!.Api);
+	}
+
+	[Fact]
 	public void CachedRemoteModelsOverrideBuiltInsAndSurviveOffline()
 	{
 		File.WriteAllText(

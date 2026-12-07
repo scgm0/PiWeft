@@ -72,6 +72,9 @@ public record ProviderRequestOptions
 
 	public HttpMessageHandler? HttpHandler { get; init; }
 
+	/// 会话标识：分类器与图像调用也带上，供应商拿它做缓存与会话亲缘。
+	public string? SessionId { get; init; }
+
 	/// Raises <see cref="OnProviderStreamEvent"/> only when someone listens. The callback argument
 	/// must not be evaluated unconditionally: parsing a JsonNode for every streamed delta is one of
 	/// the largest avoidable allocations in a normal request.
@@ -122,8 +125,6 @@ public sealed record StreamOptions : ProviderRequestOptions
 	public JsonObject? SamplingParams { get; init; }
 
 	public string? CacheRetention { get; init; }
-
-	public string? SessionId { get; init; }
 
 	public string? Transport { get; init; }
 

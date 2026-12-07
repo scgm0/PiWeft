@@ -3136,6 +3136,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			ApiKey = _apiKeyForProvider?.Invoke(model.Provider),
 			TimeoutMs = Settings.TimeoutMs,
 			Headers = _streamOptions.Headers,
+			SessionId = Session.SessionId,
 			CancellationToken = cancellationToken,
 		};
 
@@ -3170,8 +3171,13 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 
 			var gateway = _images ?? throw new InvalidOperationException("image generation is not available in this session");
+			var (aspectRatio, size) = ParseImagesOptions(call.Options);
 			var result = await gateway
-				.GenerateAsync(model, ParseImagesContext(call.Context), options, cancellationToken)
+				.GenerateAsync(
+					model,
+					ParseImagesContext(call.Context) with { AspectRatio = aspectRatio, Size = size },
+					options,
+					cancellationToken)
 				.ConfigureAwait(false);
 			return new CodeModeModelCallResult
 			{
@@ -3378,6 +3384,46 @@ public sealed partial class CodingAgentSession : IDisposable
 			Images = images.Count > 0 ? images : null,
 			Questions = parsed,
 		};
+	}
+
+	private static (string? AspectRatio, string? Size) ParseImagesOptions(JsonNode? node)
+	{
+		if (node is null)
+		{
+			return (null, null);
+		}
+
+		if (node is not JsonObject options)
+		{
+			throw new InvalidOperationException(
+				"models.generateImages() expects an options object as its third argument: { aspectRatio?, size? }");
+		}
+
+		foreach (var (key, _) in options)
+		{
+			if (key is not ("aspectRatio" or "size"))
+			{
+				throw new InvalidOperationException(
+					$"models.generateImages() does not accept options.{key}. Expected options: {{ aspectRatio?, size? }}");
+			}
+		}
+
+		return (ReadNonEmpty(options["aspectRatio"], "aspectRatio"), ReadNonEmpty(options["size"], "size"));
+	}
+
+	private static string? ReadNonEmpty(JsonNode? node, string name)
+	{
+		if (node is null)
+		{
+			return null;
+		}
+
+		if (node is not JsonValue value || !value.TryGetValue<string>(out var text) || text.Trim().Length == 0)
+		{
+			throw new InvalidOperationException($"models.generateImages() options.{name} must be a non-empty string");
+		}
+
+		return text.Trim();
 	}
 
 	private static ImageGenerationRequest ParseImagesContext(JsonNode? node)
