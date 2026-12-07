@@ -199,7 +199,9 @@ public sealed partial class SessionManager
 			?? NormalizeCwd(header?.Cwd)
 			?? NormalizeCwd(cwdFallback)
 			?? Environment.CurrentDirectory;
-		var dir = sessionDir ?? Path.GetDirectoryName(resolved) ?? Environment.CurrentDirectory;
+		// 与 pi 1.8 一致：没给 sessionDir 时，新会话（/new、/fork、/clone）落在会话 cwd 的默认目录，
+		// 不是被打开文件所在的目录。SessionFile 仍指向打开的那个文件。
+		var dir = sessionDir ?? SessionPaths.GetDefaultSessionDir(cwd);
 
 		// 无头文件第一次追加时会把头部前插，原有行整体后移；此时历史图片若按旧偏移
 		// 懒读就会读错位置。改存字节，代价只落在这种外部文件上。

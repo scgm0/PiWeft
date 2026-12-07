@@ -453,6 +453,22 @@ public class SessionManagerTests : IDisposable
 	}
 
 	[Fact]
+	public void OpenWithoutASessionDirTargetsTheCwdDefaultDirectory()
+	{
+		var created = SessionManager.Create("/tmp/p", SessionDir);
+		created.AppendMessage(new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 });
+		var copyPath = Path.Combine(_root, "elsewhere", "copy.jsonl");
+		Directory.CreateDirectory(Path.GetDirectoryName(copyPath)!);
+		File.Copy(created.SessionFile!, copyPath);
+
+		var opened = SessionManager.Open(copyPath, sessionDir: null);
+
+		// 打开的文件不变；新会话该落在 cwd 的默认目录（pi 1.8 的语义），不是文件所在目录。
+		Assert.Equal(copyPath, opened.SessionFile);
+		Assert.Equal(SessionPaths.GetDefaultSessionDir("/tmp/p"), opened.SessionDir);
+	}
+
+	[Fact]
 	public void UnknownMessageRole_RoundTripsLosslessly()
 	{
 		const string line =
