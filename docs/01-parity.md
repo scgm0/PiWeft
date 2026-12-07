@@ -2,7 +2,7 @@
 
 PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electron + React。本文记录桌面功能、配置安全边界与剩余差距。当前实现见 [状态](00-status.md)，视觉契约见 [DESIGN.md](../DESIGN.md)。
 
-对照基准（只读）：pi `v1.7.0`（`7e2a39940`，2026-11-29）、PiDeck `0.14.1`（`e0f82c60d`，2026-11-29）；pi_agent_rust / pi-go 仅作方向参考。
+对照基准（只读）：pi `v1.8.0`（`2989ae118`，2026-12-03）、PiDeck `0.14.1`（`e0f82c60d`，2026-11-29）；pi_agent_rust / pi-go 仅作方向参考。
 
 ## 视觉与主题
 
@@ -272,7 +272,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 ### 命令行与网络
 
 - `--agent-dir <dir>` 等价于 `PI_CODING_AGENT_DIR`，在日志、设置与子命令分发之前生效；`--` 之后的同名文本不当开关。
-- `--version` 报告**兼容的 pi 版本**（`1.6.0`），不是 RPC 契约版本：PiDeck 拿它做功能门槛与更新比较，报契约版本会让它一直提示升级到用不上的 npm 包。RPC 契约版本（`1.3.0`）留在 `/changelog` 与 `--bug` 报告里。
+- `--version` 报告**兼容的 pi 版本**（`1.8.0`），不是 RPC 契约版本：PiDeck 拿它做功能门槛与更新比较，报契约版本会让它一直提示升级到用不上的 npm 包。RPC 契约版本（`1.3.0`）留在 `/changelog` 与 `--bug` 报告里。
 - `--offline` / `PI_OFFLINE=1` 跳过模型目录刷新、包更新和启动目录拉取；显式登录、安装与对话照常。
 - `pi update` 在 NativeAOT 构建里提示用发行页更新本体；`pi update --extensions` 更新包并报告 npm 版本或 git commit 变化；`--all` 同时提示本体与更新包。
 - 未知长选项按 `--flag=value` / `--flag value` / 布尔 `--flag` 收集，交给扩展；无人注册报错退出 2。短选项立即报错。

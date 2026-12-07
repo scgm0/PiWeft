@@ -378,8 +378,8 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 	/// `--version` 报告的是**兼容的 pi 版本**，不是本端口的契约版本：PiDeck 拿它做功能门槛
 	/// （`piVersionAtLeast(version, "0.99.0")`、`MIN_PI_VERSION = "1.0.0"`）与「有新版本」比较。
 	/// 报 1.3.0 会让 PiDeck 每轮都提示升级到一个它实际用不上的 npm 包；
-	/// 报得比实现高又会让它启用本端口没有的能力。这里取对齐基准 pi `v1.6.0`。
-	public const string PiCompatibilityVersion = "1.6.0";
+	/// 报得比实现高又会让它启用本端口没有的能力。这里取对齐基准 pi `v1.8.0`。
+	public const string PiCompatibilityVersion = "1.8.0";
 
 	public static string VersionString => PiCompatibilityVersion;
 

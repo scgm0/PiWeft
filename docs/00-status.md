@@ -31,7 +31,7 @@ PiWeft 把 [pi](https://github.com/earendil-works/pi) 的核心移植为 C# / .N
 
 ## 兼容基线
 
-- CLI 产物/程序集名保持 `pi`；`--version` 报告兼容的 pi 版本 **1.6.0**（PiDeck 拿它做功能门槛与更新比较），RPC 契约版本 1.3.0 只出现在 `/changelog` 与 `--bug` 报告里。
+- CLI 产物/程序集名保持 `pi`；`--version` 报告兼容的 pi 版本 **1.8.0**（PiDeck 拿它做功能门槛与更新比较），RPC 契约版本 1.3.0 只出现在 `/changelog` 与 `--bug` 报告里。
 - 保留 `PI_CODING_AGENT_DIR`、`PI_LOG_LEVEL`、`~/.pi/agent`、项目 `.pi`、配置文件名与 v3 JSONL 会话格式。损坏的会话头 `cwd` 回退到当前目录。
 - provider 行为与 1.6.0 对齐：Gemini 版本判定不再要求 ID 以 `gemini` 开头（`vendor-gemini-4-argon` 同样拿到 strict 工具、工具调用 id 与函数响应图片），`compat.supportsStrictMode` 可覆盖；Codex 的系统提示词作为首条 `developer` 输入项发送（GPT-6.2 上不再每轮击穿提示词缓存），`supportsMidConvoEffort` 的模型（Codex、OpenAI Responses、Azure）用 `configuration_update` 切换思考档，`max_output_tokens` 最低 16；Copilot 的 Responses 与 Claude 默认发严格工具；分类器用量把 `input_tokens_details` 的缓存读写拆出 `input`。
 - 助手诊断：`AssistantMessage.diagnostics` 原样读写并随会话落盘。OpenAI 丢弃 reasoning、Anthropic 丢弃 thinking 块时各写一条 `*_input_transformations`；`settings.notices.reasoningDrops` / `notices.cacheMisses` 打开后桌面与 CLI 提示丢弃计数与最后一条请求的明显缓存未命中（>20k token 或 >$0.1），文案与 pi 一致，默认关闭。
