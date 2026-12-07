@@ -33,6 +33,9 @@ public sealed record TeamTask
 	/// <summary>当前 owner 的名字；未领取为 null。</summary>
 	public string? Owner { get; init; }
 
+	/// <summary>当前 owner 的会话 id；授权以它为准，老会话里的任务没有这个字段，按名字判。</summary>
+	public string? OwnerSessionId { get; init; }
+
 	/// <summary>创建时间，Unix 毫秒。</summary>
 	public long CreatedAt { get; init; }
 
@@ -74,6 +77,9 @@ public sealed class TeamBoard
 
 	private readonly CodingAgentSession _owner;
 	private readonly Func<string, bool> _isMember;
+
+	/// 名字 → 会话 id；重新指派时把目标的 id 一起记下，名字被复用也认得出人。
+	private readonly Func<string, string?>? _sessionIdOf;
 	private readonly Lock _gate = new();
 	private readonly List<TeamTask> _tasks = [];
 	private int _next = 1;
@@ -82,10 +88,11 @@ public sealed class TeamBoard
 	public event Action? Changed;
 
 	/// <summary>任务板只在 Team 模式打开时创建。</summary>
-	public TeamBoard(CodingAgentSession owner, Func<string, bool> isMember)
+	public TeamBoard(CodingAgentSession owner, Func<string, bool> isMember, Func<string, string?>? sessionIdOf = null)
 	{
 		_owner = owner;
 		_isMember = isMember;
+		_sessionIdOf = sessionIdOf;
 		Restore();
 	}
 
@@ -163,15 +170,14 @@ public sealed class TeamBoard
 				UpdatedAt = now,
 			};
 			_tasks.Add(task);
-			Persist(task);
-			return Success(task);
+			return Success(task, Persist(task));
 		}
 	}
 
 	/// <summary>列出未删除任务；status / owner / unowned 过滤。</summary>
-	public TeamOutcome List(string? status, string? owner, bool unowned)
+	public TeamOutcome List(string? status, string? owner, bool? unowned)
 	{
-		if (unowned && owner is { Length: > 0 })
+		if (unowned is not null && owner is { Length: > 0 })
 		{
 			return Fail("owner and unowned cannot be combined", "TEAM_INVALID_ARGUMENT");
 		}
@@ -189,7 +195,8 @@ public sealed class TeamBoard
 			var tasks = _tasks
 				.Where(static task => task.Status != TeamTaskStatus.Deleted)
 				.Where(task => normalizedStatus.Length == 0 || task.Status == normalizedStatus)
-				.Where(task => !unowned || task.Owner is null)
+				.Where(task => unowned is not { } onlyUnclaimed ||
+					(onlyUnclaimed ? task.Owner is null : task.Owner is not null))
 				.Where(task => normalizedOwner.Length == 0 ||
 					string.Equals(task.Owner, normalizedOwner, StringComparison.Ordinal))
 				.ToArray();
@@ -204,10 +211,25 @@ public sealed class TeamBoard
 			foreach (var task in tasks)
 			{
 				text.Append('\n').Append(FormatLine(task));
+				// 写范围只是提示：同片文件上有别人在写时标出来，不拦操作。
+				if (OverlapsLocked(task) is { Count: > 0 } overlaps)
+				{
+					text.Append(" overlaps=").Append(string.Join(',', overlaps));
+				}
 			}
 
-			var views = new JsonArray([.. tasks.Select(task => (JsonNode)View(task, ready: ReadyLocked(task)))]);
+			var views = new JsonArray([.. tasks.Select(task =>
+				(JsonNode)View(task, ready: ReadyLocked(task), overlaps: OverlapsLocked(task)))]);
 			return new TeamOutcome(true, text.ToString(), new JsonObject { ["tasks"] = views });
+		}
+	}
+
+	/// <summary>与进行中的任务重叠的写范围对应任务 id；卡片与工具结果共用同一套判断。</summary>
+	public IReadOnlyList<string> OverlapsOf(TeamTask task)
+	{
+		lock (_gate)
+		{
+			return OverlapsLocked(task);
 		}
 	}
 
@@ -219,7 +241,13 @@ public sealed class TeamBoard
 			var task = FindLocked(id);
 			return task is null
 				? Fail($"team task \"{id}\" not found", "TEAM_TASK_NOT_FOUND")
-				: new TeamOutcome(true, FormatLine(task), new JsonObject { ["task"] = View(task, ready: ReadyLocked(task)) });
+				: new TeamOutcome(
+					true,
+					FormatLine(task),
+					new JsonObject
+					{
+						["task"] = View(task, ready: ReadyLocked(task), overlaps: OverlapsLocked(task)),
+					});
 		}
 	}
 
@@ -233,7 +261,8 @@ public sealed class TeamBoard
 		string? description = null,
 		IReadOnlyList<string>? blockedBy = null,
 		IReadOnlyList<string>? writeScopes = null,
-		string? owner = null)
+		string? owner = null,
+		string? callerSessionId = null)
 	{
 		var verb = (action ?? string.Empty).Trim().ToLowerInvariant();
 		lock (_gate)
@@ -252,7 +281,10 @@ public sealed class TeamBoard
 			}
 
 			var isLead = string.Equals(caller, "lead", StringComparison.Ordinal);
-			var isOwner = string.Equals(task.Owner, caller, StringComparison.Ordinal);
+			// 有会话 id 就按 id 认人：名字在同一个 hub 里唯一，但重启后重建的条目可能与旧任务同名。
+			var isOwner = task.OwnerSessionId is { Length: > 0 } ownerId && callerSessionId is { Length: > 0 } callerId
+				? string.Equals(ownerId, callerId, StringComparison.Ordinal)
+				: string.Equals(task.Owner, caller, StringComparison.Ordinal);
 			var authorized = isLead || isOwner;
 			TeamTask next;
 			switch (verb)
@@ -274,7 +306,12 @@ public sealed class TeamBoard
 						return Fail($"task {task.Id} is already owned by {task.Owner}", "TEAM_TASK_BLOCKED");
 					}
 
-					next = task with { Status = TeamTaskStatus.InProgress, Owner = caller };
+					next = task with
+					{
+						Status = TeamTaskStatus.InProgress,
+						Owner = caller,
+						OwnerSessionId = callerSessionId is { Length: > 0 } claimerId ? claimerId : null,
+					};
 					break;
 				}
 
@@ -285,7 +322,7 @@ public sealed class TeamBoard
 						return Fail($"only the owner or lead can release {task.Id}", "TEAM_UNAUTHORIZED");
 					}
 
-					next = task with { Status = TeamTaskStatus.Pending, Owner = null };
+					next = task with { Status = TeamTaskStatus.Pending, Owner = null, OwnerSessionId = null };
 					break;
 				}
 
@@ -311,6 +348,7 @@ public sealed class TeamBoard
 					{
 						Status = TeamTaskStatus.Pending,
 						Owner = null,
+						OwnerSessionId = null,
 					};
 					break;
 				}
@@ -391,8 +429,13 @@ public sealed class TeamBoard
 					}
 
 					next = target.Length > 0
-						? task with { Owner = target, Status = TeamTaskStatus.InProgress }
-						: task with { Owner = null, Status = TeamTaskStatus.Pending };
+						? task with
+						{
+							Owner = target,
+							OwnerSessionId = _sessionIdOf?.Invoke(target),
+							Status = TeamTaskStatus.InProgress,
+						}
+						: task with { Owner = null, OwnerSessionId = null, Status = TeamTaskStatus.Pending };
 					break;
 				}
 
@@ -420,8 +463,7 @@ public sealed class TeamBoard
 			};
 			var index = _tasks.FindIndex(candidate => string.Equals(candidate.Id, task.Id, StringComparison.Ordinal));
 			_tasks[index] = next;
-			Persist(next);
-			return Success(next);
+			return Success(next, Persist(next));
 		}
 	}
 
@@ -549,15 +591,43 @@ public sealed class TeamBoard
 		return (null, ids);
 	}
 
-	private TeamOutcome Success(TeamTask task) => new(
-		true,
-		$"{task.Id} r{task.Revision} {task.Status} · {task.Subject}",
-		new JsonObject { ["task"] = View(task, ready: ReadyLocked(task)) });
+	/// <summary>成功后的一行摘要；写范围重叠或未确认落盘时在后面各补一句。</summary>
+	private TeamOutcome Success(TeamTask task, bool persisted = true)
+	{
+		var overlaps = OverlapsLocked(task);
+		var text = new StringBuilder(96);
+		text.Append(task.Id).Append(" r").Append(task.Revision).Append(' ').Append(task.Status)
+			.Append(" · ").Append(task.Subject);
+		if (overlaps.Count > 0)
+		{
+			text.Append("\n写范围与 ").Append(string.Join(", ", overlaps))
+				.Append(" 重叠：它们也在写同一片文件，先对齐再动手。");
+		}
+
+		if (!persisted)
+		{
+			// 不撤回这次修改：内存里已经生效，但重启后可能回到旧状态。
+			text.Append("\n未确认落盘：会话文件写入失败，这次修改只在内存里。重试前先 team_task_get 读 ")
+				.Append(task.Id).Append(" r").Append(task.Revision).Append("。");
+		}
+
+		var details = new JsonObject
+		{
+			["task"] = View(task, ready: ReadyLocked(task), overlaps: overlaps),
+		};
+		if (!persisted)
+		{
+			details["persisted"] = false;
+			details["code"] = "TEAM_TASK_PERSISTENCE_UNCONFIRMED";
+		}
+
+		return new TeamOutcome(true, text.ToString(), details);
+	}
 
 	private static TeamOutcome Fail(string message, string code) =>
 		new(false, message, new JsonObject { ["code"] = code });
 
-	private static JsonObject View(TeamTask task, bool ready) => new()
+	private static JsonObject View(TeamTask task, bool ready, IReadOnlyList<string>? overlaps = null) => new()
 	{
 		["id"] = task.Id,
 		["revision"] = task.Revision,
@@ -565,10 +635,60 @@ public sealed class TeamBoard
 		["description"] = task.Description,
 		["status"] = task.Status,
 		["owner"] = task.Owner,
+		["owner_session_id"] = task.OwnerSessionId,
 		["blocked_by"] = new JsonArray([.. task.BlockedBy.Select(static id => (JsonNode)id)]),
 		["write_scopes"] = new JsonArray([.. task.WriteScopes.Select(static scope => (JsonNode)scope)]),
+		["write_overlap"] = overlaps is { Count: > 0 }
+			? new JsonArray([.. overlaps.Select(static id => (JsonNode)id)])
+			: null,
 		["ready"] = ready,
 	};
+
+	/// <summary>与进行中任务重叠的任务 id；只有 pending / in_progress 需要警告。</summary>
+	private IReadOnlyList<string> OverlapsLocked(TeamTask task)
+	{
+		if (task.Status is TeamTaskStatus.Completed or TeamTaskStatus.Deleted || task.WriteScopes.Count == 0)
+		{
+			return [];
+		}
+
+		List<string>? overlaps = null;
+		foreach (var other in _tasks)
+		{
+			if (string.Equals(other.Id, task.Id, StringComparison.Ordinal) ||
+				other.Status != TeamTaskStatus.InProgress ||
+				other.WriteScopes.Count == 0)
+			{
+				continue;
+			}
+
+			if (ScopesOverlap(task.WriteScopes, other.WriteScopes))
+			{
+				(overlaps ??= []).Add(other.Id);
+			}
+		}
+
+		return overlaps ?? (IReadOnlyList<string>)[];
+	}
+
+	private static bool ScopesOverlap(IReadOnlyList<string> left, IReadOnlyList<string> right)
+	{
+		foreach (var scope in left)
+		{
+			foreach (var other in right)
+			{
+				// 目录前缀也算重叠：src 与 src/tools 覆盖同一片文件。
+				if (string.Equals(scope, other, StringComparison.Ordinal) ||
+					scope.StartsWith(string.Concat(other, "/"), StringComparison.Ordinal) ||
+					other.StartsWith(string.Concat(scope, "/"), StringComparison.Ordinal))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
 
 	private static string FormatLine(TeamTask task)
 	{
@@ -579,7 +699,8 @@ public sealed class TeamBoard
 		return $"- {task.Id} [{task.Status}]{owner} · {task.Subject}{dependencies}";
 	}
 
-	private void Persist(TeamTask task)
+	/// <summary>把一个任务快照追到父会话；返回 false 表示这次修改只在内存里。</summary>
+	private bool Persist(TeamTask task)
 	{
 		try
 		{
@@ -591,16 +712,19 @@ public sealed class TeamBoard
 				["description"] = task.Description,
 				["status"] = task.Status,
 				["owner"] = task.Owner,
+				["ownerSessionId"] = task.OwnerSessionId,
 				["blockedBy"] = new JsonArray([.. task.BlockedBy.Select(static id => (JsonNode)id)]),
 				["writeScopes"] = new JsonArray([.. task.WriteScopes.Select(static scope => (JsonNode)scope)]),
 				["createdAt"] = task.CreatedAt,
 				["updatedAt"] = task.UpdatedAt,
 			});
 			Changed?.Invoke();
+			return true;
 		}
 		catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException)
 		{
-			// 落盘失败不丢内存里的任务；下一次修改会继续尝试。
+			// 落盘失败不丢内存里的任务，也不假装成功：调用方把「未确认」写进结果。
+			return false;
 		}
 	}
 
@@ -629,6 +753,7 @@ public sealed class TeamBoard
 				BlockedBy = Strings(data["blockedBy"]),
 				WriteScopes = Strings(data["writeScopes"]),
 				Owner = Text(data["owner"]),
+				OwnerSessionId = Text(data["ownerSessionId"]),
 				CreatedAt = Number(data["createdAt"]),
 				UpdatedAt = Number(data["updatedAt"]),
 			};

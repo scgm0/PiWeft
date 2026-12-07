@@ -2,6 +2,7 @@ using Aprillz.MewUI;
 using PiWeft.Agent;
 using PiWeft.Cli;
 using PiWeft.CodingAgent;
+using PiWeft.CodingAgent.Session;
 using ZLogger;
 
 namespace PiWeft.Desktop;
@@ -13,6 +14,11 @@ internal sealed class DesktopLinkedSessionHost(MainWindow window) : ILinkedSessi
 		LinkedSessionStartContext context,
 		CancellationToken cancellationToken) =>
 		window.CreateLinkedChildAsync(context, cancellationToken);
+
+	public Task<CodingAgentSession?> ReopenChildAsync(
+		LinkedSessionReopenContext context,
+		CancellationToken cancellationToken) =>
+		window.ReopenLinkedChildAsync(context, cancellationToken);
 }
 
 public sealed partial class MainWindow
@@ -117,6 +123,98 @@ public sealed partial class MainWindow
 
 		return child;
 	}
+
+	/// 冷恢复：按会话文件重开已存在的关联子会话，联动与回报随订阅一起恢复。
+	/// 与新建同一条装配路径，区别只有会话来自文件、不再写进新历史。
+	internal async Task<CodingAgentSession?> ReopenLinkedChildAsync(
+		LinkedSessionReopenContext context,
+		CancellationToken cancellationToken)
+	{
+		if (!File.Exists(context.SessionFile))
+		{
+			return null;
+		}
+
+		var prepared = await DispatchAsync(
+			() =>
+			{
+				if (_sessionHostClosed || _environment is null)
+				{
+					return (LinkedChildReopen?)null;
+				}
+
+				var manager = SessionManager.Open(context.SessionFile);
+				return new LinkedChildReopen(
+					EnvironmentFor(manager.Cwd),
+					manager,
+					McpToolsFor(manager.Cwd),
+					new DesktopUiHost());
+			},
+			cancellationToken).ConfigureAwait(false);
+
+		if (prepared is null)
+		{
+			return null;
+		}
+
+		CodingAgentSession child;
+		try
+		{
+			child = await Task.Run(
+				() => prepared.Environment.CreateSession(
+					_arguments,
+					prepared.Manager.Cwd,
+					session: prepared.Manager,
+					extraTools: prepared.ExtraTools,
+					recordInitialThinkingLevel: false,
+					uiHost: prepared.UiHost,
+					linkedSessionHost: LinkedSessionsHost,
+					subagentHost: SubagentSessionsHost,
+					linkedParent: context.Parent,
+					linkedParentTitle: context.ParentTitle),
+				cancellationToken).ConfigureAwait(false);
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			AppLog.Failure(AppLog.For<MainWindow>(), "Reopen linked session", exception);
+			return null;
+		}
+
+		var attached = await DispatchAsync(
+			() =>
+			{
+				if (_sessionHostClosed)
+				{
+					return false;
+				}
+
+				var tab = AttachTab(child);
+				tab.UiHost = prepared.UiHost;
+				prepared.UiHost.Attach(tab);
+				UpdateTabHeaders();
+				RefreshSessions(force: true);
+				QueueLinkedLinksRefresh();
+				AppLog.For<MainWindow>().ZLogInformation(
+					$"Linked session reopened: parent={context.Parent.Session.SessionId} child={child.Session.SessionId}");
+				return true;
+			},
+			CancellationToken.None).ConfigureAwait(false);
+
+		if (!attached)
+		{
+			child.Dispose();
+			return null;
+		}
+
+		return child;
+	}
+
+	/// 重开关联子会话的装配材料：会话文件已经打开，只等构造会话对象。
+	private sealed record LinkedChildReopen(
+		CliEnvironment Environment,
+		SessionManager Manager,
+		IReadOnlyList<AgentTool>? ExtraTools,
+		DesktopUiHost UiHost);
 
 	/// 建出来但没挂上标签的子会话（取消/关窗）：把空会话文件清掉，别在侧栏留一条没人管的会话。
 	private void DiscardLinkedChild(string? sessionFile)

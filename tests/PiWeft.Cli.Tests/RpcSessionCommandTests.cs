@@ -694,6 +694,29 @@ public class RpcSessionCommandTests : IDisposable
 	}
 
 	[Fact]
+	public async Task PromptHandlesTeamCommandsWithoutWritingMessages()
+	{
+		var (environment, output) = Setup();
+		var runner = new CliRunner(environment, output, new StringWriter());
+
+		var records = await RunAsync(
+			runner,
+			Arguments(),
+			string.Join(
+				'\n',
+				"""{"id":"1","type":"prompt","message":"/team"}""",
+				"""{"id":"2","type":"prompt","message":"/team off"}""",
+				"""{"id":"3","type":"get_messages"}""",
+				"""{"id":"4","type":"exit"}"""),
+			output);
+
+		var prompts = records.Where(static node =>
+			node["type"]!.GetValue<string>() == "response" && node["command"]!.GetValue<string>() == "prompt").ToList();
+		Assert.All(prompts, static node => Assert.Equal("handled", node["data"]!["disposition"]!.GetValue<string>()));
+		Assert.Empty(ResponseFor(records, "get_messages")["data"]!["messages"]!.AsArray());
+	}
+
+	[Fact]
 	public async Task PromptHandlesGoalAndReloadWithoutWritingMessages()
 	{
 		var (environment, output) = Setup();

@@ -134,6 +134,59 @@ public sealed class SubagentChildSessionTests : IDisposable
 	}
 
 	[Fact]
+	public void ChildSession_InADelegationGetsTheTreeTools()
+	{
+		using var parent = CreateParent(withSubagents: true);
+		var (environment, arguments) = Environment();
+		var definition = new SubagentDefinition
+		{
+			Name = "scout",
+			Description = "recon",
+			SystemPrompt = "You investigate a codebase.",
+			Tools = ["read"],
+		};
+
+		var context = new SubagentStartContext(parent, "父会话", definition, "scout-1", "看下登录流程。", 1);
+		using var child = environment.CreateChildSession(
+			arguments,
+			_root,
+			SessionManager.InMemory(_root),
+			context,
+			SubagentCatalog.Empty,
+			subagentHost: null,
+			extraTools: null,
+			uiHost: null);
+
+		// 子代理能直接找父会话与同伴说话，不必先回报再让父会话转发。
+		Assert.Contains(child.Tools, static tool => tool.Name == SubagentPeerTools.SendName);
+		Assert.Contains(child.Tools, static tool => tool.Name == SubagentPeerTools.ListName);
+		Assert.Contains(SubagentPeerTools.SendName, child.CurrentSystemPrompt);
+		Assert.DoesNotContain(SubagentTools.DelegateName, child.Tools.Select(static tool => tool.Name));
+	}
+
+	[Fact]
+	public void ChildSession_ExcludingTheTreeToolsKeepsThemOut()
+	{
+		using var parent = CreateParent(withSubagents: true);
+		var (environment, arguments) = Environment("--exclude-tools", SubagentPeerTools.SendName);
+		var definition = new SubagentDefinition { Name = "scout", Description = "recon", Tools = ["read"] };
+
+		var context = new SubagentStartContext(parent, "父会话", definition, "scout-1", "看下。", 1);
+		using var child = environment.CreateChildSession(
+			arguments,
+			_root,
+			SessionManager.InMemory(_root),
+			context,
+			SubagentCatalog.Empty,
+			subagentHost: null,
+			extraTools: null,
+			uiHost: null);
+
+		Assert.DoesNotContain(child.Tools, static tool => tool.Name == SubagentPeerTools.SendName);
+		Assert.Contains(child.Tools, static tool => tool.Name == SubagentPeerTools.ListName);
+	}
+
+	[Fact]
 	public void ChildSession_WithoutADelegationHasNoAskParent()
 	{
 		using var parent = CreateParent();

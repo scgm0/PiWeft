@@ -127,6 +127,8 @@ public static class LinkedSessionStore
 		["lastReportAt"] = link.LastReportAt,
 		["turnCount"] = link.TurnCount,
 		["archived"] = false,
+		// PiDeck 不认这个字段，它只为本端重启后重开子会话服务。
+		["sessionFile"] = link.ChildSessionFile,
 	};
 
 	private static JsonObject ProposalNode(LinkedSessionProposal proposal, string projectId) => new()
@@ -167,7 +169,8 @@ public static class LinkedSessionStore
 						(int)Math.Clamp(Number(item, "turnCount"), 0, int.MaxValue),
 						Text(item, "lastReport"),
 						Number(item, "lastReportAt"),
-						Number(item, "createdAt")));
+						Number(item, "createdAt"),
+						Text(item, "sessionFile")));
 				}
 			}
 		}

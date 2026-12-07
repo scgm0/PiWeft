@@ -25,6 +25,8 @@
 
 `pi` 的 pi-subagents 默认也是异步，deepseek 的委派工具只提供异步。这条路线不是简化版。
 
+失败的那一轮在回报里多一行诊断码，供父模型判断该不该重试：`code=transient`（瞬态，稍后重试可能成功）、`code=terminal`（重试不会变好，按错误原文处理）、`code=aborted`（被中断，不是失败原因）。分类用 `RetryClassifier.IsRetryableErrorMessage`，不新加正则；正文仍是 provider 原文，分类只是前面的一行。
+
 ## 工具
 
 | 工具 | 用途 |
@@ -36,8 +38,12 @@
 | `send_to_subagent` | `{ id, message, mode? }`，追加消息，不等回复；`mode` 为 `follow_up`（默认）、`steer` 或 `auto`。`steer` 在模型读到之前标 `steer_pending`，队列更新里消失后清除 |
 | `stop_subagent` | `{ id }`，停当前回合，子会话仍可读 |
 | `ask_parent`（只给子会话） | `{ question, options? }`，子代理问父会话并等回答；与问用户的 `ask_question` 分工 |
+| `send_to_agent`（只给子会话） | `{ agent, message, mode? }`，给树里另一个成员发消息：`lead` 是父会话，其余名字来自 `list_agents`。运行中的目标按 steer 收，空闲的目标起一轮，冷掉的先恢复；不等回复 |
+| `list_agents`（只给子会话） | `{}`，列出树里的成员：`lead` 加每个子代理的名字、状态与启动描述 |
 
-工具只在宿主支持子会话且深度未到上限时注册。纯 CLI、`--tools none`、子代理会话本身都拿不到这些工具。`read_subagent` 从活会话的投影或会话文件读最近 40 段助手正文，默认 12k、上限 48k。
+工具只在宿主支持子会话且深度未到上限时注册。纯 CLI、`--tools none`、子代理会话本身都拿不到这些工具。`ask_parent`、`send_to_agent`、`list_agents` 属于委派边界：不进角色白名单，`--exclude-tools` 与 `--tools none` 仍能关掉单个工具。
+
+子代理之间直接说话，不必让父会话转发。同伴发来的留言以 `来自子代理「scout-1」：` 开头、`piweft-subagent-message` 类型进对方会话；发给 `lead` 的是 `piweft-subagent-note`，父会话空闲时像回报一样拉起一轮，运行中按 steer 送进去。同伴的留言不会当成 `ask_parent` 的回答，那个问题只由父会话回答。`read_subagent` 从活会话的投影或会话文件读最近 40 段助手正文，默认 12k、上限 48k。
 
 开启 codemode 后，脚本可以 `await tools.delegate(...)` 批量启动，再用 `await tools.wait_subagents(...)` 收集结果。Jint 已经在依赖里，不需要第二个 JS 运行时。
 
@@ -195,7 +201,7 @@ You review HTTP handlers. Report findings with file and line references.
 
 ## 生命周期
 
-- 深度上限 1。子代理会话不注册 `delegate` 系列工具，也不带关联会话工具，递归停在第一层。
+- 深度上限 1。子代理会话不注册 `delegate` 系列工具，也不带关联会话工具，递归停在第一层；找父会话与同伴用 `send_to_agent`。
 - 并发上限 4，超了直接拒绝，不排队。给空闲子代理发消息也算开一轮，同样受这个上限约束；首轮还在建会话时 `send_to_subagent` 等它建好（最多 30 秒）再排 follow-up，不会按历史项冷恢复失败，也不会和首轮抢子会话。
 - `maxWriters` 是严格写者上限，默认 0（不限）。开启后同一工作目录同时最多 N 个写子代理：角色工具面含 `edit`/`write`/`bash`/`powershell`（`tools` 省略视为可能写）就算写者，超了直接拒绝并给 `settings.subagents.maxWriters` 的下一步。只算正在跑的写者；已结束的写子代理 `send_to_subagent` 继续时重新申请，恢复的历史项按角色重新占名额。默认关：同项目开第二个会话做另一件事是常见用法，默认互斥会挡住它。
 - 每个用户回合最多启动 32 个；子代理回报触发的父会话轮次不重置预算，用户自己发消息才清零。
@@ -230,18 +236,20 @@ You review HTTP handlers. Report findings with file and line references.
 | 工具 | 用途 |
 |---|---|
 | `team_task_create` | `{ subject, description, blocked_by?, write_scopes? }`，建一个 pending、未领取的任务 |
-| `team_task_list` | `{ status?, owner?, unowned? }`，列未删除任务 |
+| `team_task_list` | `{ status?, owner?, unowned? }`，列未删除任务；`unowned` 不填列全部，`true` 只列未领取，`false` 只列已分配 |
 | `team_task_get` | `{ id }`，读 revision、owner、依赖与 ready |
 | `team_task_update` | `{ id, expected_revision, action, ... }`，`claim` / `release` / `complete` / `reopen` / `edit` / `set_dependencies` / `reassign` / `delete` |
 
+- `settings.subagents.team` 只是新会话的默认值：`/team on|off`（CLI 与桌面输入框都认，运行中的回合会拦住并提示等收尾）与输入区卡片上的开关按会话覆盖，写一条 `piweft-team-mode`，重开按最后一条恢复。开关只换工具与 `agent_team` 章节：已经开着的子代理保持原来的工具集，之后开出的走新状态；关掉时板子丢弃、任务快照仍在会话文件里，再打开原样恢复。
+- 父会话的系统提示词多一节 `agent_team`（`TeamBoard.Policy`），子代理的委派边界里带同一段：任务就绪不唤醒任何人、写范围只是建议，这两条只写在工具描述里模型容易忽略。Team 关掉这一节随之消失。
 - owner 是 `lead` 或子代理名；`reassign` 只有 lead 能做，其他成员自己 claim / complete 自己的任务。
 - 每次修改带 `expected_revision`，过期写回 `stale team task ... current revision is ...`，不做静默覆盖。
 - `claim` 要求 `pending` 且依赖全部 completed；否则 `unfinished dependencies`。`blocked_by` 会查缺失、自己依赖自己与环。
-- `write_scopes` 是工作区相对路径，只用于提示重叠，不锁文件，也不能授权写。
+- `write_scopes` 是工作区相对路径，只用于提示重叠，不锁文件，也不能授权写。要改任务的任务与进行中的任务写范围重叠时（相等或一个是另一个的目录前缀），结果里多一句「写范围与 task-3 重叠」，`team_task_list` 的行尾标注 `overlaps=`，`Details.task.write_overlap` 给任务 id；完成后不再提示，也不拦操作。
 - 任务变更不唤醒任何成员、不结束 `wait_subagents`。要另一个子代理动手，父会话用 `send_to_subagent`。`wait_subagents` / `list_subagents` / `read_subagent` 的 `Details` 里带 `team_tasks`，列出该子代理名下仍在进行中的任务。
-- 任务快照 append 到父会话的 `piweft-team-task` 条目，重启后按最后一条恢复；一个团队最多 256 个未删除任务。
+- 任务快照 append 到父会话的 `piweft-team-task` 条目，重启后按最后一条恢复；一个团队最多 256 个未删除任务。落盘失败时修改仍然生效，但结果里写明「未确认落盘」并给 `code=TEAM_TASK_PERSISTENCE_UNCONFIRMED`，`Details.persisted` 为 false；重试前先读一次该任务。
 - Team 工具不进角色白名单：它是委派边界的一部分，开了 Team 每个成员都有。计划模式允许它，因为改的是任务板，不是工作区。
-- 输入区上方多一条「团队任务」：进行中在前、待领取其次、已完成最后，默认 5 行，其余用「显示其余 N 个」展开；行里是状态、标题、owner，悬停看描述与依赖。点行展开描述、revision、依赖与写范围，并可一键复制完整详情；owner 是子代理时给「打开」直接挂它的转录，也可「只看该 owner」筛选，任务条标题显示当前筛选并可清除。owner 已经结束但任务仍是进行中时，行尾标「已结束」，并弹一次轻提示；只在 Team 打开且有任务时出现。
+- 输入区上方多一条「团队任务」：进行中在前、待领取其次、已完成最后，默认 5 行，其余用「显示其余 N 个」展开；行里是状态、标题、owner，悬停看描述与依赖。点行展开描述、revision、依赖与写范围，并可一键复制完整详情；owner 是子代理时给「打开」直接挂它的转录，也可「只看该 owner」筛选，任务条标题显示当前筛选并可清除。owner 已经结束但任务仍是进行中时，行尾标「已结束」，并弹一次轻提示。Team 打开就出现：有任务列出任务，没任务给一句「还没有任务」，否则用户看不出这一节存在。展开区与悬停提示里带写范围重叠（`写范围与 task-1 重叠`），判断与工具结果同一套。
 - 限制：共享同一个 checkout，`write_scopes` 只是建议；跨进程、跨团队、worktree 与任务 board 的联动都不做。
 
 ## 限制

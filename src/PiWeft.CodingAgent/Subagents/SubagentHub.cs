@@ -389,6 +389,9 @@ public sealed class SubagentHub : IDisposable
 	/// <summary>父会话发给子代理的消息类型。</summary>
 	public const string MessageType = "piweft-subagent-message";
 
+	/// <summary>子代理发给父会话的留言类型。与回报分开：它不是某一轮的结论。</summary>
+	public const string NoteMessageType = "piweft-subagent-note";
+
 	/// <summary>单个结果进上下文的上限；超出部分留在子会话文件里。</summary>
 	public const int MaxResultChars = 12_000;
 
@@ -570,6 +573,9 @@ public sealed class SubagentHub : IDisposable
 		/// 恢复出来的一轮只留了 400 字摘要：投递前在投递线程上从子会话文件补全文。
 		/// 放在这里而不是构造 hub 时读，是为了不把文件解析放到打开标签页的 UI 线程上。
 		public string? FullTextFile { get; init; }
+
+		/// 失败分类（transient / terminal / aborted）：父模型靠它决定重试还是换做法。
+		public string FailureCode { get; init; } = string.Empty;
 	}
 
 	/// 一次运行收尾的完整结果：wait 用它拿到「等的那一次」，不会读到下一次运行的正文。
@@ -582,7 +588,8 @@ public sealed class SubagentHub : IDisposable
 	private readonly int _maxActive;
 	private readonly int _maxSpawns;
 	private readonly int _depth;
-	private readonly TeamBoard? _team;
+	// 运行期可开关：/team 与卡片上的开关都落在这里，React 引用一次赋值即可。
+	private volatile TeamBoard? _team;
 	private readonly TimeSpan _coalesce;
 	private readonly Lock _gate = new();
 	private readonly Dictionary<string, RunState> _runs = new(StringComparer.Ordinal);
@@ -612,11 +619,46 @@ public sealed class SubagentHub : IDisposable
 		_maxSpawns = Math.Max(1, _limits.MaxSpawns);
 		_coalesce = coalesce ?? TimeSpan.FromMilliseconds(200);
 		Restore();
-		_team = _limits.Team ? new TeamBoard(owner, IsTeamMember) : null;
+		_team = _limits.Team ? new TeamBoard(owner, IsTeamMember, SessionIdOfMember) : null;
 	}
 
 	/// <summary>共享任务板；Team 模式关闭时为 null。</summary>
 	public TeamBoard? Team => _team;
+
+	/// <summary>开关任务板。关掉时丢弃内存中的板子，任务快照仍在会话文件里，再打开时按快照恢复。</summary>
+	/// <returns>打开后是否有板子。</returns>
+	public bool SetTeamEnabled(bool enabled)
+	{
+		bool result;
+		lock (_gate)
+		{
+			if (enabled)
+			{
+				_team ??= new TeamBoard(_owner, IsTeamMember, SessionIdOfMember);
+			}
+			else
+			{
+				_team = null;
+			}
+
+			result = _team is not null;
+		}
+
+		// 通知放在锁外：订阅方会往 UI 线程派发，不能在 hub 的锁里跑。
+		Changed?.Invoke();
+		return result;
+	}
+
+	/// <summary>成员名字 → 子会话 id；重新指派时一起记下，任务不会因为同名被认错人。</summary>
+	private string? SessionIdOfMember(string name)
+	{
+		lock (_gate)
+		{
+			return _runs.TryGetValue(name, out var state) && state.Run.SessionId is { Length: > 0 } sessionId
+				? sessionId
+				: null;
+		}
+	}
 
 	private bool IsTeamMember(string name)
 	{
@@ -1463,6 +1505,10 @@ public sealed class SubagentHub : IDisposable
 			history,
 			"把结论写进最终回复：做了什么、结果在哪、还差什么。\n",
 			"父会话已经做过的决定、给过的范围与偏好，用 ask_parent 问它；只有用户能决定的事（权限、偏好、任务外的选择）用 ask_question。",
+			// 有委派边界就连着树一起给：子代理能直接找父会话与同伴，不必等父会话转发。
+			context.Parent.Subagents is not null
+				? "\n同伴与父会话都能按名字收消息：send_to_agent（lead 是父会话，list_agents 看树里有谁）。发现改变别人下一步的事就直接发一条，不必等收尾。\n"
+				: string.Empty,
 			"用户可以打开你的转录；没有打开时提问也会回到父标签。停在提问上等回答之前，先确认这条问题真的需要人。\n",
 			"不要开新的子代理，也不要把工作推回父会话。");
 		if (context.Verify.Count > 0)
@@ -2895,11 +2941,129 @@ public sealed class SubagentHub : IDisposable
 
 	/// <summary>给子代理发一条消息。默认排 follow-up，也可以 steer 当前运行；不等回复。</summary>
 	/// <remarks>会话没打开（重启后的历史项）时先冷恢复：按会话文件重建子会话再投递。</remarks>
-	public async Task<SubagentOutcome> SendAsync(
+	public Task<SubagentOutcome> SendAsync(
+		string target,
+		string message,
+		string? mode = null,
+		CancellationToken cancellationToken = default) =>
+		SendCoreAsync(null, target, message, mode, cancellationToken);
+
+	/// <summary>子代理给树里另一个成员发消息：父会话收一条 note，同伴收一条留言。</summary>
+	public async Task<SubagentOutcome> SendFromAsync(
+		string sender,
 		string target,
 		string message,
 		string? mode = null,
 		CancellationToken cancellationToken = default)
+	{
+		var name = (target ?? string.Empty).Trim();
+		if (name.Length == 0)
+		{
+			return new SubagentOutcome(false, "agent is required");
+		}
+
+		if (string.Equals(name, sender, StringComparison.Ordinal))
+		{
+			return new SubagentOutcome(false, "cannot message yourself");
+		}
+
+		lock (_gate)
+		{
+			if (_disposed)
+			{
+				return new SubagentOutcome(false, "the session is closing");
+			}
+
+			if (!_runs.ContainsKey(sender))
+			{
+				return new SubagentOutcome(false, $"\"{sender}\" is not part of this subagent tree");
+			}
+		}
+
+		if (string.Equals(name, "lead", StringComparison.Ordinal))
+		{
+			return await SendToParentAsync(sender, message, cancellationToken).ConfigureAwait(false);
+		}
+
+		return await SendCoreAsync(sender, name, message, mode, cancellationToken).ConfigureAwait(false);
+	}
+
+	/// <summary>树里所有成员：父会话在最前，其余按启动顺序。</summary>
+	public IReadOnlyList<SubagentPeer> Members()
+	{
+		var members = new List<SubagentPeer>(_order.Count + 1);
+		lock (_gate)
+		{
+			members.Add(new SubagentPeer(
+				"lead",
+				_owner.IsRunning ? "running" : "idle",
+				"root agent"));
+			foreach (var name in _order)
+			{
+				var run = _runs[name].Run;
+				members.Add(new SubagentPeer(run.Name, StateName(run.State), run.Label));
+			}
+		}
+
+		return members;
+	}
+
+	/// <summary>给一个子代理开树句柄；子会话用它给父会话或同伴发消息。</summary>
+	public ISubagentPeer CreatePeer(string name)
+	{
+		ArgumentNullException.ThrowIfNull(name);
+		return new HubPeer(this, name);
+	}
+
+	private sealed class HubPeer(SubagentHub hub, string name) : ISubagentPeer
+	{
+		public string Name => name;
+
+		public IReadOnlyList<SubagentPeer> Members() => hub.Members();
+
+		public Task<SubagentOutcome> SendAsync(string target, string message, string? mode, CancellationToken cancellationToken) =>
+			hub.SendFromAsync(name, target, message, mode, cancellationToken);
+	}
+
+	/// <summary>子代理把一条消息送进父会话；父会话空闲时它像普通回报一样拉起一轮。</summary>
+	private async Task<SubagentOutcome> SendToParentAsync(
+		string sender,
+		string message,
+		CancellationToken cancellationToken)
+	{
+		var text = (message ?? string.Empty).Trim();
+		if (text.Length == 0)
+		{
+			return new SubagentOutcome(false, "message is required");
+		}
+
+		var note = new UserMessage
+		{
+			Content = MessageContent.FromText(string.Concat("来自子代理「", sender, "」：\n", text)),
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+			CustomType = NoteMessageType,
+		};
+
+		try
+		{
+			await _owner.DeliverMessageAsync(note, MessageDeliveryMode.Auto).ConfigureAwait(false);
+		}
+		catch (Exception)
+		{
+			// 父会话可能已经关了：告诉子代理把结论放进收尾正文，别只发在这一条里。
+			return new SubagentOutcome(false,
+				"the parent session is closed; put this in your final reply instead");
+		}
+
+		return new SubagentOutcome(true, "message delivered to the parent session");
+	}
+
+	private async Task<SubagentOutcome> SendCoreAsync(
+		string? senderName,
+		string target,
+		string message,
+		string? mode,
+		CancellationToken cancellationToken)
 	{
 		var text = (message ?? string.Empty).Trim();
 		if (text.Length == 0)
@@ -2972,11 +3136,12 @@ public sealed class SubagentHub : IDisposable
 			canSteer = state.Run.State == SubagentState.Running && state.Session is { IsRunning: true };
 		}
 
-		// 子代理正停在 ask_parent 上：这条消息就是回答，不另起一轮。
+		// 子代理正停在 ask_parent 上：父会话的这条消息就是回答，不另起一轮。
+		// 同伴的留言不能当回答：那个问题是问父会话的。
 		PendingAsk? answer = null;
 		lock (_gate)
 		{
-			if (state.Question is not null)
+			if (senderName is null && state.Question is not null)
 			{
 				answer = TakeQuestionLocked(state, byParent: true);
 			}
@@ -3093,9 +3258,12 @@ public sealed class SubagentHub : IDisposable
 			state.Stopping = false;
 		}
 
+		var origin = senderName is null
+			? string.Concat("来自父会话「", ParentTitle(), "」")
+			: string.Concat("来自子代理「", senderName, "」");
 		var outgoing = new UserMessage
 		{
-			Content = MessageContent.FromText($"来自父会话「{ParentTitle()}」：\n{text}"),
+			Content = MessageContent.FromText(string.Concat(origin, "：\n", text)),
 			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			CustomType = MessageType,
 		};
@@ -3700,7 +3868,7 @@ public sealed class SubagentHub : IDisposable
 					text = last?.ErrorMessage ?? string.Empty;
 				}
 
-				FinishRun(name, text, failed, reason);
+				FinishRun(name, text, failed, reason, last?.ErrorMessage);
 				break;
 			}
 		}
@@ -4355,7 +4523,7 @@ public sealed class SubagentHub : IDisposable
 
 	/// 子代理一轮结束：先看要不要跑验证命令，再落终结状态。
 	/// 配了验证的命令时这一轮停在 Running（卡片显示 verify），直到命令跑完才交给 wait 与投递。
-	private void FinishRun(string name, string text, bool failed, string stopReason)
+	private void FinishRun(string name, string text, bool failed, string stopReason, string? errorMessage = null)
 	{
 		RunState? state;
 		CancellationTokenSource? cancellation = null;
@@ -4386,12 +4554,12 @@ public sealed class SubagentHub : IDisposable
 
 		if (state is null)
 		{
-			CompleteRun(name, text, failed, stopReason);
+			CompleteRun(name, text, failed, stopReason, errorMessage: errorMessage);
 			return;
 		}
 
 		Changed?.Invoke();
-		_ = VerifyThenCompleteAsync(name, state, text, failed, stopReason, cancellation!);
+		_ = VerifyThenCompleteAsync(name, state, text, failed, stopReason, cancellation!, errorMessage);
 	}
 
 	private static string VerifyActivity(string command) => string.Concat("verify: ", Clip(command.Replace('\n', ' ').Trim(), ActivityMaxChars));
@@ -4402,7 +4570,8 @@ public sealed class SubagentHub : IDisposable
 		string text,
 		bool failed,
 		string stopReason,
-		CancellationTokenSource cancellation)
+		CancellationTokenSource cancellation,
+		string? errorMessage = null)
 	{
 		using var _ = cancellation;
 		var commands = state.VerifyCommands;
@@ -4460,7 +4629,7 @@ public sealed class SubagentHub : IDisposable
 		}
 
 		var passed = results.All(static result => result.Passed);
-		CompleteRun(name, text, failed || !passed, stopReason, results);
+		CompleteRun(name, text, failed || !passed, stopReason, results, errorMessage);
 	}
 
 	private async Task<SubagentVerifyResult> ExecuteVerifyAsync(string command, string cwd, CancellationToken cancellationToken)
@@ -4554,7 +4723,8 @@ public sealed class SubagentHub : IDisposable
 		string text,
 		bool failed,
 		string stopReason,
-		IReadOnlyList<SubagentVerifyResult>? verify = null)
+		IReadOnlyList<SubagentVerifyResult>? verify = null,
+		string? errorMessage = null)
 	{
 		RunState? state;
 		var stopped = false;
@@ -4673,7 +4843,10 @@ public sealed class SubagentHub : IDisposable
 
 		if (!stopped && !alreadyRead)
 		{
-			QueueDelivery(new PendingResult(name, failed, text, state.ResultTurn, state.StructuredOutput));
+			QueueDelivery(new PendingResult(name, failed, text, state.ResultTurn, state.StructuredOutput)
+			{
+				FailureCode = failed ? FailureCodeOf(errorMessage, stopReason) : string.Empty,
+			});
 		}
 	}
 
@@ -4977,6 +5150,12 @@ public sealed class SubagentHub : IDisposable
 					.Append('\n');
 			}
 
+			// 失败分类单独一行：正文是 provider 原文，父模型要一眼看出值不值得重试。
+			if (FailureAdvice(result.FailureCode) is { Length: > 0 } advice)
+			{
+				builder.Append('\n').Append(advice);
+			}
+
 			builder.Append('\n');
 			// 恢复出来的条目只有摘要：在这里读全文，已经是投递线程，不占 UI。
 			// 失败结果不换：那条正文里有超时原因、verify 证据，子会话文件的最后一段只有子代理自己的说法。
@@ -5075,7 +5254,7 @@ public sealed class SubagentHub : IDisposable
 		catch (Exception exception)
 		{
 			// 首轮在 agent_start 之前就失败（鉴权、参数）：没有 agent_end，补一份失败结果。
-			CompleteRun(name, exception.Message, failed: true, "error");
+			CompleteRun(name, exception.Message, failed: true, "error", errorMessage: exception.Message);
 		}
 	}
 
@@ -5687,6 +5866,30 @@ public sealed class SubagentHub : IDisposable
 			return (0, 0);
 		}
 	}
+
+	/// <summary>失败分类：瞬态、终结与中断。只给父模型一句行动建议，不参与重试判断。</summary>
+	private static string FailureCodeOf(string? errorMessage, string stopReason)
+	{
+		if (string.Equals(stopReason, "aborted", StringComparison.Ordinal))
+		{
+			return "aborted";
+		}
+
+		if (string.IsNullOrEmpty(errorMessage))
+		{
+			return string.Empty;
+		}
+
+		return RetryClassifier.IsRetryableErrorMessage(errorMessage) ? "transient" : "terminal";
+	}
+
+	private static string FailureAdvice(string code) => code switch
+	{
+		"transient" => "诊断 code=transient：瞬态失败，稍等重试可能成功。",
+		"terminal" => "诊断 code=terminal：重试不会变好，按错误原文处理或换模型。",
+		"aborted" => "诊断 code=aborted：这一轮被中断，不是失败原因本身。",
+		_ => string.Empty,
+	};
 
 	private static string ResultHeadline(bool failed, SubagentRun run)
 	{

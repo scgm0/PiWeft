@@ -845,7 +845,8 @@ public sealed class CliEnvironment
 		if (context.Parent.Subagents?.Team is { } team)
 		{
 			// Team 工具不进角色白名单：团队任务属于委派边界，开了 Team 每个成员都该看到。
-			tools = [.. tools, .. TeamTools.Create(team, context.Name).Select(static tool => tool.Tool)];
+			tools = [.. tools, .. TeamTools.Create(team, context.Name, () => childSession?.Session.SessionId ?? string.Empty)
+				.Select(static tool => tool.Tool)];
 		}
 
 		var boundary = SubagentHub.BuildBoundary(context);

@@ -498,6 +498,13 @@ public sealed class LinkedSessionTests : IDisposable
 
 		public List<LinkedSessionStartContext> Contexts { get; } = [];
 
+		public List<LinkedSessionReopenContext> ReopenContexts { get; } = [];
+
+		/// 子会话落不落盘：跨重启重开的测试要它有真的会话文件。
+		public bool Persist { get; init; }
+
+		public int ReopenCount => ReopenContexts.Count;
+
 		public Task<CodingAgentSession?> CreateChildAsync(
 			LinkedSessionStartContext context,
 			CancellationToken cancellationToken)
@@ -513,8 +520,10 @@ public sealed class LinkedSessionTests : IDisposable
 				Cwd = root,
 				Model = ScriptedSessions.Model(),
 				StreamFn = stream.Invoke,
-				Session = SessionManager.InMemory(root),
-				Persist = false,
+				Session = Persist
+					? SessionManager.Create(root, Path.Combine(root, "children"))
+					: SessionManager.InMemory(root),
+				Persist = Persist,
 				Skills = [],
 				PromptTemplates = [],
 				Settings = new CodingAgentSettings(),
@@ -524,6 +533,36 @@ public sealed class LinkedSessionTests : IDisposable
 			});
 			Children.Add(child);
 			Contexts.Add(context);
+			return Task.FromResult<CodingAgentSession?>(child);
+		}
+
+		public Task<CodingAgentSession?> ReopenChildAsync(
+			LinkedSessionReopenContext context,
+			CancellationToken cancellationToken)
+		{
+			ReopenContexts.Add(context);
+			if (!File.Exists(context.SessionFile))
+			{
+				return Task.FromResult<CodingAgentSession?>(null);
+			}
+
+			var stream = Streams.Count > 0 ? Streams.Dequeue() : new ScriptedStreamFn();
+			var manager = SessionManager.Open(context.SessionFile);
+			var child = new CodingAgentSession(new CodingAgentSessionOptions
+			{
+				Cwd = manager.Cwd,
+				Model = ScriptedSessions.Model(),
+				StreamFn = stream.Invoke,
+				Session = manager,
+				Persist = true,
+				Skills = [],
+				PromptTemplates = [],
+				Settings = new CodingAgentSettings(),
+				LinkedSessionHost = this,
+				LinkedParent = context.Parent,
+				LinkedParentTitle = context.ParentTitle,
+			});
+			Children.Add(child);
 			return Task.FromResult<CodingAgentSession?>(child);
 		}
 	}
@@ -592,6 +631,51 @@ public sealed class LinkedSessionTests : IDisposable
 		var proposal = Assert.Single(restored.Proposals);
 		Assert.Equal("补文档", proposal.Title);
 		Assert.Equal(LinkedSessionProposal.OwnInitiative, proposal.Initiation);
+	}
+
+	[Fact]
+	public async Task SendToSession_ReopensAChildThatOnlyExistsOnDisk()
+	{
+		var parentStream = new ScriptedStreamFn();
+		for (var index = 0; index < 3; index++)
+		{
+			parentStream.EnqueueText("父会话收到回报。");
+		}
+
+		var firstStream = new ScriptedStreamFn();
+		firstStream.EnqueueText("第一轮完成。");
+		var secondStream = new ScriptedStreamFn();
+		secondStream.EnqueueText("重开之后又做完一轮。");
+		var host = new FakeHost(_root) { Persist = true };
+		host.Streams.Enqueue(firstStream);
+
+		using var parent = CreateSession(parentStream, host);
+		var hub = Assert.IsType<LinkedSessionHub>(parent.Linked);
+		Assert.True((await hub.StartAsync("修构建", "把构建修到全绿。")).Ok);
+		var link = Assert.Single(hub.Children);
+		var childId = link.ChildSessionId;
+		Assert.NotNull(link.ChildSessionFile);
+		await WaitForReportsAsync(hub, 1);
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 模拟进程重启：活会话没了，只剩关系表与会话文件。
+		hub.NoteChildClosed(childId);
+		Assert.Equal(LinkedSessionLink.Stopped, Assert.Single(hub.Children).State);
+
+		host.Streams.Enqueue(secondStream);
+		var sent = await hub.SendAsync(childId, "接着补文档。");
+		Assert.True(sent.Ok, sent.Text);
+		Assert.Equal(1, host.ReopenCount);
+		Assert.Equal(childId, host.ReopenContexts[0].ChildSessionId);
+
+		await WaitForReportsAsync(hub, 2);
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(5));
+
+		var reopened = Assert.Single(hub.Children);
+		Assert.Equal(LinkedSessionLink.Idle, reopened.State);
+		Assert.Equal(2, reopened.TurnCount);
+		Assert.Contains("重开之后又做完一轮。", reopened.LastReport);
+		host.Children[^1].Dispose();
 	}
 
 	[Fact]

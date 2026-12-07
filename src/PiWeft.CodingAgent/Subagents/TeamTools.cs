@@ -19,7 +19,13 @@ public static class TeamTools
 	public static IReadOnlyList<string> Names { get; } = [CreateName, ListName, GetName, UpdateName];
 
 	/// <summary>为一个调用者建四个任务工具；caller 是 lead 或子代理名。</summary>
-	public static IReadOnlyList<BuiltinTool> Create(TeamBoard board, string caller)
+	/// <param name="board">共享任务板。</param>
+	/// <param name="caller">调用者的名字：<c>lead</c> 或子代理名。</param>
+	/// <param name="callerSessionId">调用者的会话 id，领任务时一起记下；省略时只按名字判归属。</param>
+	public static IReadOnlyList<BuiltinTool> Create(
+		TeamBoard board,
+		string caller,
+		Func<string>? callerSessionId = null)
 	{
 		ArgumentNullException.ThrowIfNull(board);
 		return
@@ -27,7 +33,7 @@ public static class TeamTools
 			CreateTool(board, caller),
 			ListTool(board, caller),
 			GetTool(board, caller),
-			UpdateTool(board, caller),
+			UpdateTool(board, caller, callerSessionId),
 		];
 	}
 
@@ -93,7 +99,8 @@ public static class TeamTools
 			PlanAccess = ToolPlanAccess.Allowed,
 			Description =
 				"List tasks on the shared team board. Filters: status (pending / in_progress / completed), " +
-				"owner (lead or a subagent name) or unowned true. Returns compact task views.",
+				"owner (lead or a subagent name) or unowned (true for tasks nobody claimed, false for " +
+				"tasks someone owns). Returns compact task views.",
 			Parameters = new JsonObject
 			{
 				["type"] = "object",
@@ -112,7 +119,7 @@ public static class TeamTools
 					["unowned"] = new JsonObject
 					{
 						["type"] = "boolean",
-						["description"] = "Only tasks without an owner.",
+						["description"] = "true: only tasks without an owner; false: only tasks someone owns. Omit for both.",
 					},
 				},
 			},
@@ -121,7 +128,7 @@ public static class TeamTools
 				var outcome = board.List(
 					JsonArgs.String(invocation.Arguments["status"]),
 					JsonArgs.String(invocation.Arguments["owner"]),
-					JsonArgs.Bool(invocation.Arguments["unowned"]) ?? false);
+					JsonArgs.Bool(invocation.Arguments["unowned"]));
 				return Task.FromResult(Result(outcome));
 			},
 		},
@@ -153,7 +160,7 @@ public static class TeamTools
 		"Read one shared team task.",
 		["Use the returned revision as expected_revision for the next update."]);
 
-	private static BuiltinTool UpdateTool(TeamBoard board, string caller) => new(
+	private static BuiltinTool UpdateTool(TeamBoard board, string caller, Func<string>? callerSessionId) => new(
 		new AgentTool
 		{
 			Name = UpdateName,
@@ -221,7 +228,8 @@ public static class TeamTools
 					JsonArgs.String(invocation.Arguments["description"]),
 					ReadStrings(invocation.Arguments["blocked_by"]),
 					ReadStrings(invocation.Arguments["write_scopes"]),
-					JsonArgs.String(invocation.Arguments["owner"]));
+					JsonArgs.String(invocation.Arguments["owner"]),
+					callerSessionId?.Invoke());
 				return Task.FromResult(Result(outcome));
 			},
 		},

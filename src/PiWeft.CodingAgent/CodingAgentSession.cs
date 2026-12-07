@@ -623,7 +623,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 			if (subagents.Team is { } team)
 			{
-				foreach (var tool in TeamTools.Create(team, "lead"))
+				foreach (var tool in TeamTools.Create(team, "lead", () => Session.SessionId))
 				{
 					if (!builtins.Any(existing => string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
 					{
@@ -792,6 +792,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		PublishTodoWidget(CurrentTodo());
 		// 计划/目标模式的状态跟着分支走：执行态续接进度，目标只恢复为暂停。
 		RestoreModeState();
+		// 任务板开关跟会话文件走：全局设置只是默认值，/team 与卡片改过的按最后一条恢复。
+		RestoreTeamMode();
 		if (options.InitialPlanMode && !PlanModeEnabled)
 		{
 			// SetPlanMode 同时过滤工具、加 plan_mode 章节并落一条计划条目；
@@ -2461,6 +2463,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (PlanModeEnabled) Merge()["plan_mode"] = PlanMode.Instructions;
 		if (PlanExecutionSection() is { } planExecution) Merge()["plan_execution"] = planExecution;
 		if (GoalSection() is { } goal) Merge()["goal_mode"] = goal;
+		// 任务板打开就把规则挂到父会话提示词里：只靠工具描述，模型容易把板子当第二套待办而不去建任务。
+		if (Subagents?.Team is not null) Merge()["agent_team"] = TeamBoard.Policy;
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
 		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt(Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled);
 

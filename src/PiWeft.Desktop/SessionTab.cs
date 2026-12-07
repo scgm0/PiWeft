@@ -185,6 +185,8 @@ public sealed partial class SessionTab : IDisposable
 	private readonly ComposerWorkbench _workbench;
 	private readonly WorkspaceNoticeView _workspaceNotice = new();
 	private readonly TeamTasksCard _teamTasksCard = new();
+	// 当前订阅了 Changed 的那块任务板：/team 开关会换掉整块，旧订阅必须解掉。
+	private TeamBoard? _subscribedTeam;
 	private readonly Button _retry;
 	private readonly Button _copyReply;
 	private readonly Button _chatViewButton;
@@ -895,11 +897,7 @@ public sealed partial class SessionTab : IDisposable
 		if (Session.Subagents is { } subagents)
 		{
 			subagents.Changed += OnSubagentsChanged;
-			if (subagents.Team is { } team)
-			{
-				team.Changed += OnTeamChanged;
-			}
-
+			// 板子可能还没开（/team 之后再建）：订阅在 RefreshTeamTasks 里跟着当前这块走。
 			RefreshSubagents();
 			RefreshTeamTasks();
 		}
@@ -1227,10 +1225,12 @@ public sealed partial class SessionTab : IDisposable
 		if (Session.Subagents is { } subagents)
 		{
 			subagents.Changed -= OnSubagentsChanged;
-			if (subagents.Team is { } team)
-			{
-				team.Changed -= OnTeamChanged;
-			}
+		}
+
+		if (_subscribedTeam is not null)
+		{
+			_subscribedTeam.Changed -= OnTeamChanged;
+			_subscribedTeam = null;
 		}
 
 		_chat.Changed -= OnChatChanged;

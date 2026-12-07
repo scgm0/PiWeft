@@ -25,6 +25,7 @@ internal static class InjectedContext
 	{
 		SubagentHub.ResultMessageType => Strings.ReportSubagentResult,
 		SubagentHub.MessageType => Strings.ReportParentMessage,
+		SubagentHub.NoteMessageType => Strings.ReportSubagentNote,
 		PiWeftProtocol.LinkedReportMessageType => Strings.ReportLinkedChild,
 		PiWeftProtocol.LinkedMessageType => Strings.ReportLinkedMessage,
 		PiWeftProtocol.GoalEndedMessageType => text.StartsWith("目标已完成", StringComparison.Ordinal)
@@ -39,6 +40,7 @@ internal static class InjectedContext
 	private static string? LegacyLabel(string text) =>
 		text.StartsWith("子代理「", StringComparison.Ordinal) ? Strings.ReportSubagentResult
 		: text.StartsWith("子会话「", StringComparison.Ordinal) ? Strings.ReportLinkedChild
+		: text.StartsWith("来自子代理「", StringComparison.Ordinal) ? Strings.ReportSubagentNote
 		: text.StartsWith("来自父会话「", StringComparison.Ordinal) ? Strings.ReportLinkedMessage
 		: text.StartsWith("来自子会话「", StringComparison.Ordinal) ? Strings.ReportLinkedMessage
 		: text.StartsWith("在这里做：", StringComparison.Ordinal) ? Strings.ReportLinkedMessage
@@ -58,6 +60,7 @@ internal static class InjectedContext
 			if (line.IsEmpty ||
 				line.StartsWith("子代理「", StringComparison.Ordinal) ||
 				line.StartsWith("子会话「", StringComparison.Ordinal) ||
+				line.StartsWith("来自子代理「", StringComparison.Ordinal) ||
 				line.StartsWith("来自父会话「", StringComparison.Ordinal) ||
 				line.StartsWith("来自子会话「", StringComparison.Ordinal) ||
 				line.StartsWith("session_id", StringComparison.Ordinal))

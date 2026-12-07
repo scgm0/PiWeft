@@ -63,6 +63,7 @@ public static class SessionHtml
 	{
 		SubagentHub.ResultMessageType => "subagent result",
 		SubagentHub.MessageType => "parent session message",
+		SubagentHub.NoteMessageType => "subagent note",
 		PiWeftProtocol.LinkedReportMessageType => "linked session report",
 		PiWeftProtocol.LinkedMessageType => "linked session message",
 		_ => "report",

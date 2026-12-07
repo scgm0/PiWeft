@@ -16,7 +16,8 @@ public sealed record LinkedSessionLink(
 	int TurnCount,
 	string? LastReport,
 	long LastReportAt,
-	long CreatedAt = 0)
+	long CreatedAt = 0,
+	string? ChildSessionFile = null)
 {
 	public const string Starting = "starting";
 	public const string Running = "running";
@@ -64,11 +65,23 @@ public static class LinkedSessionAnswers
 	public const string Dismiss = "dismiss";
 }
 
+/// 重开一个已存在的关联子会话所需的信息：重启后联动恢复靠它。
+public sealed record LinkedSessionReopenContext(
+	CodingAgentSession Parent,
+	string ParentTitle,
+	string ChildSessionId,
+	string SessionFile,
+	string Title);
+
 /// 宿主提供的关联会话能力。不支持时工具不注册，会话也不会报「能开但开不出来」。
 public interface ILinkedSessionHost
 {
 	/// 建一个可运行的子会话；宿主不支持或创建失败时返回 null。
 	Task<CodingAgentSession?> CreateChildAsync(LinkedSessionStartContext context, CancellationToken cancellationToken);
+
+	/// 按会话文件重开一个已存在的子会话；宿主不实现时联动不能跨重启恢复。
+	Task<CodingAgentSession?> ReopenChildAsync(LinkedSessionReopenContext context, CancellationToken cancellationToken) =>
+		Task.FromResult<CodingAgentSession?>(null);
 }
 
 /// 工具调用的结果：给模型的一句话，外加成功/失败。
@@ -103,6 +116,8 @@ public sealed class LinkedSessionHub : IDisposable
 	private readonly List<LinkedSessionProposal> _proposals = [];
 	private readonly Dictionary<string, CodingAgentSession> _sessions = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, IDisposable> _subscriptions = new(StringComparer.Ordinal);
+	// 重开同一份会话文件要串行：两条消息同时进来，不能各开一份会话。
+	private readonly Dictionary<string, SemaphoreSlim> _reopenGates = new(StringComparer.Ordinal);
 	// offer 的工具调用在这里等用户点卡片；答案到达后由 AnswerProposalAsync 收口。
 	private readonly Dictionary<string, TaskCompletionSource<ProposalOutcome>> _waiters = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _answering = new(StringComparer.Ordinal);
@@ -488,7 +503,8 @@ public sealed class LinkedSessionHub : IDisposable
 					0,
 					null,
 					0,
-					DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+					DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+					child.Session.SessionFile));
 				_sessions[childId] = child;
 				_subscriptions[childId] = subscription;
 				linkAdded = true;
@@ -605,7 +621,7 @@ public sealed class LinkedSessionHub : IDisposable
 	};
 	/// 给直接关联的会话发一条消息：本会话开出的子会话，或开出本会话的父会话。
 	/// 对方忙时排在当前这一轮之后；本调用不等对方回复。
-	public Task<LinkedSessionOperation> SendAsync(
+	public async Task<LinkedSessionOperation> SendAsync(
 		string sessionId,
 		string message,
 		MessageDeliveryMode mode = MessageDeliveryMode.Auto,
@@ -614,7 +630,7 @@ public sealed class LinkedSessionHub : IDisposable
 		var text = (message ?? string.Empty).Trim();
 		if (text.Length == 0)
 		{
-			return Task.FromResult(LinkedSessionOperation.Failure("message is required"));
+			return LinkedSessionOperation.Failure("message is required");
 		}
 
 		CodingAgentSession? target = null;
@@ -635,12 +651,22 @@ public sealed class LinkedSessionHub : IDisposable
 
 		if (target is null)
 		{
-			return Task.FromResult(LinkedSessionOperation.Failure("session-not-linked"));
+			// 重启后关系还在、会话没打开：按会话文件重开，联动与回报恢复。
+			if (await ReopenChildAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } reopened)
+			{
+				target = reopened;
+				targetIsChild = true;
+			}
+		}
+
+		if (target is null)
+		{
+			return LinkedSessionOperation.Failure("session-not-linked");
 		}
 
 		if (target.IsDisposed)
 		{
-			return Task.FromResult(LinkedSessionOperation.Failure("session-closed"));
+			return LinkedSessionOperation.Failure("session-closed");
 		}
 
 		var label = targetIsChild ? $"来自父会话「{OwnerTitle()}」：" : $"来自子会话「{OwnerTitle()}」：";
@@ -658,7 +684,7 @@ public sealed class LinkedSessionHub : IDisposable
 			var steering = mode != MessageDeliveryMode.FollowUp && target.IsRunning;
 			_ = DeliverQuietlyAsync(target, outgoing, mode);
 
-			return Task.FromResult(LinkedSessionOperation.Success(new JsonObject
+			return LinkedSessionOperation.Success(new JsonObject
 			{
 				// steered 只在真的插进运行中的回合时为真；空闲时是起了一轮，仍报 sent。
 				["status"] = steering ? "steered" : "sent",
@@ -670,11 +696,112 @@ public sealed class LinkedSessionHub : IDisposable
 				},
 				["sessionId"] = sessionId,
 				["session_id"] = sessionId,
-			}.ToJsonString(PiJson.NodeOptions)));
+			}.ToJsonString(PiJson.NodeOptions));
 		}
 		catch (Exception ex)
 		{
-			return Task.FromResult(LinkedSessionOperation.Failure($"failed to send: {ex.Message}"));
+			return LinkedSessionOperation.Failure($"failed to send: {ex.Message}");
+		}
+	}
+
+	/// 重启后的子会话只剩关系：按会话文件重开、恢复订阅与回报，再把消息投进去。
+	private async Task<CodingAgentSession?> ReopenChildAsync(string childSessionId, CancellationToken cancellationToken)
+	{
+		LinkedSessionLink? link;
+		lock (_gate)
+		{
+			link = _children.Find(candidate => string.Equals(candidate.ChildSessionId, childSessionId, StringComparison.Ordinal));
+		}
+
+		if (link is null || link.ChildSessionFile is not { Length: > 0 } file)
+		{
+			return null;
+		}
+
+		SemaphoreSlim gate;
+		lock (_gate)
+		{
+			if (!_reopenGates.TryGetValue(childSessionId, out var existing))
+			{
+				existing = new SemaphoreSlim(1, 1);
+				_reopenGates[childSessionId] = existing;
+			}
+
+			gate = existing;
+		}
+
+		await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		try
+		{
+			lock (_gate)
+			{
+				if (_sessions.TryGetValue(childSessionId, out var live) && !live.IsDisposed)
+				{
+					return live;
+				}
+			}
+
+			CodingAgentSession? child;
+			try
+			{
+				child = await _host.ReopenChildAsync(
+					new LinkedSessionReopenContext(_owner, OwnerTitle(), childSessionId, file, link.Title),
+					cancellationToken).ConfigureAwait(false);
+			}
+			catch (Exception ex) when (ex is not OperationCanceledException)
+			{
+				return null;
+			}
+
+			if (child is null)
+			{
+				return null;
+			}
+
+			if (!string.Equals(child.Session.SessionId, childSessionId, StringComparison.Ordinal))
+			{
+				// 文件里不是这个会话：宁可这次发送失败，也别把消息送进别人的会话。
+				child.Dispose();
+				return null;
+			}
+
+			IDisposable subscription;
+			try
+			{
+				subscription = child.Subscribe(@event => ObserveChildAsync(childSessionId, @event));
+			}
+			catch (Exception)
+			{
+				child.Dispose();
+				return null;
+			}
+
+			lock (_gate)
+			{
+				if (_disposed || _sessions.ContainsKey(childSessionId))
+				{
+					subscription.Dispose();
+					child.Dispose();
+					return null;
+				}
+
+				_sessions[childSessionId] = child;
+				_subscriptions[childSessionId] = subscription;
+				var index = _children.FindIndex(candidate =>
+					string.Equals(candidate.ChildSessionId, childSessionId, StringComparison.Ordinal));
+				if (index >= 0)
+				{
+					_children[index] = _children[index] with { State = LinkedSessionLink.Running };
+				}
+			}
+
+			Persist();
+			Changed?.Invoke();
+			return child;
+		}
+		finally
+		{
+			gate.Release();
 		}
 	}
 
@@ -740,6 +867,8 @@ public sealed class LinkedSessionHub : IDisposable
 		{
 			_subscriptions.Remove(childSessionId, out subscription);
 			_sessions.Remove(childSessionId);
+			// 不 Dispose：可能还有调用者卡在闸上，释放后再删就行。
+			_reopenGates.Remove(childSessionId);
 			var index = _children.FindIndex(link => string.Equals(link.ChildSessionId, childSessionId, StringComparison.Ordinal));
 			if (index >= 0)
 			{

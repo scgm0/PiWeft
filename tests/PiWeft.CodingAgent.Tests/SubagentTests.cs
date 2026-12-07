@@ -54,7 +54,8 @@ public sealed class SubagentTests : IDisposable
 		int maxWriters = 0,
 		bool team = false,
 		SessionManager? session = null,
-		TimeSpan? runTimeout = null) =>
+		TimeSpan? runTimeout = null,
+		CodingAgentSettings? settings = null) =>
 		new(new CodingAgentSessionOptions
 		{
 			Cwd = _root,
@@ -64,7 +65,7 @@ public sealed class SubagentTests : IDisposable
 			Persist = false,
 			Skills = [],
 			PromptTemplates = [],
-			Settings = new CodingAgentSettings(),
+			Settings = settings ?? new CodingAgentSettings(),
 			SubagentHost = host,
 			SubagentDepth = depth,
 			SubagentLimits = new SubagentLimits
@@ -83,8 +84,11 @@ public sealed class SubagentTests : IDisposable
 		bool addReadTool = false,
 		bool persistChildren = false,
 		bool askQuestion = false,
-		bool askParent = false) : ISubagentHost
+		bool askParent = false,
+		CodingAgentSettings? settings = null) : ISubagentHost
 	{
+		private readonly CodingAgentSettings _settings = settings ?? new CodingAgentSettings();
+
 		private readonly IReadOnlyList<AgentTool>? _tools = addReadTool
 			? [PiWeft.CodingAgent.Tools.FileTools.Read(root)]
 			: null;
@@ -147,7 +151,7 @@ public sealed class SubagentTests : IDisposable
 				Persist = persistChildren,
 				Skills = [],
 				PromptTemplates = [],
-				Settings = new CodingAgentSettings(),
+				Settings = _settings,
 				Tools = tools,
 				UiHost = askQuestion ? _uiHost : null,
 				SubagentParent = context.Parent,
@@ -183,7 +187,7 @@ public sealed class SubagentTests : IDisposable
 				Persist = true,
 				Skills = [],
 				PromptTemplates = [],
-				Settings = new CodingAgentSettings(),
+				Settings = _settings,
 				Tools = _tools,
 				SubagentParent = context.Parent,
 			});
@@ -516,6 +520,33 @@ public sealed class SubagentTests : IDisposable
 		var message = Assert.Single(parentStream.Requests).OfType<UserMessage>()
 			.Single(item => item.CustomType == SubagentHub.ResultMessageType);
 		Assert.Contains("这一轮失败", message.Content.Text);
+	}
+
+	[Theory]
+	[InlineData("Service Unavailable", "transient")]
+	[InlineData("insufficient_quota", "terminal")]
+	public async Task FailedResultCarriesARetryAdviceCode(string error, string code)
+	{
+		var parentStream = new ScriptedStreamFn();
+		parentStream.EnqueueText("父会话收到。");
+		var childStream = new ScriptedStreamFn();
+		childStream.EnqueueError(error);
+		var settings = new CodingAgentSettings { Retry = new RetryPolicy(Enabled: false) };
+		var host = new FakeHost(_root, settings: settings);
+		host.Streams.Enqueue(childStream);
+		using var parent = CreateParent(parentStream, host, settings: settings);
+		var hub = Assert.IsType<SubagentHub>(parent.Subagents);
+
+		var started = await hub.StartAsync(new SubagentStartRequest("reviewer", "检查这次改动。"));
+		Assert.True(started.Ok, started.Text);
+		await Eventually.IsTrue(() => hub.Runs.Single().State == SubagentState.Failed, "失败应落到 Failed");
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+
+		var message = Assert.Single(parentStream.Requests).OfType<UserMessage>()
+			.Single(item => item.CustomType == SubagentHub.ResultMessageType);
+		var text = message.Content.Text ?? string.Empty;
+		Assert.Contains("这一轮失败", text);
+		Assert.True(text.Contains(string.Concat("code=", code), StringComparison.Ordinal), text);
 	}
 
 	[Fact]
@@ -1723,6 +1754,252 @@ public sealed class SubagentTests : IDisposable
 		Assert.True(board.Update("lead", "task-1", 1, "complete").Ok);
 		Assert.True(board.Update("worker-1", "task-2", 1, "claim").Ok);
 	}
+
+	[Fact]
+	public async Task PeerMessageReachesAnotherSubagent()
+	{
+		var parentStream = new ScriptedStreamFn();
+		for (var index = 0; index < 3; index++)
+		{
+			parentStream.EnqueueText("收到。");
+		}
+
+		var scoutStream = new ScriptedStreamFn();
+		scoutStream.EnqueueText("入口在 AuthService.Login。");
+		var reviewerStream = new ScriptedStreamFn();
+		reviewerStream.EnqueueText("看完了。");
+		reviewerStream.EnqueueText("收到，按新签名改。");
+		var host = new FakeHost(_root);
+		host.Streams.Enqueue(scoutStream);
+		host.Streams.Enqueue(reviewerStream);
+		using var parent = CreateParent(parentStream, host);
+		var hub = Assert.IsType<SubagentHub>(parent.Subagents);
+
+		var scout = await hub.StartAsync(new SubagentStartRequest("scout", "找入口。"));
+		var reviewer = await hub.StartAsync(new SubagentStartRequest("reviewer", "审查。"));
+		Assert.True(scout.Ok, scout.Text);
+		Assert.True(reviewer.Ok, reviewer.Text);
+		await Eventually.IsTrue(() => hub.Runs.All(static run => !run.IsActive), "两个子代理都跑完");
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+
+		// 同伴之间直接发：不经过父会话转发。
+		var peer = hub.CreatePeer(scout.Name!);
+		var members = peer.Members();
+		Assert.Equal("lead", members[0].Name);
+		Assert.Contains(members, member => member.Name == reviewer.Name && member.Status == "idle");
+
+		var sent = await peer.SendAsync(reviewer.Name!, "AuthService 的签名变了，按新的改。", "follow_up", CancellationToken.None);
+		Assert.True(sent.Ok, sent.Text);
+		await Eventually.IsTrue(
+			() => hub.Runs.Single(run => run.Name == reviewer.Name).Turns == 2,
+			"同伴留言应起第二轮");
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+
+		var seen = string.Join("\n", reviewerStream.Requests[^1].OfType<UserMessage>().Select(static item => item.Content.Text));
+		Assert.Contains("来自子代理「scout-1」", seen);
+		Assert.Contains("AuthService 的签名变了", seen);
+	}
+
+	[Fact]
+	public async Task PeerMessageReachesTheParentSession()
+	{
+		var parentStream = new ScriptedStreamFn();
+		for (var index = 0; index < 4; index++)
+		{
+			parentStream.EnqueueText("收到。");
+		}
+
+		var childStream = new ScriptedStreamFn();
+		childStream.EnqueueText("做完了。");
+		var host = new FakeHost(_root);
+		host.Streams.Enqueue(childStream);
+		using var parent = CreateParent(parentStream, host);
+		var hub = Assert.IsType<SubagentHub>(parent.Subagents);
+
+		var started = await hub.StartAsync(new SubagentStartRequest("scout", "查一下。"));
+		Assert.True(started.Ok, started.Text);
+		await Eventually.IsTrue(() => hub.Runs.Single().State == SubagentState.Idle, "第一轮结束");
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+
+		var sent = await hub.CreatePeer(started.Name!).SendAsync("lead", "发现 X，先别改 Y。", "auto", CancellationToken.None);
+		Assert.True(sent.Ok, sent.Text);
+
+		await Eventually.IsTrue(
+			() => parentStream.Requests.SelectMany(static request => request)
+				.OfType<UserMessage>()
+				.Any(static item => item.CustomType == SubagentHub.NoteMessageType),
+			"父会话应收到子代理留言");
+		var note = parentStream.Requests.SelectMany(static request => request)
+			.OfType<UserMessage>()
+			.Last(static item => item.CustomType == SubagentHub.NoteMessageType);
+		Assert.Contains("来自子代理「scout-1」", note.Content.Text);
+		Assert.Contains("先别改 Y", note.Content.Text);
+	}
+
+	[Fact]
+	public async Task PeerCannotMessageItselfOrAnUnknownAgent()
+	{
+		var childStream = new ScriptedStreamFn();
+		childStream.EnqueueText("写完了。");
+		var host = new FakeHost(_root);
+		host.Streams.Enqueue(childStream);
+		using var parent = CreateParent(new ScriptedStreamFn(), host);
+		var hub = Assert.IsType<SubagentHub>(parent.Subagents);
+
+		var started = await hub.StartAsync(new SubagentStartRequest("worker", "改一下。"));
+		Assert.True(started.Ok, started.Text);
+		await Eventually.IsTrue(() => hub.Runs.Single().State == SubagentState.Idle, "第一轮结束");
+		await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+
+		var peer = hub.CreatePeer(started.Name!);
+		var self = await peer.SendAsync(started.Name!, "自言自语。", "auto", CancellationToken.None);
+		Assert.False(self.Ok);
+		Assert.Contains("yourself", self.Text);
+
+		var unknown = await peer.SendAsync("nobody", "找错人。", "auto", CancellationToken.None);
+		Assert.False(unknown.Ok);
+		Assert.Contains("no subagent matched", unknown.Text);
+	}
+
+	[Fact]
+	public void TeamModeMentionsTheBoardInTheParentPrompt()
+	{
+		// 开了 Team 才挂规则：没开任务板时提示词里不该出现第二套待办。
+		using var plain = CreateParent(new ScriptedStreamFn(), new FakeHost(_root));
+		Assert.NotNull(plain.Subagents);
+		var without = Assert.IsType<SystemMessage>(plain.ProjectedMessages[0]);
+		Assert.False(without.Sections!.ContainsKey("agent_team"));
+
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
+		var prompt = Assert.IsType<SystemMessage>(parent.ProjectedMessages[0]);
+		Assert.Equal(TeamBoard.Policy, prompt.Sections!["agent_team"]);
+	}
+
+	[Fact]
+	public void SetTeamModeAddsAndRemovesTheBoardTools()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root));
+		Assert.False(parent.TeamModeEnabled);
+		Assert.DoesNotContain(parent.DeclaredTools, tool => TeamTools.Names.Contains(tool.Name, StringComparer.Ordinal));
+
+		Assert.Contains("任务板已打开", parent.SetTeamMode(true));
+		Assert.True(parent.TeamModeEnabled);
+		Assert.All(TeamTools.Names, name =>
+			Assert.Contains(parent.DeclaredTools, tool => string.Equals(tool.Name, name, StringComparison.Ordinal)));
+		Assert.Equal(TeamBoard.Policy, Assert.IsType<SystemMessage>(parent.ProjectedMessages[0]).Sections!["agent_team"]);
+
+		Assert.Contains("任务板已关闭", parent.SetTeamMode(false));
+		Assert.False(parent.TeamModeEnabled);
+		Assert.DoesNotContain(parent.DeclaredTools, tool => TeamTools.Names.Contains(tool.Name, StringComparer.Ordinal));
+		Assert.False(Assert.IsType<SystemMessage>(parent.ProjectedMessages[0]).Sections!.ContainsKey("agent_team"));
+	}
+
+	[Fact]
+	public void TaskBoardKeepsItsTasksAcrossAToggle()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
+		Assert.True(parent.Subagents!.Team!.Create("lead", "写登录流程", "改 Auth.cs。", null, null).Ok);
+
+		parent.SetTeamMode(false);
+		Assert.Null(parent.Subagents.Team);
+
+		// 再打开时按会话文件里的快照恢复：关掉不等于删任务。
+		parent.SetTeamMode(true);
+		var task = Assert.Single(parent.Subagents.Team!.Tasks);
+		Assert.Equal("写登录流程", task.Subject);
+	}
+
+	[Fact]
+	public void TeamModeSurvivesAReopen()
+	{
+		var manager = SessionManager.Create(_root);
+		using (var first = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true, session: manager))
+		{
+			Assert.True(first.TeamModeEnabled);
+			first.SetTeamMode(false);
+		}
+
+		using var reopened = CreateParent(
+			new ScriptedStreamFn(),
+			new FakeHost(_root),
+			team: true,
+			session: SessionManager.Open(manager.SessionFile ?? throw new InvalidOperationException("missing file")));
+		Assert.False(reopened.TeamModeEnabled);
+	}
+
+	[Fact]
+	public void TeamBoardListsOnlyAssignedTasksWhenUnownedIsFalse()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
+		var board = Assert.IsType<TeamBoard>(Assert.IsType<SubagentHub>(parent.Subagents).Team);
+
+		Assert.True(board.Create("lead", "先做 A", "A 的说明。", null, null).Ok);
+		Assert.True(board.Create("lead", "再做 B", "B 的说明。", null, null).Ok);
+		Assert.True(board.Update("worker-1", "task-1", 1, "claim").Ok);
+
+		var unclaimed = board.List(null, null, unowned: true);
+		Assert.Single(Ids(unclaimed));
+		Assert.Equal(["task-2"], Ids(unclaimed));
+
+		var assigned = board.List(null, null, unowned: false);
+		Assert.Equal(["task-1"], Ids(assigned));
+
+		Assert.Equal(2, Ids(board.List(null, null, unowned: null)).Count);
+	}
+
+	[Fact]
+	public void TeamBoardWarnsAboutOverlappingWriteScopes()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
+		var board = Assert.IsType<TeamBoard>(Assert.IsType<SubagentHub>(parent.Subagents).Team);
+
+		Assert.True(board.Create("lead", "改认证", "改 Auth.cs。", null, ["src/auth"]).Ok);
+		Assert.True(board.Update("worker-1", "task-1", 1, "claim").Ok);
+
+		// 目录前缀也算同一片文件：src/auth 与 src/auth/handler.cs 会互踩。
+		var created = board.Create("lead", "补处理", "改 handler。", null, ["src/auth/handler.cs"]);
+		Assert.True(created.Ok, created.Text);
+		Assert.Contains("重叠", created.Text);
+		Assert.Equal("task-1", created.Details!["task"]!["write_overlap"]![0]!.GetValue<string>());
+		Assert.Contains("overlaps=task-1", board.List(null, null, null).Text);
+
+		// 完成后就不再提示：重叠只对 pending / in_progress 有意义。
+		Assert.True(board.Update("worker-1", "task-1", 2, "complete").Ok);
+		Assert.DoesNotContain("overlaps=", board.List(null, null, null).Text);
+		Assert.Null(board.Get("task-2").Details!["task"]!["write_overlap"]);
+	}
+
+	[Fact]
+	public void TeamBoardReportsUnconfirmedPersistence()
+	{
+		var sessionDir = Path.Combine(_root, "sessions");
+		var manager = SessionManager.Create(_root, sessionDir);
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Session = manager,
+			Persist = true,
+			Skills = [],
+			PromptTemplates = [],
+			Settings = new CodingAgentSettings(),
+		});
+		var board = new TeamBoard(session, static name => name == "lead");
+
+		// 会话目录没了：追加一定失败，任务只在内存里。
+		Directory.Delete(sessionDir, recursive: true);
+		var created = board.Create("lead", "写登录流程", "改 Auth.cs。", null, null);
+
+		Assert.True(created.Ok, created.Text);
+		Assert.Contains("未确认落盘", created.Text);
+		Assert.False(created.Details!["persisted"]!.GetValue<bool>());
+		Assert.Equal("TEAM_TASK_PERSISTENCE_UNCONFIRMED", created.Details!["code"]!.GetValue<string>());
+		Assert.Single(board.Tasks);
+	}
+
+	private static IReadOnlyList<string> Ids(TeamOutcome outcome) =>
+		[.. outcome.Details!["tasks"]!.AsArray().Select(task => task!["id"]!.GetValue<string>())];
 
 	[Fact]
 	public void TeamBoardRestoresFromTheParentSessionLog()

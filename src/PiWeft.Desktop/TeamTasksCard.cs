@@ -41,14 +41,30 @@ internal sealed class TeamTasksCard
 	internal void Render(
 		TeamBoard? board,
 		Action<TeamTask>? openOwner = null,
-		SubagentHub? hub = null)
+		SubagentHub? hub = null,
+		Action<bool>? toggle = null)
 	{
 		_board = board;
 		_openOwner = openOwner;
 		_hub = hub;
 		if (board is null)
 		{
-			_card.Show(false);
+			// 板子关着也要能开：开关放在卡片里，否则这个功能只能靠设置页与命令找到。
+			if (toggle is null)
+			{
+				_card.Show(false);
+				return;
+			}
+
+			_rows.Clear();
+			_rows.Children(new TextBlock()
+				.Text(Strings.TeamTasksDisabled)
+				.FontSize(AppTheme.FontSizeMicro)
+				.SubtleText()
+				.TextWrapping(TextWrapping.Wrap));
+			_rows.Children(ToggleRow(enabled: false, toggle));
+			_card.Meta = Strings.TeamTasksClosedMeta;
+			_card.Show(true);
 			return;
 		}
 
@@ -80,7 +96,19 @@ internal sealed class TeamTasksCard
 				return;
 			}
 
-			_card.Show(false);
+			_rows.Clear();
+			_rows.Children(new TextBlock()
+				.Text(Strings.TeamTasksEmpty)
+				.FontSize(AppTheme.FontSizeMicro)
+				.SubtleText()
+				.TextWrapping(TextWrapping.Wrap));
+			if (toggle is not null)
+			{
+				_rows.Children(ToggleRow(enabled: true, toggle));
+			}
+
+			_card.Meta = Strings.TeamTasksEmptyMeta;
+			_card.Show(true);
 			return;
 		}
 
@@ -115,6 +143,11 @@ internal sealed class TeamTasksCard
 				}));
 		}
 
+		if (toggle is not null)
+		{
+			_rows.Children(ToggleRow(enabled: true, toggle));
+		}
+
 		var active = tasks.Count(static task => task.Status == TeamTaskStatus.InProgress);
 		var pending = tasks.Count(static task => task.Status == TeamTaskStatus.Pending);
 		_card.Meta = _ownerFilter is { Length: > 0 } ownerFilter
@@ -137,6 +170,26 @@ internal sealed class TeamTasksCard
 	{
 		_ownerFilter = owner;
 		Render(_board, _openOwner, _hub);
+	}
+
+	/// 任务板开关：与 /team on|off 同一入口（CodingAgentSession.SetTeamMode），落盘后重开按会话恢复。
+	private static UIElement ToggleRow(bool enabled, Action<bool> toggle)
+	{
+		var label = new TextBlock()
+			.Text(Strings.TeamTasksToggleLabel)
+			.FontSize(AppTheme.FontSizeMicro)
+			.SubtleText()
+			.VerticalAlignment(VerticalAlignment.Center);
+		var toggleSwitch = new ToggleSwitch()
+			.IsChecked(enabled)
+			.HorizontalAlignment(HorizontalAlignment.Right)
+			.VerticalAlignment(VerticalAlignment.Center);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(toggleSwitch, Strings.TeamTasksTitle);
+		toggleSwitch.OnCheckedChanged(value => toggle(value));
+		return new Grid()
+			.Columns("*,Auto")
+			.Spacing(6)
+			.Children(label.Column(0), toggleSwitch.Column(1));
 	}
 
 	private void Toggle(string id)
@@ -190,6 +243,7 @@ internal sealed class TeamTasksCard
 			.VerticalAlignment(VerticalAlignment.Center)
 			.WithTheme((theme, element) => element.Foreground = AppTheme.For(theme).TextSubtle);
 
+		var overlaps = _board?.OverlapsOf(task) ?? [];
 		var header = new Button()
 			.Ghost()
 			.Padding(new Thickness(AppTheme.Space2, AppTheme.Space1, AppTheme.Space1, AppTheme.Space1))
@@ -202,19 +256,19 @@ internal sealed class TeamTasksCard
 					meta.Column(2),
 					chevron.Column(3)))
 			.OnClick(() => Toggle(task.Id))
-			.HoverTip(DetailText(task))
+			.HoverTip(DetailText(task, overlaps))
 			.HorizontalAlignment(HorizontalAlignment.Stretch);
 
 		var stack = new StackPanel().Spacing(2).Children(header);
 		if (expanded)
 		{
-			stack.Children(Details(task));
+			stack.Children(Details(task, overlaps));
 		}
 
 		return stack;
 	}
 
-	private UIElement Details(TeamTask task)
+	private UIElement Details(TeamTask task, IReadOnlyList<string> overlaps)
 	{
 		var preview = Clip(task.Description, DescriptionPreviewChars);
 		var body = new StringBuilder(256);
@@ -234,6 +288,11 @@ internal sealed class TeamTasksCard
 			body.Append('\n').Append(Strings.TeamTaskWriteScopes(string.Join(", ", task.WriteScopes)));
 		}
 
+		if (overlaps.Count > 0)
+		{
+			body.Append('\n').Append(Strings.TeamTaskOverlaps(string.Join(", ", overlaps)));
+		}
+
 		var stack = new StackPanel()
 			.Spacing(4)
 			.Margin(new Thickness(20, 0, AppTheme.Space1, AppTheme.Space1))
@@ -242,7 +301,7 @@ internal sealed class TeamTasksCard
 				.FontSize(AppTheme.FontSizeMicro)
 				.MutedText()
 				.TextWrapping(TextWrapping.Wrap));
-		stack.Children(AppIcons.TextButton("copy", Strings.TeamTaskCopy, () => Copy(FullText(task))));
+		stack.Children(AppIcons.TextButton("copy", Strings.TeamTaskCopy, () => Copy(FullText(task, overlaps))));
 		if (task.Owner is { Length: > 0 } owner &&
 			!string.Equals(owner, "lead", StringComparison.Ordinal))
 		{
@@ -268,7 +327,7 @@ internal sealed class TeamTasksCard
 	}
 
 	/// 复制完整详情，不截断；正文过长时用户至少能带走原文。
-	private static string FullText(TeamTask task)
+	private static string FullText(TeamTask task, IReadOnlyList<string> overlaps)
 	{
 		var body = new StringBuilder(256);
 		if (task.Description.Length > 0)
@@ -287,6 +346,11 @@ internal sealed class TeamTasksCard
 			body.Append('\n').Append(Strings.TeamTaskWriteScopes(string.Join(", ", task.WriteScopes)));
 		}
 
+		if (overlaps.Count > 0)
+		{
+			body.Append('\n').Append(Strings.TeamTaskOverlaps(string.Join(", ", overlaps)));
+		}
+
 		return body.ToString();
 	}
 
@@ -298,7 +362,7 @@ internal sealed class TeamTasksCard
 		Toasts.Show(View, clipboard?.TrySetText(text) == true ? Strings.Copied : Strings.ClipboardUnavailable);
 	}
 
-	private static string DetailText(TeamTask task)
+	private static string DetailText(TeamTask task, IReadOnlyList<string> overlaps)
 	{
 		var body = new StringBuilder(128);
 		if (task.Description.Length > 0)
@@ -314,6 +378,10 @@ internal sealed class TeamTasksCard
 		if (task.WriteScopes.Count > 0)
 		{
 			body.Append(Strings.TeamTaskWriteScopes(string.Join(", ", task.WriteScopes)));
+			if (overlaps.Count > 0)
+			{
+				body.Append('\n').Append(Strings.TeamTaskOverlaps(string.Join(", ", overlaps)));
+			}
 		}
 
 		return body.ToString().TrimEnd();

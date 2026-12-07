@@ -93,7 +93,7 @@ public sealed class TeamTasksCardTests : IDisposable
 	}
 
 	[Fact]
-	public void CardHidesWhenThereIsNoBoardOrNoTask()
+	public void CardHidesWithoutABoardAndShowsAHintForAnEmptyOne()
 	{
 		var card = new TeamTasksCard();
 		card.Render(null);
@@ -110,7 +110,100 @@ public sealed class TeamTasksCardTests : IDisposable
 			Skills = [],
 			PromptTemplates = [],
 		});
+		// 开了 Team 但还没建任务：露一句话，否则用户看不出这一节存在。
 		card.Render(new TeamBoard(session, static _ => true));
-		Assert.False(card.IsShown);
+		Assert.True(card.IsShown);
+		Assert.Contains(Find<TextBlock>(card.View), block => block.Text == Strings.TeamTasksEmpty);
+	}
+
+	[Fact]
+	public void CardOffersTheSwitchWhenTheBoardIsOff()
+	{
+		var card = new TeamTasksCard();
+		var toggled = new List<bool>();
+		card.Render(null, toggle: toggled.Add);
+		ConversationPerformanceTests.Layout(card.View, 800, 600);
+		try
+		{
+			Assert.True(card.IsShown);
+			Assert.Contains(Find<TextBlock>(card.View), block => block.Text == Strings.TeamTasksDisabled);
+			var toggleSwitch = Assert.Single(Find<ToggleSwitch>(card.View));
+			Assert.False(toggleSwitch.IsChecked);
+			toggleSwitch.IsChecked = true;
+			Assert.Equal([true], toggled);
+		}
+		finally
+		{
+			UiLifetime.Release(card.View);
+		}
+	}
+
+	[Fact]
+	public void CardShowsTheSwitchAsCheckedWhenTheBoardIsOn()
+	{
+		var model = FakeStreams.Model();
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = model,
+			StreamFn = (streamModel, _, _) => FakeStreams.Text(streamModel, "结论。"),
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+		});
+
+		var board = new TeamBoard(session, static name => name is "lead" or "worker-1");
+		Assert.True(board.Create("lead", "写登录流程", "改 Auth.cs 并跑测试。", null, null).Ok);
+		var card = new TeamTasksCard();
+		card.Render(board, toggle: static _ => { });
+		ConversationPerformanceTests.Layout(card.View, 800, 600);
+		try
+		{
+			Assert.True(card.IsShown);
+			Assert.True(Assert.Single(Find<ToggleSwitch>(card.View)).IsChecked);
+		}
+		finally
+		{
+			UiLifetime.Release(card.View);
+		}
+	}
+
+	[Fact]
+	public void CardShowsWriteScopeOverlapOfARunningTask()
+	{
+		var model = FakeStreams.Model();
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = model,
+			StreamFn = (streamModel, _, _) => FakeStreams.Text(streamModel, "结论。"),
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+		});
+
+		var board = new TeamBoard(session, static name => name is "lead" or "worker-1");
+		Assert.True(board.Create("lead", "改 Auth.cs", "改 Auth.cs。", null, ["src/Auth"]).Ok);
+		var running = board.Tasks[0];
+		Assert.True(board.Update("worker-1", running.Id, running.Revision, "claim").Ok);
+		Assert.True(board.Create("lead", "补测试", "加用例。", null, ["src/Auth/Login"]).Ok);
+
+		var card = new TeamTasksCard();
+		card.Render(board);
+		ConversationPerformanceTests.Layout(card.View, 800, 600);
+		try
+		{
+			card.ToggleForTests("task-2");
+			ConversationPerformanceTests.Layout(card.View, 800, 600);
+			Assert.Contains(
+				Find<TextBlock>(card.View),
+				block => block.Text.Contains(Strings.TeamTaskOverlaps("task-1"), StringComparison.Ordinal));
+		}
+		finally
+		{
+			UiLifetime.Release(card.View);
+		}
 	}
 }

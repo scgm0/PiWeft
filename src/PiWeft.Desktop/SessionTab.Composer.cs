@@ -111,8 +111,45 @@ public sealed partial class SessionTab
 			return;
 		}
 
-		_teamTasksCard.Render(Session.Subagents?.Team, OpenTeamOwner, Session.Subagents);
+		SyncTeamSubscription();
+		var hub = Session.Subagents;
+		_teamTasksCard.Render(hub?.Team, OpenTeamOwner, hub, hub is null ? null : ToggleTeamMode);
 		RefreshWidgetColumn();
+	}
+
+	/// 板子会被 /team 换掉：订阅跟着当前这块走，旧板子的 Changed 不能留着。
+	private void SyncTeamSubscription()
+	{
+		var team = Session.Subagents?.Team;
+		if (ReferenceEquals(team, _subscribedTeam))
+		{
+			return;
+		}
+
+		if (_subscribedTeam is not null)
+		{
+			_subscribedTeam.Changed -= OnTeamChanged;
+		}
+
+		_subscribedTeam = team;
+		if (team is not null)
+		{
+			team.Changed += OnTeamChanged;
+		}
+	}
+
+	/// 卡片上的开关与 /team on|off 同一个入口：会话负责换工具、重建提示词并落盘。
+	private void ToggleTeamMode(bool enabled)
+	{
+		if (_disposed)
+		{
+			return;
+		}
+
+		var message = Session.SetTeamMode(enabled);
+		Toasts.Success(View, message);
+		RefreshTeamTasks();
+		RefreshSubagents();
 	}
 
 	private void ShowWorktreeDiff(SubagentRun run)

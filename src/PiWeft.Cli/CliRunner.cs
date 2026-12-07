@@ -1766,6 +1766,17 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 				continue;
 			}
 
+			if (trimmed == "/team" || trimmed.StartsWith("/team ", StringComparison.Ordinal))
+			{
+				// 与 PiDeck/桌面同一条实现：解析、运行中拦截与文案都在会话的系统命令里。
+				if (session.TryExecuteSystemCommand(trimmed, cancellationToken, out var teamMessage))
+				{
+					error.WriteLine(teamMessage ?? string.Empty);
+				}
+
+				continue;
+			}
+
 			if (trimmed.StartsWith("/goal", StringComparison.Ordinal))
 			{
 				// 与 PiDeck 的 /goal 同义：/goal <目标> 进入目标模式，pause/clear 退出，
@@ -1925,6 +1936,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		  /thinking [级别]          查看/设置思考级别（off…max）
 		  /compact                  压缩上下文
 		  /plan                     切换计划模式（只读）
+		  /team [on|off]            开关共享任务板；不带参数取反，重开按会话恢复
 		  /goal [目标|pause|resume|clear]  目标模式：自动续轮直到完成或阻塞
 		  /reload                   重新发现技能/提示词模板/主题
 		  /new                      开始新会话

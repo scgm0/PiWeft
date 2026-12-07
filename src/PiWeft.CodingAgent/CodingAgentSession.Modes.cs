@@ -1118,6 +1118,33 @@ public sealed partial class CodingAgentSession
 				return true;
 			}
 
+			case "team":
+			{
+				// 任务板按会话开关：on / off 明确设置，其余参数取反。落盘后重开按会话恢复。
+				var normalized = argument.ToLowerInvariant();
+				bool? enabled = normalized switch
+				{
+					"on" or "enable" or "enabled" => true,
+					"off" or "disable" or "disabled" => false,
+					_ => argument.Length == 0 ? !TeamModeEnabled : null,
+				};
+				if (enabled is null)
+				{
+					message = "用法：/team on | /team off；不带参数按当前状态取反。";
+					return true;
+				}
+
+				// 运行中换工具面会让进行中的回合与工具表错位：这一条与 /reload 同口径。
+				if (IsStreaming || IsCompacting)
+				{
+					message = "Wait for the current response to finish before switching the task board.";
+					return true;
+				}
+
+				message = SetTeamMode(enabled.Value);
+				return true;
+			}
+
 			case "goal":
 			{
 				// 与 pi-deck-goal-mode 的 /goal 同义：pause/clear/resume 控制已有目标，

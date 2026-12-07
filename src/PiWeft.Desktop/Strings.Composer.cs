@@ -384,9 +384,22 @@ public static partial class Strings
 
 	public const string TeamTaskUnowned = "待领取";
 
+	/// 任务板打开但还没任务时给一句话，否则用户看不出这个功能存在。
+	public const string TeamTasksEmpty = "还没有任务：模型用 team_task_create 建，或让子代理自己领。";
+
+	public const string TeamTasksEmptyMeta = "空";
+
+	public const string TeamTasksClosedMeta = "已关闭";
+
+	public const string TeamTasksToggleLabel = "任务板";
+
+	public const string TeamTasksDisabled = "任务板已关闭：打开后父会话与之后开出的子代理拿到 team_task_*。";
+
 	public static string TeamTaskBlockedBy(string ids) => $"依赖：{ids}";
 
 	public static string TeamTaskWriteScopes(string scopes) => $"写范围：{scopes}";
+
+	public static string TeamTaskOverlaps(string ids) => $"写范围与 {ids} 重叠";
 
 	public static string TeamTaskRevision(int revision) => $"revision {revision}";
 
@@ -518,6 +531,9 @@ public static partial class Strings
 
 	// 子代理收到的是父会话发来的，标签从收件方看。
 	public const string ReportParentMessage = "父会话消息";
+
+	// 子代理主动发给父会话的一句话，不是某轮的结论。
+	public const string ReportSubagentNote = "子代理留言";
 
 	public const string ReportLinkedChild = "子会话回报";
 
