@@ -24,6 +24,11 @@ public sealed record McpServerConfig
 
 	public int? Timeout { get; init; }
 
+	/// <summary><c>auto</c> 先 initialize，被拒再 <c>server/discover</c>；<c>2026-07-28</c> 直接讲无状态修订。</summary>
+	public string Protocol { get; init; } = ProtocolAuto;
+
+	public const string ProtocolAuto = "auto";
+
 	public bool Enabled { get; init; } = true;
 
 	public string? Description { get; init; }
@@ -105,6 +110,9 @@ public sealed record McpServerEntry
 	public string? ClientSecret { get; init; }
 
 	public IReadOnlyList<string>? Scopes { get; init; }
+
+	/// <summary>只接受 <c>auto</c> 或 <c>2026-07-28</c>。</summary>
+	public string? Protocol { get; init; }
 
 	[System.Text.Json.Serialization.JsonPropertyName("oauth")]
 	public McpOAuthConfigEntry? OAuth { get; init; }
@@ -311,6 +319,11 @@ public static partial class McpConfig
 			}
 
 			var entry = merged[name];
+			var protocol = string.IsNullOrEmpty(entry.Protocol) ? McpServerConfig.ProtocolAuto : entry.Protocol;
+			if (protocol is not (McpServerConfig.ProtocolAuto or McpStateless.ProtocolVersion))
+			{
+				continue; // 未知协议版本：跳过该条目，不让整个文件失败
+			}
 			servers.Add(new McpServerConfig
 			{
 				Name = name,
@@ -325,6 +338,7 @@ public static partial class McpConfig
 					? null
 					: entry.Headers.ToDictionary(static pair => pair.Key, static pair => Expand(pair.Value) ?? string.Empty),
 				Timeout = entry.Timeout,
+				Protocol = protocol,
 				Enabled = entry.Enabled ?? true,
 				Description = entry.Description,
 				Exposure = McpExposure.Normalize(entry.Exposure) ?? McpExposure.Default,

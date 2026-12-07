@@ -20,7 +20,14 @@ public sealed class McpProcess : IAsyncDisposable
 
 	public McpServerConfig Config { get; }
 
-	public static async Task<McpProcess> StartAsync(McpServerConfig config, CancellationToken cancellationToken)
+	public static Task<McpProcess> StartAsync(McpServerConfig config, CancellationToken cancellationToken) =>
+		StartAsync(config, config.Protocol, cancellationToken);
+
+	/// <param name="protocol">连接用的协议：<c>auto</c> 先 initialize；<c>2026-07-28</c> 直接 server/discover。</param>
+	public static async Task<McpProcess> StartAsync(
+		McpServerConfig config,
+		string? protocol,
+		CancellationToken cancellationToken)
 	{
 		if (!config.IsStdio)
 		{
@@ -116,7 +123,8 @@ public sealed class McpProcess : IAsyncDisposable
 			client = await McpClient.ConnectAsync(
 				process.StandardOutput.BaseStream,
 				process.StandardInput.BaseStream,
-				cancellationToken).ConfigureAwait(false);
+				cancellationToken,
+				protocol: protocol).ConfigureAwait(false);
 		}
 		catch (Exception exception)
 		{
@@ -933,7 +941,8 @@ public static class McpServers
 						config.Headers,
 						config.TimeoutSpan,
 						cancellationToken: cancellationToken,
-						tokens: tokens)
+						tokens: tokens,
+						protocol: config.Protocol == McpServerConfig.ProtocolAuto ? null : config.Protocol)
 					.ConfigureAwait(false);
 
 				http.ConfiguredServerName = config.Name;
@@ -948,7 +957,19 @@ public static class McpServers
 			}
 			else
 			{
-				var process = await McpProcess.StartAsync(config, cancellationToken).ConfigureAwait(false);
+				// pi 的补充路径：只讲无状态修订的 stdio 服务器常在拒绝 initialize 后退出，
+				// 换个进程直接 server/discover。只多试这一次，第二次失败就报它的错误。
+				McpProcess process;
+				try
+				{
+					process = await McpProcess.StartAsync(config, cancellationToken).ConfigureAwait(false);
+				}
+				catch (Exception) when (config.Protocol == McpServerConfig.ProtocolAuto && !cancellationToken.IsCancellationRequested)
+				{
+					process = await McpProcess.StartAsync(config, McpStateless.ProtocolVersion, cancellationToken)
+						.ConfigureAwait(false);
+				}
+
 				transports.Add(process);
 				client = process.Client;
 				resources = process.Client;

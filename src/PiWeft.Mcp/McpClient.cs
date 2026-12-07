@@ -47,12 +47,18 @@ public sealed class McpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyncDis
 	private readonly Task _readLoop;
 	private int _nextId;
 	private bool _disposed;
+	private readonly string _clientName;
+	private readonly string _clientVersion;
+	private bool _stateless;
+	private CancellationTokenSource? _subscriptionCts;
 
-	private McpClient(Stream input, Stream output)
+	private McpClient(Stream input, Stream output, string clientName, string clientVersion)
 	{
 		_output = output;
 		_reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
 		_writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+		_clientName = clientName;
+		_clientVersion = clientVersion;
 		_readLoop = Task.Run(ReadLoopAsync);
 	}
 
@@ -84,38 +90,138 @@ public sealed class McpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyncDis
 		Stream output,
 		CancellationToken cancellationToken = default,
 		string clientName = "PiWeft",
-		string clientVersion = "0.1.0")
+		string clientVersion = "0.1.0",
+		string? protocol = null)
 	{
-		var client = new McpClient(input, output);
+		var client = new McpClient(input, output, clientName, clientVersion);
 
+		if (protocol == McpStateless.ProtocolVersion)
+		{
+			await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+		}
+		else
+		{
+			try
+			{
+				await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
+			}
+			catch (McpException)
+			{
+				// 服务器拒绝了 initialize：可能是只讲 2026-07-28 的服务器。
+				// 超时与断流不是回答，不在这里重试。
+				await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+			}
+		}
+
+		if (client._stateless)
+		{
+			client.StartSubscription();
+		}
+
+		return client;
+	}
+
+	private async Task InitializeAsync(CancellationToken cancellationToken)
+	{
 		var parameters = new JsonObject
 		{
 			["protocolVersion"] = ProtocolVersion,
 			["capabilities"] = new JsonObject(),
 			["clientInfo"] = new JsonObject
 			{
-				["name"] = clientName,
-				["version"] = clientVersion,
+				["name"] = _clientName,
+				["version"] = _clientVersion,
 			},
 		};
 
-		var result = await client.RequestAsync("initialize", parameters, cancellationToken).ConfigureAwait(false);
+		var result = await RequestAsync("initialize", parameters, cancellationToken).ConfigureAwait(false);
+
+		// pi 同样把这种回答当作无状态服务器：它没有握手。
+		if (McpProtocol.StringOf(result, "protocolVersion") == McpStateless.ProtocolVersion)
+		{
+			throw new McpException(-32600, "MCP server answered initialize with the stateless protocol revision");
+		}
 
 		if (result["serverInfo"] is JsonObject info)
 		{
-			client.ServerName = info["name"]?.GetValue<string>() ?? string.Empty;
-			client.ServerVersion = info["version"]?.GetValue<string>() ?? string.Empty;
+			ServerName = info["name"]?.GetValue<string>() ?? string.Empty;
+			ServerVersion = info["version"]?.GetValue<string>() ?? string.Empty;
 		}
 
-		client.Instructions = result["instructions"]?.GetValue<string>();
-		client.Capabilities = McpServerCapabilities.From(result["capabilities"] as JsonObject);
-		client.Notify("notifications/initialized", parameters: null);
-		return client;
+		Instructions = McpProtocol.StringOf(result, "instructions");
+		Capabilities = McpServerCapabilities.From(result["capabilities"] as JsonObject);
+		Notify("notifications/initialized", parameters: null);
+	}
+
+	/// 无状态修订没有握手：<c>server/discover</c> 告诉服务器提供什么。
+	private async Task DiscoverAsync(CancellationToken cancellationToken)
+	{
+		_stateless = true;
+		var result = await RequestAsync("server/discover", parameters: null, cancellationToken).ConfigureAwait(false);
+		var (capabilities, instructions, name, version) = McpStateless.DecodeDiscover(result);
+		Capabilities = capabilities;
+		Instructions = instructions;
+		ServerName = name ?? ServerName;
+		ServerVersion = version ?? ServerVersion;
+	}
+
+	/// <summary>无状态服务器靠 <c>subscriptions/listen</c> 的长流推送工具/资源变化。</summary>
+	private void StartSubscription()
+	{
+		var subscription = new CancellationTokenSource();
+		_subscriptionCts = subscription;
+		_ = Task.Run(() => RunSubscriptionAsync(subscription.Token), CancellationToken.None);
+	}
+
+	private async Task RunSubscriptionAsync(CancellationToken cancellationToken)
+	{
+		var failures = 0;
+		while (!cancellationToken.IsCancellationRequested && failures < 5)
+		{
+			var parameters = new JsonObject
+			{
+				["notifications"] = new JsonObject
+				{
+					["toolsListChanged"] = true,
+					["promptsListChanged"] = true,
+					["resourcesListChanged"] = true,
+				},
+			};
+
+			try
+			{
+				// 服务器在流结束时才回 result，之前一直推送通知。
+				await RequestAsync("subscriptions/listen", parameters, cancellationToken).ConfigureAwait(false);
+				failures = 0;
+			}
+			catch (OperationCanceledException)
+			{
+				return;
+			}
+			catch (Exception exception) when (exception is McpException or IOException)
+			{
+				failures++;
+			}
+
+			try
+			{
+				await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+			}
+			catch (OperationCanceledException)
+			{
+				return;
+			}
+		}
 	}
 
 	public async Task<JsonObject> RequestAsync(string method, JsonObject? parameters, CancellationToken cancellationToken)
 	{
 		ObjectDisposedException.ThrowIf(_disposed, this);
+
+		// 无状态修订：每个请求在 _meta 里声明协议版本与客户端身份。
+		var effectiveParameters = _stateless
+			? McpStateless.WithMeta(parameters, _clientName, _clientVersion)
+			: parameters;
 
 		int id;
 		var completion = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,13 +240,14 @@ public sealed class McpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyncDis
 				["method"] = method,
 			};
 
-			if (parameters is not null)
+			if (effectiveParameters is not null)
 			{
-				record["params"] = parameters;
+				record["params"] = effectiveParameters;
 			}
 
 			await WriteAsync(record, cancellationToken).ConfigureAwait(false);
-			return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+			var result = await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+			return _stateless ? McpStateless.ReadResult(method, result) : result;
 		}
 		catch
 		{
@@ -329,6 +436,21 @@ public sealed class McpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyncDis
 		}
 
 		_disposed = true;
+
+		if (_subscriptionCts is { } subscription)
+		{
+			_subscriptionCts = null;
+			try
+			{
+				await subscription.CancelAsync().ConfigureAwait(false);
+			}
+			catch (ObjectDisposedException)
+			{
+				// 已经释放过。
+			}
+
+			subscription.Dispose();
+		}
 
 		lock (_gate)
 		{
@@ -541,4 +663,7 @@ public sealed class McpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyncDis
 public sealed class McpException(int code, string message) : Exception(message)
 {
 	public int Code { get; } = code;
+
+	/// 服务器正文里的 JSON-RPC 错误码；HTTP 状态类失败为 <see langword="null"/>。
+	public int? JsonRpcCode { get; init; }
 }

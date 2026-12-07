@@ -478,6 +478,27 @@ public class McpExposureTests
 	}
 
 	[Fact]
+	public void Merge_ReadsProtocolAndSkipsUnknownVersions()
+	{
+		var file = new McpConfigFile
+		{
+			McpServers = new Dictionary<string, McpServerEntry>
+			{
+				["stateless"] = new() { Url = "https://mcp.example/mcp", Protocol = "2026-07-28" },
+				["auto"] = new() { Command = "cmd" },
+				["bogus"] = new() { Url = "https://mcp.example/other", Protocol = "2099-01-01" },
+			},
+		};
+
+		var servers = McpConfig.Merge(file, null);
+
+		Assert.Equal(2, servers.Count);
+		Assert.Equal("2026-07-28", servers.Single(server => server.Name == "stateless").Protocol);
+		Assert.Equal(McpServerConfig.ProtocolAuto, servers.Single(server => server.Name == "auto").Protocol);
+		Assert.DoesNotContain(servers, server => server.Name == "bogus");
+	}
+
+	[Fact]
 	public void Merge_NormalizesExposureFromTheConfigFile()
 	{
 		var file = new McpConfigFile

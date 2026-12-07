@@ -26,18 +26,29 @@ internal sealed class FakeMcpServer : IAsyncDisposable
 
 	public IReadOnlyList<string> Methods => _methods;
 
-	public static (McpClient Client, FakeMcpServer Server) Create()
+	/// 收到的完整请求记录，测试用来断言 _meta 与参数。
+	public IReadOnlyList<JsonObject> Requests => _requests;
+
+	public bool Stateless { get; set; }
+
+	public static (McpClient Client, FakeMcpServer Server) Create(
+		string? protocol = null,
+		bool stateless = false)
 	{
 		var clientToServer = new Pipe();
 		var serverToClient = new Pipe();
 
 		var server = new FakeMcpServer(
 			clientToServer.Reader.AsStream(),
-			serverToClient.Writer.AsStream());
+			serverToClient.Writer.AsStream())
+		{
+			Stateless = stateless,
+		};
 
 		var client = McpClient.ConnectAsync(
 			serverToClient.Reader.AsStream(),
-			clientToServer.Writer.AsStream()).GetAwaiter().GetResult();
+			clientToServer.Writer.AsStream(),
+			protocol: protocol).GetAwaiter().GetResult();
 
 		return (client, server);
 	}
@@ -49,6 +60,7 @@ internal sealed class FakeMcpServer : IAsyncDisposable
 	}
 
 	private readonly List<(string Name, string Description, JsonObject Schema)> _added = [];
+	private readonly List<JsonObject> _requests = [];
 
 	private async Task RunAsync()
 	{
@@ -83,6 +95,8 @@ internal sealed class FakeMcpServer : IAsyncDisposable
 				_methods.Add(method);
 			}
 
+			_requests.Add((JsonObject)request.DeepClone());
+
 			if (id is null)
 			{
 				continue; // a notification
@@ -92,6 +106,41 @@ internal sealed class FakeMcpServer : IAsyncDisposable
 
 			switch (method)
 			{
+				case "initialize" when Stateless:
+					// 只讲无状态修订的服务器拒绝握手。
+					response["error"] = new JsonObject
+					{
+						["code"] = -32022,
+						["message"] = "stateless revision only",
+					};
+					break;
+
+				case "server/discover":
+					response["result"] = new JsonObject
+					{
+						["supportedVersions"] = new JsonArray("2026-07-28"),
+						["capabilities"] = new JsonObject
+						{
+							["tools"] = new JsonObject(),
+							["resources"] = new JsonObject(),
+							["prompts"] = new JsonObject(),
+						},
+						["instructions"] = Instructions,
+						["_meta"] = new JsonObject
+						{
+							["io.modelcontextprotocol/serverInfo"] = new JsonObject
+							{
+								["name"] = "fake-server",
+								["version"] = "9.9.9",
+							},
+						},
+					};
+					break;
+
+				case "subscriptions/listen":
+					response["result"] = new JsonObject();
+					break;
+
 				case "initialize":
 					response["result"] = new JsonObject
 					{

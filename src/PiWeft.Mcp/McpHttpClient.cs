@@ -27,7 +27,11 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 	private readonly bool _ownsHttpClient;
 	private readonly IMcpAccessTokenProvider? _tokens;
 	private readonly SemaphoreSlim _gate = new(1, 1);
+	private readonly string _clientName;
+	private readonly string _clientVersion;
 	private int _nextId;
+	private bool _stateless;
+	private Dictionary<string, IReadOnlyList<McpHeaderBindings.Binding>> _toolHeaders = new(StringComparer.Ordinal);
 
 	private CancellationTokenSource? _notificationCts;
 	private Task? _notificationTask;
@@ -46,7 +50,9 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		IReadOnlyDictionary<string, string>? headers,
 		TimeSpan timeout,
 		bool ownsHttpClient,
-		IMcpAccessTokenProvider? tokens)
+		IMcpAccessTokenProvider? tokens,
+		string clientName,
+		string clientVersion)
 	{
 		_http = http;
 		_url = url;
@@ -54,6 +60,8 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		_timeout = timeout;
 		_ownsHttpClient = ownsHttpClient;
 		_tokens = tokens;
+		_clientName = clientName;
+		_clientVersion = clientVersion;
 	}
 
 	public string ServerName { get; private set; } = string.Empty;
@@ -80,7 +88,8 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		CancellationToken cancellationToken = default,
 		string clientName = "PiWeft",
 		string clientVersion = "0.1.0",
-		IMcpAccessTokenProvider? tokens = null)
+		IMcpAccessTokenProvider? tokens = null,
+		string? protocol = null)
 	{
 		var client = new McpHttpClient(
 			httpClient ?? CreateDefaultClient(),
@@ -88,46 +97,134 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 			headers,
 			timeout,
 			ownsHttpClient: httpClient is null,
-			tokens);
+			tokens,
+			clientName,
+			clientVersion);
 
+		if (protocol == McpStateless.ProtocolVersion)
+		{
+			await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+		}
+		else
+		{
+			try
+			{
+				await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
+			}
+			catch (McpException exception) when (exception.JsonRpcCode is not null)
+			{
+				// 服务器用 JSON-RPC 错误拒绝了 initialize：可能是 2026-07-28 的无状态服务器。
+				await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+			}
+		}
+
+		if (!client._stateless)
+		{
+			// 客户端确认后握手才算完成；该通知不带参数。
+			await client.SendAsync("notifications/initialized", parameters: null, expectResult: false, cancellationToken)
+				.ConfigureAwait(false);
+
+			// 打开独立 SSE 通知流：服务器在运行中宣告工具/资源变化时靠它热刷新。
+			client.StartNotificationStream();
+		}
+		else
+		{
+			// 无状态服务器没有 GET 通知流；变化走 subscriptions/listen 的响应流。
+			client.StartSubscription();
+		}
+
+		return client;
+	}
+
+	private async Task InitializeAsync(CancellationToken cancellationToken)
+	{
 		var parameters = new JsonObject
 		{
 			["protocolVersion"] = McpClient.ProtocolVersion,
 			["capabilities"] = new JsonObject(),
 			["clientInfo"] = new JsonObject
 			{
-				["name"] = clientName,
-				["version"] = clientVersion,
+				["name"] = _clientName,
+				["version"] = _clientVersion,
 			},
 		};
 
-		var response = await client.SendAsync("initialize", parameters, expectResult: true, cancellationToken)
+		var response = await SendAsync("initialize", parameters, expectResult: true, cancellationToken)
 			.ConfigureAwait(false);
+
+		// pi 同样把这种回答当作无状态服务器：它没有握手。
+		if (response.Result is not null &&
+			McpProtocol.StringOf(response.Result, "protocolVersion") == McpStateless.ProtocolVersion)
+		{
+			throw new McpException(-32600, "MCP server answered initialize with the stateless protocol revision")
+			{
+				JsonRpcCode = -32600,
+			};
+		}
 
 		if (response.Result?["serverInfo"] is JsonObject info)
 		{
-			client.ServerName = McpProtocol.StringOf(info, "name") ?? string.Empty;
-			client.ServerVersion = McpProtocol.StringOf(info, "version") ?? string.Empty;
+			ServerName = McpProtocol.StringOf(info, "name") ?? string.Empty;
+			ServerVersion = McpProtocol.StringOf(info, "version") ?? string.Empty;
 		}
 
-		client.Instructions = response.Result is null ? null : McpProtocol.StringOf(response.Result, "instructions");
-		client.Capabilities = McpServerCapabilities.From(response.Result?["capabilities"] as JsonObject);
-
-		// 客户端确认后握手才算完成；该通知不带参数。
-		await client.SendAsync("notifications/initialized", parameters: null, expectResult: false, cancellationToken)
-			.ConfigureAwait(false);
-
-		// 打开独立 SSE 通知流：服务器在运行中宣告工具/资源变化时靠它热刷新。
-		client.StartNotificationStream();
-		return client;
+		Instructions = response.Result is null ? null : McpProtocol.StringOf(response.Result, "instructions");
+		Capabilities = McpServerCapabilities.From(response.Result?["capabilities"] as JsonObject);
 	}
 
-	public Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken) =>
-		PageAsync(
+	private async Task DiscoverAsync(CancellationToken cancellationToken)
+	{
+		_stateless = true;
+		// 无状态修订没有会话；服务器如果回过会话 id 也不再使用。
+		SessionId = null;
+
+		var response = await SendAsync("server/discover", parameters: null, expectResult: true, cancellationToken)
+			.ConfigureAwait(false);
+		var result = response.Result
+			?? throw new McpException(-32600, "MCP server returned no result for server/discover");
+
+		var (capabilities, instructions, name, version) = McpStateless.DecodeDiscover(result);
+		Capabilities = capabilities;
+		Instructions = instructions;
+		ServerName = name ?? ServerName;
+		ServerVersion = version ?? ServerVersion;
+	}
+
+	public async Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken)
+	{
+		var tools = await PageAsync(
 			"tools/list",
 			"tools",
 			static result => (McpProtocol.DecodeTools(result), McpProtocol.StringOf(result, "nextCursor")),
-			cancellationToken);
+			cancellationToken).ConfigureAwait(false);
+
+		if (!_stateless)
+		{
+			return tools;
+		}
+
+		// 无状态修订把 x-mcp-header 参数放进 Mcp-Param-*；注解不合法的工具在 HTTP 上不可用。
+		var kept = new List<McpTool>(tools.Count);
+		var headers = new Dictionary<string, IReadOnlyList<McpHeaderBindings.Binding>>(StringComparer.Ordinal);
+		foreach (var tool in tools)
+		{
+			var bindings = McpHeaderBindings.Read(tool.InputSchema);
+			if (!bindings.IsValid)
+			{
+				continue;
+			}
+
+			if (bindings.Bindings.Count > 0)
+			{
+				headers[tool.Name] = bindings.Bindings;
+			}
+
+			kept.Add(tool);
+		}
+
+		_toolHeaders = headers;
+		return kept;
+	}
 
 	public Task<IReadOnlyList<McpResource>> ListResourcesAsync(CancellationToken cancellationToken) =>
 		PageAsync("resources/list", "resources", McpProtocol.DecodeResources, cancellationToken);
@@ -211,10 +308,29 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 			["arguments"] = arguments,
 		};
 
-		var response = await SendAsync("tools/call", parameters, expectResult: true, cancellationToken)
-			.ConfigureAwait(false);
+		async Task<McpCallResult> CallAsync()
+		{
+			var headers = _stateless && _toolHeaders.TryGetValue(name, out var bindings)
+				? McpHeaderBindings.ParamHeaders(bindings, arguments)
+				: null;
+			var response = await SendAsync("tools/call", parameters, expectResult: true, cancellationToken, headers)
+				.ConfigureAwait(false);
 
-		return McpProtocol.DecodeCallResult(response.Result ?? new JsonObject());
+			return McpProtocol.DecodeCallResult(response.Result ?? new JsonObject());
+		}
+
+		try
+		{
+			return await CallAsync().ConfigureAwait(false);
+		}
+		catch (McpException exception)
+			when (_stateless && (exception.JsonRpcCode == McpStateless.HeaderMismatchCode ||
+				exception.Code == McpStateless.HeaderMismatchCode))
+		{
+			// 工具注解变了：重新列举一次，按新绑定再发一次。
+			await ListToolsAsync(cancellationToken).ConfigureAwait(false);
+			return await CallAsync().ConfigureAwait(false);
+		}
 	}
 
 	public async ValueTask DisposeAsync()
@@ -262,6 +378,137 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		var notifications = new CancellationTokenSource();
 		_notificationCts = notifications;
 		_notificationTask = Task.Run(() => RunNotificationStreamAsync(notifications.Token), CancellationToken.None);
+	}
+
+	/// 无状态服务器没有 GET 通知流：工具/资源变化走 <c>subscriptions/listen</c> 的响应流。
+	/// 流结束时重开；连续失败达到上限就不再重试，避免对不支持订阅的服务器空转。
+	private void StartSubscription()
+	{
+		var subscription = new CancellationTokenSource();
+		_notificationCts = subscription;
+		_notificationTask = Task.Run(() => RunSubscriptionStreamAsync(subscription.Token), CancellationToken.None);
+	}
+
+	private async Task RunSubscriptionStreamAsync(CancellationToken cancellationToken)
+	{
+		var failures = 0;
+		while (!cancellationToken.IsCancellationRequested && failures < 5)
+		{
+			try
+			{
+				var record = new JsonObject
+				{
+					["jsonrpc"] = "2.0",
+					["id"] = Interlocked.Increment(ref _nextId),
+					["method"] = "subscriptions/listen",
+					["params"] = McpStateless.WithMeta(
+						new JsonObject
+						{
+							["notifications"] = new JsonObject
+							{
+								["toolsListChanged"] = true,
+								["promptsListChanged"] = true,
+								["resourcesListChanged"] = true,
+							},
+						},
+						_clientName,
+						_clientVersion),
+				};
+				var requestId = record["id"]!.GetValue<int>();
+
+				// 不走 SendAsync：这条长流会一直占住请求锁。
+				using var request = await CreateRequestAsync(record, cancellationToken).ConfigureAwait(false);
+				using var response = await _http
+					.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+					.ConfigureAwait(false);
+
+				if (!response.IsSuccessStatusCode)
+				{
+					failures++;
+				}
+				else
+				{
+					_notificationStreamActive = true;
+					await ReadSubscriptionStreamAsync(response, requestId, cancellationToken).ConfigureAwait(false);
+					_notificationStreamActive = false;
+					failures = 0;
+				}
+			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				return;
+			}
+			catch (Exception) when (!cancellationToken.IsCancellationRequested)
+			{
+				// 订阅是后台增强：任何失败都只计入重试预算，不影响请求路径。
+				_notificationStreamActive = false;
+				failures++;
+			}
+
+			if (!await DelayAsync(Math.Max(1, failures), cancellationToken).ConfigureAwait(false))
+			{
+				return;
+			}
+		}
+	}
+
+	private async Task ReadSubscriptionStreamAsync(
+		HttpResponseMessage response,
+		int requestId,
+		CancellationToken cancellationToken)
+	{
+		var mediaType = response.Content.Headers.ContentType?.MediaType;
+		if (mediaType?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true)
+		{
+			// 服务器用一个普通 JSON 结果拒绝了订阅。
+			var record = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false))
+				as JsonObject;
+			if (record?["error"] is not null)
+			{
+				throw McpProtocol.Error((JsonObject)record["error"]!);
+			}
+
+			return;
+		}
+
+		await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+		var parser = SseParser.Create<JsonDocument?>(stream, ParseFrame);
+
+		await foreach (var item in parser.EnumerateAsync(cancellationToken).ConfigureAwait(false))
+		{
+			if (item.Data is null)
+			{
+				continue;
+			}
+
+			using var document = item.Data;
+			if (document.RootElement.ValueKind != JsonValueKind.Object)
+			{
+				continue;
+			}
+
+			var record = JsonNode.Parse(document.RootElement.GetRawText()) as JsonObject;
+			if (record is null)
+			{
+				continue;
+			}
+
+			// 订阅的 result/error 不带 method，id 与本请求相同：服务器结束了这条流。
+			if (record["method"] is null &&
+				record["id"] is JsonValue id &&
+				id.TryGetValue<int>(out var number) &&
+				number == requestId)
+			{
+				if (record["error"] is JsonObject error)
+				{
+					throw McpProtocol.Error(error);
+				}
+
+				return;
+			}
+
+			DispatchNotification(record);
+		}
 	}
 
 	private async Task RunNotificationStreamAsync(CancellationToken cancellationToken)
@@ -474,7 +721,8 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		string method,
 		JsonObject? parameters,
 		bool expectResult,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		IReadOnlyDictionary<string, string>? requestHeaders = null)
 	{
 		await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 		try
@@ -495,10 +743,14 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 				record["id"] = id;
 			}
 
-			if (parameters is not null)
+			// 无状态修订：每个请求在 _meta 里声明协议版本与客户端身份。
+			var effectiveParameters = _stateless
+				? McpStateless.WithMeta(parameters, _clientName, _clientVersion)
+				: parameters?.DeepClone() as JsonObject;
+			if (effectiveParameters is not null)
 			{
 				// 做一次克隆，便于调用方复用同一个对象发起多次请求。
-				record["params"] = parameters.DeepClone();
+				record["params"] = effectiveParameters;
 			}
 
 			// 访问令牌可能在长时间运行后过期：401 时刷新一次并重放同一个请求。
@@ -506,12 +758,15 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 			var retries = 0;
 			for (var attempt = 0; ; attempt++)
 			{
-				using var request = await CreateRequestAsync(record, cancellationToken).ConfigureAwait(false);
+				using var request = await CreateRequestAsync(record, cancellationToken, requestHeaders).ConfigureAwait(false);
 				using var response = await _http
 					.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
 					.ConfigureAwait(false);
 
-				SessionId ??= ReadSessionId(response);
+				if (!_stateless)
+				{
+					SessionId ??= ReadSessionId(response);
+				}
 
 				if (response.StatusCode == HttpStatusCode.Unauthorized &&
 					attempt == 0 &&
@@ -535,6 +790,18 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 				if (!response.IsSuccessStatusCode)
 				{
 					var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+					// HTTP 错误体里也可能装着 JSON-RPC 错误（无状态服务器用 4xx 回 initialize），
+					// 留下错误码供连接协商判定是不是无状态服务器。
+					if (McpProtocol.Parse(body)?["error"] is JsonObject errorBody)
+					{
+						throw new McpException(
+							(int)response.StatusCode,
+							$"MCP server returned {(int)response.StatusCode}: {Truncate(body, 400)}")
+						{
+							JsonRpcCode = errorBody["code"]?.GetValue<int>() ?? -32000,
+						};
+					}
+
 					throw new McpException(
 						(int)response.StatusCode,
 						$"MCP server returned {(int)response.StatusCode}: {Truncate(body, 400)}");
@@ -552,6 +819,11 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 				var result = mediaType?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true
 					? await ReadFromEventStreamAsync(response, id!.Value, timeout.Token).ConfigureAwait(false)
 					: await ReadFromJsonAsync(response, timeout.Token).ConfigureAwait(false);
+
+				if (_stateless && result is not null)
+				{
+					result = McpStateless.ReadResult(method, result);
+				}
 
 				return (result, SessionId);
 			}
@@ -603,7 +875,10 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		}
 	}
 
-	private async Task<HttpRequestMessage> CreateRequestAsync(JsonObject record, CancellationToken cancellationToken)
+	private async Task<HttpRequestMessage> CreateRequestAsync(
+		JsonObject record,
+		CancellationToken cancellationToken,
+		IReadOnlyDictionary<string, string>? requestHeaders = null)
 	{
 		var request = new HttpRequestMessage(HttpMethod.Post, _url)
 		{
@@ -618,9 +893,32 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 			request.Headers.TryAddWithoutValidation(name, value);
 		}
 
-		if (SessionId is { Length: > 0 } session)
+		// 无状态修订没有会话，方法名与名字改从头里镜像。
+		if (_stateless && McpProtocol.StringOf(record, "method") is { Length: > 0 } method &&
+			record["id"] is not null)
+		{
+			var (methodName, name) = McpHeaderBindings.StandardRequestHeaders(
+				method,
+				record["params"] as JsonObject);
+			request.Headers.TryAddWithoutValidation("Mcp-Method", methodName);
+			if (name is not null)
+			{
+				request.Headers.TryAddWithoutValidation("Mcp-Name", name);
+			}
+		}
+
+		if (_stateless)
+		{
+			request.Headers.Remove("mcp-session-id");
+		}
+		else if (SessionId is { Length: > 0 } session)
 		{
 			request.Headers.TryAddWithoutValidation("mcp-session-id", session);
+		}
+
+		foreach (var (name, value) in requestHeaders ?? new Dictionary<string, string>())
+		{
+			request.Headers.TryAddWithoutValidation(name, value);
 		}
 
 		await ApplyAuthorizationAsync(request, cancellationToken).ConfigureAwait(false);

@@ -17,6 +17,9 @@ internal sealed class FakeMcpHttpHandler : HttpMessageHandler
 
 	public IReadOnlyList<JsonObject> Requests => _requests;
 
+	/// 每个 POST 请求的头，按发送顺序。
+	public List<Dictionary<string, string>> RequestHeaders { get; } = [];
+
 	public void Enqueue(Func<JsonObject, HttpResponseMessage> responder) => _responses.Enqueue(responder);
 
 	public void EnqueueJson(JsonObject result, string? sessionId = null) => Enqueue(request => new HttpResponseMessage(HttpStatusCode.OK)
@@ -70,10 +73,34 @@ internal sealed class FakeMcpHttpHandler : HttpMessageHandler
 		var body = request.Content is null ? "{}" : await request.Content.ReadAsStringAsync(cancellationToken);
 		var record = JsonNode.Parse(body)!.AsObject();
 		_requests.Add(record);
+		var captured = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var header in request.Headers)
+		{
+			captured[header.Key] = string.Join(", ", header.Value);
+		}
+
+		RequestHeaders.Add(captured);
 
 		if (request.Headers.TryGetValues("Mcp-Session-Id", out var values))
 		{
 			LastSessionHeader = values.FirstOrDefault();
+		}
+
+		// 无状态订阅是后台长流，脚本化队列不参与它。
+		if ((string?)record["method"] == "subscriptions/listen")
+		{
+			return new HttpResponseMessage(HttpStatusCode.OK)
+			{
+				Content = new StringContent(
+					new JsonObject
+					{
+						["jsonrpc"] = "2.0",
+						["id"] = record["id"]?.DeepClone(),
+						["result"] = new JsonObject(),
+					}.ToJsonString(),
+					Encoding.UTF8,
+					"application/json"),
+			};
 		}
 
 		var response = _responses.Count > 0
