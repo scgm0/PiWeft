@@ -95,6 +95,94 @@ public class ResponsesAdditionalToolsTests
 	}
 
 	[Fact]
+	public async Task AnnouncesIncrementalUpdatesAndRemovalsInGivenOrder()
+	{
+		var context = new Context
+		{
+			Tools = [Tool("read"), Tool("write")],
+			Messages =
+			[
+				new SystemMessage { Content = MessageContent.FromText("BASE"), ToolsAdded = [Tool("read"), Tool("write")], Timestamp = 1 },
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+				// 移除 write：文字告知，之后仍算 unavailable。
+				new SystemMessage
+				{
+					Content = MessageContent.Empty,
+					ToolsRemoved = [new ToolReference { Name = "write" }],
+					Timestamp = 3,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+				// 再声明 read（同名重定义）：算新增，不报移除，并从 unavailable 里消失。
+				new SystemMessage
+				{
+					Content = MessageContent.Empty,
+					ToolsAdded = [Tool("read")],
+					ToolsRemoved = [new ToolReference { Name = "read" }],
+					Timestamp = 5,
+				},
+				new UserMessage { Content = MessageContent.FromText("again"), Timestamp = 6 },
+			],
+		};
+
+		var root = await RunAsync(Gpt(), context);
+		var input = root.GetProperty("input").EnumerateArray().ToList();
+
+		// 第一个 additional_tools 之前没有增量说明。
+		var firstTools = input.FindIndex(static item => item.ValueKind == JsonValueKind.Object &&
+			item.TryGetProperty("type", out var type) && type.GetString() == "additional_tools");
+		Assert.True(firstTools >= 0);
+		Assert.False(firstTools > 0 &&
+			input[firstTools - 1].TryGetProperty("content", out var beforeFirst) &&
+			beforeFirst.GetString()!.StartsWith("This is an incremental tools update", StringComparison.Ordinal));
+
+		// 第二个 additional_tools 之前是增量说明，且点出仍不可用的 write。
+		var secondTools = input.FindLastIndex(static item => item.ValueKind == JsonValueKind.Object &&
+			item.TryGetProperty("type", out var type) && type.GetString() == "additional_tools");
+		Assert.True(secondTools > firstTools);
+		var notice = input[secondTools - 1].GetProperty("content").GetString()!;
+		Assert.Contains("This is an incremental tools update.", notice, StringComparison.Ordinal);
+		Assert.Contains("Still unavailable: write.", notice, StringComparison.Ordinal);
+
+		// 移除用 pi 的措辞告知。
+		var removal = input.Single(static item => item.ValueKind == JsonValueKind.Object &&
+			item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String &&
+			content.GetString()!.StartsWith("The following tools are no longer available", StringComparison.Ordinal));
+		Assert.Equal(
+			"The following tools are no longer available. Do not call them:\n- write",
+			removal.GetProperty("content").GetString());
+	}
+
+	[Fact]
+	public async Task RedefinitionIsNotAnnouncedAsARemoval()
+	{
+		var context = new Context
+		{
+			Tools = [Tool("read")],
+			Messages =
+			[
+				new SystemMessage { Content = MessageContent.FromText("BASE"), ToolsAdded = [Tool("read")], Timestamp = 1 },
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+				new SystemMessage
+				{
+					Content = MessageContent.Empty,
+					ToolsAdded = [Tool("read")],
+					ToolsRemoved = [new ToolReference { Name = "read" }],
+					Timestamp = 3,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+			],
+		};
+
+		var root = await RunAsync(Gpt(), context);
+
+		Assert.DoesNotContain(
+			root.GetProperty("input").EnumerateArray(),
+			static item => item.ValueKind == JsonValueKind.Object &&
+				item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String &&
+				content.GetString()!.StartsWith("The following tools are no longer available", StringComparison.Ordinal));
+	}
+
+	[Fact]
 	public async Task KeepsTheRequestLevelListWithoutAdditionalTools()
 	{
 		var model = Gpt() with

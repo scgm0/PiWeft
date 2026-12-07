@@ -151,6 +151,9 @@ internal static class OpenAiResponsesWire
 		}
 
 		var leadingSystemSeen = false;
+		var declaredAdditionalTools = false;
+		// 宣告过移除、之后没有重新声明的工具。additional_tools 项不能删除工具，只能靠文本提示。
+		var unavailableTools = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var message in messages)
 		{
 			switch (message)
@@ -158,14 +161,30 @@ internal static class OpenAiResponsesWire
 				case SystemMessage system:
 				{
 					// additional_tools：首条 system 的初始声明也走输入项，之后只追加新增的工具。
-					if (additionalTools && system.ToolsAdded is { Count: > 0 } addedTools)
+					if (additionalTools)
 					{
-						writer.WriteStartObject();
-						writer.WriteString("type", "additional_tools");
-						writer.WriteString("role", "developer");
-						writer.WritePropertyName("tools");
-						WriteResponseToolItems(writer, addedTools, supportsStrictMode);
-						writer.WriteEndObject();
+						var addedTools = system.ToolsAdded ?? [];
+						foreach (var tool in addedTools)
+						{
+							unavailableTools.Remove(tool.Name);
+						}
+
+						if (addedTools.Count > 0)
+						{
+							if (declaredAdditionalTools)
+							{
+								// 增量项之前先说明语义：之前的工具仍可用，除非被标为不可用。
+								WriteInstruction(writer, model, RenderIncrementalToolsNotice(unavailableTools));
+							}
+
+							declaredAdditionalTools = true;
+							writer.WriteStartObject();
+							writer.WriteString("type", "additional_tools");
+							writer.WriteString("role", "developer");
+							writer.WritePropertyName("tools");
+							WriteResponseToolItems(writer, addedTools, supportsStrictMode);
+							writer.WriteEndObject();
+						}
 					}
 
 					// 首条已作为 leadingSystemText 写过（若被调用方取走）。
@@ -177,23 +196,32 @@ internal static class OpenAiResponsesWire
 
 					// 中段 system 作为 developer/system 输入项就地发，开头提示词不动。
 					var text = Transcript.RenderSystemMessageUpdate(system);
-					if (additionalTools && system.ToolsRemoved is { Count: > 0 } removedTools)
+					if (additionalTools)
 					{
-						// 移除无法用追加表达：工具仍声明着，用文本告诉模型哪些不再可用。
-						text = string.Join(
-							"\n\n",
-							new[] { text, "Withdrawn tools: " + string.Join(", ", removedTools.Select(static tool => tool.Name)) + "." }
-								.Where(static part => part.Length > 0));
+						// 同名工具的重定义算新增，不再报移除；真移除才告知模型。
+						var redefined = new HashSet<string>(
+							(system.ToolsAdded ?? []).Select(static tool => tool.Name),
+							StringComparer.Ordinal);
+						var removed = (system.ToolsRemoved ?? [])
+							.Select(static tool => tool.Name)
+							.Where(name => !redefined.Contains(name))
+							.ToList();
+						if (removed.Count > 0)
+						{
+							text = JoinBlocks(text, RenderToolRemovalNotice(removed));
+							foreach (var name in removed)
+							{
+								unavailableTools.Add(name);
+							}
+						}
 					}
+
 					if (string.IsNullOrWhiteSpace(text))
 					{
 						break;
 					}
 
-					writer.WriteStartObject();
-					writer.WriteString("role", InstructionRole(model));
-					writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
-					writer.WriteEndObject();
+					WriteInstruction(writer, model, text);
 					break;
 				}
 
@@ -226,6 +254,34 @@ internal static class OpenAiResponsesWire
 
 		writer.WriteEndArray();
 	}
+
+	/// 写一条 developer/system 文本输入项。中段 system 与工具变化的两类通知共用。
+	private static void WriteInstruction(Utf8JsonWriter writer, Model model, string text)
+	{
+		writer.WriteStartObject();
+		writer.WriteString("role", InstructionRole(model));
+		writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
+		writer.WriteEndObject();
+	}
+
+	private static string JoinBlocks(string first, string second) =>
+		first.Length == 0 ? second : second.Length == 0 ? first : first + "\n\n" + second;
+
+	/// 增量工具项之前的说明。与 pi 同措辞：之前的工具仍可用，同名再声明即替换。
+	internal static string RenderIncrementalToolsNotice(IReadOnlyCollection<string> unavailable)
+	{
+		const string Notice =
+			"This is an incremental tools update. Previously declared tools remain available unless explicitly marked unavailable. " +
+			"A tool declared again here is available again, and its latest definition replaces the earlier one.";
+		return unavailable.Count == 0
+			? Notice
+			: Notice + "\nStill unavailable: " + string.Join(", ", unavailable) + ".";
+	}
+
+	/// 真移除的告知。工具仍声明着，必须让模型知道不能再调。
+	internal static string RenderToolRemovalNotice(IReadOnlyList<string> names) =>
+		"The following tools are no longer available. Do not call them:\n" +
+		string.Join("\n", names.Select(static name => "- " + name));
 
 	/// 写工具定义数组。顶层 tools 与 additional_tools 输入项共用。
 	private static void WriteResponseToolItems(
