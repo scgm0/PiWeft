@@ -11,6 +11,10 @@ public sealed record SystemPromptOptions
 
 	public IReadOnlyList<BuiltinTool> Tools { get; init; } = [];
 
+	/// 首次声明给模型的工具全集。设置后 <see cref="SystemPrompt.Build"/> 的 <c>ToolsAdded</c>
+	/// 固定成它，工具增删改成中段 system 的差量：请求前缀（含工具声明）不再随工具变化重写。
+	public IReadOnlyList<PiWeft.Ai.Tool>? InitialTools { get; init; }
+
 	public IReadOnlyList<string> ExtraGuidelines { get; init; } = [];
 
 	/// 自定义前缀提示词，对应 pi 的 <c>--system-prompt</c>。设置后取代默认 preamble，
@@ -108,7 +112,9 @@ public static class SystemPrompt
 		{
 			Content = MessageContent.Empty,
 			Sections = sections,
-			ToolsAdded = options.Tools.Count > 0 ? [.. options.Tools.Select(static tool => tool.Tool.ToDeclaration())] : null,
+			ToolsAdded = options.InitialTools is { Count: > 0 } initial
+				? [.. initial]
+				: options.Tools.Count > 0 ? [.. options.Tools.Select(static tool => tool.Tool.ToDeclaration())] : null,
 			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 		};
 	}

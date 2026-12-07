@@ -308,9 +308,10 @@ public class CodingAgentSessionTests : IDisposable
 			session.Session.Entries,
 			entry => entry is SessionMessageEntry { Message: SystemMessage });
 
-		// The declaration sent to the provider carries the new tool too.
-		var toolsAdded = Assert.IsType<SystemMessage>(session.ProjectedMessages[0]).ToolsAdded!;
-		Assert.Contains(toolsAdded, static tool => tool.Name == "late_tool");
+		// 首条 system 的声明冻结成初始全集；新工具以中段 system 的差量发出。
+		var update = Assert.IsType<SystemMessage>(session.ProjectedMessages[^1]);
+		Assert.Contains(update.ToolsAdded!, static tool => tool.Name == "late_tool");
+		Assert.Equal(7, Assert.IsType<SystemMessage>(session.ProjectedMessages[0]).ToolsAdded!.Count);
 	}
 
 	[Fact]

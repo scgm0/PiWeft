@@ -184,6 +184,123 @@ public class MidConversationSystemWireTests
 		Assert.Equal(ExpectedUpdate, mid.GetProperty("content").GetString());
 	}
 
+	private static Tool Tool(string name) => new()
+	{
+		Name = name,
+		Description = $"Use {name}.",
+		Parameters = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+	};
+
+	private static Model NativeToolClaude() => Claude() with
+	{
+		Compat = new JsonObject
+		{
+			["supportsMidConvoSystemMessages"] = true,
+			["supportsMidConvoToolChanges"] = true,
+		},
+	};
+
+	[Fact]
+	public async Task Anthropic_FixesTheToolListAndSendsAdditionsMidConversation()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Tools = [Tool("read"), Tool("write")],
+			Messages =
+			[
+				new SystemMessage { Content = MessageContent.FromText("BASE"), ToolsAdded = [Tool("read")], Timestamp = 1 },
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+				new SystemMessage { Content = MessageContent.Empty, ToolsAdded = [Tool("write")], Timestamp = 3 },
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+			],
+		};
+
+		await Drain(provider.Stream(NativeToolClaude(), context, Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var tools = document.RootElement.GetProperty("tools");
+		// 请求级工具列表固定在初始声明上，另加一个永不激活的占位。
+		Assert.Equal(2, tools.GetArrayLength());
+		Assert.Equal("read", tools[0].GetProperty("name").GetString());
+		Assert.Equal("__pi_deferred_placeholder__", tools[1].GetProperty("name").GetString());
+		Assert.True(tools[1].GetProperty("defer_loading").GetBoolean());
+
+		var mid = document.RootElement.GetProperty("messages").EnumerateArray()
+			.Single(static m => m.GetProperty("role").GetString() == "system");
+		var addition = mid.GetProperty("content").EnumerateArray()
+			.Single(static block => block.GetProperty("type").GetString() == "tool_addition");
+		Assert.Equal("write", addition.GetProperty("tool").GetProperty("definition").GetProperty("name").GetString());
+	}
+
+	[Fact]
+	public async Task Anthropic_SendsToolRemovalForWithdrawnTools()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Tools = [Tool("read")],
+			Messages =
+			[
+				new SystemMessage { Content = MessageContent.FromText("BASE"), ToolsAdded = [Tool("read"), Tool("write")], Timestamp = 1 },
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+				new SystemMessage
+				{
+					Content = MessageContent.Empty,
+					ToolsRemoved = [new ToolReference { Name = "write" }],
+					Timestamp = 3,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+			],
+		};
+
+		await Drain(provider.Stream(NativeToolClaude(), context, Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var mid = document.RootElement.GetProperty("messages").EnumerateArray()
+			.Single(static m => m.GetProperty("role").GetString() == "system");
+		var removal = mid.GetProperty("content").EnumerateArray()
+			.Single(static block => block.GetProperty("type").GetString() == "tool_removal");
+		Assert.Equal("write", removal.GetProperty("tool").GetProperty("name").GetString());
+	}
+
+	[Fact]
+	public async Task Anthropic_DeclaresEveryToolUpFrontWithoutNativeToolChanges()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Tools = [Tool("read"), Tool("write")],
+			Messages =
+			[
+				new SystemMessage { Content = MessageContent.FromText("BASE"), ToolsAdded = [Tool("read")], Timestamp = 1 },
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+				new SystemMessage
+				{
+					Content = MessageContent.Empty,
+					Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+					ToolsAdded = [Tool("write")],
+					Timestamp = 3,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+			],
+		};
+
+		await Drain(provider.Stream(Claude(), context, Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var tools = document.RootElement.GetProperty("tools");
+		// 没有 supportsMidConvoToolChanges：工具全量发在顶层，中段只发文本，不写 tool_addition。
+		Assert.Equal(2, tools.GetArrayLength());
+		Assert.Equal(["read", "write"], tools.EnumerateArray().Select(static tool => tool.GetProperty("name").GetString()!).ToList());
+		var mid = document.RootElement.GetProperty("messages").EnumerateArray()
+			.Single(static m => m.GetProperty("role").GetString() == "system");
+		Assert.DoesNotContain("tool_addition", mid.GetProperty("content").EnumerateArray().Select(static block => block.GetProperty("type").GetString()));
+	}
+
 	private static async Task Drain(AssistantMessageEventStream stream)
 	{
 		await foreach (var _ in stream)

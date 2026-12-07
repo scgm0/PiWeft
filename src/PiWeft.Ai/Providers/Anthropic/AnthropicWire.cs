@@ -57,46 +57,37 @@ internal static class AnthropicWire
 			writer.WriteNumber("temperature", temperature);
 		}
 
-		writer.WritePropertyName("messages");
-		WriteMessages(writer, messages, options);
+		// 工具变化的原生写法：请求级工具列表固定成首条 system 的初始声明，
+		// 之后增删以 tool_addition/tool_removal 块挂在 system 消息里，缓存前缀不重写。
+		var initialTools = Transcript.GetInitialTools(messages);
+		var nativeToolChanges = initialTools is { Count: > 0 }
+			&& ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
+			&& ModelCompat.FlagOr(model, "supportsMidConvoToolChanges", false);
+		var declaredTools = nativeToolChanges ? initialTools! : tools;
 
-		if (tools.Count > 0)
+		writer.WritePropertyName("messages");
+		WriteMessages(writer, messages, options, model, nativeToolChanges, disablePreferredStrictTools);
+
+		if (declaredTools.Count > 0)
 		{
-			// Claude 的严格工具要模型目录显式声明（compat.supportsStrictTools），
-			// 且只接受 JSON Schema 的一个子集；不满足的工具仍按普通 schema 发。
-			var supportsStrictTools = ModelCompat.FlagOr(model, "supportsStrictTools", false);
-			writer.WritePropertyName("tools");
-			writer.WriteStartArray();
 			var cacheTools = ModelCompat.FlagOr(model, "supportsCacheControlOnTools", true) &&
 				CacheEnabled(options);
-			for (var index = 0; index < tools.Count; index++)
+			writer.WritePropertyName("tools");
+			writer.WriteStartArray();
+			for (var index = 0; index < declaredTools.Count; index++)
 			{
-				var tool = tools[index];
-				// disablePreferredStrictTools：严格工具额度已超限，"prefer" 的工具不再要严格。
-				var strict =
-					disablePreferredStrictTools && ConstrainedSampling.PrefersStrictJsonSchema(tool)
-						? null
-						: ConstrainedSampling.ResolveStrictJsonSchema(
-							tool,
-							supportsStrictTools,
-							ConstrainedSampling.IsAnthropicStrictUnsupportedKeyword);
-				var parameters = ConstrainedSampling.GetJsonSchemaToolParameters(tool, strict);
-				writer.WriteStartObject();
-				writer.WriteString("name", tool.Name);
-				writer.WriteString("description", tool.Description);
-				if (strict == true)
-				{
-					writer.WriteBoolean("strict", true);
-				}
+				WriteToolDefinition(
+					writer,
+					model,
+					declaredTools[index],
+					disablePreferredStrictTools,
+					cacheTools && index == declaredTools.Count - 1 ? options : null);
+			}
 
-				writer.WritePropertyName("input_schema");
-				WriteInputSchema(writer, parameters, strict == true);
-				if (cacheTools && index == tools.Count - 1)
-				{
-					WriteCacheControl(writer, options);
-				}
-
-				writer.WriteEndObject();
+			if (nativeToolChanges)
+			{
+				// Anthropic 会为中段工具块生成隐藏脚手架；首请求就占住位置，第一次工具变化才不会整段失效。
+				WriteDeferredToolPlaceholder(writer);
 			}
 
 			writer.WriteEndArray();
@@ -214,7 +205,13 @@ internal static class AnthropicWire
 	private static bool CacheEnabled(StreamOptions options) =>
 		(options.CacheRetention ?? CacheRetentions.Short) != CacheRetentions.None;
 
-	private static void WriteMessages(Utf8JsonWriter writer, IReadOnlyList<Message> messages, StreamOptions options)
+	private static void WriteMessages(
+		Utf8JsonWriter writer,
+		IReadOnlyList<Message> messages,
+		StreamOptions options,
+		Model model,
+		bool nativeToolChanges,
+		bool disablePreferredStrictTools)
 	{
 		// 会话历史的缓存断点要落在最后一条 user 消息上，否则每轮都把整段历史重算一遍。
 		var cacheLast = CacheEnabled(options);
@@ -233,8 +230,8 @@ internal static class AnthropicWire
 						break;
 					}
 
-					// 中段 system：每轮变化的章节就地发，不动开头前缀。
-					WriteMidConversationSystem(writer, system);
+					// 中段 system：每轮变化的章节与工具增删就地发，不动开头前缀。
+					WriteMidConversationSystem(writer, system, model, nativeToolChanges, disablePreferredStrictTools);
 					break;
 
 				case UserMessage user:
@@ -291,24 +288,132 @@ internal static class AnthropicWire
 		writer.WriteEndArray();
 	}
 
-	private static void WriteMidConversationSystem(Utf8JsonWriter writer, SystemMessage message)
+	private static void WriteMidConversationSystem(
+		Utf8JsonWriter writer,
+		SystemMessage message,
+		Model model,
+		bool nativeToolChanges,
+		bool disablePreferredStrictTools)
 	{
 		var text = Transcript.RenderSystemMessageUpdate(message);
-		if (string.IsNullOrWhiteSpace(text))
+		var added = nativeToolChanges ? message.ToolsAdded : null;
+		var removed = nativeToolChanges ? message.ToolsRemoved : null;
+		if (string.IsNullOrWhiteSpace(text) && (added is null or { Count: 0 }) && (removed is null or { Count: 0 }))
 		{
 			return;
 		}
 
-		// Anthropic 接受 messages 里的 role:system（pi 1.8 同形）；content 用单块文本数组。
+		// Anthropic 接受 messages 里的 role:system（pi 1.8 同形）。
 		writer.WriteStartObject();
 		writer.WriteString("role", "system");
 		writer.WritePropertyName("content");
 		writer.WriteStartArray();
-		writer.WriteStartObject();
-		writer.WriteString("type", "text");
-		writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text));
-		writer.WriteEndObject();
+		if (!string.IsNullOrWhiteSpace(text))
+		{
+			writer.WriteStartObject();
+			writer.WriteString("type", "text");
+			writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text));
+			writer.WriteEndObject();
+		}
+
+		if (added is { Count: > 0 } || removed is { Count: > 0 })
+		{
+			// 同名工具按重定义处理：只报新增，不报删除。
+			var redefined = new HashSet<string>(StringComparer.Ordinal);
+			foreach (var tool in added ?? [])
+			{
+				redefined.Add(tool.Name);
+			}
+
+			foreach (var removal in removed ?? [])
+			{
+				if (redefined.Contains(removal.Name))
+				{
+					continue;
+				}
+
+				writer.WriteStartObject();
+				writer.WriteString("type", "tool_removal");
+				writer.WritePropertyName("tool");
+				writer.WriteStartObject();
+				writer.WriteString("type", "tool_reference");
+				writer.WriteString("name", removal.Name);
+				writer.WriteEndObject();
+				writer.WriteEndObject();
+			}
+
+			foreach (var tool in added ?? [])
+			{
+				writer.WriteStartObject();
+				writer.WriteString("type", "tool_addition");
+				writer.WritePropertyName("tool");
+				writer.WriteStartObject();
+				writer.WriteString("type", "tool_definition");
+				writer.WritePropertyName("definition");
+				WriteToolDefinition(writer, model, tool, disablePreferredStrictTools, null);
+				writer.WriteEndObject();
+				writer.WriteEndObject();
+			}
+		}
+
 		writer.WriteEndArray();
+		writer.WriteEndObject();
+	}
+
+	/// 写一条工具定义。顶层 tools 与中段 tool_addition 块共用，唯一的差别是缓存断点。
+	private static void WriteToolDefinition(
+		Utf8JsonWriter writer,
+		Model model,
+		Tool tool,
+		bool disablePreferredStrictTools,
+		StreamOptions? cacheOptions)
+	{
+		// Claude 的严格工具要模型目录显式声明（compat.supportsStrictTools），
+		// 且只接受 JSON Schema 的一个子集；不满足的工具仍按普通 schema 发。
+		var supportsStrictTools = ModelCompat.FlagOr(model, "supportsStrictTools", false);
+		var strict =
+			disablePreferredStrictTools && ConstrainedSampling.PrefersStrictJsonSchema(tool)
+				? null
+				: ConstrainedSampling.ResolveStrictJsonSchema(
+					tool,
+					supportsStrictTools,
+					ConstrainedSampling.IsAnthropicStrictUnsupportedKeyword);
+		var parameters = ConstrainedSampling.GetJsonSchemaToolParameters(tool, strict);
+		writer.WriteStartObject();
+		writer.WriteString("name", tool.Name);
+		writer.WriteString("description", tool.Description);
+		if (strict == true)
+		{
+			writer.WriteBoolean("strict", true);
+		}
+
+		writer.WritePropertyName("input_schema");
+		WriteInputSchema(writer, parameters, strict == true);
+		if (cacheOptions is not null)
+		{
+			WriteCacheControl(writer, cacheOptions);
+		}
+
+		writer.WriteEndObject();
+	}
+
+	/// 永不激活的占位工具：让 Anthropic 的隐藏脚手架留在缓存前缀里。
+	private static void WriteDeferredToolPlaceholder(Utf8JsonWriter writer)
+	{
+		writer.WriteStartObject();
+		writer.WriteString("name", "__pi_deferred_placeholder__");
+		writer.WriteString("description", "Reserved placeholder. Never available. Never call it.");
+		writer.WritePropertyName("input_schema");
+		writer.WriteStartObject();
+		writer.WriteString("type", "object");
+		writer.WritePropertyName("properties");
+		writer.WriteStartObject();
+		writer.WriteEndObject();
+		writer.WritePropertyName("required");
+		writer.WriteStartArray();
+		writer.WriteEndArray();
+		writer.WriteEndObject();
+		writer.WriteBoolean("defer_loading", true);
 		writer.WriteEndObject();
 	}
 

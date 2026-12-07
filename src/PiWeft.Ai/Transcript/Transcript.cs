@@ -31,6 +31,7 @@ public static class Transcript
 
 		var rest = new List<Message>(source.Count);
 		var leadingSeen = false;
+		IReadOnlyList<Tool>? leadingTools = null;
 		foreach (var message in source)
 		{
 			if (message is SystemMessage system)
@@ -43,6 +44,12 @@ public static class Transcript
 				}
 
 				leadingSeen = true;
+				if (system.ToolsAdded is { Count: > 0 } declared)
+				{
+					// 首条的声明是冻结的初始集合；合并后的首条要保留它，不能换成当前工具集。
+					leadingTools = declared;
+				}
+
 				var text = GetText(system);
 				if (text.Length > 0)
 				{
@@ -70,8 +77,10 @@ public static class Transcript
 					}
 				}
 
-				if (system.ToolsAdded is { Count: > 0 } added)
+				if (system.ToolsAdded is { Count: > 0 } added && tools is not { Count: > 0 })
 				{
+					// 只在调用方没给工具集时用声明兜底：首条 system 的声明是冻结的初始集合，
+					// 覆盖当前集合会让后来新增的工具发不出去。
 					tools = added;
 				}
 
@@ -89,7 +98,7 @@ public static class Transcript
 				// 章节已经拼进 Content：这里再留 Sections，provider 取初始系统文本时会再追加一遍，
 				// 同一段提示词发两遍（占 token 也可能让模型看到重复规则）。
 				Content = MessageContent.FromText(prompt.ToString()),
-				ToolsAdded = tools is { Count: > 0 } ? tools : null,
+				ToolsAdded = leadingTools ?? (tools is { Count: > 0 } ? tools : null),
 				Timestamp = rest.Count > 0 ? rest[0].Timestamp : 0,
 			});
 		}
@@ -326,6 +335,21 @@ public static class Transcript
 			ToolsAdded = tools.Count > 0 ? tools : null,
 			Timestamp = timestamp ?? 0,
 		};
+	}
+
+	/// 首条 system 声明过的工具全集。pi 用它在工具变化时固定请求级工具列表，
+	/// 后续增删只发 <c>tool_addition</c>/<c>tool_removal</c> 块。
+	public static IReadOnlyList<Tool>? GetInitialTools(IReadOnlyList<Message> messages)
+	{
+		foreach (var message in messages)
+		{
+			if (message is SystemMessage system)
+			{
+				return system.ToolsAdded;
+			}
+		}
+
+		return null;
 	}
 
 	public static string GetInitialSystemText(IReadOnlyList<Message> messages)

@@ -115,7 +115,7 @@ PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electro
 - 「Agent 设置」的工具清单是整份目录：被 `settings.extensions` 挡住的内置扩展仍列在「内置扩展工具」里，名字压暗并提示原因；已写在 `defaultTools` 里的同样压暗，计数只算真会加载的工具。
 - 注册面：`pi.on`、`pi.registerTool`、`pi.registerCommand`、`pi.registerFlag`/`getFlag`、`pi.ui.*`。未知 `--flag` 交给注册者，无注册者时报错退出 2。
 - 事件：实际派发 `session_start`、`session_info_changed`、`session_shutdown`、`tool_call`、`tool_result`、`before_agent_start`、`agent_start`、`agent_end`、`turn_start`、`turn_end`、`message_start`、`message_end`、`tool_execution_start`、`tool_execution_end`、`model_select`、`thinking_level_select`；`session_start`/`session_shutdown` 带 `reason` 与 `previousSessionFile`。`message_update`、`tool_execution_update`、provider/context 类事件尚未派发。
-- 事件处理器可返回对象；返回值合并进 payload，与就地改写等价。`before_agent_start` 提供可变的 `systemPromptOptions.sections`，返回的 `systemPrompt` 覆盖整段提示词，返回的 `message` 作为隐藏 custom message 跟在用户消息后进入本轮并落盘。只改 `sections` 时改动以中段 system 发出，开头提示词保持逐字节不变（模型声明 `supportsMidConvoSystemMessages` 时 Anthropic/OpenAI 各协议就地渲染，其余折叠进开头）。
+- 事件处理器可返回对象；返回值合并进 payload，与就地改写等价。`before_agent_start` 提供可变的 `systemPromptOptions.sections`，返回的 `systemPrompt` 覆盖整段提示词，返回的 `message` 作为隐藏 custom message 跟在用户消息后进入本轮并落盘。只改 `sections` 时改动以中段 system 发出，开头提示词保持逐字节不变（模型声明 `supportsMidConvoSystemMessages` 时 Anthropic/OpenAI 各协议就地渲染，其余折叠进开头）。首条 system 的工具声明冻结成初始全集；声明 `supportsMidConvoToolChanges` 的 Anthropic 模型把请求级工具列表固定成初始声明加一个永不激活的占位工具，增删以 `tool_addition`/`tool_removal` 块挂在尾部 system 上。
 - 沙箱无 `fs`/`net`/`require`/动态 import；出口只有显式 `__pi*` 宿主函数，桥一律 `ClrFunction`（AOT 无警告）。
 - 扩展的 `tool_call` 钩子排在安全门之前，但放行的调用仍过档位检查；内置工具优先于同名扩展工具。
 - `/reload` 重建宿主；注入的宿主生命周期归注入方；并表从内置基线重建。单个扩展抛错只记自身诊断；卡死扩展 10 秒切断。

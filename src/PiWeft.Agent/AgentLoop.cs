@@ -843,23 +843,38 @@ public static class AgentLoop
 	internal static List<Message> DeclareToolChanges(AgentContext context, IReadOnlyList<Message> pendingMessages)
 	{
 		var baseline = new List<Message>(pendingMessages);
-		var systemIndex = -1;
-		for (var i = baseline.Count - 1; i >= 0; i--)
+		var headIndex = baseline.FindIndex(static message => message is SystemMessage);
+		var head = headIndex >= 0 ? (SystemMessage)baseline[headIndex] : null;
+
+		// 开头的 system 带全量声明时是初始状态：改写它等于重写请求前缀，缓存整段失效。
+		// 工具变化另起一条中段 system，wire 才能在原位发 tool_addition/tool_removal 块。
+		var headIsInitial = head?.ToolsAdded is { Count: > 0 };
+
+		// 差量只写到 head 之后已有的 system（上一次工具变化），没有就新增。
+		var targetIndex = -1;
+		if (headIndex >= 0 && !headIsInitial)
 		{
-			if (baseline[i] is SystemMessage)
+			targetIndex = headIndex;
+		}
+		else
+		{
+			for (var i = baseline.Count - 1; i > headIndex; i--)
 			{
-				systemIndex = i;
-				break;
+				if (baseline[i] is SystemMessage)
+				{
+					targetIndex = i;
+					break;
+				}
 			}
 		}
 
-		var existing = systemIndex >= 0 ? (SystemMessage)baseline[systemIndex] : null;
+		var existing = targetIndex >= 0 ? (SystemMessage)baseline[targetIndex] : null;
 
 		// 尚未落盘的 system 消息里的工具字段表达的是意图，不是已提交的状态。
 		var committed = new List<Message>(baseline);
-		if (existing is not null)
+		if (existing is not null && existing.ToolsAdded is not null)
 		{
-			committed[systemIndex] = existing with { ToolsAdded = null, ToolsRemoved = null };
+			committed[targetIndex] = existing with { ToolsAdded = null, ToolsRemoved = null };
 		}
 
 		var currentTools = Transcript.GetTools([.. context.Messages, .. committed]);
@@ -883,7 +898,7 @@ public static class AgentLoop
 				return baseline;
 			}
 
-			baseline[systemIndex] = existing with
+			baseline[targetIndex] = existing with
 			{
 				ToolsAdded = added.Count > 0 ? added : null,
 				ToolsRemoved = removed.Count > 0 ? removed : null,
@@ -904,9 +919,15 @@ public static class AgentLoop
 			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 		};
 
-		// 插到第一条非 system 消息之前，保证开头的 system 消息仍然在最前。
-		var insertIndex = baseline.FindIndex(message => message is not SystemMessage);
-		baseline.Insert(insertIndex == -1 ? baseline.Count : insertIndex, update);
+		if (headIndex < 0)
+		{
+			// 没有开头 system：声明必须放在最前，请求才能带上工具。
+			baseline.Insert(0, update);
+			return baseline;
+		}
+
+		// 追加到尾部：中段 system 跟着本轮消息走，开头的初始声明保持原样。
+		baseline.Add(update);
 		return baseline;
 	}
 
