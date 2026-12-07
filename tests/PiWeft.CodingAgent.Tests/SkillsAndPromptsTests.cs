@@ -442,13 +442,16 @@ public class BranchSummarizationTests : IDisposable
 	}
 
 	[Fact]
-	public async Task NavigateWithSummary_WhenAlreadyAtTheTarget_DoesNothing()
+	public async Task NavigateWithSummary_WhenTheSelectedPromptIsTheLeaf_MovesToItsParent()
 	{
+		// pi 1.8：选中的用户消息就是当前叶子时也要动：它离开上下文，叶子移到父级，
+		// 正文回到编辑器，同时它自己进摘要。
 		var session = SessionManager.InMemory(_root);
-		session.AppendMessage(SystemMessage());
+		var system = session.AppendMessage(SystemMessage());
 		var root = session.AppendMessage(User("root", 1));
 
 		var script = new ScriptedStreamFn();
+		script.EnqueueText("branch summary");
 		var result = await BranchSummarizer.NavigateWithSummaryAsync(
 			session,
 			ScriptedSessions.Model(),
@@ -458,9 +461,12 @@ public class BranchSummarizationTests : IDisposable
 			new BranchSummarySettings(),
 			root);
 
-		Assert.Null(result);
-		Assert.Empty(script.Requests);
-		Assert.Equal(root, session.LeafId);
+		Assert.NotNull(result);
+		Assert.Equal("root", result!.EditorText);
+		var prompt = Assert.IsType<UserMessage>(Assert.Single(script.Requests)[1]).Content.Text!;
+		Assert.Contains("root", prompt);
+		var summary = Assert.IsType<BranchSummaryEntry>(session.GetEntry(session.LeafId!));
+		Assert.Equal(system, summary.ParentId);
 	}
 
 	[Fact]

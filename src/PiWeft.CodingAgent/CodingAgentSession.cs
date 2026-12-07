@@ -282,6 +282,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	private readonly HashSet<ExtensionHost> _usageHookedHosts = [];
 	private readonly Func<JsonNode, Model, JsonNode?>? _userOnPayload;
 	private readonly Action<ProviderResponse, Model>? _userOnResponse;
+	private readonly Action<JsonNode, Model>? _userOnProviderStreamEvent;
 
 	/// 取走尚未上报的扩展诊断：加载期没有客户端订阅，只能在会话启动或替换后补发一次。
 	public IReadOnlyList<ExtensionDiagnostic> TakeUnreportedExtensionDiagnostics()
@@ -680,17 +681,29 @@ public sealed partial class CodingAgentSession : IDisposable
 		_directStreamFn = StreamDirectWithVirtualRouting;
 		// PiDeck 注入快照端点时把请求体与响应状态推回去（「模型」视图的数据源）。
 		_modelTrace = PiDeckModelTrace.FromEnvironment(Session.SessionId);
-		_userOnPayload = options.Options.OnPayload;
-		_userOnResponse = options.Options.OnResponse;
-		_streamOptions = (_modelTrace?.Attach(options.Options) ?? options.Options) with
+		// 先让 PiDeck 的快照挂上自己的钩子，再把它们接在扩展派发前面：覆盖掉就等于丢快照。
+		var attached = _modelTrace?.Attach(options.Options) ?? options.Options;
+		_userOnPayload = attached.OnPayload;
+		_userOnResponse = attached.OnResponse;
+		_userOnProviderStreamEvent = attached.OnProviderStreamEvent;
+		// 流事件只给真在听的人挂：挂一个空回调会让每个 delta 都多一次 JsonNode 解析。
+		var extensionStreamEvents = Extensions is { } streamExtensions &&
+			streamExtensions.ListensTo("provider_stream_event");
+		_streamOptions = attached with
 		{
 			// pi 1.6 的 before_provider_request：扩展可以查看或替换整份请求体。
 			OnPayload = OnProviderPayload,
 			OnResponse = OnProviderResponse,
-			// 流事件只给真在听的人挂：挂一个空回调会让每个 delta 都多一次 JsonNode 解析。
-			OnProviderStreamEvent = Extensions is { } extensions && extensions.ListensTo("provider_stream_event")
-				? OnProviderStreamEvent
-				: null,
+			OnProviderStreamEvent = _userOnProviderStreamEvent is null && !extensionStreamEvents
+				? null
+				: (data, model) =>
+				{
+					_userOnProviderStreamEvent?.Invoke(data, model);
+					if (extensionStreamEvents)
+					{
+						DispatchProviderStreamEvent(data, model);
+					}
+				},
 			TimeoutMs = options.Options.TimeoutMs ?? options.Settings.TimeoutMs,
 			IdleTimeoutMs = options.Options.IdleTimeoutMs ??
 				(options.Settings.HttpIdleTimeoutMs > 0 ? options.Settings.HttpIdleTimeoutMs : null),
@@ -4029,7 +4042,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	/// 归一化之前的原始流事件；只读，用于排查 provider 序列化。
-	private void OnProviderStreamEvent(JsonNode data, Model model)
+	private void DispatchProviderStreamEvent(JsonNode data, Model model)
 	{
 		if (Extensions is not { } extensions || !extensions.ListensTo("provider_stream_event"))
 		{
