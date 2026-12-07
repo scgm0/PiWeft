@@ -63,6 +63,18 @@ internal static class OpenAiCompletionsWire
 			writer.WriteString("prompt_cache_key", promptCacheKey);
 		}
 
+		if (ModelCompat.FlagOr(model, "zaiToolStream", false) && tools.Count > 0)
+		{
+			// ZAI 的端点能把工具参数流式送出来，首包不必等整个 arguments 生成完。
+			writer.WriteBoolean("tool_stream", true);
+		}
+
+		if (ResolveChatTemplateArgs(model, thinkingMode, options.ThinkingLevel) is { } chatTemplateArgs)
+		{
+			writer.WritePropertyName("chat_template_args");
+			chatTemplateArgs.WriteTo(writer);
+		}
+
 		// OpenRouter 上的 Anthropic 模型能接受 anthropic 风格的 cache_control：透传断点才有缓存读折扣。
 		var anthropicCache = UsesAnthropicCacheControl(model, options);
 
@@ -569,6 +581,44 @@ internal static class OpenAiCompletionsWire
 		}
 
 		writer.WriteEndObject();
+	}
+
+	/// <c>compat.chatTemplateArgs</c> 里的 <c>$var</c> 占位按当前思考状态展开；<c>omitWhenOff</c> 在关闭时不发。
+	private static JsonObject? ResolveChatTemplateArgs(Model model, string? thinkingMode, string? thinkingLevel)
+	{
+		if (model.Compat?["chatTemplateArgs"] is not JsonObject templateArgs)
+		{
+			return null;
+		}
+
+		var thinkingEnabled = !string.Equals(thinkingMode, "disabled", StringComparison.Ordinal) &&
+			!string.Equals(thinkingLevel, "off", StringComparison.OrdinalIgnoreCase);
+		var resolved = new JsonObject();
+		foreach (var (key, value) in templateArgs)
+		{
+			if (value is JsonObject spec)
+			{
+				var varName = spec["$var"] is JsonValue varValue && varValue.TryGetValue<string>(out var name) ? name : null;
+				if (varName is not null)
+				{
+					if (spec["omitWhenOff"] is JsonValue omit && omit.TryGetValue<bool>(out var omitWhenOff) && omitWhenOff && !thinkingEnabled)
+					{
+						continue;
+					}
+
+					if (string.Equals(varName, "thinking.enabled", StringComparison.Ordinal))
+					{
+						resolved[key] = thinkingEnabled;
+					}
+
+					continue;
+				}
+			}
+
+			resolved[key] = value?.DeepClone();
+		}
+
+		return resolved.Count > 0 ? resolved : null;
 	}
 
 	internal static bool UsesMaxCompletionTokens(Model model) =>
