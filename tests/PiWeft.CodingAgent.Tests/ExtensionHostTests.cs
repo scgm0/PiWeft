@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
@@ -198,6 +199,98 @@ public sealed class ExtensionHostTests : IDisposable
 		Assert.DoesNotContain(host.States[0].Diagnostics, message => message.Contains("Promise", StringComparison.Ordinal));
 	}
 
+
+	private sealed class StatusProbe : IUiHost
+	{
+		public bool HasUi => true;
+
+		public ConcurrentDictionary<string, string?> Statuses { get; } = new();
+
+		public Task<string?> InputAsync(UiInputRequest request, CancellationToken cancellationToken) =>
+			Task.FromResult<string?>(null);
+
+		public void SetStatus(UiStatusRequest request) => Statuses[request.Key] = request.Text;
+	}
+
+	[Fact]
+	public async Task AfterProviderResponseFiresForEveryHttpResponse()
+	{
+		var extension = Path.Combine(_root, "response-ext.js");
+		File.WriteAllText(extension, """
+			module.exports = function (pi) {
+				pi.on("after_provider_response", function (event) {
+					pi.ui.setStatus("probe", "status=" + event.status + " x=" + event.headers["x-test"]);
+				});
+			};
+			""");
+
+		var probe = new StatusProbe();
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _cwd,
+			Model = ScriptedSessions.Model(),
+			StreamFn = (model, _, options) =>
+			{
+				options.OnResponse?.Invoke(
+					new ProviderResponse
+					{
+						Status = 429,
+						Headers = new Dictionary<string, string> { ["x-test"] = "1" },
+					},
+					model);
+				return ScriptedSessions.Text(model, "ok");
+			},
+			Session = SessionManager.InMemory(_cwd),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			ExtensionPaths = [extension],
+			DiscoverExtensions = false,
+			UiHost = probe,
+		});
+
+		await session.PromptAsync("hi");
+
+		Assert.Equal("status=429 x=1", probe.Statuses["probe"]);
+	}
+
+	[Fact]
+	public async Task ProviderStreamEventsReachExtensions()
+	{
+		var extension = Path.Combine(_root, "stream-ext.js");
+		File.WriteAllText(extension, """
+			module.exports = function (pi) {
+				pi.on("provider_stream_event", function (event) {
+					pi.ui.setStatus("probe", event.data.type + ":" + event.provider + "/" + event.model);
+				});
+			};
+			""");
+
+		var probe = new StatusProbe();
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _cwd,
+			Model = ScriptedSessions.Model(),
+			StreamFn = (model, _, options) =>
+			{
+				options.OnProviderStreamEvent?.Invoke(
+					System.Text.Json.Nodes.JsonNode.Parse("""{"type":"content_block_delta"}""")!,
+					model);
+				return ScriptedSessions.Text(model, "ok");
+			},
+			Session = SessionManager.InMemory(_cwd),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			ExtensionPaths = [extension],
+			DiscoverExtensions = false,
+			UiHost = probe,
+		});
+
+		await session.PromptAsync("hi");
+
+		Assert.Equal("content_block_delta:test/test-model", probe.Statuses["probe"]);
+	}
 
 	[Fact]
 	public void BeforeProviderRequestDispatchReplacesThePayload()

@@ -28,6 +28,8 @@ internal sealed class ExtensionRegistration
 		"tool_result",
 		"before_agent_start",
 		"before_provider_request",
+		"after_provider_response",
+		"provider_stream_event",
 		"agent_start",
 		"agent_end",
 		"turn_start",
