@@ -679,22 +679,25 @@ public class CompactionTests : IDisposable
 			new BranchSummarySettings { SkipPrompt = true },
 			root);
 
-		Assert.Null(result);
+		// pi 1.8：选中用户消息时它离开上下文，正文交回编辑器，叶子回到它的父级。
+		Assert.NotNull(result);
+		Assert.Equal("root", result!.EditorText);
 		Assert.Empty(script.Requests);
-		Assert.Equal(root, session.LeafId);
+		Assert.Null(session.LeafId);
 	}
 
 	[Fact]
 	public async Task NavigateWithSummaryMovesTheBranchWhenOnlyToolResultsAreAbandoned()
 	{
 		var session = SessionManager.Create(_root, SessionsDir);
-		var root = session.AppendMessage(User("root", 1));
+		session.AppendMessage(User("root", 1));
+		var reply = session.AppendMessage(Assistant("answer", 2));
 		session.AppendMessage(new ToolResultMessage
 		{
 			ToolName = "read",
 			ToolCallId = "call",
 			Content = [new TextContent { Text = "tool output" }],
-			Timestamp = 2,
+			Timestamp = 3,
 		});
 
 		var script = new ScriptedStreamFn();
@@ -705,11 +708,44 @@ public class CompactionTests : IDisposable
 			new StreamOptions(),
 			new CompactionSettings(),
 			new BranchSummarySettings(),
-			root);
+			reply);
 
+		// 被放弃的只有工具结果：没有可摘要内容，不发请求，叶子直接回到那条助手回复。
 		Assert.Null(result);
 		Assert.Empty(script.Requests);
-		Assert.Equal(root, session.LeafId);
+		Assert.Equal(reply, session.LeafId);
+	}
+
+	[Fact]
+	public async Task NavigatingToAUserMessageSummarizesTheSelectedPrompt()
+	{
+		// hello / reply / migrate the parser… / Done.：选中第二条提示时，它自己也要进摘要，
+		// 否则摘要里永远没有「被放弃的分支被要求做什么」。
+		var session = SessionManager.Create(_root, SessionsDir);
+		session.AppendMessage(User("hello", 1));
+		var reply = session.AppendMessage(Assistant("hi", 2));
+		var selected = session.AppendMessage(User("migrate the parser", 3));
+		session.AppendMessage(Assistant("Done.", 4));
+
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("branch summary");
+		var result = await BranchSummarizer.NavigateWithSummaryAsync(
+			session,
+			ScriptedSessions.Model(),
+			script.Invoke,
+			new StreamOptions(),
+			new CompactionSettings(),
+			new BranchSummarySettings(),
+			selected);
+
+		Assert.NotNull(result);
+		Assert.Equal("migrate the parser", result!.EditorText);
+		var prompt = Assert.IsType<UserMessage>(Assert.Single(script.Requests)[1]).Content.Text!;
+		Assert.Contains("migrate the parser", prompt);
+		Assert.Contains("Done.", prompt);
+		// 叶子先落到选中消息的父级（那条助手回复），摘要条目追加后成为新的叶子。
+		Assert.IsType<BranchSummaryEntry>(session.GetEntry(session.LeafId!));
+		Assert.Equal(reply, Assert.IsType<BranchSummaryEntry>(session.GetEntry(session.LeafId!)).ParentId);
 	}
 
 	[Fact]

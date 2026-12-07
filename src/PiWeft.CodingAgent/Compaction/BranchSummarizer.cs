@@ -17,6 +17,9 @@ public sealed record BranchSummaryResult
 	public IReadOnlyList<string> ModifiedFiles { get; init; } = [];
 
 	public int SummarizedEntries { get; init; }
+
+	/// 选中的是用户消息时，这条消息会离开上下文：把它的正文交回界面放回编辑器。
+	public string? EditorText { get; init; }
 }
 
 /// 树导航时的分支摘要：叶子移动到别处时，被放弃的那条路径会被摘要，
@@ -56,13 +59,39 @@ public static class BranchSummarizer
 
 	/// 从 <paramref name="fromId"/> 回溯到它与 <paramref name="targetId"/> 的共同祖先之间的条目，
 	/// 按时间顺序排列。这些就是导航将要放弃的条目。
+	private static void MoveLeaf(SessionManager session, string? leafId)
+	{
+		// 新叶子可以是根（选中第一条用户消息时），SessionManager.Branch 只接受存在的条目。
+		if (leafId is null)
+		{
+			session.ResetLeaf();
+			return;
+		}
+
+		session.Branch(leafId);
+	}
+
+	/// 树导航的目标：选中用户消息或自定义消息时，叶子移到它的父级（选中消息本身离开上下文），
+	/// 正文交回界面；其它条目直接成为叶子。与 pi 的 <c>resolveTreeNavigationTarget</c> 一致。
+	public static (string? NewLeafId, string? EditorText) ResolveNavigationTarget(SessionManager session, string targetId)
+	{
+		var entry = session.GetEntry(targetId) ?? throw new InvalidOperationException($"找不到条目 {targetId}");
+		return entry switch
+		{
+			SessionMessageEntry { Message: UserMessage user } => (entry.ParentId, user.Content.Text ?? string.Empty),
+			CustomMessageEntry custom => (entry.ParentId, custom.Content.Text ?? string.Empty),
+			_ => (targetId, null),
+		};
+	}
+
 	public static IReadOnlyList<SessionEntry> CollectAbandonedEntries(
 		SessionManager session,
 		string fromId,
-		string targetId)
+		string? targetId)
 	{
 		var fromPath = session.GetBranch(fromId);
-		var targetPath = session.GetBranch(targetId);
+		// 新叶子可以是根（选中第一条用户消息时）：目标路径为空，整条分支都被放弃。
+		var targetPath = targetId is null ? [] : session.GetBranch(targetId);
 
 		var targetIds = new HashSet<string>(targetPath.Select(static entry => entry.Id), StringComparer.Ordinal);
 
@@ -104,32 +133,44 @@ public static class BranchSummarizer
 		ArgumentNullException.ThrowIfNull(model);
 
 		var leafId = session.LeafId;
-		if (leafId is null || string.Equals(leafId, targetId, StringComparison.Ordinal))
+		var (newLeafId, editorText) = ResolveNavigationTarget(session, targetId);
+		// 选中的就是当前叶子、且它仍是新叶子时才是无操作；用户消息会把叶子挪到父级。
+		if (leafId is null || (string.Equals(leafId, targetId, StringComparison.Ordinal) &&
+			string.Equals(newLeafId, targetId, StringComparison.Ordinal)))
 		{
 			session.Branch(targetId);
 			return null;
 		}
 
-		var abandoned = CollectAbandonedEntries(session, leafId, targetId);
-		if (abandoned.Count == 0)
+		// 摘要范围算到与**新叶子**的公共祖先：选中的用户消息也离开了上下文，要一起摘要。
+		var abandoned = CollectAbandonedEntries(session, leafId, newLeafId);
+		if (abandoned.Count == 0 && editorText is null)
 		{
-			session.Branch(targetId);
+			MoveLeaf(session, newLeafId);
 			return null;
 		}
 
 		if (branchSettings.SkipPrompt)
 		{
 			// skipPrompt 只跳过摘要确认，分支仍然要移动；否则「跳转」会静默失败。
-			session.Branch(targetId);
-			return null;
+			MoveLeaf(session, newLeafId);
+			return editorText is null ? null : new BranchSummaryResult
+			{
+				Summary = string.Empty,
+				EditorText = editorText,
+			};
 		}
 
 		var messages = SelectWithinBudget(abandoned, model.ContextWindow, branchSettings.ReserveTokens);
 		if (messages.Count == 0)
 		{
 			// 被放弃的路径只含工具结果时没有可摘要内容；直接跳转，不为空会话发请求。
-			session.Branch(targetId);
-			return null;
+			MoveLeaf(session, newLeafId);
+			return editorText is null ? null : new BranchSummaryResult
+			{
+				Summary = string.Empty,
+				EditorText = editorText,
+			};
 		}
 
 		var instructions = customInstructions is { Length: > 0 } focus
@@ -157,7 +198,8 @@ public static class BranchSummarizer
 			["modifiedFiles"] = new JsonArray([.. modifiedFiles.Select(static f => (JsonNode?)JsonValue.Create(f))]),
 		};
 
-		session.Branch(targetId);
+		MoveLeaf(session, newLeafId);
+		// FromId 记的是被放弃分支的原叶子，摘要条目挂在新叶子上。
 		session.AppendBranchSummary(leafId, summary, usage, details);
 
 		return new BranchSummaryResult
@@ -167,6 +209,7 @@ public static class BranchSummarizer
 			ReadFiles = readFiles,
 			ModifiedFiles = modifiedFiles,
 			SummarizedEntries = abandoned.Count,
+			EditorText = editorText,
 		};
 	}
 
