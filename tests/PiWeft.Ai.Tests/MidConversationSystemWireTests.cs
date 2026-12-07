@@ -301,6 +301,49 @@ public class MidConversationSystemWireTests
 		Assert.DoesNotContain("tool_addition", mid.GetProperty("content").EnumerateArray().Select(static block => block.GetProperty("type").GetString()));
 	}
 
+	[Fact]
+	public async Task Anthropic_AnnouncesInlineToolsBetaWhenToolChangesAreNative()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Tools = [Tool("read")],
+			Messages =
+			[
+				new SystemMessage { Content = MessageContent.FromText("BASE"), ToolsAdded = [Tool("read")], Timestamp = 1 },
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+			],
+		};
+
+		await Drain(provider.Stream(NativeToolClaude(), context, Options()));
+
+		// 中段 tool_addition/tool_removal 块属于 inline tools beta；不发会被 Anthropic 拒绝。
+		Assert.Contains(
+			"inline-tools-2026-09-15",
+			handler.LastRequest!.Headers.GetValues("anthropic-beta").Single().Split(','),
+			StringComparer.Ordinal);
+	}
+
+	[Fact]
+	public async Task Anthropic_AnnouncesMessageThreadsBetaInThreadMode()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }],
+		};
+		var options = Options() with { SessionId = "session-42" };
+
+		await Drain(provider.Stream(Claude(), context, options));
+
+		Assert.Contains(
+			"message-threads-2026-08-12",
+			handler.LastRequest!.Headers.GetValues("anthropic-beta").Single().Split(','),
+			StringComparer.Ordinal);
+	}
+
 	private static async Task Drain(AssistantMessageEventStream stream)
 	{
 		await foreach (var _ in stream)

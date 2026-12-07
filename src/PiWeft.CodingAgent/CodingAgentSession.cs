@@ -182,6 +182,9 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 首次声明给模型的工具全集。首条 system 的 ToolsAdded 冻结成它，工具增删改成中段 system 的差量。
 	private IReadOnlyList<PiWeft.Ai.Tool>? _initialTools;
 
+	/// 当前声明给模型的工具（已转成线上的 Tool）。每轮请求要用它算差量，转一次就够。
+	private IReadOnlyList<PiWeft.Ai.Tool> _promptDeclarations = [];
+
 	/// 两组章节的签名，只在章节更新时重算；每轮请求只比较字符串。
 	private string _dynamicSignature = string.Empty;
 	private string _extensionSignature = string.Empty;
@@ -2470,8 +2473,9 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_callableByName = callableByName.ToFrozenDictionary(StringComparer.Ordinal);
 		_promptTools = declared;
+		_promptDeclarations = [.. declared.Select(static tool => tool.Tool.ToDeclaration())];
 		// 首个真正发给模型的声明是冻结基线：之后工具增删只发差量，前缀不重写。
-		_initialTools ??= [.. declared.Select(static tool => tool.Tool.ToDeclaration())];
+		_initialTools ??= _promptDeclarations;
 		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(declared, out _dynamicSections));
 		_dynamicSignature = DynamicSignature(_dynamicSections);
 	}
@@ -5346,7 +5350,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			return (null, null);
 		}
 
-		var declared = _promptTools.Select(static tool => tool.Tool.ToDeclaration()).ToList();
+		var declared = _promptDeclarations;
 		// 投影本身不含开头 system（宿主每次注入），回放要把当前提示词的初始声明一起算。
 		var replayed = Transcript.GetTools([prompt, .. projected]);
 		var added = declared

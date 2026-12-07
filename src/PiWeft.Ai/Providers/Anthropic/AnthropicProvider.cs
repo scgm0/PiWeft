@@ -19,6 +19,8 @@ public sealed class AnthropicProvider : IApiProvider
 	public const string ApiId = "anthropic-messages";
 	public const string AnthropicVersion = "2023-06-01";
 	public const string OAuthBeta = "claude-code-20250219,oauth-2025-04-20";
+	private const string InlineToolsBeta = "inline-tools-2026-09-15";
+	private const string MessageThreadsBeta = "message-threads-2026-08-12";
 	public const string MidConversationOutputConfigBeta = "mid-conversation-output-config-2026-07-01";
 	public const string ThinkingBindingControlsBeta = "thinking-binding-controls-2026-08-01";
 	public const string ServerSideFallbackBeta = "server-side-fallback-2026-07-01";
@@ -69,6 +71,7 @@ public sealed class AnthropicProvider : IApiProvider
 			var disablePreferredStrictTools = StrictToolsDisabledForSession(options);
 			// message thread：session id 存在且端点支持时，后续请求只发新增消息。
 			var threadSessionId = ThreadSessionId(model, options);
+			var nativeToolChanges = AnthropicWire.NativeToolChanges(model, messages);
 			var threadRetried = false;
 			while (true)
 			{
@@ -88,7 +91,7 @@ public sealed class AnthropicProvider : IApiProvider
 					}
 				}
 
-				using var request = BuildRequest(model, bytes, messages, options, apiKey);
+				using var request = BuildRequest(model, bytes, messages, options, apiKey, nativeToolChanges, threadSessionId is not null);
 				// 这是请求体（模型请求快照的观测点），不是流式事件。
 				options.NotifyRequestPayload(bytes.Span, model);
 
@@ -281,7 +284,9 @@ public sealed class AnthropicProvider : IApiProvider
 		ReadOnlyMemory<byte> bytes,
 		IReadOnlyList<Message> messages,
 		StreamOptions options,
-		string apiKey)
+		string apiKey,
+		bool nativeToolChanges,
+		bool messageThreads)
 	{
 		var isAnthropicOAuth = apiKey.StartsWith("sk-ant-oat", StringComparison.Ordinal);
 
@@ -337,6 +342,17 @@ public sealed class AnthropicProvider : IApiProvider
 		if (ModelCompat.Array(model, "allowedFallbackModels").Count > 0)
 		{
 			betas.Add(ServerSideFallbackBeta);
+		}
+
+		if (nativeToolChanges)
+		{
+			// 中段 tool_addition/tool_removal 块属于 inline tools beta，不发会被拒。
+			betas.Add(InlineToolsBeta);
+		}
+
+		if (messageThreads)
+		{
+			betas.Add(MessageThreadsBeta);
 		}
 
 		if (betas.Count > 0)

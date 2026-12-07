@@ -59,11 +59,8 @@ internal static class AnthropicWire
 
 		// 工具变化的原生写法：请求级工具列表固定成首条 system 的初始声明，
 		// 之后增删以 tool_addition/tool_removal 块挂在 system 消息里，缓存前缀不重写。
-		var initialTools = Transcript.GetInitialTools(messages);
-		var nativeToolChanges = initialTools is { Count: > 0 }
-			&& ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
-			&& ModelCompat.FlagOr(model, "supportsMidConvoToolChanges", false);
-		var declaredTools = nativeToolChanges ? initialTools! : tools;
+		var nativeToolChanges = NativeToolChanges(model, messages);
+		var declaredTools = nativeToolChanges ? Transcript.GetInitialTools(messages)! : tools;
 
 		writer.WritePropertyName("messages");
 		WriteMessages(writer, messages, options, model, nativeToolChanges, disablePreferredStrictTools);
@@ -287,6 +284,12 @@ internal static class AnthropicWire
 
 		writer.WriteEndArray();
 	}
+
+	/// 该模型是否用原生中段工具块声明工具变化。provider 也据此发 inline-tools beta，两处判定必须一致。
+	public static bool NativeToolChanges(Model model, IReadOnlyList<Message> messages) =>
+		Transcript.GetInitialTools(messages) is { Count: > 0 }
+		&& ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
+		&& ModelCompat.FlagOr(model, "supportsMidConvoToolChanges", false);
 
 	private static void WriteMidConversationSystem(
 		Utf8JsonWriter writer,
