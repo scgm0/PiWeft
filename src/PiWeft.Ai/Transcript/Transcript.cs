@@ -198,9 +198,12 @@ public static class Transcript
 					break;
 
 				case SystemMessage system:
-					total += system.Content.IsText
-						? EstimateText(system.Content.Text)
-						: EstimateBlocks(system.Content.Blocks);
+					// 中段 system 只带章节、正文为空：按渲染后的文本估，否则缓冲区会估小一半。
+					total += system.Sections is { Count: > 0 }
+						? EstimateText(GetText(system))
+						: system.Content.IsText
+							? EstimateText(system.Content.Text)
+							: EstimateBlocks(system.Content.Blocks);
 					break;
 			}
 		}
