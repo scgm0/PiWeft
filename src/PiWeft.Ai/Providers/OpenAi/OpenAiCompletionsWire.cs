@@ -106,13 +106,15 @@ internal static class OpenAiCompletionsWire
 			ModelCompat.FlagOr(model, "requiresAssistantAfterToolResult", false);
 		var supportsImages = model?.SupportsImages ?? false;
 		var lastWasToolResult = false;
+		var leadingSystemSeen = false;
 		writer.WriteStartArray();
 		for (var i = 0; i < messages.Count; i++)
 		{
 			switch (messages[i])
 			{
 				case SystemMessage system:
-					WriteSystem(writer, system, model);
+					WriteSystem(writer, system, model, leading: !leadingSystemSeen);
+					leadingSystemSeen = true;
 					lastWasToolResult = false;
 					break;
 
@@ -205,9 +207,10 @@ internal static class OpenAiCompletionsWire
 		writer.WriteEndObject();
 	}
 
-	private static void WriteSystem(Utf8JsonWriter writer, SystemMessage message, Model? model)
+	private static void WriteSystem(Utf8JsonWriter writer, SystemMessage message, Model? model, bool leading = true)
 	{
-		var text = Transcript.GetText(message);
+		// 中段 system 只带章节差量，要按名字渲染成补丁；首条直接拼全文。
+		var text = leading ? Transcript.GetText(message) : Transcript.RenderSystemMessageUpdate(message);
 		if (string.IsNullOrWhiteSpace(text))
 		{
 			return;

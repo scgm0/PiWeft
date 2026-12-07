@@ -148,18 +148,38 @@ internal static class OpenAiResponsesWire
 		{
 			// 与 pi 同形：developer/system 项的 content 直接是字符串，不包一层 input_text 数组。
 			writer.WriteStartObject();
-			writer.WriteString("role", model.Reasoning && ModelCompat.Flag(model, "supportsDeveloperRole") != false ? "developer" : "system");
+			writer.WriteString("role", InstructionRole(model));
 			writer.WriteString("content", TextSanitizer.SanitizeSurrogates(leadingSystemText));
 			writer.WriteEndObject();
 		}
 
+		var leadingSystemSeen = false;
 		foreach (var message in messages)
 		{
 			switch (message)
 			{
-				case SystemMessage:
-					// 提示词放在顶层 "instructions" 字段或首条输入项，没有中段 system。
+				case SystemMessage system:
+				{
+					// 首条已作为 leadingSystemText 写过（若被调用方取走）。
+					if (!leadingSystemSeen)
+					{
+						leadingSystemSeen = true;
+						break;
+					}
+
+					// 中段 system 作为 developer/system 输入项就地发，开头提示词不动。
+					var text = Transcript.RenderSystemMessageUpdate(system);
+					if (string.IsNullOrWhiteSpace(text))
+					{
+						break;
+					}
+
+					writer.WriteStartObject();
+					writer.WriteString("role", InstructionRole(model));
+					writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
+					writer.WriteEndObject();
 					break;
+				}
 
 				case UserMessage user:
 					WriteUser(writer, user);
@@ -190,6 +210,9 @@ internal static class OpenAiResponsesWire
 
 		writer.WriteEndArray();
 	}
+
+	private static string InstructionRole(Model model) =>
+		model.Reasoning && ModelCompat.Flag(model, "supportsDeveloperRole") != false ? "developer" : "system";
 
 	private static void WriteConfigurationUpdate(Utf8JsonWriter writer, string effort)
 	{

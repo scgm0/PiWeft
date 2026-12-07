@@ -1,0 +1,193 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using PiWeft.Ai;
+using PiWeft.Ai.Providers.Anthropic;
+using PiWeft.Ai.Providers.OpenAi;
+using Xunit;
+
+namespace PiWeft.Ai.Tests;
+
+/// 中段 system：模型声明 supportsMidConvoSystemMessages 时，每轮变化的章节随请求尾部发，
+/// 开头提示词逐字节不变。三家 wire 的形态不同，这里各钉一条。
+public class MidConversationSystemWireTests
+{
+	private static Context ContextWithMidConversationSystem() => new()
+	{
+		Messages =
+		[
+			new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 },
+			new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+			new SystemMessage
+			{
+				Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+				Timestamp = 3,
+			},
+			new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+		],
+	};
+
+	private static StreamOptions Options() => new() { ApiKey = "test-key", MaxTokens = 512 };
+
+	private static HttpResponseMessage Sse(string body) => new(HttpStatusCode.OK)
+	{
+		Content = new StringContent(body, Encoding.UTF8, "text/event-stream"),
+	};
+
+	private const string AnthropicBody = """
+		event: message_start
+		data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","role":"assistant","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}
+
+		event: message_delta
+		data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
+
+		event: message_stop
+		data: {"type":"message_stop"}
+
+
+		""";
+
+	private const string CompletionsBody = """
+		data: {"id":"chatcmpl-1","model":"deepseek-chat","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+
+		data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+		data: [DONE]
+
+
+		""";
+
+	private const string ResponsesBody = """
+		event: response.created
+		data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5","status":"in_progress"}}
+
+		event: response.output_text.delta
+		data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"ok"}
+
+		event: response.completed
+		data: {"type":"response.completed","response":{"id":"resp_1","model":"gpt-5","status":"completed","usage":{"input_tokens":10,"output_tokens":1}}}
+
+
+		""";
+
+	private static Model Claude() => new()
+	{
+		Id = "claude-sonnet-4-5",
+		Provider = "anthropic",
+		Api = AnthropicProvider.ApiId,
+		BaseUrl = "https://api.anthropic.com",
+		Reasoning = true,
+		ContextWindow = 200_000,
+		MaxTokens = 8192,
+		Compat = new JsonObject { ["supportsMidConvoSystemMessages"] = true },
+	};
+
+	private static Model DeepSeek() => new()
+	{
+		Id = "deepseek-chat",
+		Provider = "deepseek",
+		Api = OpenAiCompletionsProvider.ApiId,
+		BaseUrl = "https://api.deepseek.com/v1",
+		Reasoning = true,
+		ContextWindow = 64_000,
+		MaxTokens = 8192,
+		Compat = new JsonObject { ["supportsMidConvoSystemMessages"] = true },
+	};
+
+	private static Model Gpt() => new()
+	{
+		Id = "gpt-5",
+		Provider = "openai",
+		Api = OpenAiResponsesProvider.ApiId,
+		BaseUrl = "https://api.openai.com/v1",
+		Reasoning = true,
+		ContextWindow = 400_000,
+		MaxTokens = 128_000,
+		Compat = new JsonObject { ["supportsMidConvoSystemMessages"] = true },
+	};
+
+	private const string ExpectedUpdate = "Updated system prompt section \"plan_mode\":\n\nPLAN";
+
+	[Fact]
+	public async Task Anthropic_PutsTheUpdateInMessagesAndKeepsTheBreakpointOnTheLastUser()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+
+		await Drain(provider.Stream(Claude(), ContextWithMidConversationSystem(), Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var root = document.RootElement;
+		// 开头提示词仍在顶层 system 字段里，只有章节差量走中段。
+		Assert.Equal("BASE", root.GetProperty("system")[0].GetProperty("text").GetString());
+
+		var messages = root.GetProperty("messages");
+		var mid = messages.EnumerateArray().Single(static m => m.GetProperty("role").GetString() == "system");
+		Assert.Equal(ExpectedUpdate, mid.GetProperty("content")[0].GetProperty("text").GetString());
+		Assert.DoesNotContain("cache_control", mid.GetProperty("content")[0].EnumerateObject().Select(static p => p.Name));
+
+		// 断点仍在最后一条 user 上：尾部中段 system 不占额度。
+		var last = messages[messages.GetArrayLength() - 1];
+		Assert.Equal("user", last.GetProperty("role").GetString());
+		Assert.Equal("ephemeral", last.GetProperty("content")[0].GetProperty("cache_control").GetProperty("type").GetString());
+	}
+
+	[Fact]
+	public async Task Completions_SendsTheUpdateAsItsOwnMessage()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(CompletionsBody) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+
+		await Drain(provider.Stream(DeepSeek(), ContextWithMidConversationSystem(), Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var messages = document.RootElement.GetProperty("messages");
+		Assert.Equal("BASE", messages[0].GetProperty("content").GetString());
+		var mid = messages.EnumerateArray().Last(static m => m.GetProperty("role").GetString() == "system");
+		Assert.Equal(ExpectedUpdate, mid.GetProperty("content").GetString());
+		Assert.Equal("user", messages[messages.GetArrayLength() - 1].GetProperty("role").GetString());
+	}
+
+	[Fact]
+	public async Task Completions_FoldsWhenTheModelDoesNotDeclareSupport()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(CompletionsBody) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var model = DeepSeek() with { Compat = null };
+
+		await Drain(provider.Stream(model, ContextWithMidConversationSystem(), Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var messages = document.RootElement.GetProperty("messages");
+		// 折叠成首条：整个请求只有一条 system，PLAN 在它里面。
+		Assert.Single(messages.EnumerateArray(), static m => m.GetProperty("role").GetString() == "system");
+		Assert.Contains("PLAN", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public async Task Responses_SendsTheUpdateAsAnInputItem()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(ResponsesBody) };
+		var provider = new OpenAiResponsesProvider(new HttpClient(handler));
+
+		await Drain(provider.Stream(Gpt(), ContextWithMidConversationSystem(), Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var root = document.RootElement;
+		Assert.Equal("BASE", root.GetProperty("instructions").GetString());
+		var input = root.GetProperty("input");
+		var mid = input.EnumerateArray().Single(static item =>
+			item.ValueKind == JsonValueKind.Object && item.TryGetProperty("content", out var content) &&
+			content.ValueKind == JsonValueKind.String &&
+			content.GetString()!.StartsWith("Updated system prompt section", StringComparison.Ordinal));
+		Assert.Equal(ExpectedUpdate, mid.GetProperty("content").GetString());
+	}
+
+	private static async Task Drain(AssistantMessageEventStream stream)
+	{
+		await foreach (var _ in stream)
+		{
+		}
+	}
+}

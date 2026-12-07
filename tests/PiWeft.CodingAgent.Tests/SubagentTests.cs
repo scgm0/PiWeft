@@ -1867,12 +1867,10 @@ public sealed class SubagentTests : IDisposable
 		// 开了 Team 才挂规则：没开任务板时提示词里不该出现第二套待办。
 		using var plain = CreateParent(new ScriptedStreamFn(), new FakeHost(_root));
 		Assert.NotNull(plain.Subagents);
-		var without = Assert.IsType<SystemMessage>(plain.ProjectedMessages[0]);
-		Assert.False(without.Sections!.ContainsKey("agent_team"));
+		Assert.False(plain.DynamicSections.ContainsKey("agent_team"));
 
 		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
-		var prompt = Assert.IsType<SystemMessage>(parent.ProjectedMessages[0]);
-		Assert.Equal(TeamBoard.Policy, prompt.Sections!["agent_team"]);
+		Assert.Equal(TeamBoard.Policy, parent.DynamicSections["agent_team"]);
 	}
 
 	[Fact]
@@ -1886,12 +1884,12 @@ public sealed class SubagentTests : IDisposable
 		Assert.True(parent.TeamModeEnabled);
 		Assert.All(TeamTools.Names, name =>
 			Assert.Contains(parent.DeclaredTools, tool => string.Equals(tool.Name, name, StringComparison.Ordinal)));
-		Assert.Equal(TeamBoard.Policy, Assert.IsType<SystemMessage>(parent.ProjectedMessages[0]).Sections!["agent_team"]);
+		Assert.Equal(TeamBoard.Policy, parent.DynamicSections["agent_team"]);
 
 		Assert.Contains("任务板已关闭", parent.SetTeamMode(false));
 		Assert.False(parent.TeamModeEnabled);
 		Assert.DoesNotContain(parent.DeclaredTools, tool => TeamTools.Names.Contains(tool.Name, StringComparer.Ordinal));
-		Assert.False(Assert.IsType<SystemMessage>(parent.ProjectedMessages[0]).Sections!.ContainsKey("agent_team"));
+		Assert.False(parent.DynamicSections.ContainsKey("agent_team"));
 	}
 
 	[Fact]
@@ -1900,11 +1898,13 @@ public sealed class SubagentTests : IDisposable
 		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
 		Assert.True(parent.Subagents!.Team!.Create("lead", "写登录流程", "改 Auth.cs。", null, null).Ok);
 
+		var board = parent.Subagents.Team;
 		parent.SetTeamMode(false);
 		Assert.Null(parent.Subagents.Team);
 
-		// 再打开时按会话文件里的快照恢复：关掉不等于删任务。
+		// 再打开的必须是同一块板子：换新实例会让正在跑的子代理把旧 revision 写回会话文件。
 		parent.SetTeamMode(true);
+		Assert.Same(board, parent.Subagents.Team);
 		var task = Assert.Single(parent.Subagents.Team!.Tasks);
 		Assert.Equal("写登录流程", task.Subject);
 	}
@@ -1925,6 +1925,40 @@ public sealed class SubagentTests : IDisposable
 			team: true,
 			session: SessionManager.Open(manager.SessionFile ?? throw new InvalidOperationException("missing file")));
 		Assert.False(reopened.TeamModeEnabled);
+	}
+
+	[Fact]
+	public void DeletedDependencyNoLongerBlocksAClaim()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
+		var board = parent.Subagents!.Team!;
+		Assert.True(board.Create("lead", "先改接口", "改接口。", null, null).Ok);
+		var dependency = board.Tasks[0];
+		Assert.True(board.Create("lead", "补测试", "加用例。", [dependency.Id], null).Ok);
+		var blocked = board.Tasks[1];
+
+		// 依赖被删掉之后永远不会 completed：不该永久挡住后来的人。
+		Assert.True(board.Update("lead", dependency.Id, dependency.Revision, "delete").Ok);
+		var claim = board.Update("worker-1", blocked.Id, blocked.Revision, "claim");
+		Assert.True(claim.Ok, claim.Text);
+	}
+
+	[Fact]
+	public void DeletedTaskCannotBeChangedWithoutReopening()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true);
+		var board = parent.Subagents!.Team!;
+		Assert.True(board.Create("lead", "写登录流程", "改 Auth.cs。", null, null).Ok);
+		var task = board.Tasks[0];
+		Assert.True(board.Update("worker-1", task.Id, task.Revision, "claim").Ok);
+		var claimed = board.Tasks[0];
+		Assert.True(board.Update("lead", task.Id, claimed.Revision, "delete").Ok);
+		var deleted = board.Tasks[0];
+
+		// 墓碑只认 reopen / delete：否则删掉的任务能被改回 completed，从列表里冒出来。
+		var complete = board.Update("worker-1", deleted.Id, deleted.Revision, "complete");
+		Assert.False(complete.Ok);
+		Assert.Equal("TEAM_TASK_DELETED", complete.Details!["code"]!.GetValue<string>());
 	}
 
 	[Fact]

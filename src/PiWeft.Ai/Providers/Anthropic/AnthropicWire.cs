@@ -218,18 +218,27 @@ internal static class AnthropicWire
 	{
 		// 会话历史的缓存断点要落在最后一条 user 消息上，否则每轮都把整段历史重算一遍。
 		var cacheLast = CacheEnabled(options);
-		var last = messages.Count - 1;
+		var anchor = LastCacheAnchor(messages);
+		var leadingSystemSeen = false;
 		writer.WriteStartArray();
 		for (var i = 0; i < messages.Count; i++)
 		{
 			switch (messages[i])
 			{
-				case SystemMessage:
-					// 已经由 Transcript.Normalize 折叠进开头的 system 字段。
+				case SystemMessage system:
+					if (!leadingSystemSeen)
+					{
+						// 首条已由 WriteRequest 写进顶层 system 字段。
+						leadingSystemSeen = true;
+						break;
+					}
+
+					// 中段 system：每轮变化的章节就地发，不动开头前缀。
+					WriteMidConversationSystem(writer, system);
 					break;
 
 				case UserMessage user:
-					WriteUser(writer, user, options, cacheLast && i == last);
+					WriteUser(writer, user, options, cacheLast && i == anchor);
 					break;
 
 				case AssistantMessage assistant:
@@ -248,7 +257,7 @@ internal static class AnthropicWire
 					{
 						var split = SplitErrorImages(result);
 						// 断点只能落一个；有后续错误图片时留给最后那张图。
-						WriteToolResult(writer, split?.Result ?? result, options, cacheLast && i == last && split is null);
+						WriteToolResult(writer, split?.Result ?? result, options, cacheLast && i == anchor && split is null);
 						if (split is { } value)
 						{
 							errorImages.Add((value.Caption, value.Images));
@@ -258,7 +267,7 @@ internal static class AnthropicWire
 					}
 
 					// Anthropic 拒绝错误工具结果里出现图片；把图片放到所有 tool_result 之后。
-					var putCache = cacheLast && i - 1 == last;
+					var putCache = cacheLast && i - 1 == anchor;
 					foreach (var (caption, images) in errorImages)
 					{
 						writer.WriteStartObject();
@@ -280,6 +289,41 @@ internal static class AnthropicWire
 		}
 
 		writer.WriteEndArray();
+	}
+
+	private static void WriteMidConversationSystem(Utf8JsonWriter writer, SystemMessage message)
+	{
+		var text = Transcript.RenderSystemMessageUpdate(message);
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return;
+		}
+
+		// Anthropic 接受 messages 里的 role:system（pi 1.8 同形）；content 用单块文本数组。
+		writer.WriteStartObject();
+		writer.WriteString("role", "system");
+		writer.WritePropertyName("content");
+		writer.WriteStartArray();
+		writer.WriteStartObject();
+		writer.WriteString("type", "text");
+		writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text));
+		writer.WriteEndObject();
+		writer.WriteEndArray();
+		writer.WriteEndObject();
+	}
+
+	/// 缓存断点落在最后一条 user/tool_result 上：尾部的中段 system 不占断点。
+	private static int LastCacheAnchor(IReadOnlyList<Message> messages)
+	{
+		for (var i = messages.Count - 1; i >= 0; i--)
+		{
+			if (messages[i] is UserMessage or ToolResultMessage)
+			{
+				return i;
+			}
+		}
+
+		return -1;
 	}
 
 	private static void WriteUser(Utf8JsonWriter writer, UserMessage message, StreamOptions options, bool cache)

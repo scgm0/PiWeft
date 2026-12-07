@@ -54,7 +54,7 @@ public class PlanModeTests : IDisposable
 		Assert.True(session.PlanModeEnabled);
 		Assert.DoesNotContain(session.Tools, static tool => tool.Name is "edit" or "write" or "powershell");
 		Assert.Contains(session.Tools, static tool => tool.Name == "read");
-		Assert.Contains("plan_mode", Prompt(session).Sections!.Keys);
+		Assert.Contains("plan_mode", session.DynamicSections.Keys);
 	}
 
 	[Fact]
@@ -62,21 +62,21 @@ public class PlanModeTests : IDisposable
 	{
 		using var session = Session();
 		Assert.Contains(session.Tools, static tool => tool.Name == "write");
-		Assert.False(Prompt(session).Sections!.ContainsKey("plan_mode"));
+		Assert.False(session.DynamicSections.ContainsKey("plan_mode"));
 
 		session.SetPlanMode(true);
 
 		Assert.True(session.PlanModeEnabled);
 		Assert.DoesNotContain(session.Tools, static tool => tool.Name is "edit" or "write" or "powershell");
 		Assert.Contains(session.Tools, static tool => tool.Name == "read");
-		Assert.Contains("plan_mode", Prompt(session).Sections!.Keys);
+		Assert.Contains("plan_mode", session.DynamicSections.Keys);
 		Assert.DoesNotContain(Prompt(session).ToolsAdded!, static tool => tool.Name is "edit" or "write" or "powershell");
 
 		session.SetPlanMode(false);
 
 		Assert.False(session.PlanModeEnabled);
 		Assert.Contains(session.Tools, static tool => tool.Name == "write");
-		Assert.False(Prompt(session).Sections!.ContainsKey("plan_mode"));
+		Assert.False(session.DynamicSections.ContainsKey("plan_mode"));
 	}
 
 	[Fact]
@@ -169,4 +169,32 @@ public class PlanModeTests : IDisposable
 	[InlineData("git config --get user.name", true)]
 	public void ReadOnlyShellClassification_MatchesPiDeck(string command, bool safe) =>
 		Assert.Equal(safe, PlanMode.IsReadOnlyShellCommand(command));
+
+	[Fact]
+	public void SetPlanMode_MovesTheSectionToTheMidConversationSystem()
+	{
+		using var session = Session();
+
+		session.SetPlanMode(true);
+
+		// plan_mode 走中段 system：开头提示词不再含它。
+		Assert.DoesNotContain("plan_mode", Assert.IsType<PiWeft.Ai.SystemMessage>(session.ProjectedMessages[0]).Sections!.Keys);
+		var tail = Assert.IsType<PiWeft.Ai.SystemMessage>(session.ProjectedMessages[^1]);
+		Assert.True(tail.Sections!.ContainsKey("plan_mode"));
+	}
+
+	[Fact]
+	public void SetGoal_KeepsTheLeadingPromptByteIdentical()
+	{
+		using var session = Session();
+		var before = PiWeft.Ai.Transcript.GetText(Assert.IsType<PiWeft.Ai.SystemMessage>(session.ProjectedMessages[0]));
+
+		// goal 不改工具集，首条 system 逐字节不变，只有中段 system 带新章节。
+		session.SetGoal("ship it");
+
+		var after = PiWeft.Ai.Transcript.GetText(Assert.IsType<PiWeft.Ai.SystemMessage>(session.ProjectedMessages[0]));
+		Assert.Equal(before, after);
+		var tail = Assert.IsType<PiWeft.Ai.SystemMessage>(session.ProjectedMessages[^1]);
+		Assert.True(tail.Sections!.ContainsKey("goal_mode"));
+	}
 }

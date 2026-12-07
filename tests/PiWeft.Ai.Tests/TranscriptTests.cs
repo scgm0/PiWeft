@@ -71,4 +71,103 @@ public class TranscriptTests
 		Assert.Equal("two", Transcript.GetText(changed));
 		Assert.Equal("one", Transcript.GetText(system));
 	}
+
+	[Fact]
+	public void NormalizeKeepsMidConversationSystemWhenTheModelSupportsIt()
+	{
+		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+			Timestamp = 2,
+		};
+		var model = new Model
+		{
+			Id = "claude-sonnet-4-5",
+			Provider = "anthropic",
+			Api = "anthropic-messages",
+			Compat = new JsonObject { ["supportsMidConvoSystemMessages"] = true },
+		};
+		var normalized = Transcript.Normalize(
+			new Context
+			{
+				Messages =
+				[
+					leading,
+					new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+					update,
+				],
+			},
+			model);
+
+		// 首条合并成一条放在最前，中段 system 保留原位：开头前缀逐字节不变。
+		Assert.IsType<SystemMessage>(normalized[0]);
+		Assert.Equal("BASE", Transcript.GetText((SystemMessage)normalized[0]));
+		Assert.Same(update, normalized[^1]);
+	}
+
+	[Fact]
+	public void NormalizeFoldsMidConversationSystemByDefault()
+	{
+		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+			Timestamp = 2,
+		};
+		var model = new Model { Id = "claude-sonnet-4-5", Provider = "anthropic", Api = "anthropic-messages" };
+		var normalized = Transcript.Normalize(
+			new Context
+			{
+				Messages = [leading, new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 }, update],
+			},
+			model);
+
+		Assert.Single(normalized.OfType<SystemMessage>());
+		Assert.Contains("PLAN", Transcript.GetInitialSystemText(normalized), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void NormalizeFoldsEvenWhenTheApiCannotRenderMidConversationSystem()
+	{
+		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+			Timestamp = 2,
+		};
+		var model = new Model
+		{
+			Id = "gemini-3-pro",
+			Provider = "google",
+			Api = "google-generative-ai",
+			Compat = new JsonObject { ["supportsMidConvoSystemMessages"] = true },
+		};
+		var normalized = Transcript.Normalize(
+			new Context
+			{
+				Messages = [leading, update],
+			},
+			model);
+
+		Assert.Single(normalized.OfType<SystemMessage>());
+		Assert.Contains("PLAN", Transcript.GetInitialSystemText(normalized), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void RenderSystemMessageUpdateNamesTheSection()
+	{
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?>
+			{
+				["plan_mode"] = "PLAN",
+				["goal_mode"] = null,
+			},
+		};
+
+		Assert.Equal(
+			"Updated system prompt section \"plan_mode\":\n\nPLAN\n\nRemoved system prompt section \"goal_mode\".",
+			Transcript.RenderSystemMessageUpdate(update));
+	}
 }

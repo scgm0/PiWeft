@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text;
+using PiWeft.Ai.Utils;
 
 namespace PiWeft.Ai;
 
@@ -9,10 +10,15 @@ public static class Transcript
 {
 	/// 把 <see cref="Context.SystemPrompt"/> 与 <see cref="Context.Tools"/> 折叠进消息列表，
 	/// 并把所有 system 消息合并成开头的一条。其余消息保持原有顺序。
+	/// 模型声明 <c>supportsMidConvoSystemMessages</c> 时，只有第一条 system 参与折叠，
+	/// 其后的 system 留在原位：会话层把每轮变化的章节放在那里，开头前缀因此逐字节不变。
 	public static List<Message> Normalize(Context context, Model? model = null)
 	{
 		ArgumentNullException.ThrowIfNull(context);
 
+		var midConvo = model is { } compatModel
+			&& SupportsMidConvoSystem(compatModel.Api)
+			&& ModelCompat.FlagOr(compatModel, "supportsMidConvoSystemMessages", false);
 		var source = model is null ? context.Messages : MessageTransform.Transform(context.Messages, model);
 		var prompt = new StringBuilder();
 		var sections = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -24,10 +30,19 @@ public static class Transcript
 		}
 
 		var rest = new List<Message>(source.Count);
+		var leadingSeen = false;
 		foreach (var message in source)
 		{
 			if (message is SystemMessage system)
 			{
+				if (midConvo && leadingSeen)
+				{
+					// 中段 system 逐条保留：折叠成文本会丢掉章节名，provider 就无法渲染成补丁。
+					rest.Add(system);
+					continue;
+				}
+
+				leadingSeen = true;
 				var text = GetText(system);
 				if (text.Length > 0)
 				{
@@ -82,6 +97,34 @@ public static class Transcript
 		normalized.AddRange(rest);
 		return normalized;
 	}
+
+	/// 中段 system 的渲染文本：章节变化带上名字，模型才能与开头提示词里的章节对上。
+	/// 与 pi 的 <c>renderSystemMessageUpdate</c> 同形。
+	public static string RenderSystemMessageUpdate(SystemMessage message)
+	{
+		var parts = new List<string>();
+		if (!string.IsNullOrEmpty(message.Text))
+		{
+			parts.Add(message.Text);
+		}
+
+		if (message.Sections is { Count: > 0 } sections)
+		{
+			foreach (var (name, value) in sections)
+			{
+				parts.Add(value is null
+					? $"Removed system prompt section \"{name}\"."
+					: $"Updated system prompt section \"{name}\":\n\n{value}");
+			}
+		}
+
+		return string.Join("\n\n", parts);
+	}
+
+	/// 能就地渲染中段 system 的线上协议。其余（Bedrock、Gemini、Mistral）只能折叠，
+	/// 数据里的标记再真也发不出去，所以判定还要看 api。
+	private static bool SupportsMidConvoSystem(string api) => api is
+		"anthropic-messages" or "openai-completions" or "openai-responses" or "openai-codex-responses";
 
 	public static string GetText(SystemMessage message)
 	{

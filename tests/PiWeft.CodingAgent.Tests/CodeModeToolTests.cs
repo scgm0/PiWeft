@@ -168,7 +168,8 @@ public sealed class CodeModeToolTests : IDisposable
 			},
 		]);
 
-		var system = PiWeft.Ai.Transcript.GetText(Assert.IsType<SystemMessage>(session.ProjectedMessages[0]));
+		// mcp_servers 是中段 system 章节：CurrentSystemPrompt 把首条与变化章节一起渲染。
+		var system = session.CurrentSystemPrompt;
 
 		Assert.Contains("MCP servers whose tools are not declared to you.", system);
 		Assert.Contains("- `mcp__docs` (codemode): Docs server", system);

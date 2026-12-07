@@ -170,10 +170,20 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 扩展 <c>before_agent_start</c> 为本轮改写的提示词。只在本轮生效：下一轮仍从
 	/// <see cref="_refreshedSystemPrompt"/> 重新算，否则每轮都在上一轮结果上追加，提示词会无限变长。
 	private SystemMessage? _extensionSystemPrompt;
+
+	/// 扩展 <c>before_agent_start</c> 就地改写的章节（与当前集合比对后的差量）。
+	/// 与本轮变化的章节一起发成中段 system，开头提示词因此不变。
+	private Dictionary<string, string?>? _extensionSections;
+
+	/// 会话级每轮可能变化的章节（plan/goal/agent_team/mcp_servers/context_fold）。
+	/// 不放进开头 system：任一章节变了，前缀缓存都会整段失效。
+	private Dictionary<string, string?>? _dynamicSections;
+
 	private IReadOnlyList<Message>? _projectedCache;
 	private IReadOnlyList<string?>? _projectedIdsCache;
 	private long _projectedCacheRevision = -1;
 	private SystemMessage? _projectedCachePrompt;
+	private string _projectedCacheDynamic = string.Empty;
 	private FoldEngine? _contextFold;
 
 	private PiWeft.BrowserUser.BrowserSession? _browser;
@@ -670,7 +680,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		LoadExtensions(options);
 		// 提示词按并表后的工具集构造：扩展注册的工具也要出现在给模型的声明里，
 		// 否则工具能被执行、模型却不知道它存在。
-		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(_fullTools));
+		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(_fullTools, out _dynamicSections));
 		_userBeforeToolCall = options.BeforeToolCall;
 		_userAfterToolCall = options.AfterToolCall;
 
@@ -856,10 +866,35 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 当前生效的完整系统提示词。pi 的 <c>/share</c> 把它写进 <c>pi.share</c> 尾条目，
 	/// 查看器据此渲染工具说明；会话文件本身不存系统提示词。
-	public string CurrentSystemPrompt =>
-		// 系统提示词按具名章节存放（preamble/tools/rules/cwd…），发给模型前才拼成文本；
-		// /share 要的是模型实际看到的那一份，所以走同一个渲染函数。
-		Transcript.GetText(CurrentPromptMessage);
+	public string CurrentSystemPrompt
+	{
+		get
+		{
+			// 系统提示词按具名章节存放（preamble/tools/rules/cwd…），发给模型前才拼成文本；
+			// /share 要的是模型实际看到的那一份，所以走同一个渲染函数。
+			var leading = Transcript.GetText(CurrentPromptMessage);
+			if (CurrentDynamicSections() is not { Count: > 0 } dynamic)
+			{
+				return leading;
+			}
+
+			// 变化章节走中段 system：渲染成补丁文本，模型看到的是完整提示词。
+			var update = Transcript.RenderSystemMessageUpdate(new SystemMessage
+			{
+				Content = MessageContent.Empty,
+				Sections = dynamic,
+			});
+			return update.Length == 0 ? leading : $"{leading}\n\n{update}";
+		}
+	}
+
+	/// 本轮跟在开头提示词后面的变化章节（plan/goal/agent_team/mcp_servers/context_fold，
+	/// 加上扩展改写的章节）。不放进首条 system：任一变化都会让前缀缓存失效。
+	public IReadOnlyDictionary<string, string?> DynamicSections =>
+		CurrentDynamicSections() ?? EmptySections;
+
+	private static readonly IReadOnlyDictionary<string, string?> EmptySections =
+		new Dictionary<string, string?>(StringComparer.Ordinal);
 
 	public IReadOnlyList<Message> Messages => Project();
 
@@ -1114,18 +1149,32 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		if (Extensions is not { } extensions || !extensions.ListensTo("before_agent_start"))
 		{
+			_extensionSystemPrompt = null;
+			_extensionSections = null;
 			return [message];
 		}
 
 		// 始终以基础提示词为输入：扩展看到的是「没有它自己上一轮改动」的版本。
-		var basePrompt = _refreshedSystemPrompt ??= SystemPrompt.Build(SectionsFor(_promptTools));
+		var basePrompt = _refreshedSystemPrompt ??= BuildRefreshedPrompt();
 		var baseSections = basePrompt.Sections;
 		var sectionsNode = new JsonObject();
+		var currentSections = new Dictionary<string, string?>(StringComparer.Ordinal);
 		if (baseSections is not null)
 		{
 			foreach (var pair in baseSections)
 			{
 				sectionsNode[pair.Key] = pair.Value;
+				currentSections[pair.Key] = pair.Value;
+			}
+		}
+
+		// 扩展看到完整章节集合，包括本轮变化的 plan/goal 等；但不含它自己上轮的改动。
+		if (_dynamicSections is { Count: > 0 } dynamicSections)
+		{
+			foreach (var pair in dynamicSections)
+			{
+				sectionsNode[pair.Key] = pair.Value;
+				currentSections[pair.Key] = pair.Value;
 			}
 		}
 
@@ -1160,20 +1209,22 @@ public sealed partial class CodingAgentSession : IDisposable
 				Content = MessageContent.FromText(systemPrompt),
 				Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			};
+			_extensionSections = null;
 		}
 		else
 		{
-			_extensionSystemPrompt = SectionsPrompt(updated, baseSections, basePrompt);
+			// 只改 sections 时不重建首条 system：章节差量随中段 system 发出，开头前缀不变。
+			_extensionSystemPrompt = null;
+			_extensionSections = SectionDiff(updated, currentSections);
 		}
 
 		return WithExtensionMessage(message, updated);
 	}
 
-	/// 把扩展就地改写的 sections 变成本轮的 system 消息；没有变化返回 null。
-	private static SystemMessage? SectionsPrompt(
+	/// 把扩展就地改写的 sections 与当前集合比对，只留下变化的名字。没有变化返回 null。
+	private static Dictionary<string, string?>? SectionDiff(
 		JsonObject updated,
-		Dictionary<string, string?>? original,
-		SystemMessage basePrompt)
+		Dictionary<string, string?> current)
 	{
 		if (updated["systemPromptOptions"] is not JsonObject options ||
 			options["sections"] is not JsonObject sections)
@@ -1181,44 +1232,29 @@ public sealed partial class CodingAgentSession : IDisposable
 			return null;
 		}
 
-		var changed = original is null || original.Count != sections.Count;
-		var merged = new Dictionary<string, string?>(StringComparer.Ordinal);
+		var diff = new Dictionary<string, string?>(StringComparer.Ordinal);
 		foreach (var pair in sections)
 		{
 			var text = pair.Value is JsonValue value && value.GetValueKind() == JsonValueKind.String
 				? value.GetValue<string>()
 				: pair.Value?.ToString();
-			merged[pair.Key] = text;
-			if (!changed &&
-				(original is null ||
-					!original.TryGetValue(pair.Key, out var existing) ||
-					!string.Equals(existing, text, StringComparison.Ordinal)))
+			if (!current.TryGetValue(pair.Key, out var existing) ||
+				!string.Equals(existing, text, StringComparison.Ordinal))
 			{
-				changed = true;
+				diff[pair.Key] = text;
 			}
 		}
 
-		if (!changed && original is not null)
+		// 扩展删掉的章节也要发出，否则模型仍按旧章节执行。
+		foreach (var name in current.Keys)
 		{
-			foreach (var key in original.Keys)
+			if (!sections.ContainsKey(name))
 			{
-				if (!sections.ContainsKey(key))
-				{
-					changed = true;
-					break;
-				}
+				diff[name] = null;
 			}
 		}
 
-		return changed
-			? new SystemMessage
-			{
-				Content = MessageContent.Empty,
-				Sections = merged,
-				ToolsAdded = basePrompt.ToolsAdded,
-				Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-			}
-			: null;
+		return diff.Count > 0 ? diff : null;
 	}
 
 	/// 应用 before_agent_start 返回的隐藏消息。PiDeck 的 goal 用它在每轮带上 Round 行。
@@ -2423,12 +2459,14 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_callableByName = callableByName.ToFrozenDictionary(StringComparer.Ordinal);
 		_promptTools = declared;
-		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(declared));
+		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(declared, out _dynamicSections));
 	}
 
 	/// 只改模式章节、不动工具集时用：计划执行态与目标态都要让下一轮请求看到新章节。
-	private void RefreshSystemPrompt() =>
-		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(_promptTools));
+	private void RefreshSystemPrompt() => _refreshedSystemPrompt = BuildRefreshedPrompt();
+
+	/// 重建开头提示词，并同步本轮变化的章节。两者必须一起算：只重算提示词会丢掉章节。
+	private SystemMessage BuildRefreshedPrompt() => SystemPrompt.Build(SectionsFor(_promptTools, out _dynamicSections));
 
 	private const string ToolSearchName = ToolSearchToolFactory.Name;
 
@@ -2448,16 +2486,17 @@ public sealed partial class CodingAgentSession : IDisposable
 		return $"{fileText}\n\n{optionText}";
 	}
 
-	private SystemPromptOptions SectionsFor(IReadOnlyList<BuiltinTool> tools)
+	private SystemPromptOptions SectionsFor(IReadOnlyList<BuiltinTool> tools) => SectionsFor(tools, out _);
+
+	/// <param name="dynamic">每轮可能变化的章节。它们不参与开头提示词，而是发成末尾的中段 system。</param>
+	private SystemPromptOptions SectionsFor(IReadOnlyList<BuiltinTool> tools, out Dictionary<string, string?>? dynamic)
 	{
 		IReadOnlyDictionary<string, string?>? overrides = _systemPromptSections.SectionOverrides;
-		Dictionary<string, string?>? merged = null;
+		Dictionary<string, string?>? changed = null;
 		Dictionary<string, string?> Merge()
 		{
-			merged ??= overrides is null
-				? new Dictionary<string, string?>(StringComparer.Ordinal)
-				: new Dictionary<string, string?>(overrides, StringComparer.Ordinal);
-			return merged;
+			changed ??= new Dictionary<string, string?>(StringComparer.Ordinal);
+			return changed;
 		}
 
 		if (PlanModeEnabled) Merge()["plan_mode"] = PlanMode.Instructions;
@@ -2468,10 +2507,11 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
 		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt(Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled);
 
+		dynamic = changed;
 		return _systemPromptSections with
 		{
 			Tools = tools,
-			SectionOverrides = merged ?? overrides,
+			SectionOverrides = overrides,
 		};
 	}
 
@@ -4139,7 +4179,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 压缩检查点带上当前运行时提示词（pi 会把它写进 compaction 条目的 systemMessage）。
 	private SystemMessage CurrentPromptMessage =>
-		_extensionSystemPrompt ?? (_refreshedSystemPrompt ??= SystemPrompt.Build(SectionsFor(_promptTools)));
+		_extensionSystemPrompt ?? (_refreshedSystemPrompt ??= BuildRefreshedPrompt());
 
 	private SystemMessage CurrentSystemMessageSnapshot() =>
 		// 检查点只记完整工具集；ToolsRemoved 是会话内的增量，不该跟着检查点走。
@@ -4736,7 +4776,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			// 续轮循环马上要重建投影并 ContinueAsync：把消息写进分支，下一轮自然带上。
 			Session.AppendMessage(message);
-			_pendingModeTurn = true;
+			Interlocked.Exchange(ref _pendingModeTurn, 1);
 			return;
 		}
 
@@ -5175,13 +5215,26 @@ public sealed partial class CodingAgentSession : IDisposable
 		// The prompt is built once and only replaced when tools/resources rebuild it. Reusing the
 		// projected list also keeps the historical Message instances stable for incremental views.
 		var prompt = CurrentPromptMessage;
+		var dynamicSections = CurrentDynamicSections();
+		var dynamicSignature = DynamicSignature(dynamicSections);
 		var revision = Session.Revision;
 		if (_projectedCache is { } cached && _projectedIdsCache is { } cachedIds &&
 			_projectedCacheRevision == revision &&
-			ReferenceEquals(_projectedCachePrompt, prompt))
+			ReferenceEquals(_projectedCachePrompt, prompt) &&
+			string.Equals(_projectedCacheDynamic, dynamicSignature, StringComparison.Ordinal))
 		{
 			return (cached, cachedIds);
 		}
+
+		// 中段 system 跟着本轮请求走：位置固定在末尾，前面的历史（含开头 system）逐字节不变。
+		var dynamicMessage = dynamicSections is { Count: > 0 }
+			? new SystemMessage
+			{
+				Content = MessageContent.Empty,
+				Sections = dynamicSections,
+				Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+			}
+			: null;
 
 		var projected = Session.BuildProjectedMessages();
 		var projectedIds = Session.BuildProjectedMessageIds();
@@ -5189,13 +5242,13 @@ public sealed partial class CodingAgentSession : IDisposable
 		IReadOnlyList<string?> ids;
 		if (projected.Count == 0)
 		{
-			result = [prompt];
-			ids = new string?[] { null };
+			result = dynamicMessage is null ? [prompt] : [prompt, dynamicMessage];
+			ids = dynamicMessage is null ? new string?[] { null } : new string?[] { null, null };
 		}
 		else if (projected[0] is SystemMessage existing)
 		{
 			// 替换章节而不拍平，provider 侧缓存仍能看到相同的分界（preamble、tools、rules 等）。
-			result = new List<Message>(projected)
+			var rewritten = new List<Message>(projected)
 			{
 				[0] = existing with
 				{
@@ -5203,21 +5256,78 @@ public sealed partial class CodingAgentSession : IDisposable
 					ToolsAdded = prompt.ToolsAdded,
 				},
 			};
+			if (dynamicMessage is not null)
+			{
+				rewritten.Add(dynamicMessage);
+				projectedIds = [.. projectedIds, null];
+			}
+
+			result = rewritten;
 			ids = projectedIds;
 		}
 		else
 		{
 			// The prompt is the only new element; keep the projected list shared instead of
 			// copying thousands of message references on every revision.
-			result = new PromptedMessages(prompt, projected);
-			ids = new PromptedIds(projectedIds);
+			result = new PromptedMessages(prompt, projected, dynamicMessage);
+			ids = new PromptedIds(projectedIds, tail: dynamicMessage is not null);
 		}
 
 		_projectedCache = result;
 		_projectedIdsCache = ids;
 		_projectedCacheRevision = revision;
 		_projectedCachePrompt = prompt;
+		_projectedCacheDynamic = dynamicSignature;
 		return (result, ids);
+	}
+
+	/// 本轮要发的中段 system 章节：会话级变化章节与扩展改写的章节，后者覆盖前者。
+	private Dictionary<string, string?>? CurrentDynamicSections()
+	{
+		if ((_dynamicSections is not { Count: > 0 }) && (_extensionSections is not { Count: > 0 }))
+		{
+			return null;
+		}
+
+		var merged = _dynamicSections is { Count: > 0 }
+			? new Dictionary<string, string?>(_dynamicSections, StringComparer.Ordinal)
+			: new Dictionary<string, string?>(StringComparer.Ordinal);
+		if (_extensionSections is { Count: > 0 } extensions)
+		{
+			foreach (var pair in extensions)
+			{
+				merged[pair.Key] = pair.Value;
+			}
+		}
+
+		return merged;
+	}
+
+	/// 章节的稳定签名，只用于缓存失效判断；长度前缀避免内容里的分隔符钞车。
+	private static string DynamicSignature(Dictionary<string, string?>? sections)
+	{
+		if (sections is not { Count: > 0 })
+		{
+			return string.Empty;
+		}
+
+		var builder = new StringBuilder();
+		foreach (var (name, value) in sections)
+		{
+			builder.Append(name).Append('\u0000');
+			if (value is null)
+			{
+				builder.Append("-");
+			}
+			else
+			{
+				builder.Append(value.Length).Append('\u0000').Append(value);
+			}
+
+			builder.Append('\u0001');
+		}
+
+		return builder.ToString();
 	}
 
 	/// <summary>折叠层按当前模型的窗口取策略；窗口为 0 时按 200K 兜底。</summary>
@@ -5499,11 +5609,11 @@ public sealed partial class CodingAgentSession : IDisposable
 		return _persistedThinkingLevel;
 	}
 
-	private sealed class PromptedIds(IReadOnlyList<string?> projected) : IReadOnlyList<string?>
+	private sealed class PromptedIds(IReadOnlyList<string?> projected, bool tail = false) : IReadOnlyList<string?>
 	{
-		public int Count => projected.Count + 1;
+		public int Count => projected.Count + 1 + (tail ? 1 : 0);
 
-		public string? this[int index] => index == 0 ? null : projected[index - 1];
+		public string? this[int index] => index == 0 || (tail && index == projected.Count + 1) ? null : projected[index - 1];
 
 		public IEnumerator<string?> GetEnumerator()
 		{
@@ -5512,16 +5622,25 @@ public sealed partial class CodingAgentSession : IDisposable
 			{
 				yield return id;
 			}
+
+			if (tail)
+			{
+				yield return null;
+			}
 		}
 
 		System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 	}
 
-	private sealed class PromptedMessages(Message prompt, IReadOnlyList<Message> projected) : IReadOnlyList<Message>
+	private sealed class PromptedMessages(Message prompt, IReadOnlyList<Message> projected, Message? tail = null) : IReadOnlyList<Message>
 	{
-		public int Count => projected.Count + 1;
+		public int Count => projected.Count + 1 + (tail is null ? 0 : 1);
 
-		public Message this[int index] => index == 0 ? prompt : projected[index - 1];
+		public Message this[int index] => index == 0
+			? prompt
+			: tail is not null && index == projected.Count + 1
+				? tail
+				: projected[index - 1];
 
 		public IEnumerator<Message> GetEnumerator()
 		{
@@ -5529,6 +5648,11 @@ public sealed partial class CodingAgentSession : IDisposable
 			foreach (var message in projected)
 			{
 				yield return message;
+			}
+
+			if (tail is not null)
+			{
+				yield return tail;
 			}
 		}
 
