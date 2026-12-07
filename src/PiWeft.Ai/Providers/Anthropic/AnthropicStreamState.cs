@@ -134,6 +134,8 @@ internal sealed class AnthropicStreamState
 	{
 		EnsureStarted();
 		_index = GetInt(root, "index") ?? _content.Count;
+		// 缓冲按块复用：换块前先把上一块落成字符串，清缓冲才不会把它的正文一起抹掉。
+		MaterializeStreamingBlocks();
 		ResetBuffers();
 
 		if (!root.TryGetProperty("content_block", out var block))
@@ -208,7 +210,8 @@ internal sealed class AnthropicStreamState
 				}
 
 				_text.Append(text);
-				_content[index] = new TextContent { Text = _text.ToString() };
+				// 共享缓冲：每个 delta 一次 ToString() 会让长回复的分配变成 O(n²)。
+				_content[index] = TextContent.FromStreaming(_text);
 				Push(new TextDeltaEvent { ContentIndex = index, Delta = text, Partial = Snapshot() });
 				break;
 			}
@@ -261,6 +264,8 @@ internal sealed class AnthropicStreamState
 
 	private void OnContentBlockStop()
 	{
+		// 块收尾后缓冲还可能被下一个块复用：先把这一块落成字符串。
+		MaterializeStreamingBlocks();
 		switch (_blockKind)
 		{
 			case "text":
@@ -453,6 +458,20 @@ internal sealed class AnthropicStreamState
 	private void Push(AssistantMessageEvent @event)
 	{
 		_stream.Push(@event);
+	}
+
+	/// 把还挂着流式缓冲的块落成字符串：缓冲随后会被清掉或复用。
+	private void MaterializeStreamingBlocks()
+	{
+		for (var i = 0; i < _content.Count; i++)
+		{
+			_content[i] = _content[i] switch
+			{
+				TextContent { IsStreaming: true } text => text.Materialize(),
+				ThinkingContent { IsStreaming: true } thinking => thinking.Materialize(),
+				var other => other,
+			};
+		}
 	}
 
 	private void ResetBuffers()

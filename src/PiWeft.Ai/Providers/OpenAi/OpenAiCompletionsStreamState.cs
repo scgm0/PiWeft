@@ -229,7 +229,8 @@ internal sealed class OpenAiCompletionsStreamState
 		}
 
 		_text.Append(text);
-		_content[_textIndex] = new TextContent { Text = _text.ToString() };
+		// 共享缓冲：每个 delta 一次 ToString() 会让长回复的分配变成 O(n²)。
+		_content[_textIndex] = TextContent.FromStreaming(_text);
 		Push(new TextDeltaEvent { ContentIndex = _textIndex, Delta = text, Partial = Snapshot() });
 	}
 

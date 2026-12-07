@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai.Utils;
@@ -11,6 +12,9 @@ internal sealed class PiMessagesStreamState
 	private readonly Model _model;
 	private readonly AssistantMessageEventStream _stream;
 	private readonly List<ContentBlock> _content = [];
+	// 每个块的流式缓冲：逐个 delta 拼字符串是 O(n²)，块数只有几个，字典开销可忽略。
+	private readonly Dictionary<int, StringBuilder> _textBuffers = [];
+	private readonly Dictionary<int, StringBuilder> _thinkingBuffers = [];
 
 	private AssistantMessage _partial;
 	private Usage _usage = new();
@@ -51,6 +55,9 @@ internal sealed class PiMessagesStreamState
 			case "text_start":
 			{
 				var index = EnsureBlock(root, static () => new TextContent { Text = string.Empty });
+				var buffer = new StringBuilder();
+				_textBuffers[index] = buffer;
+				_content[index] = TextContent.FromStreaming(buffer);
 				Push(new TextStartEvent { ContentIndex = index, Partial = Snapshot() });
 				break;
 			}
@@ -58,15 +65,21 @@ internal sealed class PiMessagesStreamState
 			case "text_delta":
 			{
 				var index = EnsureBlock(root, static () => new TextContent { Text = string.Empty });
+				var delta = GetString(root, "delta") ?? string.Empty;
 				if (_content[index] is TextContent text)
 				{
-					_content[index] = text with { Text = text.Text + (GetString(root, "delta") ?? string.Empty) };
-					Push(new TextDeltaEvent
+					if (_textBuffers.TryGetValue(index, out var buffer))
 					{
-						ContentIndex = index,
-						Delta = GetString(root, "delta") ?? string.Empty,
-						Partial = Snapshot(),
-					});
+						buffer.Append(delta);
+						_content[index] = TextContent.FromStreaming(buffer);
+					}
+					else
+					{
+						// 没见过 text_start：退回拼接，块保持不可变。
+						_content[index] = text with { Text = string.Concat(text.Text, delta) };
+					}
+
+					Push(new TextDeltaEvent { ContentIndex = index, Delta = delta, Partial = Snapshot() });
 				}
 
 				break;
@@ -75,6 +88,7 @@ internal sealed class PiMessagesStreamState
 			case "text_end":
 			{
 				var index = EnsureBlock(root, static () => new TextContent { Text = string.Empty });
+				_textBuffers.Remove(index);
 				var content = GetString(root, "content") ?? string.Empty;
 				_content[index] = new TextContent
 				{
@@ -88,6 +102,9 @@ internal sealed class PiMessagesStreamState
 			case "thinking_start":
 			{
 				var index = EnsureBlock(root, static () => new ThinkingContent { Thinking = string.Empty });
+				var buffer = new StringBuilder();
+				_thinkingBuffers[index] = buffer;
+				_content[index] = ThinkingContent.FromStreaming(buffer);
 				Push(new ThinkingStartEvent { ContentIndex = index, Partial = Snapshot() });
 				break;
 			}
@@ -95,18 +112,20 @@ internal sealed class PiMessagesStreamState
 			case "thinking_delta":
 			{
 				var index = EnsureBlock(root, static () => new ThinkingContent { Thinking = string.Empty });
+				var delta = GetString(root, "delta") ?? string.Empty;
 				if (_content[index] is ThinkingContent thinking)
 				{
-					_content[index] = thinking with
+					if (_thinkingBuffers.TryGetValue(index, out var buffer))
 					{
-						Thinking = thinking.Thinking + (GetString(root, "delta") ?? string.Empty),
-					};
-					Push(new ThinkingDeltaEvent
+						buffer.Append(delta);
+						_content[index] = ThinkingContent.FromStreaming(buffer);
+					}
+					else
 					{
-						ContentIndex = index,
-						Delta = GetString(root, "delta") ?? string.Empty,
-						Partial = Snapshot(),
-					});
+						_content[index] = thinking with { Thinking = string.Concat(thinking.Thinking, delta) };
+					}
+
+					Push(new ThinkingDeltaEvent { ContentIndex = index, Delta = delta, Partial = Snapshot() });
 				}
 
 				break;
@@ -115,6 +134,7 @@ internal sealed class PiMessagesStreamState
 			case "thinking_end":
 			{
 				var index = EnsureBlock(root, static () => new ThinkingContent { Thinking = string.Empty });
+				_thinkingBuffers.Remove(index);
 				var previous = _content[index] as ThinkingContent;
 				var content = GetString(root, "content") ?? previous?.Thinking ?? string.Empty;
 				_content[index] = new ThinkingContent
