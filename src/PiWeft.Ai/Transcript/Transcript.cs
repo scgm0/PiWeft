@@ -252,6 +252,41 @@ public static class Transcript
 		return total;
 	}
 
+	/// 只支持"追加"工具变化的端点（Kimi 等）：把最后一条非纯新增的 system 之前的声明折叠进顶层工具，
+	/// 之后的工具只在该条 system 上追加。同名重定义按非纯新增处理。
+	public static (IReadOnlyList<Tool> Tools, int FoldedSystemMessages) ResolveFoldedTools(
+		IReadOnlyList<Message> messages)
+	{
+		var systems = messages.OfType<SystemMessage>().ToList();
+		var declared = new HashSet<string>(StringComparer.Ordinal);
+		var lastNonAdditive = -1;
+		for (var index = 0; index < systems.Count; index++)
+		{
+			var message = systems[index];
+			if (message.ToolsRemoved is { Count: > 0 })
+			{
+				lastNonAdditive = index;
+			}
+
+			foreach (var tool in message.ToolsAdded ?? [])
+			{
+				if (!declared.Add(tool.Name))
+				{
+					lastNonAdditive = index;
+				}
+			}
+		}
+
+		var folded = Math.Max(systems.Count > 0 ? 1 : 0, lastNonAdditive + 1);
+		var head = new List<Message>(folded);
+		for (var index = 0; index < folded; index++)
+		{
+			head.Add(systems[index]);
+		}
+
+		return (GetTools(head), folded);
+	}
+
 	/// <summary>合并所有 system 消息得到当前的工具集：后出现的 ToolsRemoved 删除后出现的 ToolsAdded 添加。</summary>
 	public static IReadOnlyList<Tool> GetTools(IReadOnlyList<Message> messages)
 	{

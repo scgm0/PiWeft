@@ -344,6 +344,45 @@ public class MidConversationSystemWireTests
 			StringComparer.Ordinal);
 	}
 
+	[Fact]
+	public async Task Anthropic_MarksToolsEagerInputStreaming()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Tools = [Tool("read")],
+			Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }],
+		};
+
+		await Drain(provider.Stream(Claude(), context, Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		Assert.True(document.RootElement.GetProperty("tools")[0].GetProperty("eager_input_streaming").GetBoolean());
+	}
+
+	[Fact]
+	public async Task Anthropic_FallsBackToTheFineGrainedStreamingBeta()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(AnthropicBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var model = Claude() with { Compat = new JsonObject { ["supportsEagerToolInputStreaming"] = false } };
+		var context = new Context
+		{
+			Tools = [Tool("read")],
+			Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }],
+		};
+
+		await Drain(provider.Stream(model, context, Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		Assert.False(document.RootElement.GetProperty("tools")[0].TryGetProperty("eager_input_streaming", out _));
+		Assert.Contains(
+			"fine-grained-tool-streaming-2025-05-14",
+			handler.LastRequest!.Headers.GetValues("anthropic-beta").Single().Split(','),
+			StringComparer.Ordinal);
+	}
+
 	private static async Task Drain(AssistantMessageEventStream stream)
 	{
 		await foreach (var _ in stream)

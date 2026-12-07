@@ -21,6 +21,7 @@ public sealed class AnthropicProvider : IApiProvider
 	public const string OAuthBeta = "claude-code-20250219,oauth-2025-04-20";
 	private const string InlineToolsBeta = "inline-tools-2026-09-15";
 	private const string MessageThreadsBeta = "message-threads-2026-08-12";
+	private const string FineGrainedToolStreamingBeta = "fine-grained-tool-streaming-2025-05-14";
 	public const string MidConversationOutputConfigBeta = "mid-conversation-output-config-2026-07-01";
 	public const string ThinkingBindingControlsBeta = "thinking-binding-controls-2026-08-01";
 	public const string ServerSideFallbackBeta = "server-side-fallback-2026-07-01";
@@ -271,7 +272,7 @@ public sealed class AnthropicProvider : IApiProvider
 				return;
 			}
 
-			AnthropicThreads.Record(sessionId, fullBody, AnthropicWire.WriteAssistantReply(reply), replyId);
+			AnthropicThreads.Record(sessionId, fullBody, AnthropicWire.WriteAssistantReply(reply, model), replyId);
 		}
 		catch (Exception)
 		{
@@ -353,6 +354,13 @@ public sealed class AnthropicProvider : IApiProvider
 		if (messageThreads)
 		{
 			betas.Add(MessageThreadsBeta);
+		}
+
+		if (Transcript.GetTools(messages).Count > 0 &&
+			!ModelCompat.FlagOr(model, "supportsEagerToolInputStreaming", true))
+		{
+			// 不支持逐工具 eager_input_streaming 的端点退回旧版细化工具流式 beta。
+			betas.Add(FineGrainedToolStreamingBeta);
 		}
 
 		if (betas.Count > 0)

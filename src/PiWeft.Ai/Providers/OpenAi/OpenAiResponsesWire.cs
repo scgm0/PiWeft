@@ -83,31 +83,26 @@ internal static class OpenAiResponsesWire
 			writer.WriteEndArray();
 		}
 
-		writer.WritePropertyName("input");
-		WriteInput(writer, model, messages, systemPromptAsInputItem ? systemPrompt : null, configurationUpdateEffort);
+		// 支持 additional_tools 的端点把工具声明全部放进 input：请求级列表留空，
+		// 工具增删只追加输入项，前缀（含首条 system）不重写。
+		var additionalTools = ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
+			&& ModelCompat.FlagOr(model, "supportsAdditionalTools", false);
+		var declaredTools = additionalTools ? [] : tools;
 
-		if (tools.Count > 0)
+		writer.WritePropertyName("input");
+		WriteInput(
+			writer,
+			model,
+			messages,
+			systemPromptAsInputItem ? systemPrompt : null,
+			configurationUpdateEffort,
+			additionalTools,
+			supportsStrictMode);
+
+		if (declaredTools.Count > 0)
 		{
 			writer.WritePropertyName("tools");
-			writer.WriteStartArray();
-			foreach (var tool in tools)
-			{
-				var strict = ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode);
-				writer.WriteStartObject();
-				writer.WriteString("type", "function");
-				writer.WriteString("name", tool.Name);
-				writer.WriteString("description", tool.Description);
-				writer.WritePropertyName("parameters");
-				ConstrainedSampling.GetJsonSchemaToolParameters(tool, strict).WriteTo(writer);
-				if (supportsStrictMode)
-				{
-					writer.WriteBoolean("strict", strict == true);
-				}
-
-				writer.WriteEndObject();
-			}
-
-			writer.WriteEndArray();
+			WriteResponseToolItems(writer, declaredTools, supportsStrictMode);
 		}
 
 		if (options.Metadata?["toolChoice"] is JsonValue toolChoice && toolChoice.TryGetValue<string>(out var choice))
@@ -139,7 +134,9 @@ internal static class OpenAiResponsesWire
 		Model model,
 		IReadOnlyList<Message> messages,
 		string? leadingSystemText,
-		string? configurationUpdateEffort)
+		string? configurationUpdateEffort,
+		bool additionalTools = false,
+		bool supportsStrictMode = false)
 	{
 		writer.WriteStartArray();
 		// 系统提示词作为首条输入项：GPT-6.2 的后端把顶层 instructions 排在 input 之后，
@@ -160,6 +157,17 @@ internal static class OpenAiResponsesWire
 			{
 				case SystemMessage system:
 				{
+					// additional_tools：首条 system 的初始声明也走输入项，之后只追加新增的工具。
+					if (additionalTools && system.ToolsAdded is { Count: > 0 } addedTools)
+					{
+						writer.WriteStartObject();
+						writer.WriteString("type", "additional_tools");
+						writer.WriteString("role", "developer");
+						writer.WritePropertyName("tools");
+						WriteResponseToolItems(writer, addedTools, supportsStrictMode);
+						writer.WriteEndObject();
+					}
+
 					// 首条已作为 leadingSystemText 写过（若被调用方取走）。
 					if (!leadingSystemSeen)
 					{
@@ -169,6 +177,14 @@ internal static class OpenAiResponsesWire
 
 					// 中段 system 作为 developer/system 输入项就地发，开头提示词不动。
 					var text = Transcript.RenderSystemMessageUpdate(system);
+					if (additionalTools && system.ToolsRemoved is { Count: > 0 } removedTools)
+					{
+						// 移除无法用追加表达：工具仍声明着，用文本告诉模型哪些不再可用。
+						text = string.Join(
+							"\n\n",
+							new[] { text, "Withdrawn tools: " + string.Join(", ", removedTools.Select(static tool => tool.Name)) + "." }
+								.Where(static part => part.Length > 0));
+					}
 					if (string.IsNullOrWhiteSpace(text))
 					{
 						break;
@@ -206,6 +222,33 @@ internal static class OpenAiResponsesWire
 		if (configurationUpdateEffort is not null)
 		{
 			WriteConfigurationUpdate(writer, configurationUpdateEffort);
+		}
+
+		writer.WriteEndArray();
+	}
+
+	/// 写工具定义数组。顶层 tools 与 additional_tools 输入项共用。
+	private static void WriteResponseToolItems(
+		Utf8JsonWriter writer,
+		IReadOnlyList<Tool> tools,
+		bool supportsStrictMode)
+	{
+		writer.WriteStartArray();
+		foreach (var tool in tools)
+		{
+			var strict = ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode);
+			writer.WriteStartObject();
+			writer.WriteString("type", "function");
+			writer.WriteString("name", tool.Name);
+			writer.WriteString("description", tool.Description);
+			writer.WritePropertyName("parameters");
+			ConstrainedSampling.GetJsonSchemaToolParameters(tool, strict).WriteTo(writer);
+			if (supportsStrictMode)
+			{
+				writer.WriteBoolean("strict", strict == true);
+			}
+
+			writer.WriteEndObject();
 		}
 
 		writer.WriteEndArray();

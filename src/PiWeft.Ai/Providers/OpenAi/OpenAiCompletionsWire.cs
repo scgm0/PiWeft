@@ -63,12 +63,22 @@ internal static class OpenAiCompletionsWire
 			writer.WriteString("prompt_cache_key", promptCacheKey);
 		}
 
-		writer.WritePropertyName("messages");
-		WriteMessages(writer, messages, model);
+		// OpenRouter 上的 Anthropic 模型能接受 anthropic 风格的 cache_control：透传断点才有缓存读折扣。
+		var anthropicCache = UsesAnthropicCacheControl(model, options);
 
-		if (tools.Count > 0)
+		// 只支持追加工具变化的端点（Kimi 等）：顶层工具固定成折叠后的集合，
+		// 后面新增的工具以一条带 tools 的 system 消息追加。
+		var additionsMode = ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
+			&& ModelCompat.FlagOr(model, "supportsMidConvoToolAdditions", false);
+		var folded = additionsMode ? Transcript.ResolveFoldedTools(messages) : (tools, -1);
+		var declaredTools = folded.Item1;
+
+		writer.WritePropertyName("messages");
+		WriteMessages(writer, messages, model, anthropicCache ? options : null, folded.Item2);
+
+		if (declaredTools.Count > 0)
 		{
-			WriteTools(writer, tools, StrictSamplingFor(model));
+			WriteTools(writer, declaredTools, StrictSamplingFor(model), anthropicCache ? options : null);
 		}
 		else if (ModelCompat.FlagOr(model, "requiresToolsWithToolHistory", false) && HasToolHistory(messages))
 		{
@@ -100,20 +110,62 @@ internal static class OpenAiCompletionsWire
 		writer.WriteEndObject();
 	}
 
-	internal static void WriteMessages(Utf8JsonWriter writer, IReadOnlyList<Message> messages, Model? model = null)
+	internal static void WriteMessages(
+		Utf8JsonWriter writer,
+		IReadOnlyList<Message> messages,
+		Model? model = null,
+		StreamOptions? anthropicCache = null,
+		int additionsFromSystemIndex = -1)
 	{
+		var supportsStrictMode = model is not null && StrictSamplingFor(model);
+		var systemOrdinal = 0;
 		var bridgeAfterToolResult = model is not null &&
 			ModelCompat.FlagOr(model, "requiresAssistantAfterToolResult", false);
 		var supportsImages = model?.SupportsImages ?? false;
 		var lastWasToolResult = false;
 		var leadingSystemSeen = false;
+
+		// 断点：首条 system 与最后一条对话消息，中间内容共享前缀就能命中。
+		var cacheSystemIndex = -1;
+		var cacheTalkIndex = -1;
+		if (anthropicCache is not null)
+		{
+			for (var i = 0; i < messages.Count; i++)
+			{
+				if (messages[i] is SystemMessage)
+				{
+					if (cacheSystemIndex < 0)
+					{
+						cacheSystemIndex = i;
+					}
+				}
+				else
+				{
+					cacheTalkIndex = i;
+				}
+			}
+		}
+
 		writer.WriteStartArray();
 		for (var i = 0; i < messages.Count; i++)
 		{
 			switch (messages[i])
 			{
 				case SystemMessage system:
-					WriteSystem(writer, system, model, leading: !leadingSystemSeen);
+					// 折叠之后的 system 上新增的工具靠"带 tools 的 system 消息"追加（Kimi 等端点）。
+					if (additionsFromSystemIndex >= 0 &&
+						systemOrdinal >= additionsFromSystemIndex &&
+						system.ToolsAdded is { Count: > 0 } addedTools)
+					{
+						writer.WriteStartObject();
+						writer.WriteString("role", "system");
+						writer.WritePropertyName("tools");
+						WriteToolItems(writer, addedTools, supportsStrictMode);
+						writer.WriteEndObject();
+					}
+
+					WriteSystem(writer, system, model, leading: !leadingSystemSeen, cache: i == cacheSystemIndex ? anthropicCache : null);
+					systemOrdinal++;
 					leadingSystemSeen = true;
 					lastWasToolResult = false;
 					break;
@@ -124,12 +176,12 @@ internal static class OpenAiCompletionsWire
 						WriteAssistantBridge(writer);
 					}
 
-					WriteUser(writer, user);
+					WriteUser(writer, user, cache: i == cacheTalkIndex ? anthropicCache : null);
 					lastWasToolResult = false;
 					break;
 
 				case AssistantMessage assistant:
-					WriteAssistant(writer, assistant, model);
+					WriteAssistant(writer, assistant, model, cache: i == cacheTalkIndex ? anthropicCache : null);
 					lastWasToolResult = false;
 					break;
 
@@ -140,7 +192,7 @@ internal static class OpenAiCompletionsWire
 					var images = new List<ImageContent>();
 					while (i < messages.Count && messages[i] is ToolResultMessage result)
 					{
-						WriteToolResult(writer, result, model);
+						WriteToolResult(writer, result, model, cache: i == cacheTalkIndex ? anthropicCache : null);
 						if (supportsImages)
 						{
 							images.AddRange(result.Content.OfType<ImageContent>());
@@ -207,7 +259,12 @@ internal static class OpenAiCompletionsWire
 		writer.WriteEndObject();
 	}
 
-	private static void WriteSystem(Utf8JsonWriter writer, SystemMessage message, Model? model, bool leading = true)
+	private static void WriteSystem(
+		Utf8JsonWriter writer,
+		SystemMessage message,
+		Model? model,
+		bool leading = true,
+		StreamOptions? cache = null)
 	{
 		// 中段 system 只带章节差量，要按名字渲染成补丁；首条直接拼全文。
 		var text = leading ? Transcript.GetText(message) : Transcript.RenderSystemMessageUpdate(message);
@@ -223,11 +280,11 @@ internal static class OpenAiCompletionsWire
 				model.BaseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase));
 		writer.WriteStartObject();
 		writer.WriteString("role", supportsDeveloperRole ? "developer" : "system");
-		writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
+		WriteTextContent(writer, text, cache);
 		writer.WriteEndObject();
 	}
 
-	private static void WriteUser(Utf8JsonWriter writer, UserMessage message)
+	private static void WriteUser(Utf8JsonWriter writer, UserMessage message, StreamOptions? cache = null)
 	{
 		if (message.Content.IsText)
 		{
@@ -238,7 +295,7 @@ internal static class OpenAiCompletionsWire
 
 			writer.WriteStartObject();
 			writer.WriteString("role", "user");
-			writer.WriteString("content", TextSanitizer.SanitizeSurrogates(message.Content.Text));
+			WriteTextContent(writer, message.Content.Text, cache);
 			writer.WriteEndObject();
 			return;
 		}
@@ -249,18 +306,35 @@ internal static class OpenAiCompletionsWire
 			return;
 		}
 
+		var lastText = -1;
+		if (cache is not null)
+		{
+			for (var index = 0; index < blocks.Count; index++)
+			{
+				if (blocks[index] is TextContent text && !string.IsNullOrWhiteSpace(text.Text))
+				{
+					lastText = index;
+				}
+			}
+		}
 		writer.WriteStartObject();
 		writer.WriteString("role", "user");
 		writer.WritePropertyName("content");
 		writer.WriteStartArray();
-		foreach (var block in blocks)
+		for (var index = 0; index < blocks.Count; index++)
 		{
+			var block = blocks[index];
 			switch (block)
 			{
 				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
 					writer.WriteStartObject();
 					writer.WriteString("type", "text");
 					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					if (index == lastText)
+					{
+						WriteAnthropicCacheControl(writer, cache);
+					}
+
 					writer.WriteEndObject();
 					break;
 				case ImageContent image:
@@ -279,7 +353,11 @@ internal static class OpenAiCompletionsWire
 		writer.WriteEndObject();
 	}
 
-	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message, Model? model)
+	private static void WriteAssistant(
+		Utf8JsonWriter writer,
+		AssistantMessage message,
+		Model? model,
+		StreamOptions? cache = null)
 	{
 		var text = string.Concat(message.Content
 			.OfType<TextContent>()
@@ -296,7 +374,7 @@ internal static class OpenAiCompletionsWire
 		writer.WriteString("role", "assistant");
 		if (text.Length > 0)
 		{
-			writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
+			WriteTextContent(writer, text, cache);
 		}
 		else if (model is not null && ModelCompat.FlagOr(model, "requiresNonNullAssistantContent", false))
 		{
@@ -370,7 +448,11 @@ internal static class OpenAiCompletionsWire
 		writer.WriteEndObject();
 	}
 
-	private static void WriteToolResult(Utf8JsonWriter writer, ToolResultMessage message, Model? model = null)
+	private static void WriteToolResult(
+		Utf8JsonWriter writer,
+		ToolResultMessage message,
+		Model? model = null,
+		StreamOptions? cache = null)
 	{
 		var text = string.Join(
 			"\n",
@@ -390,7 +472,7 @@ internal static class OpenAiCompletionsWire
 			writer.WriteString("name", message.ToolName);
 		}
 
-		writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
+		WriteTextContent(writer, text, cache);
 		writer.WriteEndObject();
 	}
 
@@ -402,12 +484,27 @@ internal static class OpenAiCompletionsWire
 
 	internal static bool StrictSamplingFor(Model model) => ModelCompat.FlagOr(model, "supportsStrictMode", true);
 
-	internal static void WriteTools(Utf8JsonWriter writer, IReadOnlyList<Tool> tools, bool supportsStrictMode)
+	internal static void WriteTools(
+		Utf8JsonWriter writer,
+		IReadOnlyList<Tool> tools,
+		bool supportsStrictMode,
+		StreamOptions? anthropicCache = null)
 	{
 		writer.WritePropertyName("tools");
+		WriteToolItems(writer, tools, supportsStrictMode, anthropicCache);
+	}
+
+	/// 写工具定义数组。顶层 tools 与中段"带 tools 的 system"共用。
+	private static void WriteToolItems(
+		Utf8JsonWriter writer,
+		IReadOnlyList<Tool> tools,
+		bool supportsStrictMode,
+		StreamOptions? anthropicCache = null)
+	{
 		writer.WriteStartArray();
-		foreach (var tool in tools)
+		for (var index = 0; index < tools.Count; index++)
 		{
+			var tool = tools[index];
 			var strict = ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode);
 			writer.WriteStartObject();
 			writer.WriteString("type", "function");
@@ -424,14 +521,60 @@ internal static class OpenAiCompletionsWire
 			}
 
 			writer.WriteEndObject();
+			if (anthropicCache is not null && index == tools.Count - 1)
+			{
+				// 断点落在最后一个工具上：之前的工具定义共享同一段前缀。
+				WriteAnthropicCacheControl(writer, anthropicCache);
+			}
+
 			writer.WriteEndObject();
 		}
 
 		writer.WriteEndArray();
 	}
 
+	/// 该端点是否接受 anthropic 风格的 cache_control（OpenRouter 上的 Anthropic 模型）。
+	internal static bool UsesAnthropicCacheControl(Model model, StreamOptions options) =>
+		string.Equals(ModelCompat.Text(model, "cacheControlFormat"), "anthropic", StringComparison.Ordinal) &&
+		(options.CacheRetention ?? CacheRetentions.Short) != CacheRetentions.None;
+
+	/// 文本内容。要带缓存断点时写成单块数组，字符串形式放不下 cache_control。
+	private static void WriteTextContent(Utf8JsonWriter writer, string text, StreamOptions? cache)
+	{
+		if (cache is null)
+		{
+			writer.WriteString("content", TextSanitizer.SanitizeSurrogates(text));
+			return;
+		}
+
+		writer.WritePropertyName("content");
+		writer.WriteStartArray();
+		writer.WriteStartObject();
+		writer.WriteString("type", "text");
+		writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text));
+		WriteAnthropicCacheControl(writer, cache);
+		writer.WriteEndObject();
+		writer.WriteEndArray();
+	}
+
+	private static void WriteAnthropicCacheControl(Utf8JsonWriter writer, StreamOptions? options = null)
+	{
+		var retention = options?.CacheRetention ?? CacheRetentions.Short;
+		writer.WritePropertyName("cache_control");
+		writer.WriteStartObject();
+		writer.WriteString("type", "ephemeral");
+		if (retention == CacheRetentions.Long)
+		{
+			writer.WriteString("ttl", "1h");
+		}
+
+		writer.WriteEndObject();
+	}
+
 	internal static bool UsesMaxCompletionTokens(Model model) =>
-		model.BaseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase);
+		ModelCompat.Text(model, "maxTokensField") is { Length: > 0 } field
+			? string.Equals(field, "max_completion_tokens", StringComparison.Ordinal)
+			: model.BaseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase);
 
 
 	internal static bool RequiresReasoningContent(Model model) =>

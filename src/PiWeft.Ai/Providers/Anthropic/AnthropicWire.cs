@@ -236,7 +236,7 @@ internal static class AnthropicWire
 					break;
 
 				case AssistantMessage assistant:
-					WriteAssistant(writer, assistant);
+					WriteAssistant(writer, assistant, model);
 					break;
 
 				case ToolResultMessage:
@@ -390,6 +390,12 @@ internal static class AnthropicWire
 			writer.WriteBoolean("strict", true);
 		}
 
+		// 工具参数一有 delta 就能流出来；不支持的端点由 provider 改发旧版 beta。
+		if (ModelCompat.FlagOr(model, "supportsEagerToolInputStreaming", true))
+		{
+			writer.WriteBoolean("eager_input_streaming", true);
+		}
+
 		writer.WritePropertyName("input_schema");
 		WriteInputSchema(writer, parameters, strict == true);
 		if (cacheOptions is not null)
@@ -521,7 +527,7 @@ internal static class AnthropicWire
 		ToolCall => false,
 	};
 
-	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message)
+	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message, Model? model = null)
 	{
 		writer.WriteStartObject();
 		writer.WriteString("role", "assistant");
@@ -560,6 +566,13 @@ internal static class AnthropicWire
 						writer.WriteString("type", "thinking");
 						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
 						writer.WriteString("signature", thinking.ThinkingSignature);
+					}
+					else if (model is not null && ModelCompat.FlagOr(model, "allowEmptySignature", false))
+					{
+						// 有的兼容端点照样接受空签名：保留 thinking 块，别降级成纯文本。
+						writer.WriteString("type", "thinking");
+						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+						writer.WriteString("signature", string.Empty);
 					}
 					else
 					{
@@ -629,12 +642,12 @@ internal static class AnthropicWire
 	}
 
 	/// 把一条助手消息按线上形态写成 <c>messages</c> 数组里的一项，供 message thread 记录前缀。
-	public static JsonArray WriteAssistantReply(AssistantMessage message)
+	public static JsonArray WriteAssistantReply(AssistantMessage message, Model? model = null)
 	{
 		var bytes = JsonPayload.Write(writer =>
 		{
 			writer.WriteStartArray();
-			WriteAssistant(writer, message);
+			WriteAssistant(writer, message, model);
 			writer.WriteEndArray();
 		});
 
