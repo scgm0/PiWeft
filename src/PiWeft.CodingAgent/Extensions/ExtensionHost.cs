@@ -113,6 +113,10 @@ public sealed class ExtensionHost : IDisposable
 					__piRegisterFlag(text(name), type, text(def.description || ""), defaultBoolean, defaultString);
 				},
 				getFlag: function (name) { return __piGetFlag(text(name)); },
+				appendUsage: function (record) {
+					if (!record || typeof record !== "object") { __piDiagnose("pi.appendUsage(...) 需要一个记录对象。"); return; }
+					__piAppendUsage(JSON.stringify(record));
+				},
 				ui: Object.freeze(ui),
 			});
 		})();
@@ -134,6 +138,37 @@ public sealed class ExtensionHost : IDisposable
 
 	/// 运行期新诊断。加载期的诊断没有听众，由会话的 <c>TakeUnreportedExtensionDiagnostics</c> 补报。
 	public event Action<ExtensionDiagnostic>? Reported;
+
+	/// <c>pi.appendUsage()</c> 记录的用量：会话把它写成 usage 条目，计入成本统计，不进模型上下文。
+	public event Action<ExtensionUsageRecord>? UsageAppended;
+
+	// 扩展在 Load 期间（顶层代码）就可能调用 appendUsage，而会话订阅发生在 Load 之后。
+	// 没订阅就先存着，Attach 时由 TakePendingUsage 取走。
+	private readonly List<ExtensionUsageRecord> _pendingUsage = [];
+
+	/// 取走订阅前记录的用量。
+	public IReadOnlyList<ExtensionUsageRecord> TakePendingUsage()
+	{
+		if (_pendingUsage.Count == 0)
+		{
+			return [];
+		}
+
+		var pending = _pendingUsage.ToArray();
+		_pendingUsage.Clear();
+		return pending;
+	}
+
+	private void RaiseUsage(ExtensionUsageRecord record)
+	{
+		if (UsageAppended is { } handler)
+		{
+			handler(record);
+			return;
+		}
+
+		_pendingUsage.Add(record);
+	}
 
 	private void Report(ExtensionState state, string message, string? @event = null)
 	{
@@ -213,6 +248,12 @@ public sealed class ExtensionHost : IDisposable
 		_unknownFlags = unknown;
 		return unknown;
 	}
+
+	private static string? ReadString(System.Text.Json.Nodes.JsonObject record, string name) =>
+		record[name] is System.Text.Json.Nodes.JsonValue value &&
+		value.TryGetValue<string>(out var text) && text.Length > 0
+			? text
+			: null;
 
 	private Dictionary<string, ExtensionFlag> LoadedFlags()
 	{
@@ -633,6 +674,34 @@ public sealed class ExtensionHost : IDisposable
 			if (defaultValue is not null)
 			{
 				_flagValues[name] = defaultValue;
+			}
+
+			return JsValue.Undefined;
+		}));
+
+		engine.SetValue("__piAppendUsage", new ClrFunction(engine, "__piAppendUsage", (thisObject, args) =>
+		{
+			var raw = args.At(0).AsString();
+			try
+			{
+				if (System.Text.Json.Nodes.JsonNode.Parse(raw) is not System.Text.Json.Nodes.JsonObject record)
+				{
+					Report(state, "pi.appendUsage(...) 的记录必须是 JSON 对象。");
+					return JsValue.Undefined;
+				}
+
+				var usage = PiWeft.Ai.Json.PiJsonValue.ReadUsage(
+					record["usage"] as System.Text.Json.Nodes.JsonObject);
+				RaiseUsage(new ExtensionUsageRecord(
+					Kind: ReadString(record, "kind") ?? string.Empty,
+					Provider: ReadString(record, "provider") ?? string.Empty,
+					Model: ReadString(record, "model") ?? string.Empty,
+					Usage: usage,
+					Note: ReadString(record, "note")));
+			}
+			catch (System.Text.Json.JsonException)
+			{
+				Report(state, "pi.appendUsage(...) 的记录不是合法 JSON。");
 			}
 
 			return JsValue.Undefined;

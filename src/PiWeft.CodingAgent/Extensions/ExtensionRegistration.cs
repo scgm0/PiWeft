@@ -85,3 +85,11 @@ internal sealed class ExtensionRegistration
 	/// 这里只回答「要不要为它构造 payload」。
 	public bool HasHandlers(string @event) => _listeners.Contains(@event, StringComparer.Ordinal);
 }
+
+/// <summary>扩展通过 <c>pi.appendUsage()</c> 记录的用量；<c>kind</c> 标明来源，<c>note</c> 补充说明。</summary>
+public sealed record ExtensionUsageRecord(
+	string Kind,
+	string Provider,
+	string Model,
+	PiWeft.Ai.Usage Usage,
+	string? Note);

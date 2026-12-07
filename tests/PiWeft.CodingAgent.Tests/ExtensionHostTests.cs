@@ -235,6 +235,53 @@ public sealed class ExtensionHostTests : IDisposable
 	}
 
 	[Fact]
+	public void ExtensionAppendUsageWritesAUsageEntry()
+	{
+		var extension = Path.Combine(_root, "usage-ext.js");
+		File.WriteAllText(extension, """
+			module.exports = function (pi) {
+				pi.appendUsage({
+					kind: "subagent",
+					provider: "anthropic",
+					model: "claude-sonnet-5",
+					usage: {
+						input: 10,
+						output: 5,
+						cacheRead: 2,
+						cacheWrite: 0,
+						totalTokens: 17,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 },
+					},
+					note: "explorer",
+				});
+			};
+			""");
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _cwd,
+			Model = ScriptedSessions.Model(),
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Session = SessionManager.InMemory(_cwd),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			ExtensionPaths = [extension],
+			DiscoverExtensions = false,
+		});
+
+		var usage = Assert.Single(session.Session.Entries.OfType<UsageEntry>());
+		Assert.Equal("subagent", usage.Kind);
+		Assert.Equal("anthropic", usage.Provider);
+		Assert.Equal("claude-sonnet-5", usage.Model);
+		Assert.Equal("explorer", usage.Note);
+		Assert.Equal(10, usage.Usage.Input);
+		Assert.Equal(5, usage.Usage.Output);
+		Assert.Equal(2, usage.Usage.CacheRead);
+		Assert.Equal(0.25, usage.Usage.Cost.Total, 6);
+	}
+
+	[Fact]
 	public void RegisteredToolCanDeclareConstrainedSampling()
 	{
 		using var host = new ExtensionHost();

@@ -279,6 +279,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	private readonly List<ExtensionDiagnostic> _unreportedExtensionDiagnostics = [];
 	private readonly Lock _diagnosticGate = new();
 	private ExtensionHost? _diagnosticHost;
+	private readonly HashSet<ExtensionHost> _usageHookedHosts = [];
 
 	/// 取走尚未上报的扩展诊断：加载期没有客户端订阅，只能在会话启动或替换后补发一次。
 	public IReadOnlyList<ExtensionDiagnostic> TakeUnreportedExtensionDiagnostics()
@@ -293,6 +294,12 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 订阅宿主的诊断。传入时宿主可能已经 Load 了一轮（注入的宿主），
 	/// 已有诊断也要按「有没有收听者」补发或排队。
+	private void OnExtensionUsage(ExtensionUsageRecord record)
+	{
+		var entry = Session.AppendUsage(record.Kind, record.Provider, record.Model, record.Usage, record.Note);
+		EmitEntryAppended(entry.Id);
+	}
+
 	private void AttachExtensionDiagnostics(ExtensionHost host)
 	{
 		if (ReferenceEquals(_diagnosticHost, host))
@@ -307,6 +314,18 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_diagnosticHost = host;
 		host.Reported += OnExtensionDiagnostic;
+		// pi 1.8 的 pi.appendUsage()：用量写成 usage 条目，计入统计，不进模型上下文。
+		// reload 后是新宿主；同一个宿主只接一次。
+		if (_usageHookedHosts.Add(host))
+		{
+			host.UsageAppended += OnExtensionUsage;
+			// 扩展顶层代码在订阅前就可能记过用量。
+			foreach (var record in host.TakePendingUsage())
+			{
+				OnExtensionUsage(record);
+			}
+		}
+
 		// 扩展线程可能同时在追加诊断：先取快照再枚举。
 		foreach (var diagnostic in host.Diagnostics.ToArray())
 		{
