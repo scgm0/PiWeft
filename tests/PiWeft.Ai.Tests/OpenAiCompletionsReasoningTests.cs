@@ -1,0 +1,296 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using PiWeft.Ai;
+using PiWeft.Ai.Providers.OpenAi;
+using Xunit;
+
+namespace PiWeft.Ai.Tests;
+
+/// openai-completions 的思考回放元数据：原文字段名、OpenRouter reasoning_details、Copilot reasoning_opaque。
+public class OpenAiCompletionsReasoningTests
+{
+	private static Model CopilotModel() => new()
+	{
+		Id = "claude-opus-5.5",
+		Provider = "github-copilot",
+		Api = OpenAiCompletionsProvider.ApiId,
+		BaseUrl = "https://api.githubcopilot.com",
+		Reasoning = true,
+		ContextWindow = 200_000,
+		MaxTokens = 32_000,
+	};
+
+	private static HttpResponseMessage Sse(string body) => new(HttpStatusCode.OK)
+	{
+		Content = new StringContent(body, Encoding.UTF8, "text/event-stream"),
+	};
+
+	private static async Task<AssistantMessage> RunAsync(Model model, string sse, IReadOnlyList<Message>? messages = null)
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(sse) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			model,
+			new Context { Messages = messages ?? [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "k" });
+		await foreach (var _ in stream)
+		{
+		}
+
+		return await stream.Result;
+	}
+
+	private static async Task<JsonDocument> ReplayAsync(Model model, IReadOnlyList<Message> messages)
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse("data: [DONE]\n\n") };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var stream = provider.Stream(model, new Context { Messages = messages }, new StreamOptions { ApiKey = "k" });
+		await foreach (var _ in stream)
+		{
+		}
+
+		return JsonDocument.Parse(handler.LastBody!);
+	}
+
+	[Fact]
+	public void SignaturesRoundTripInAllThreeFormats()
+	{
+		var field = new CompletionsReasoningReplay(CompletionsReasoningKind.Field, Field: "reasoning_text");
+		Assert.Equal("reasoning_text", CompletionsReasoningReplay.Encode(field));
+		Assert.Equal(field, CompletionsReasoningReplay.Decode(CompletionsReasoningReplay.Encode(field)));
+
+		var details = new CompletionsReasoningReplay(
+			CompletionsReasoningKind.Details,
+			Details: [new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "plan" }]);
+		var decoded = CompletionsReasoningReplay.Decode(CompletionsReasoningReplay.Encode(details));
+		Assert.Equal(CompletionsReasoningKind.Details, decoded!.Kind);
+		Assert.Single(decoded.Details!);
+
+		var opaque = new CompletionsReasoningReplay(CompletionsReasoningKind.Opaque, Field: "reasoning_content", Opaque: "xx");
+		Assert.Equal(opaque, CompletionsReasoningReplay.Decode(CompletionsReasoningReplay.Encode(opaque)));
+		var noField = new CompletionsReasoningReplay(CompletionsReasoningKind.Opaque, Opaque: "xx");
+		Assert.Equal(noField, CompletionsReasoningReplay.Decode(CompletionsReasoningReplay.Encode(noField)));
+	}
+
+	[Fact]
+	public void UnknownSignaturesDecodeToNothing()
+	{
+		Assert.Null(CompletionsReasoningReplay.Decode(null));
+		Assert.Null(CompletionsReasoningReplay.Decode(string.Empty));
+		Assert.Null(CompletionsReasoningReplay.Decode("thinking"));
+		Assert.Null(CompletionsReasoningReplay.Decode("[]"));
+		Assert.Null(CompletionsReasoningReplay.Decode("""[{"type":"reasoning.text"}]"""));
+		Assert.Null(CompletionsReasoningReplay.Decode("""{"field":"reasoning"}"""));
+		Assert.Null(CompletionsReasoningReplay.Decode("""{"field":"bogus","reasoning_opaque":"x"}"""));
+	}
+
+	[Fact]
+	public void ContinuousDetailsDeltasMergeIntoOneEntry()
+	{
+		var details = new System.Text.Json.Nodes.JsonArray();
+		CompletionsReasoningReplay.AppendDetail(details, new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "a" });
+		CompletionsReasoningReplay.AppendDetail(details, new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "b", ["signature"] = "sig" });
+		CompletionsReasoningReplay.AppendDetail(details, new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.encrypted", ["data"] = "secret" });
+
+		Assert.Equal(2, details.Count);
+		var merged = Assert.IsType<System.Text.Json.Nodes.JsonObject>(details[0]);
+		Assert.Equal("ab", (string?)merged["text"]);
+		Assert.Equal("sig", (string?)merged["signature"]);
+	}
+
+	[Fact]
+	public void ResolvePrefersDetailsThenOpaqueThenTheFieldWithText()
+	{
+		var detailsSignature = CompletionsReasoningReplay.Encode(
+			new CompletionsReasoningReplay(
+				CompletionsReasoningKind.Details,
+				Details: [new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "x" }]));
+		var opaqueSignature = CompletionsReasoningReplay.Encode(
+			new CompletionsReasoningReplay(CompletionsReasoningKind.Opaque, Field: "reasoning_content", Opaque: "o"));
+
+		Assert.Equal(
+			CompletionsReasoningKind.Details,
+			CompletionsReasoningReplay.Resolve(
+			[
+				new ThinkingContent { Thinking = "text", ThinkingSignature = "reasoning_content" },
+				new ThinkingContent { Thinking = "text", ThinkingSignature = detailsSignature },
+			])!.Kind);
+
+		Assert.Equal(
+			"o",
+			CompletionsReasoningReplay.Resolve(
+			[
+				new ThinkingContent { Thinking = "text", ThinkingSignature = "reasoning_content" },
+				new ThinkingContent { Thinking = string.Empty, ThinkingSignature = opaqueSignature },
+			])!.Opaque);
+	}
+
+	[Fact]
+	public void SignatureOnlyTextDeltasAreKept()
+	{
+		// Claude 的末尾签名块只有 signature、没有 text（OpenRouter / Bifrost）：不能整条丢掉。
+		var detail = new System.Text.Json.Nodes.JsonObject
+		{
+			["type"] = "reasoning.text",
+			["signature"] = "sig",
+		};
+
+		var parsed = CompletionsReasoningReplay.ParseDetail(detail);
+		Assert.NotNull(parsed);
+		Assert.Equal(string.Empty, (string?)parsed!["text"]);
+		Assert.Equal("sig", (string?)parsed["signature"]);
+
+		// 没有 text 也没有 signature 的条目仍然无效。
+		Assert.Null(CompletionsReasoningReplay.ParseDetail(new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text" }));
+	}
+
+	[Fact]
+	public void DeltasWithDifferentIndicesStayDiscrete()
+	{
+		var details = new System.Text.Json.Nodes.JsonArray();
+		CompletionsReasoningReplay.AppendDetail(
+			details,
+			new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "a", ["index"] = 0 });
+		CompletionsReasoningReplay.AppendDetail(
+			details,
+			new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "b", ["index"] = 1 });
+		CompletionsReasoningReplay.AppendDetail(
+			details,
+			new System.Text.Json.Nodes.JsonObject { ["type"] = "reasoning.text", ["text"] = "c", ["index"] = 1 });
+
+		// 不同 index 是不同条目；同 index 才合并。
+		Assert.Equal(2, details.Count);
+		Assert.Equal("a", (string?)details[0]!["text"]);
+		Assert.Equal("bc", (string?)details[1]!["text"]);
+	}
+
+	[Fact]
+	public async Task CopilotOpaqueReasoningIsStoredAndReplayedWithTheText()
+	{
+		// Copilot 先流 reasoning_text，末尾补一个 reasoning_opaque；丢掉它，下一轮就续不上思考状态。
+		const string body = """
+			data: {"id":"c1","choices":[{"index":0,"delta":{"reasoning_text":"plan"},"finish_reason":null}]}
+
+			data: {"id":"c1","choices":[{"index":0,"delta":{"reasoning_opaque":"opaque-token"},"finish_reason":null}]}
+
+			data: {"id":"c1","choices":[{"index":0,"delta":{"content":"done"}}]}
+
+			data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+			data: [DONE]
+
+			""";
+
+		var message = await RunAsync(CopilotModel(), body);
+		var thinking = Assert.IsType<ThinkingContent>(message.Content[0]);
+		var replay = CompletionsReasoningReplay.Decode(thinking.ThinkingSignature);
+		Assert.Equal(CompletionsReasoningKind.Opaque, replay!.Kind);
+		Assert.Equal("reasoning_text", replay.Field);
+		Assert.Equal("opaque-token", replay.Opaque);
+
+		using var document = await ReplayAsync(
+			CopilotModel(),
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				message,
+				new UserMessage { Content = MessageContent.FromText("again"), Timestamp = 3 },
+			]);
+		var assistant = document.RootElement.GetProperty("messages")[1];
+		Assert.Equal("plan", assistant.GetProperty("reasoning_text").GetString());
+		Assert.Equal("opaque-token", assistant.GetProperty("reasoning_opaque").GetString());
+	}
+
+	[Fact]
+	public async Task OpaqueWithoutReasoningTextIsStillReplayed()
+	{
+		const string body = """
+			data: {"id":"c2","choices":[{"index":0,"delta":{"reasoning_opaque":"only-opaque"},"finish_reason":null}]}
+
+			data: {"id":"c2","choices":[{"index":0,"delta":{"content":"done"}}]}
+
+			data: {"id":"c2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+			data: [DONE]
+
+			""";
+
+		var message = await RunAsync(CopilotModel(), body);
+		using var document = await ReplayAsync(
+			CopilotModel(),
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				message,
+			]);
+		var assistant = document.RootElement.GetProperty("messages")[1];
+		Assert.Equal("only-opaque", assistant.GetProperty("reasoning_opaque").GetString());
+		Assert.False(assistant.TryGetProperty("reasoning_text", out _));
+		Assert.False(assistant.TryGetProperty("reasoning", out _));
+	}
+
+	[Fact]
+	public async Task ReasoningDetailsReplaceTheRawReasoningField()
+	{
+		const string body = """
+			data: {"id":"o1","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","text":"plan"}]},"finish_reason":null}]}
+
+			data: {"id":"o1","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","text":" more"}]},"finish_reason":null}]}
+
+			data: {"id":"o1","choices":[{"index":0,"delta":{"content":"done"}}]}
+
+			data: {"id":"o1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+			data: [DONE]
+
+			""";
+
+		var model = CopilotModel() with { Provider = "openrouter", BaseUrl = "https://openrouter.ai/api/v1" };
+		var message = await RunAsync(model, body);
+		var thinking = Assert.IsType<ThinkingContent>(message.Content[0]);
+		Assert.Empty(thinking.Thinking);
+		var replay = CompletionsReasoningReplay.Decode(thinking.ThinkingSignature);
+		Assert.Equal(CompletionsReasoningKind.Details, replay!.Kind);
+		Assert.Equal("plan more", (string?)replay.Details![0]!["text"]);
+
+		using var document = await ReplayAsync(
+			model,
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				message,
+			]);
+		var assistant = document.RootElement.GetProperty("messages")[1];
+		Assert.Equal("plan more", assistant.GetProperty("reasoning_details")[0].GetProperty("text").GetString());
+		Assert.False(assistant.TryGetProperty("reasoning", out _));
+		Assert.False(assistant.TryGetProperty("reasoning_text", out _));
+	}
+
+	[Fact]
+	public async Task OpencodeGoReasoningIsStoredAsReasoningContent()
+	{
+		const string body = """
+			data: {"id":"g1","choices":[{"index":0,"delta":{"reasoning":"plan"},"finish_reason":null}]}
+
+			data: {"id":"g1","choices":[{"index":0,"delta":{"content":"done"}}]}
+
+			data: {"id":"g1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+			data: [DONE]
+
+			""";
+
+		var model = CopilotModel() with { Provider = "opencode-go", BaseUrl = "https://opencode.ai/zen/go/v1" };
+		var message = await RunAsync(model, body);
+		var thinking = Assert.IsType<ThinkingContent>(message.Content[0]);
+		Assert.Equal("reasoning_content", thinking.ThinkingSignature);
+
+		using var document = await ReplayAsync(
+			model,
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				message,
+			]);
+		Assert.Equal(
+			"plan",
+			document.RootElement.GetProperty("messages")[1].GetProperty("reasoning_content").GetString());
+	}
+}

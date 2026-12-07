@@ -16,11 +16,16 @@ internal sealed class OpenAiCompletionsStreamState
 	private readonly Dictionary<int, StringBuilder> _toolArguments = [];
 	private readonly StringBuilder _text = new();
 	private readonly StringBuilder _thinking = new();
+	// Copilot 的 reasoning_opaque 与 OpenRouter 的 reasoning_details 只在流结束时写进思考块签名。
+	private string? _reasoningOpaque;
+	private JsonArray? _reasoningDetails;
 
 	private AssistantMessage _partial;
 	private int _textIndex = -1;
 	private int _thinkingIndex = -1;
 	private string _thinkingSignature = string.Empty;
+	// 思考正文来自哪个字段；签名可能被 opaque/details 覆盖，所以字段名要另存。
+	private string _thinkingField = string.Empty;
 	private Usage _usage = new();
 	private StopReason _stopReason = StopReason.Pending;
 	private string? _rawStopReason;
@@ -111,8 +116,10 @@ internal sealed class OpenAiCompletionsStreamState
 			return;
 		}
 
-		HandleTextDelta(delta);
+		// reasoning 先于 content：有些代理把思考与答案放进同一个 delta，思考块必须排在文本块前。
 		HandleThinkingDelta(delta);
+		HandleReasoningMetadata(delta);
+		HandleTextDelta(delta);
 		HandleToolCallDeltas(delta);
 	}
 
@@ -230,9 +237,11 @@ internal sealed class OpenAiCompletionsStreamState
 	{
 		// llama.cpp 用 reasoning_content，其它兼容端点用 reasoning 或 reasoning_text。
 		// 取第一个非空字段，避免同时下发两个相同字段的 provider 产生重复输出。
-		foreach (var field in ReasoningFields)
+		foreach (var rawField in CompletionsReasoningReplay.Fields)
 		{
-			if (!delta.TryGetProperty(field, out var value) ||
+			// 读的是线上字段名；签名与存储用归一化后的名字。
+			var field = CompletionsReasoningReplay.FieldFor(_model, rawField);
+			if (!delta.TryGetProperty(rawField, out var value) ||
 				value.ValueKind != JsonValueKind.String ||
 				value.GetString() is not { Length: > 0 } text)
 			{
@@ -242,6 +251,7 @@ internal sealed class OpenAiCompletionsStreamState
 			if (_thinkingIndex < 0)
 			{
 				EnsureStarted();
+				_thinkingField = field;
 				_thinkingSignature = field;
 				_thinkingIndex = _content.Count;
 				_content.Add(new ThinkingContent { Thinking = string.Empty, ThinkingSignature = _thinkingSignature });
@@ -249,10 +259,74 @@ internal sealed class OpenAiCompletionsStreamState
 			}
 
 			_thinking.Append(text);
-			_content[_thinkingIndex] = ThinkingContent.FromStreaming(_thinking, _thinkingSignature);
+			UpdateThinkingSignature();
 			Push(new ThinkingDeltaEvent { ContentIndex = _thinkingIndex, Delta = text, Partial = Snapshot() });
 			return;
 		}
+	}
+
+	/// Copilot 的 <c>reasoning_opaque</c> 与 OpenRouter 的 <c>reasoning_details</c> 不是可见的流增量：
+	/// 只在思考块上记下回放元数据，让下一轮请求能原样带回。
+	private void HandleReasoningMetadata(JsonElement delta)
+	{
+		if (delta.TryGetProperty("reasoning_opaque", out var opaque) &&
+			opaque.ValueKind == JsonValueKind.String &&
+			opaque.GetString() is { Length: > 0 } opaqueValue)
+		{
+			EnsureThinkingBlock();
+			_reasoningOpaque = opaqueValue;
+			UpdateThinkingSignature();
+		}
+
+		if (delta.TryGetProperty("reasoning_details", out var details) && details.ValueKind == JsonValueKind.Array)
+		{
+			foreach (var item in details.EnumerateArray())
+			{
+				if (item.ValueKind != JsonValueKind.Object ||
+					JsonNode.Parse(item.GetRawText()) is not JsonObject raw ||
+					CompletionsReasoningReplay.ParseDetail(raw) is not { } detail)
+				{
+					continue;
+				}
+
+				EnsureThinkingBlock();
+				_reasoningDetails ??= [];
+				CompletionsReasoningReplay.AppendDetail(_reasoningDetails, detail);
+				UpdateThinkingSignature();
+			}
+		}
+	}
+
+	private void EnsureThinkingBlock()
+	{
+		if (_thinkingIndex >= 0)
+		{
+			return;
+		}
+
+		EnsureStarted();
+		_thinkingIndex = _content.Count;
+		_content.Add(new ThinkingContent { Thinking = string.Empty });
+		Push(new ThinkingStartEvent { ContentIndex = _thinkingIndex, Partial = Snapshot() });
+	}
+
+	/// details 比 opaque 更完整，两者都有时只回放 details；opaque 与正文共用块，按块记录字段名。
+	private void UpdateThinkingSignature()
+	{
+		if (_thinkingIndex < 0)
+		{
+			return;
+		}
+
+		_thinkingSignature = _reasoningDetails is { Count: > 0 } details
+			? CompletionsReasoningReplay.Encode(new CompletionsReasoningReplay(CompletionsReasoningKind.Details, Details: details))
+			: _reasoningOpaque is { Length: > 0 } opaque
+				? CompletionsReasoningReplay.Encode(new CompletionsReasoningReplay(
+					CompletionsReasoningKind.Opaque,
+					Field: _thinkingField.Length == 0 ? null : _thinkingField,
+					Opaque: opaque))
+				: _thinkingSignature;
+		_content[_thinkingIndex] = ThinkingContent.FromStreaming(_thinking, _thinkingSignature);
 	}
 
 	private void HandleToolCallDeltas(JsonElement delta)
@@ -411,7 +485,6 @@ internal sealed class OpenAiCompletionsStreamState
 
 	private void Push(AssistantMessageEvent @event) => _stream.Push(@event);
 
-	private static readonly string[] ReasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 
 	private static (StopReason Reason, string? Error) MapStopReason(string? value) => value switch
 	{

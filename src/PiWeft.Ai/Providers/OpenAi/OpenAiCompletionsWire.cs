@@ -304,25 +304,41 @@ internal static class OpenAiCompletionsWire
 			writer.WriteNull("content");
 		}
 
-		// 思考原文回放：签名记着这段思考来自哪个字段（reasoning_content 等），原样写回即可让端点续上上下文。
-		var thinking = message.Content
+		// 思考回放：签名记着这段思考来自哪个字段（reasoning_content 等），或带着 OpenRouter 的
+		// reasoning_details、Copilot 的 reasoning_opaque；按原格式写回，端点才能续上上下文。
+		var allThinking = message.Content
 			.OfType<ThinkingContent>()
-			.Where(static block => block.Redacted != true && !string.IsNullOrWhiteSpace(block.Thinking))
+			.Where(static block => block.Redacted != true)
 			.ToList();
-		var signature = thinking
-			.Select(static block => block.ThinkingSignature)
-			.FirstOrDefault(static field => !string.IsNullOrEmpty(field));
-		var reasoningField = signature is { Length: > 0 } && Array.IndexOf(ReasoningFields, signature) >= 0
-			? signature
-			: null;
+		var thinking = allThinking.Where(static block => !string.IsNullOrWhiteSpace(block.Thinking)).ToList();
+		var replay = CompletionsReasoningReplay.Resolve(allThinking);
+		var wroteReasoningField = false;
+		if (replay is { Kind: CompletionsReasoningKind.Details, Details: { } details })
+		{
+			writer.WritePropertyName("reasoning_details");
+			details.WriteTo(writer);
+		}
+		else if (replay is { Kind: CompletionsReasoningKind.Opaque, Opaque: { Length: > 0 } opaque })
+		{
+			if (replay.Field is { Length: > 0 } field)
+			{
+				writer.WriteString(
+					field,
+					TextSanitizer.SanitizeSurrogates(string.Join("\n", thinking.Select(static block => block.Thinking))));
+				wroteReasoningField = true;
+			}
 
-		if (reasoningField is not null)
+			writer.WriteString("reasoning_opaque", TextSanitizer.SanitizeSurrogates(opaque));
+		}
+		else if (replay is { Kind: CompletionsReasoningKind.Field, Field: { Length: > 0 } plainField })
 		{
 			writer.WriteString(
-				reasoningField,
+				plainField,
 				TextSanitizer.SanitizeSurrogates(string.Join("\n", thinking.Select(static block => block.Thinking))));
+			wroteReasoningField = true;
 		}
-		else if (model is { Reasoning: true } && RequiresReasoningContent(model))
+
+		if (!wroteReasoningField && model is { Reasoning: true } && RequiresReasoningContent(model))
 		{
 			// DeepSeek 带工具的请求要求每条助手消息都有 reasoning_content；这一轮没有思考就发空串。
 			writer.WriteString("reasoning_content", string.Empty);
@@ -414,7 +430,6 @@ internal static class OpenAiCompletionsWire
 	internal static bool UsesMaxCompletionTokens(Model model) =>
 		model.BaseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase);
 
-	private static readonly string[] ReasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 
 	internal static bool RequiresReasoningContent(Model model) =>
 		model.Compat?["requiresReasoningContentOnAssistantMessages"] is JsonValue flag &&
