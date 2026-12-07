@@ -185,7 +185,19 @@ internal sealed class TeamTasksCard
 			.HorizontalAlignment(HorizontalAlignment.Right)
 			.VerticalAlignment(VerticalAlignment.Center);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(toggleSwitch, Strings.TeamTasksTitle);
-		toggleSwitch.OnCheckedChanged(value => toggle(value));
+		toggleSwitch.OnCheckedChanged(value =>
+		{
+			// 回调会重建整行（顺带的把这个开关换掉）：等控件收完这一次事件再动，
+			// 否则 ToggleSwitch 在自己的通知里被摘掉，收尾（动画、焦点）会打到半截对象上。
+			var dispatcher = Application.IsRunning ? Application.Current.Dispatcher : null;
+			if (dispatcher is not null && dispatcher.IsOnUIThread)
+			{
+				dispatcher.BeginInvoke(() => toggle(value));
+				return;
+			}
+
+			toggle(value);
+		});
 		return new Grid()
 			.Columns("*,Auto")
 			.Spacing(6)
