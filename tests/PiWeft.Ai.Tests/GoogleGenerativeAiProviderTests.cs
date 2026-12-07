@@ -422,6 +422,31 @@ public class GoogleGenerativeAiProviderTests
 	}
 
 	[Fact]
+	public async Task MalformedResponseStopIsARetryableError()
+	{
+		// pi 1.8：Gemini 的瞬态 MALFORMED_RESPONSE 按可重试错误报出。
+		const string body = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"MALFORMED_RESPONSE\"}]}\n\n";
+
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new GoogleGenerativeAiProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "k" });
+
+		var events = new List<AssistantMessageEvent>();
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Contains("Provider stopped with: MALFORMED_RESPONSE", error.Error.ErrorMessage);
+		Assert.True(RetryClassifier.IsRetryable(error.Error));
+	}
+
+	[Fact]
 	public void ThinkingBudgetFollowsLevelAndModelSupport()
 	{
 		var model = Model();

@@ -290,12 +290,13 @@ internal sealed class BedrockStreamState
 		null => (StopReason.Pending, null),
 		"end_turn" or "stop_sequence" => (StopReason.Stop, null),
 		"tool_use" => (StopReason.ToolUse, null),
-		"max_tokens" => (StopReason.Length, null),
+		"max_tokens" or "model_context_window_exceeded" => (StopReason.Length, null),
 		"content_filtered" => (StopReason.Error, "Response blocked: content_filtered"),
 		"guardrail_intervened" => (StopReason.Error, "Response blocked by a guardrail"),
 		"malformed_model_output" => (StopReason.Error, "Malformed model output"),
 		"malformed_tool_use" => (StopReason.Error, "Malformed tool use"),
-		_ => (StopReason.Stop, null),
+		// 未知的停止原因不能当正常结束：半截回答会被当成完整结果（pi 同此）。
+		_ => (StopReason.Error, $"Provider stopped with: {reason}"),
 	};
 
 	private bool TryGetSlot(JsonElement root, out Slot slot)

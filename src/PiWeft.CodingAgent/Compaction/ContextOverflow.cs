@@ -10,6 +10,7 @@ public static partial class ContextOverflow
 		PromptTooLong(),
 		PromptExceedsMaxLength(),
 		RequestTooLarge(),
+		DecodedBodyExceeds(),
 		InputTooLong(),
 		ExceedsContextWindow(),
 		ExceedsMaximumContextLength(),
@@ -114,6 +115,11 @@ public static partial class ContextOverflow
 
 	[GeneratedRegex(@"request_too_large", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	private static partial Regex RequestTooLarge();
+
+	// OpenCode Go 的 48 MiB 请求体上限走 HTTP 400，不带 413；文本与瞬态的
+	// "Upstream request failed" 重叠，只有这条能把它认成溢出（pi 1.8）。
+	[GeneratedRegex(@"decoded body exceeds \d+ bytes", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	private static partial Regex DecodedBodyExceeds();
 
 	[GeneratedRegex(@"input is too long for requested model", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	private static partial Regex InputTooLong();

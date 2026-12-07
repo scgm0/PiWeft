@@ -359,6 +359,69 @@ public class OpenAiCompletionsProviderTests
 	}
 
 	[Fact]
+	public async Task OpenRouterMalformedResponseEmptyStopBecomesRetryableError()
+	{
+		// pi 1.8：OpenRouter 把 Gemini 的 MALFORMED_RESPONSE 报成 stop，只剩 native_finish_reason；
+		// 没有可见输出时不能静默结束。
+		const string body = """
+			data: {"id":"o1","choices":[{"index":0,"delta":{"reasoning_content":"thinking"},"finish_reason":null}]}
+
+			data: {"id":"o1","choices":[{"index":0,"delta":{},"finish_reason":"stop","native_finish_reason":"MALFORMED_RESPONSE"}]}
+
+			data: [DONE]
+
+			""";
+
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			Model("openrouter", "https://openrouter.ai/api/v1"),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "k" });
+
+		var events = new List<AssistantMessageEvent>();
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Contains("OpenRouter returned an empty response", error.Error.ErrorMessage);
+		Assert.Equal("stop.MALFORMED_RESPONSE", error.Error.RawStopReason);
+		Assert.True(RetryClassifier.IsRetryable(error.Error));
+	}
+
+	[Fact]
+	public async Task OpenRouterMalformedResponseWithVisibleTextKeepsStop()
+	{
+		// 有可见文本时正常结束，只把上游原因记在 rawStopReason 里。
+		const string body = """
+			data: {"id":"o1","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop","native_finish_reason":"MALFORMED_RESPONSE"}]}
+
+			data: [DONE]
+
+			""";
+
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			Model("openrouter", "https://openrouter.ai/api/v1"),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "k" });
+
+		var events = new List<AssistantMessageEvent>();
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var done = Assert.IsType<DoneEvent>(events[^1]);
+		Assert.Equal(StopReason.Stop, done.Reason);
+		Assert.Equal("stop.MALFORMED_RESPONSE", done.Message.RawStopReason);
+	}
+
+	[Fact]
 	public async Task HttpErrorBecomesErrorEvent()
 	{
 		var handler = new FakeHttpHandler

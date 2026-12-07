@@ -243,6 +243,66 @@ public class BedrockConverseProviderTests
 	}
 
 	[Fact]
+	public async Task UnknownStopReasonBecomesRetryableError()
+	{
+		// pi 1.8：Bedrock 的未知停止原因不能当正常结束。
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => BinaryStream(Combine(
+				Event("messageStart", """{"role":"assistant"}"""),
+				Event("messageStop", """{"stopReason":"some_new_reason"}"""))),
+		};
+		var provider = new BedrockConverseProvider(new HttpClient(handler));
+
+		await WithCredentialsAsync(async () =>
+		{
+			var stream = provider.Stream(
+				Model(),
+				new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+				new StreamOptions());
+
+			var events = new List<AssistantMessageEvent>();
+			await foreach (var @event in stream)
+			{
+				events.Add(@event);
+			}
+
+			var error = Assert.IsType<ErrorEvent>(events[^1]);
+			Assert.Equal(StopReason.Error, error.Reason);
+			Assert.Contains("Provider stopped with: some_new_reason", error.Error.ErrorMessage);
+		});
+	}
+
+	[Fact]
+	public async Task ModelContextWindowExceededBecomesLength()
+	{
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => BinaryStream(Combine(
+				Event("messageStart", """{"role":"assistant"}"""),
+				Event("messageStop", """{"stopReason":"model_context_window_exceeded"}"""))),
+		};
+		var provider = new BedrockConverseProvider(new HttpClient(handler));
+
+		await WithCredentialsAsync(async () =>
+		{
+			var stream = provider.Stream(
+				Model(),
+				new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+				new StreamOptions());
+
+			var events = new List<AssistantMessageEvent>();
+			await foreach (var @event in stream)
+			{
+				events.Add(@event);
+			}
+
+			var done = Assert.IsType<DoneEvent>(events[^1]);
+			Assert.Equal(StopReason.Length, done.Reason);
+		});
+	}
+
+	[Fact]
 	public async Task ServiceExceptionsBecomeErrorEvents()
 	{
 		var handler = new FakeHttpHandler { Responder = _ => BinaryStream(Combine(

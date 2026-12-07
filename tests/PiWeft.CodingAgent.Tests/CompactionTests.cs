@@ -425,6 +425,17 @@ public class CompactionTests : IDisposable
 	}
 
 	[Fact]
+	public void OpenCodeGoBodyLimitIsOverflowAndBedrockThrottlingIsNot()
+	{
+		// pi 1.8：48 MiB 请求体走 HTTP 400，不带 413，也不该按瞬态的 "Upstream request failed" 重试。
+		Assert.True(ContextOverflow.IsOverflowText(
+			"400: {\"error\":{\"message\":\"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes (request_id: req_1)\"}}"));
+
+		// Bedrock 的令牌限流带 "Too many tokens"，不能当成上下文溢出。
+		Assert.False(ContextOverflow.IsOverflowText("Throttling error: Too many tokens, please wait before trying again."));
+	}
+
+	[Fact]
 	public async Task GenerateSummarySplitsWhenTheGatewayRejectsPrefill()
 	{
 		var model = ScriptedSessions.Model();

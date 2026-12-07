@@ -330,6 +330,12 @@ internal sealed class GoogleStreamState
 		"OTHER" => (StopReason.Error, "Response ended: other reason"),
 		"LANGUAGE" => (StopReason.Error, "Response blocked: unsupported language"),
 		"MALFORMED_FUNCTION_CALL" => (StopReason.Error, "Malformed function call"),
+		// Gemini 的瞬态 MALFORMED_RESPONSE 与 pi 用同一句文案，重试分类按它认。
+		"MALFORMED_RESPONSE" => (StopReason.Error, "Provider stopped with: MALFORMED_RESPONSE"),
+		"MISSING_THOUGHT_SIGNATURE" => (StopReason.Error, "Response missing a thought signature"),
+		"ESCALATION" => (StopReason.Error, "Response stopped: escalation"),
+		"PUP_LIMITED_DISABLED" => (StopReason.Error, "Response blocked: model is disabled"),
+		"MODEL_ARMOR" => (StopReason.Error, "Response blocked by model armor"),
 		"UNEXPECTED_TOOL_CALL" => (StopReason.Error, "Unexpected tool call"),
 		"TOO_MANY_TOOL_CALLS" => (StopReason.Error, "Too many tool calls"),
 		"NO_IMAGE" => (StopReason.Error, "No image was generated"),

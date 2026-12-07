@@ -130,6 +130,9 @@ public static class RetryClassifier
 			"admission ceiling",
 			"rate.?limit",
 			"too many requests",
+			// Bedrock 把令牌限流与请求限流都报成 ThrottlingException；前者没有 "too many requests"，
+			// 靠 formatBedrockError 的前缀认出来（pi 1.8）。
+			"^throttling error:",
 			// 状态码不能是更长单词/数字的一部分：请求 id、字节数里出现的 500/429 不该触发重试。
 			// 覆盖 5xx 中的网关瞬态（Cloudflare 520-527/530）；501/505/511 这类不重试。
 			"(?<![a-z0-9])(?:429|50[0234]|52[0-7]|530)(?![a-z0-9])",
@@ -150,14 +153,20 @@ public static class RetryClassifier
 			// Anthropic 的内部错误，流开始后没有状态码：{"type":"api_error","message":"..."}。
 			// 转发 Anthropic 格式的网关也用它报上游失败。
 			"\"type\"\\s*:\\s*\"api_error\"",
-			// OpenRouter 在供应商中途失败时给 OpenAI 兼容流一个 finish_reason=error。
+			// OpenRouter 在供应商中途失败时给 OpenAI 兼容流一个 finish_reason=error，
+			// 而 Gemini 的瞬态 MALFORMED_RESPONSE 只剩 native_finish_reason（pi 1.8）。
 			"provider finish_reason: error",
+			"provider stopped with: malformed_response",
+			// Mistral 的 finish_reason=error。
+			"provider stopped with: error",
 			"returned an empty response",
 			"stopped before completing the response",
 			"exceeded request buffer limit while retrying upstream",
 			"unable to forward upstream",
 			"upstream.?request.?failed",
 			"upstream_stream_read_error",
+			// 网关把上游 SSE 流失败包成 upstream_error（pi 1.8）。
+			"upstream.?sse.?stream.?failed",
 			"stream_read_error",
 			"stream was interrupted",
 			"stream disconnected before completion",

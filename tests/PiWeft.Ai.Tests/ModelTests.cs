@@ -286,6 +286,10 @@ public class RetryClassifierTests
 	[InlineData("The provider reported a failure while generating the response.")]
 	[InlineData("Unable to process request. Repeat the request later.")]
 	[InlineData("provider finish_reason: error")]
+	[InlineData("upstream_error: upstream SSE stream failed")]
+	[InlineData("provider stopped with: malformed_response")]
+	[InlineData("provider stopped with: error (server error)")]
+	[InlineData("Throttling error: Too many tokens, please wait before trying again.")]
 	[InlineData("525 status code")]
 	public void TransientFailuresAreRetryable(string message) =>
 		Assert.True(RetryClassifier.IsRetryable(Failure(message)));

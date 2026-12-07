@@ -24,6 +24,7 @@ internal sealed class OpenAiCompletionsStreamState
 	private Usage _usage = new();
 	private StopReason _stopReason = StopReason.Pending;
 	private string? _rawStopReason;
+	private string? _nativeFinishReason;
 	private string? _errorMessage;
 	private string? _responseId;
 	private string? _responseModel;
@@ -88,10 +89,21 @@ internal sealed class OpenAiCompletionsStreamState
 			_usage = ParseUsage(choiceUsage);
 		}
 
+		if (choice.TryGetProperty("native_finish_reason", out var nativeFinish) &&
+			nativeFinish.ValueKind == JsonValueKind.String &&
+			nativeFinish.GetString() is { Length: > 0 } nativeReason)
+		{
+			_nativeFinishReason = nativeReason;
+		}
+
 		if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind == JsonValueKind.String)
 		{
 			_rawStopReason = finish.GetString();
 			(_stopReason, _errorMessage) = MapStopReason(_rawStopReason);
+			if (_nativeFinishReason is { } native)
+			{
+				ApplyNativeFinishReason(_rawStopReason, native);
+			}
 		}
 
 		if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
@@ -146,6 +158,17 @@ internal sealed class OpenAiCompletionsStreamState
 		if (reason == StopReason.Pending)
 		{
 			reason = _content.Any(static b => b is ToolCall) ? StopReason.ToolUse : StopReason.Stop;
+		}
+
+		// OpenRouter 把 Gemini 的瞬态 MALFORMED_RESPONSE 报成 finish_reason=stop，
+		// 只剩 native_finish_reason。思考流已经输出时它会静默结束，变成一个空轮次，
+		// 所以没有可见输出时改成可重试的错误。
+		if (_stopReason == StopReason.Stop &&
+			string.Equals(_nativeFinishReason, "malformed_response", StringComparison.OrdinalIgnoreCase) &&
+			!HasVisibleOutput())
+		{
+			reason = StopReason.Error;
+			_errorMessage = $"OpenRouter returned an empty response (native_finish_reason: {_nativeFinishReason})";
 		}
 
 		if (_errorMessage is not null)
@@ -343,6 +366,33 @@ internal sealed class OpenAiCompletionsStreamState
 		ResponseId = _responseId,
 		ResponseModel = _responseModel,
 	};
+
+	/// <summary>
+	/// 记录与 <c>finish_reason</c> 不同的上游原因：rawStopReason 变成 <c>stop.MALFORMED_RESPONSE</c>，
+	/// 已映射为错误时把原因追加到错误文本，保留 finish_reason 的前缀供重试匹配。
+	/// </summary>
+	private void ApplyNativeFinishReason(string? finishReason, string nativeReason)
+	{
+		if (finishReason is null || string.Equals(nativeReason, finishReason, StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		_rawStopReason = $"{finishReason}.{nativeReason}";
+		if (_stopReason == StopReason.Error && _errorMessage is not null)
+		{
+			_errorMessage += $" (native_finish_reason: {nativeReason})";
+		}
+	}
+
+	/// <summary>可见输出：文本或工具调用。只有思考块的轮次算空轮次。</summary>
+	private bool HasVisibleOutput() =>
+		_content.Any(static block => block switch
+		{
+			ToolCall => true,
+			TextContent text => text.Text.Trim().Length > 0,
+			_ => false,
+		});
 
 	private AssistantMessage FinalMessage(StopReason reason)
 	{
