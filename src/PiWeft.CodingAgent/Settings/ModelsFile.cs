@@ -97,6 +97,9 @@ public static partial class ModelsFileLoader
 
 		public IReadOnlyDictionary<string, ModelsProviderEntry> ProviderEntries { get; init; } =
 			new Dictionary<string, ModelsProviderEntry>();
+
+		/// 读不了或格式不合法时的说明（路径 + 原因）。静默回退会让「模型找不到」无从排查。
+		public IReadOnlyList<string> Diagnostics { get; init; } = [];
 	}
 
 	/// 加载并应用两个文件；同名时项目条目替换用户条目。
@@ -104,12 +107,18 @@ public static partial class ModelsFileLoader
 	/// <paramref name="includeProject"/> = <c>false</c>（与 settings / 技能同一信任边界）。
 	public static Applied Load(string cwd, string? agentDir = null, bool includeProject = true)
 	{
-		var user = Read(UserPath(agentDir));
-		var project = includeProject ? Read(ProjectPath(cwd)) : null;
-		return user is null && project is null ? new Applied() : Apply(user, project);
+		var diagnostics = new List<string>();
+		var user = Read(UserPath(agentDir), diagnostics);
+		var project = includeProject ? Read(ProjectPath(cwd), diagnostics) : null;
+		var applied = user is null && project is null ? new Applied() : Apply(user, project, diagnostics);
+		return applied with { Diagnostics = diagnostics };
 	}
 
-	public static ModelsFile? Read(string path)
+	public static ModelsFile? Read(string path) => Read(path, diagnostics: null);
+
+	/// 与 pi 1.7 一致：无效的 <c>models.json</c> 不能静默忽略，所有模式都要报出来。
+	/// 一个类型写错（<c>"contextWindow": "32000"</c>）否则只会表现为「模型找不到」。
+	public static ModelsFile? Read(string path, IList<string>? diagnostics)
 	{
 		if (!File.Exists(path))
 		{
@@ -120,17 +129,19 @@ public static partial class ModelsFileLoader
 		{
 			return JsonSerializer.Deserialize(PiJson.StripBom(File.ReadAllText(path)), ModelsJsonContext.Default.ModelsFile);
 		}
-		catch (JsonException)
+		catch (JsonException exception)
 		{
+			diagnostics?.Add($"{path}: {exception.Message}");
 			return null;
 		}
-		catch (IOException)
+		catch (IOException exception)
 		{
+			diagnostics?.Add($"{path}: {exception.Message}");
 			return null;
 		}
 	}
 
-	internal static Applied Apply(ModelsFile? user, ModelsFile? project)
+	internal static Applied Apply(ModelsFile? user, ModelsFile? project, IList<string>? diagnostics = null)
 	{
 		var providers = new Dictionary<string, ModelsProviderEntry>(StringComparer.Ordinal);
 		foreach (var (name, entry) in user?.Providers ?? new Dictionary<string, ModelsProviderEntry>())
@@ -160,13 +171,22 @@ public static partial class ModelsFileLoader
 
 			foreach (var raw in entry.Models ?? [])
 			{
-				if (raw["virtual"] is JsonObject)
+				// 一个条目写错只丢这一条，不连累同文件里的其它模型；原因留在诊断里。
+				try
 				{
-					virtualModels.Add(ToVirtualDefinition(providerId, raw));
+					if (raw["virtual"] is JsonObject)
+					{
+						virtualModels.Add(ToVirtualDefinition(providerId, raw));
+					}
+					else
+					{
+						models.Add(ToModel(providerId, entry, raw));
+					}
 				}
-				else
+				catch (Exception exception) when (exception is JsonException or InvalidOperationException)
 				{
-					models.Add(ToModel(providerId, entry, raw));
+					var id = raw["id"]?.ToString() ?? "?";
+					diagnostics?.Add($"models.json: {providerId}/{id}: {exception.Message}");
 				}
 			}
 		}

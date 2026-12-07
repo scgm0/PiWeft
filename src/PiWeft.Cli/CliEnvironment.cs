@@ -186,7 +186,11 @@ public sealed class CliEnvironment
 		var environment = new CliEnvironment(
 			registry, gateway, images, classifiers, settings, model, tools, customModels.ApiKeys, projectTrusted)
 		{
-			Warnings = ModelPatternWarnings(registry, arguments.Models, settings.EnabledModels),
+			Warnings =
+			[
+				.. customModels.Diagnostics.Select(static diagnostic => $"invalid models.json {diagnostic}"),
+				.. ModelPatternWarnings(registry, arguments.Models, settings.EnabledModels),
+			],
 		};
 		return (environment, null);
 	}

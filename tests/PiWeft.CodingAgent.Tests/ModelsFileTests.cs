@@ -77,6 +77,20 @@ public class ModelsFileTests : IDisposable
 	}
 
 	[Fact]
+	public void Load_ReportsInvalidModelsJson()
+	{
+		// 类型写错时以前只会表现成「模型找不到」，现在要直接说清是哪个文件、哪一项。
+		WriteUser("""{"providers":{"demo":{"models":[{"id":"x","contextWindow":"32000"}]}}}""");
+
+		var applied = ModelsFileLoader.Load(ProjectCwd, AgentDir);
+
+		Assert.Empty(applied.Models);
+		var diagnostic = Assert.Single(applied.Diagnostics);
+		Assert.Contains("models.json", diagnostic);
+		Assert.Contains("contextWindow", diagnostic);
+	}
+
+	[Fact]
 	public async Task Load_ParsesDynamicVirtualRoute()
 	{
 		WriteUser(
