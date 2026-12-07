@@ -280,6 +280,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	private readonly Lock _diagnosticGate = new();
 	private ExtensionHost? _diagnosticHost;
 	private readonly HashSet<ExtensionHost> _usageHookedHosts = [];
+	private readonly Func<JsonNode, Model, JsonNode?>? _userOnPayload;
 
 	/// 取走尚未上报的扩展诊断：加载期没有客户端订阅，只能在会话启动或替换后补发一次。
 	public IReadOnlyList<ExtensionDiagnostic> TakeUnreportedExtensionDiagnostics()
@@ -678,8 +679,11 @@ public sealed partial class CodingAgentSession : IDisposable
 		_directStreamFn = StreamDirectWithVirtualRouting;
 		// PiDeck 注入快照端点时把请求体与响应状态推回去（「模型」视图的数据源）。
 		_modelTrace = PiDeckModelTrace.FromEnvironment(Session.SessionId);
+		_userOnPayload = options.Options.OnPayload;
 		_streamOptions = (_modelTrace?.Attach(options.Options) ?? options.Options) with
 		{
+			// pi 1.6 的 before_provider_request：扩展可以查看或替换整份请求体。
+			OnPayload = OnProviderPayload,
 			TimeoutMs = options.Options.TimeoutMs ?? options.Settings.TimeoutMs,
 			IdleTimeoutMs = options.Options.IdleTimeoutMs ??
 				(options.Settings.HttpIdleTimeoutMs > 0 ? options.Settings.HttpIdleTimeoutMs : null),
@@ -3966,6 +3970,31 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		return ValueTask.CompletedTask;
+	}
+
+	/// 请求体钩子：先跑宿主传入的 <see cref="StreamOptions.OnPayload"/>（测试与 PiDeck 用），
+	/// 再派发扩展事件；扩展返回的对象里 <c>payload</c> 键就是新请求体，与 pi 的「返回值替换」同义。
+	private JsonNode? OnProviderPayload(JsonNode payload, Model model)
+	{
+		var current = payload;
+		if (_userOnPayload is { } hook && hook(current, model) is { } replaced)
+		{
+			current = replaced;
+		}
+
+		if (Extensions is not { } extensions || !extensions.ListensTo("before_provider_request"))
+		{
+			return ReferenceEquals(current, payload) ? null : current;
+		}
+
+		var @event = new JsonObject
+		{
+			["type"] = "before_provider_request",
+			["payload"] = current.DeepClone(),
+			["model"] = new JsonObject { ["provider"] = model.Provider, ["id"] = model.Id },
+		};
+		var updated = extensions.Dispatch("before_provider_request", @event);
+		return updated["payload"] ?? current;
 	}
 
 	private void DispatchExtension(string @event, JsonObject payload)

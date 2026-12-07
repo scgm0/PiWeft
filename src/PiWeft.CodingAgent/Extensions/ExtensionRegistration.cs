@@ -27,6 +27,7 @@ internal sealed class ExtensionRegistration
 		"tool_call",
 		"tool_result",
 		"before_agent_start",
+		"before_provider_request",
 		"agent_start",
 		"agent_end",
 		"turn_start",

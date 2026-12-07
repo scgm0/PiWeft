@@ -772,8 +772,11 @@ public sealed class ExtensionHost : IDisposable
 			var payload = JSON.parse(payloadJson);
 			var index = 0;
 
+			// before_provider_request 的返回值按 pi 的语义替换整份请求体；其余事件合并进 payload。
+			var replacesPayload = name === "before_provider_request";
 			function merge(outcome) {
 				if (outcome && typeof outcome === "object" && !Array.isArray(outcome)) {
+					if (replacesPayload) { payload.payload = outcome; return; }
 					// pi 的处理器以返回对象表达结果；宿主读不回 JS 引用，合并到 payload 再回传。
 					for (var key in outcome) { payload[key] = outcome[key]; }
 				}

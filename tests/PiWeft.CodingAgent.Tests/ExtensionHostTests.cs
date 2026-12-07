@@ -200,6 +200,75 @@ public sealed class ExtensionHostTests : IDisposable
 
 
 	[Fact]
+	public void BeforeProviderRequestDispatchReplacesThePayload()
+	{
+		using var host = new ExtensionHost();
+		Write("dispatch-ext.js", """
+			module.exports = function (pi) {
+				pi.on("before_provider_request", function (event) {
+					return { ...event.payload, temperature: 0, model: "rewritten" };
+				});
+			};
+			""");
+		host.Load(_cwd, trusted: true, _agentDir);
+		Assert.True(host.ListensTo("before_provider_request"));
+
+		var payload = host.Dispatch("before_provider_request", new JsonObject
+		{
+			["type"] = "before_provider_request",
+			["payload"] = new JsonObject { ["model"] = "original", ["messages"] = new JsonArray() },
+		});
+
+		Assert.True(
+			(string?)payload["payload"]?["model"] == "rewritten",
+			"诊断: " + string.Join(" / ", host.States[0].Diagnostics) + " | out: " + payload.ToJsonString());
+	}
+
+	[Fact]
+	public async Task BeforeProviderRequestCanReplaceThePayload()
+	{
+		var extension = Path.Combine(_root, "payload-ext.js");
+		File.WriteAllText(extension, """
+			module.exports = function (pi) {
+				pi.on("before_provider_request", function (event) {
+					return { ...event.payload, temperature: 0, model: "rewritten" };
+				});
+			};
+			""");
+
+		System.Text.Json.Nodes.JsonNode? seen = null;
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _cwd,
+			Model = ScriptedSessions.Model(),
+			StreamFn = (model, _, options) =>
+			{
+				var payload = System.Text.Json.Nodes.JsonNode.Parse("""{"model":"original","messages":[]}""")!;
+				seen = options.OnPayload?.Invoke(payload, model) ?? payload;
+				return ScriptedSessions.Text(model, "ok");
+			},
+			Session = SessionManager.InMemory(_cwd),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			ExtensionPaths = [extension],
+			DiscoverExtensions = false,
+		});
+
+		Assert.True(session.Extensions!.ListensTo("before_provider_request"),
+			"诊断: " + string.Join(" / ", session.Extensions.States[0].Diagnostics) +
+			" / unsupported: " + string.Join(" / ", session.Extensions.UnsupportedEvents));
+		await session.PromptAsync("hi");
+
+		Assert.NotNull(seen);
+		// 扩展返回的 payload 替换整份请求体（pi 的「返回值替换」语义）。
+		Assert.True(
+			(string?)seen!["model"] == "rewritten",
+			"诊断: " + string.Join(" / ", session.Extensions!.States[0].Diagnostics) + " | seen: " + seen.ToJsonString());
+		Assert.Equal(0, (int?)seen["temperature"]);
+	}
+
+	[Fact]
 	public async Task RegisteredToolExecutesItsJavascriptImplementation()
 	{
 		using var host = new ExtensionHost();
