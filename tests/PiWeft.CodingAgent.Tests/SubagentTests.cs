@@ -2100,7 +2100,8 @@ public sealed class SubagentTests : IDisposable
 	[Fact]
 	public void TeamModeSurvivesAReopen()
 	{
-		var manager = SessionManager.Create(_root);
+		// 显式会话目录：默认目录是真实 agent 目录，测试会在用户侧栏里留下一个项目分组。
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
 		using (var first = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), team: true, session: manager))
 		{
 			Assert.True(first.TeamModeEnabled);

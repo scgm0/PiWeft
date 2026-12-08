@@ -147,4 +147,4 @@ dotnet publish src/PiWeft.Cli -c Release -r linux-x64
 dotnet publish src/PiWeft.Desktop -c Release -r linux-x64
 ```
 
-无头 GUI：`xvfb-run -a dotnet test PiWeft.slnx`。托盘驻留与隐藏后继续跑任务：`xvfb-run -a tools/desktop-tray-smoke.sh`（先构建 Debug；无 StatusNotifier watcher 时跳过）。视觉验收脚本见 [01-parity](01-parity.md)。provider 使用打桩服务；真实数据互操作测试依赖本机会话/技能数据。
+测试进程把 `PI_CODING_AGENT_DIR` 指到临时目录（各测试项目的 `TestAgentDirectory`）：忘记给 `SessionManager.Create` 传会话目录的用例不会写进真实的 `~/.pi/agent`，也就不会在用户侧栏里留下以临时 cwd 命名的项目分组。无头 GUI：`xvfb-run -a dotnet test PiWeft.slnx`。托盘驻留与隐藏后继续跑任务：`xvfb-run -a tools/desktop-tray-smoke.sh`（先构建 Debug；无 StatusNotifier watcher 时跳过）。视觉验收脚本见 [01-parity](01-parity.md)。provider 使用打桩服务；真实数据互操作测试依赖本机会话/技能数据。
