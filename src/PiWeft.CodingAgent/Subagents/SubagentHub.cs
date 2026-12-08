@@ -1125,13 +1125,18 @@ public sealed class SubagentHub : IDisposable
 
 			if (kind == "forgotten")
 			{
-				// 会话文件已经被删除：这条运行记录不再恢复。
+				// 会话文件已经被删除：这条运行记录不再恢复。名字会被复用（NextNameLocked 取最小
+				// 空闲号），所以墓碑只挡住它之前那一轮，后来同名 start 要能重建。
 				forgotten.Add(name);
+				restored.Remove(name);
+				order.Remove(name);
 				continue;
 			}
 
 			if (kind is "start" or "started")
-			{
+		{
+				// 同名重建：之前那条墓碑作废，否则最后的 order.RemoveAll 会把新一轮也抹掉。
+				forgotten.Remove(name);
 				if (!restored.TryGetValue(name, out var state))
 				{
 					var agentName = ReadString(data["agent"]) ?? string.Empty;
@@ -1683,6 +1688,13 @@ public sealed class SubagentHub : IDisposable
 
 		var worktree = request.Worktree ?? definition.Worktree ?? false;
 		var worktreeBase = request.WorktreeBase ?? definition.WorktreeBase;
+		if (request.CarryChanges && !worktree)
+		{
+			return new SubagentStartOutcome(
+				false,
+				"carry_changes needs worktree: true; without a copy there is nothing to carry the changes into");
+		}
+
 		if (worktree && planMode)
 		{
 			return new SubagentStartOutcome(false, "worktree is a write operation; leave plan mode first");
@@ -3050,7 +3062,12 @@ public sealed class SubagentHub : IDisposable
 	/// </summary>
 	public IReadOnlyList<string> ActiveRunsInWorktree(string path)
 	{
-		var target = NormalizeWorktreePath(path);
+		// 登记表可能被手改过：一个坏路径不该让「清理副本」整个循环抛异常。
+		if (NormalizeWorktreePath(path) is not { } target)
+		{
+			return [];
+		}
+
 		var active = new List<string>();
 		lock (_gate)
 		{
@@ -3063,7 +3080,8 @@ public sealed class SubagentHub : IDisposable
 					continue;
 				}
 
-				if (string.Equals(NormalizeWorktreePath(candidate), target, StringComparison.Ordinal))
+				if (NormalizeWorktreePath(candidate) is { } normalized &&
+					string.Equals(normalized, target, StringComparison.Ordinal))
 				{
 					active.Add(run.Name);
 				}
@@ -3073,9 +3091,19 @@ public sealed class SubagentHub : IDisposable
 		return active;
 	}
 
-	private static string NormalizeWorktreePath(string path)
+	private static string? NormalizeWorktreePath(string path)
 	{
-		var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+		string full;
+		try
+		{
+			full = Path.GetFullPath(path);
+		}
+		catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+		{
+			return null;
+		}
+
+		full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 		return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
 	}
 
@@ -3499,6 +3527,8 @@ public sealed class SubagentHub : IDisposable
 			current.Run = current.Run with
 			{
 				Restored = false,
+				// 冷恢复之后这一轮是新的一轮：上一轮的「被重启打断」不再适用。
+				Interrupted = false,
 				SteerPending = false,
 				// 只归一起不来的启动态：冷恢复本身不代表上一轮是成功的，
 				// 把 failed/stopped 改成 idle 会让卡片和 list 与最后结果自相矛盾。

@@ -794,7 +794,8 @@ public static class GitWriter
 	public static GitResult WorktreeSeed(string repository, string path)
 	{
 		var changed = false;
-		var diff = RunCapture(repository, ["diff", "--binary", "HEAD"], LocalTimeout);
+		// 与 WorktreePatch 同一组开关：外部 diff 驱动或 textconv 会把 patch 变成不可应用的内容。
+		var diff = RunCapture(repository, ["diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"], LocalTimeout);
 		if (!diff.Ok)
 		{
 			return Failure(diff);
@@ -817,6 +818,7 @@ public static class GitWriter
 			return Failure(untracked);
 		}
 
+		var skipped = 0;
 		foreach (var entry in untracked.Stdout.Split('\0'))
 		{
 			var relative = entry.Trim('\r', '\n');
@@ -832,6 +834,13 @@ public static class GitWriter
 				continue;
 			}
 
+			// 未跟踪的大文件多半是构建产物：拷一次、再提交进副本的对象库，代价远超它带来的用处。
+			if (new FileInfo(source).Length > SeedMaxFileBytes)
+			{
+				skipped++;
+				continue;
+			}
+
 			Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 			File.Copy(source, target, overwrite: true);
 			changed = true;
@@ -839,7 +848,7 @@ public static class GitWriter
 
 		if (!changed)
 		{
-			return GitResult.Success();
+			return GitResult.Success(skipped > 0 ? Strings.GitWorktreeSeedSkipped(skipped) : string.Empty);
 		}
 
 		lock (RepoLockFor(path))
@@ -859,9 +868,14 @@ public static class GitWriter
 					"commit", "--no-verify", "--quiet", "-m", "piweft: carry uncommitted changes",
 				],
 				LocalTimeout);
-			return committed.Ok ? GitResult.Success(Strings.GitWorktreeSeeded) : Failure(committed);
+			return committed.Ok
+				? GitResult.Success(skipped > 0 ? Strings.GitWorktreeSeedSkipped(skipped) : Strings.GitWorktreeSeeded)
+				: Failure(committed);
 		}
 	}
+
+	/// <summary>种子拷贝的单个未跟踪文件上限：超过它的按构建产物看待，只计数不拷。</summary>
+	private const long SeedMaxFileBytes = 8L * 1024 * 1024;
 
 	private static GitResult Run(
 		string cwd,

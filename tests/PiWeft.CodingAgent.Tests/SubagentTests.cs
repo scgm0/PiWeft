@@ -1536,6 +1536,106 @@ public sealed class SubagentTests : IDisposable
 	}
 
 	[Fact]
+	public async Task RestartKeepsARunThatReusedAForgottenName()
+	{
+		var first = new ScriptedStreamFn();
+		first.EnqueueText("第一轮。");
+		var second = new ScriptedStreamFn();
+		second.EnqueueText("第二轮。");
+		var host = new FakeHost(_root, persistChildren: true);
+		host.Streams.Enqueue(first);
+		host.Streams.Enqueue(second);
+
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		var file = manager.SessionFile;
+		string name;
+		using (var parent = CreateParent(new ScriptedStreamFn(), host, session: manager))
+		{
+			var hub = Assert.IsType<SubagentHub>(parent.Subagents);
+			var started = await hub.StartAsync(new SubagentStartRequest("worker", "先写一轮。"));
+			Assert.True(started.Ok, started.Text);
+			name = started.Name!;
+			await Eventually.IsTrue(() => hub.Runs.Single().State == SubagentState.Idle, "第一轮结束");
+			await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+			Assert.True(hub.Forget(name), "终态的运行才能忘掉");
+
+			// 忘掉之后名字会被复用：墓碑只该挡住它之前那一轮。
+			var again = await hub.StartAsync(new SubagentStartRequest("worker", "再写一轮。"));
+			Assert.True(again.Ok, again.Text);
+			Assert.Equal(name, again.Name);
+			await Eventually.IsTrue(() => hub.Runs.Single().State == SubagentState.Idle, "第二轮结束");
+			await hub.DeliveryBarrier.WaitAsync(TimeSpan.FromSeconds(10));
+		}
+
+		foreach (var child in host.Children)
+		{
+			child.Dispose();
+		}
+
+		Assert.NotNull(file);
+		var reopened = SessionManager.Open(file);
+		using var secondParent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root), session: reopened);
+		var restored = Assert.Single(secondParent.Subagents!.Runs);
+		Assert.Equal(name, restored.Name);
+		Assert.Equal(SubagentState.Idle, restored.State);
+		Assert.False(restored.Interrupted);
+	}
+
+	[Fact]
+	public async Task ReopeningAnInterruptedRunClearsTheMarker()
+	{
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var childStream = new ScriptedStreamFn();
+		childStream.Enqueue(model => GatedText(model, "慢慢写。", gate.Task));
+		var host = new FakeHost(_root, persistChildren: true);
+		host.Streams.Enqueue(childStream);
+
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		var file = manager.SessionFile;
+		string name;
+		using (var first = CreateParent(new ScriptedStreamFn(), host, session: manager))
+		{
+			var hub = Assert.IsType<SubagentHub>(first.Subagents);
+			var started = await hub.StartAsync(new SubagentStartRequest("scout", "查一下。"));
+			Assert.True(started.Ok, started.Text);
+			name = started.Name!;
+			await Eventually.IsTrue(() => hub.Runs.Single().State == SubagentState.Running, "子代理在跑");
+		}
+
+		foreach (var child in host.Children)
+		{
+			child.Dispose();
+		}
+
+		Assert.NotNull(file);
+		var resumed = new ScriptedStreamFn();
+		resumed.EnqueueText("恢复之后跑完一轮。");
+		var host2 = new FakeHost(_root, persistChildren: true);
+		host2.Streams.Enqueue(resumed);
+		using var second = CreateParent(new ScriptedStreamFn(), host2, session: SessionManager.Open(file));
+		var hub2 = Assert.IsType<SubagentHub>(second.Subagents);
+		Assert.True(hub2.Runs.Single().Interrupted, "上一轮没落终态，恢复时标成被打断");
+
+		var sent = await hub2.SendAsync(name, "接着做。");
+		Assert.True(sent.Ok, sent.Text);
+		await Eventually.IsTrue(() => hub2.Runs.Single().State == SubagentState.Idle, "恢复后跑完一轮");
+		Assert.False(hub2.Runs.Single().Interrupted, "恢复并跑完之后不该再标被打断");
+		Assert.DoesNotContain("interrupted", hub2.Describe(out _), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public async Task CarryChangesWithoutAWorktreeIsRejected()
+	{
+		using var parent = CreateParent(new ScriptedStreamFn(), new FakeHost(_root));
+		var hub = Assert.IsType<SubagentHub>(parent.Subagents);
+
+		var rejected = await hub.StartAsync(new SubagentStartRequest("worker", "写一下。") { CarryChanges = true });
+
+		Assert.False(rejected.Ok);
+		Assert.Contains("carry_changes", rejected.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public async Task StopThenSendStillDeliversTheNextTurn()
 	{
 		// 停过一回合之后再发消息：Stopping 不能一直挂着，否则下一轮的结论会被当成「已停掉」吞掉。
@@ -2190,22 +2290,16 @@ public sealed class SubagentTests : IDisposable
 	}
 
 	[Fact]
-	public async Task CarryChangesReachesTheHostOnlyForWorktreeRuns()
+	public async Task CarryChangesReachesTheHostWithAWorktree()
 	{
 		var host = new FakeHost(_root);
-		host.Streams.Enqueue(new ScriptedStreamFn());
 		host.Streams.Enqueue(new ScriptedStreamFn());
 		using var parent = CreateParent(new ScriptedStreamFn(), host);
 		var hub = Assert.IsType<SubagentHub>(parent.Subagents);
 
-		// 没有副本就没有地方带：标志被忽略，不能传给宿主。
-		var plain = await hub.StartAsync(new SubagentStartRequest("worker", "写一下。") { CarryChanges = true });
-		Assert.True(plain.Ok, plain.Text);
-		Assert.False(host.Contexts[0].CarryChanges);
-
-		var isolated = await hub.StartAsync(new SubagentStartRequest("worker", "再写一下。") { Worktree = true, CarryChanges = true });
+		var isolated = await hub.StartAsync(new SubagentStartRequest("worker", "写一下。") { Worktree = true, CarryChanges = true });
 		Assert.True(isolated.Ok, isolated.Text);
-		Assert.True(host.Contexts[1].CarryChanges);
+		Assert.True(host.Contexts[0].CarryChanges);
 	}
 
 	[Fact]

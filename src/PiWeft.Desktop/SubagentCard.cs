@@ -64,6 +64,7 @@ internal sealed class SubagentCard
 		string Thinking,
 		SubagentState State,
 		bool Restored,
+		bool Interrupted,
 		bool Awaiting,
 		int Turns,
 		int ChangedFiles,
@@ -342,7 +343,8 @@ internal sealed class SubagentCard
 		{
 			var run = runs[index];
 			var row = _rendered[index];
-			if (run.State != row.State || run.Restored != row.Restored || run.AwaitingUser != row.Awaiting ||
+			if (run.State != row.State || run.Restored != row.Restored || run.Interrupted != row.Interrupted ||
+				run.AwaitingUser != row.Awaiting ||
 				run.Turns != row.Turns || run.MaxTokens != row.MaxTokens ||
 				run.ChangedFiles.Count != row.ChangedFiles || run.MayWrite != row.MayWrite ||
 				!string.Equals(run.WorktreePath ?? string.Empty, row.Worktree, StringComparison.Ordinal) ||
@@ -999,6 +1001,7 @@ internal sealed class SubagentCard
 			run.Thinking,
 			run.State,
 			run.Restored,
+			run.Interrupted,
 			run.AwaitingUser,
 			run.Turns,
 			run.ChangedFiles.Count,

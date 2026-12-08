@@ -214,7 +214,7 @@ You review HTTP handlers. Report findings with file and line references.
 - 详情标签只是视图：关掉它不会停子会话，提问回到父标签；父标签关闭或退出应用才把没有标签的子会话一并收掉（hub 记下 `stopped`）。`stop_subagent` 仍然只停当前回合。
 - 子会话不加载扩展，工具面只有角色白名单。
 - 子会话只弱引用父会话：父标签关掉、子标签还开着时，父会话的整份消息不会被吊住。父标签关闭会停掉正在跑的子代理，避免结果无处投递还继续烧 token；子会话标签与文件保留，仍可读取或继续。
-- 子会话头写 `parentSession`，父会话写 `piweft-subagent` 自定义条目（`start` / `started` / `idle` / `failed` / `stopped`，结束条目带 400 字摘要）。重启后按条目恢复列表（`list_subagents` 里 `restored: true`）；恢复项没有活会话，但 `send_to_subagent` 会按会话文件冷恢复，重新订阅并继续对话。计划模式下建的关系把 `planMode` 一起落盘，恢复后仍只读。任务全文只在 `start` 条目写一次；cwd、模型与思考级别随状态条目落盘，`startedAt`/`finishedAt` 随状态条目落盘；卡片展开与总耗时在重启后仍有内容。最后一条条目是 `start`/`started` 的运行算「被进程退出打断」：恢复后仍是 stopped，但 `list_subagents` 的 `Details` 带 `interrupted: true`、文本行与卡片标「被重启打断」，免得父模型把没结果的一轮当成做完了。
+- 子会话头写 `parentSession`，父会话写 `piweft-subagent` 自定义条目（`start` / `started` / `idle` / `failed` / `stopped`，结束条目带 400 字摘要）。重启后按条目恢复列表（`list_subagents` 里 `restored: true`）；恢复项没有活会话，但 `send_to_subagent` 会按会话文件冷恢复，重新订阅并继续对话。计划模式下建的关系把 `planMode` 一起落盘，恢复后仍只读。任务全文只在 `start` 条目写一次；cwd、模型与思考级别随状态条目落盘，`startedAt`/`finishedAt` 随状态条目落盘；卡片展开与总耗时在重启后仍有内容。最后一条条目是 `start`/`started` 的运行算「被进程退出打断」：恢复后仍是 stopped，但 `list_subagents` 的 `Details` 带 `interrupted: true`、文本行与卡片标「被重启打断」，免得父模型把没结果的一轮当成做完了；冷恢复接着跑完一轮之后这个标记清掉。名字会被复用（忘掉一个子代理后下一个可能拿到同一个名字），墓碑只挡它之前那一轮：后来的 `start` 重新建，否则这轮连同结果一起从恢复列表里消失。
 - 桌面的子代理状态索引是窗口级的：每个标签的 hub 快照汇进一张表，只比状态、等待与问题，工具活动与 token 不进比较。关父标签与删会话按父会话 id 清条目，迟到的刷新不会把行挂回来。
 - 同一时刻结束的多个子代理合并成一条消息，避免一次拉起多轮父会话。
 - `stop_subagent` 只停当前回合；子会话还在，可以继续读，也可以再 `send_to_subagent`。关掉子会话标签也同理：状态落到 stopped，会话文件还在，发消息就会冷恢复。停过之后再发消息，新一轮的结论照常回报（`Stopping` 只属于被停的那一轮）。停掉时若还有一条排队未投的 steer，正文会随结果带回（`never arrived`），不让发送方以为送到了。
@@ -261,7 +261,7 @@ You review HTTP handlers. Report findings with file and line references.
 - 不开标签的子代理一回合做完就释放会话对象，只留条目、结果与会话文件。扫描 5 秒一拍，所以回收落在回合结束后的 0–5 秒。子代理基本一次性，结果已经投递、上下文在文件里，冷恢复（打开转录或再发消息）只要几毫秒到几十毫秒；真的马上追问时，活会话还没被扫到，根本不用恢复。回收前只看三件事：还在跑、还在等回答、详情标签开着，任何一条成立就不动。
 - 模型选择：角色文件是默认，`delegate` 的 `model`/`thinking` 可按次覆盖。模型解析失败按角色/父会话回落；未知 `thinking` 由会话夹到模型可用级别。
 - worktree 隔离默认关。`worktree: true` 时子代理在 `<agentDir>/worktrees/<repo>-<name>-<short>` 开出新分支 `piweft/<name>-<session>`，基线默认 `HEAD`；`git worktree add` 失败即不启动，创建失败会回滚目录与分支。
-- `carry_changes: true` 时副本先接主工作区的未提交改动：`git diff --binary HEAD` 打补丁、`git ls-files --others` 逐个拷贝，然后把这一份状态提交成副本自己的基线。提交不是留历史，是为了让之后的 patch 只含子代理的改动：不提交的话，应用改动会把父会话的未提交改动也再带一遍。
+- `carry_changes: true` 时副本先接主工作区的未提交改动：`git diff --binary --no-ext-diff --no-textconv HEAD` 打补丁（外部 diff 驱动产出的不是可应用 patch）、`git ls-files --others` 逐个拷贝（超过 8 MB 的按构建产物看待，只计数不拷），然后把这一份状态提交成副本自己的基线。提交不是留历史，是为了让之后的 patch 只含子代理的改动：不提交的话，应用改动会把父会话的未提交改动也再带一遍。没开 `worktree` 就传 `carry_changes` 直接报错，不静默忽略。
 - 子代理的 `cwd` 是隔离副本，`SessionManager` 与工具都以它为根；侧栏仍把会话归到父项目下。结果正文带 `worktree:` 行，`list_subagents` / `read_subagent` 的 `Details` 带 `worktree_path` / `worktree_branch` / `worktree_base`；`start` / 终态条目落盘，重启后冷恢复仍用副本路径，副本被删则拒绝恢复。
 - 卡片显示「隔离副本 · 分支」，行尾可打开目录；展开区列出路径、分支与基线短 SHA，终态时给「查看改动」「应用改动」「丢弃副本」。查看改动把整份 worktree patch 放进现有 diff 浮层，不重读主工作区。应用 = `git diff <base> --binary` → `git apply --check` → `git apply`，不自动提交；冲突就停在检查，主工作区不动。丢弃要确认，删副本与分支，主工作区不受影响。
 - 父会话自己的写仍在主工作区；隔离副本只隔离子代理。`bash` 里的 git 写不经过桌面 Git 写锁，副本内可以随意；跨会话的主工作区冲突仍靠占用提示与 `maxWriters`。

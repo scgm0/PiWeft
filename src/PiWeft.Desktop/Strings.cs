@@ -565,6 +565,9 @@ public static partial class Strings
 
 	public const string GitWorktreeSeeded = "隔离副本已带上父工作区的未提交改动。";
 
+	public static string GitWorktreeSeedSkipped(int skipped) =>
+		$"隔离副本已带上未提交改动，{skipped} 个超过 8 MB 的未跟踪文件没有拷。";
+
 	public static string WorktreeCleanupSkipped(int removed, int failed, int skipped) =>
 		failed == 0
 			? $"清理了 {removed} 个，{skipped} 个还有子代理在跑，先停掉再清理。"
