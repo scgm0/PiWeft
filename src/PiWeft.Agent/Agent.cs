@@ -590,7 +590,8 @@ public sealed class Agent
 
 	private async ValueTask EmitAsync(AgentEvent @event)
 	{
-		if (@event is AgentEndEvent end && end.Messages.OfType<AssistantMessage>().LastOrDefault() is { } last &&
+		// 从尾部找：AgentEnd 的 messages 是整个会话，OfType+LastOrDefault 会枚举并分配一遍。
+		if (@event is AgentEndEvent end && LastAssistant(end.Messages) is { } last &&
 			last.StopReason is StopReason.Error or StopReason.Aborted)
 		{
 			lock (_gate)
@@ -604,6 +605,19 @@ public sealed class Agent
 		{
 			await listener(@event).ConfigureAwait(false);
 		}
+	}
+
+	private static AssistantMessage? LastAssistant(IReadOnlyList<Message> messages)
+	{
+		for (var index = messages.Count - 1; index >= 0; index--)
+		{
+			if (messages[index] is AssistantMessage assistant)
+			{
+				return assistant;
+			}
+		}
+
+		return null;
 	}
 
 	private sealed class Subscription(Agent agent, Func<AgentEvent, ValueTask> listener) : IDisposable

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using PiWeft.Agent;
 
 namespace PiWeft.CodingAgent.Extensions;
@@ -19,30 +20,31 @@ internal sealed record ExtensionToolRegistration(
 /// 单独抽出来是因为「注册表」要在扩展线程之外被读（代理构建工具声明时）。
 internal sealed class ExtensionRegistration
 {
-	public static readonly IReadOnlyCollection<string> SupportedEvents =
-	[
-		"session_start",
-		"session_info_changed",
-		"session_shutdown",
-		"tool_call",
-		"tool_result",
-		"before_agent_start",
-		"before_provider_request",
-		"after_provider_response",
-		"provider_stream_event",
-		"agent_start",
-		"agent_end",
-		"turn_start",
-		"turn_end",
-		"message_start",
-		"message_end",
-		"tool_execution_start",
-		"tool_execution_end",
-		"model_select",
-		"thinking_level_select",
-	];
+	public static readonly FrozenSet<string> SupportedEvents = FrozenSet.ToFrozenSet(
+		[
+			"session_start",
+			"session_info_changed",
+			"session_shutdown",
+			"tool_call",
+			"tool_result",
+			"before_agent_start",
+			"before_provider_request",
+			"after_provider_response",
+			"provider_stream_event",
+			"agent_start",
+			"agent_end",
+			"turn_start",
+			"turn_end",
+			"message_start",
+			"message_end",
+			"tool_execution_start",
+			"tool_execution_end",
+			"model_select",
+			"thinking_level_select",
+		],
+		StringComparer.Ordinal);
 
-	private readonly List<string> _listeners = [];
+	private readonly HashSet<string> _listeners = new(StringComparer.Ordinal);
 	private readonly List<string> _unsupported = [];
 	private readonly List<ExtensionToolRegistration> _tools = [];
 	private readonly List<ExtensionCommand> _commands = [];
@@ -66,7 +68,7 @@ internal sealed class ExtensionRegistration
 
 	public bool NoteListener(string @event)
 	{
-		var supported = SupportedEvents.Contains(@event, StringComparer.Ordinal);
+		var supported = SupportedEvents.Contains(@event);
 		if (!supported)
 		{
 			// 记下来供界面汇总：悄悄收下却永不触发，比注册时就报错难查。
@@ -74,19 +76,15 @@ internal sealed class ExtensionRegistration
 			return false;
 		}
 
-		if (!_listeners.Contains(@event, StringComparer.Ordinal))
-		{
-			_listeners.Add(@event);
-		}
-
+		_listeners.Add(@event);
 		return true;
 	}
 
-	public bool Supported(string @event) => SupportedEvents.Contains(@event, StringComparer.Ordinal);
+	public bool Supported(string @event) => SupportedEvents.Contains(@event);
 
 	/// 有没有人监听这个事件。实际派发由 <see cref="ExtensionHost"/> 走 JS 侧注册表完成，
 	/// 这里只回答「要不要为它构造 payload」。
-	public bool HasHandlers(string @event) => _listeners.Contains(@event, StringComparer.Ordinal);
+	public bool HasHandlers(string @event) => _listeners.Contains(@event);
 }
 
 /// <summary>扩展通过 <c>pi.appendUsage()</c> 记录的用量；<c>kind</c> 标明来源，<c>note</c> 补充说明。</summary>

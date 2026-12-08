@@ -871,13 +871,17 @@ public static class AgentLoop
 		var existing = targetIndex >= 0 ? (SystemMessage)baseline[targetIndex] : null;
 
 		// 尚未落盘的 system 消息里的工具字段表达的是意图，不是已提交的状态。
-		var committed = new List<Message>(baseline);
+		// 只有真要抹掉这条的声明时才复制整份 baseline：这是每轮都跑的路径。
+		IReadOnlyList<Message> committed = baseline;
 		if (existing is not null && existing.ToolsAdded is not null)
 		{
-			committed[targetIndex] = existing with { ToolsAdded = null, ToolsRemoved = null };
+			var cleared = new List<Message>(baseline);
+			cleared[targetIndex] = existing with { ToolsAdded = null, ToolsRemoved = null };
+			committed = cleared;
 		}
 
-		var currentTools = Transcript.GetTools([.. context.Messages, .. committed]);
+		// 两段直接喂给 GetTools：拼成一个大数组要复制两份上万条引用。
+		var currentTools = Transcript.GetTools(context.Messages, committed);
 		// 只有声明给模型的工具进入 transcript；codemode/deferred 工具仍可执行但不声明。
 		var desired = context.ResolveDeclaredTools().Select(tool => tool.ToDeclaration()).ToList();
 

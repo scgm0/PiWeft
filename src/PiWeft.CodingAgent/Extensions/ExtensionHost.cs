@@ -380,6 +380,9 @@ public sealed class ExtensionHost : IDisposable
 			return payload;
 		}
 
+		// 同一个 payload 只序列化一次：每个扩展各转一遍，长请求体就按扩展数翻倍。
+		string? json = null;
+		JsonObject? jsonSource = null;
 		foreach (var state in _states)
 		{
 			if (!state.Loaded || !state.Registration.HasHandlers(@event))
@@ -388,16 +391,22 @@ public sealed class ExtensionHost : IDisposable
 			}
 
 			var worker = state.Worker!;
-			var json = payload.ToJsonString();
+			if (!ReferenceEquals(jsonSource, payload))
+			{
+				jsonSource = payload;
+				json = payload.ToJsonString();
+			}
+
+			var jsonForEvent = json!;
 			try
 			{
 				if (worker.OnWorkerThread)
 				{
-					InvokeEvent(state, @event, json);
+					InvokeEvent(state, @event, jsonForEvent);
 				}
 				else
 				{
-					worker.RunAsync<bool>(() => { InvokeEvent(state, @event, json); return true; }, InvokeTimeout).GetAwaiter().GetResult();
+					worker.RunAsync<bool>(() => { InvokeEvent(state, @event, jsonForEvent); return true; }, InvokeTimeout).GetAwaiter().GetResult();
 				}
 
 				// 处理器可能就地改写了 payload；JS 侧留了一份，按同样事件名取回来。

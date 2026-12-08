@@ -300,29 +300,48 @@ public static class Transcript
 	}
 
 	/// <summary>合并所有 system 消息得到当前的工具集：后出现的 ToolsRemoved 删除后出现的 ToolsAdded 添加。</summary>
-	public static IReadOnlyList<Tool> GetTools(IReadOnlyList<Message> messages)
+	public static IReadOnlyList<Tool> GetTools(IReadOnlyList<Message> messages) =>
+		CollectTools([messages]);
+
+	/// 分段合并：调用方手里本来就有几段消息（例如历史加本轮待发），不必先拼成一个数组。
+	/// <c>params ReadOnlySpan</c> 让这段只落在栈上。
+	public static IReadOnlyList<Tool> GetTools(params ReadOnlySpan<IReadOnlyList<Message>> segments)
+	{
+		// 单段且走的是上面那个重载时不会到这里；这里兜住空调用。
+		if (segments.Length == 1)
+		{
+			return GetTools(segments[0]);
+		}
+
+		return CollectTools(segments);
+	}
+
+	private static IReadOnlyList<Tool> CollectTools(ReadOnlySpan<IReadOnlyList<Message>> segments)
 	{
 		var tools = new Dictionary<string, Tool>(StringComparer.Ordinal);
-		foreach (var message in messages)
+		foreach (var messages in segments)
 		{
-			if (message is not SystemMessage system)
+			foreach (var message in messages)
 			{
-				continue;
-			}
-
-			if (system.ToolsRemoved is { Count: > 0 } removed)
-			{
-				foreach (var tool in removed)
+				if (message is not SystemMessage system)
 				{
-					tools.Remove(tool.Name);
+					continue;
 				}
-			}
 
-			if (system.ToolsAdded is { Count: > 0 } added)
-			{
-				foreach (var tool in added)
+				if (system.ToolsRemoved is { Count: > 0 } removed)
 				{
-					tools[tool.Name] = tool;
+					foreach (var tool in removed)
+					{
+						tools.Remove(tool.Name);
+					}
+				}
+
+				if (system.ToolsAdded is { Count: > 0 } added)
+				{
+					foreach (var tool in added)
+					{
+						tools[tool.Name] = tool;
+					}
 				}
 			}
 		}
