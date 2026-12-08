@@ -20,6 +20,11 @@ if (args.Length > 0 && args[0] == "write")
 	return WriteBenchmarks.Run();
 }
 
+if (args.Length > 0 && args[0] == "entries")
+{
+	return EntrySnapshotBenchmarks.Run();
+}
+
 if (args.Length > 0 && args[0] == "images")
 {
 	return PiWeft.SessionBenchmarks.ImageSessionBenchmarks.Run(args.Length > 1 ? args[1] : null);
@@ -67,6 +72,47 @@ void Refresh()
 }
 
 return 0;
+
+/// 每追加一条就要读一次 Entries 的场景：切面每轮刷新都会读它，
+/// 拿它量「追加后重摊整份条目」的成本。
+internal static class EntrySnapshotBenchmarks
+{
+	private const int Seed = 20_000;
+	private const int Appends = 2_000;
+
+	public static int Run()
+	{
+		var manager = SessionManager.InMemory(Environment.CurrentDirectory);
+		for (var index = 0; index < Seed; index++)
+		{
+			manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("seed") });
+		}
+
+		long checksum = 0;
+		for (var index = 0; index < 10; index++)
+		{
+			manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("warm") });
+			checksum += manager.Entries.Count;
+		}
+
+		GC.Collect();
+		GC.WaitForPendingFinalizers();
+		GC.Collect();
+		var allocated = GC.GetAllocatedBytesForCurrentThread();
+		var watch = Stopwatch.StartNew();
+		for (var index = 0; index < Appends; index++)
+		{
+			manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("more") });
+			checksum += manager.Entries.Count;
+		}
+
+		watch.Stop();
+		var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+		Console.WriteLine(
+			$"Entries append+snapshot: {watch.Elapsed.TotalMilliseconds:F1} ms / {Appends} appends, {bytes:N0} bytes, checksum={checksum}");
+		return 0;
+	}
+}
 
 /// 大会话打开的内存基准：600 条 50 KB 的工具结果，量打开耗时与打开后的稳态托管堆。
 internal static class LargeSessionBenchmarks

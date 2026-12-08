@@ -39,6 +39,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private FoldStatus? _status;
 	private bool _statusInitialized;
 	private long _statusRevision = -1;
+
+	/// 测试与诊断用：真正落到整份重算的次数。缓存命中时不该增长。
+	internal long StatusRecomputes;
 	private FoldTurn? _lastTurn;
 	private int _stateBranchCount;
 	private string? _stateLastEntryId;
@@ -172,10 +175,14 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 			nudgeText = FoldNudge.Render(nudge, _state, current, view, items, viewTokens);
 			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
+			// 修订号只读一次：两次读取之间若又追加了条目，这一轮的数值就配上了更新的修订号，
+			// 界面会拿旧快照当新的。
+			var revision = manager.Revision;
 			_lastTurn = turn;
-			_lastTurnRevision = manager.Revision;
+			_lastTurnRevision = revision;
 			_status = StatusOf(_state, turn.RawTokens, turn.ViewTokens);
 			_statusInitialized = true;
+			_statusRevision = revision;
 		}
 
 		var rendered = new List<Message>(turn.View.Count + 1);
@@ -283,8 +290,19 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 				return _status;
 			}
 
+			// 上一轮请求算过同样的输入：直接复用它的数值，别再摊一遍整份投影。
+			if (_lastTurn is { } last && _state is { } state &&
+				ReferenceEquals(_cachedSession, manager) && _lastTurnRevision == manager.Revision)
+			{
+				_status = StatusOf(state, last.RawTokens, last.ViewTokens);
+				_statusInitialized = true;
+				_statusRevision = manager.Revision;
+				return _status;
+			}
+
 			// 重开或换会话时没有上一轮请求的数值：先按当前分支算一次完整快照，
 			// 但不能顺手改 nudge 节流，否则界面看一眼就会把该注入的提示吞掉。
+			StatusRecomputes++;
 			_ = SnapshotLocked(manager, updateNudge: false);
 			return _status;
 		}

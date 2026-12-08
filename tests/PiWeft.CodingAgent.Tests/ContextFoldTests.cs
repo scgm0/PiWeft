@@ -1501,6 +1501,25 @@ public sealed class ContextFoldTests : IDisposable
 	}
 
 	[Fact]
+	public void StatusAfterARequestReusesTheFreshSnapshot()
+	{
+		var session = NewSession(User("opening"), Assistant("answer one"), User("current"), Assistant("next"), User("latest"));
+		var engine = Engine(session);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(turn.Items, turn.State, engine.CurrentConfig,
+			FoldParser.Parse("m00001–m00002 First\nsummary"), turn.ViewTokens);
+		engine.Commit(applied.State);
+		var messages = session.BuildProjectedMessages();
+		_ = engine.Transform(messages, session.BuildProjectedMessageIds(), out _);
+
+		// 请求路径已经算过这一轮的数值：界面接着读 Status 不该再摊一遍整份投影。
+		var status = engine.Status();
+
+		Assert.NotNull(status);
+		Assert.Equal(0, engine.StatusRecomputes);
+	}
+
+	[Fact]
 	public void StatusRefreshesWhenTheBranchRevisionChanges()
 	{
 		var session = NewSession(User("opening"), Assistant("answer one"), User("current"), Assistant("next"), User("latest"));

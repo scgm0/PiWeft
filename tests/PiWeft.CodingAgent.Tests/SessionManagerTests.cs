@@ -80,6 +80,26 @@ public class SessionManagerTests : IDisposable
 	}
 
 	[Fact]
+	public void EntrySnapshotsStayStableWhileMoreEntriesArrive()
+	{
+		var manager = SessionManager.InMemory(_root);
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("one") });
+		var first = manager.Entries;
+		var count = first.Count;
+
+		// 没变化时同一个实例：切面每轮都会读它。
+		Assert.Same(first, manager.Entries);
+
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("two") });
+		var second = manager.Entries;
+
+		Assert.Equal(count + 1, second.Count);
+		// 发出去的快照不被后续追加改写。
+		Assert.Equal(count, first.Count);
+		Assert.NotSame(first, second);
+	}
+
+	[Fact]
 	public void AppendMessage_WritesEntriesWithTreeLinks()
 	{
 		var manager = SessionManager.Create("/tmp/p", SessionDir);

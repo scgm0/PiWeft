@@ -133,6 +133,8 @@
 - 纯追加的 `CustomMessageEntry`（子代理回报、关联会话消息、todo brief）进入增量投影，不再每条整段重建投影。
 - 重复工具调用签名直接遍历 `JsonNode` 算 FNV，字符串只取前 512 字符加长度：`write` 带 MB 级正文时不再为 64 位签名生成整串。
 - 会话事件订阅分两类：外部订阅（UI、RPC 输出）异常隔离并记 `Trace`，内部落盘订阅仍传播异常；一个渲染回调抛错不再让整轮会话失败。
+- `SessionManager.Entries` 改成增量快照：缓冲区持条目引用，已扫描到 `_fileEntries` 的哪一行与那一行的载荷引用都记着，追加时只接新增的几行，只有列表被整体改写或插入/删除才重建。视图是 `(数组, 计数)`，扩容换数组，已经发出去的快照不会被后续追加改写；结构体枚举器让每轮 `foreach` 不再分配。2 万条会话再追加 2000 条、每次都读 `Entries`：1829 ms / 337 MB → 1.9 ms / 0.94 MB。`dotnet run -c Release --project tools/PiWeft.SessionBench -- entries` 复现。
+- `FoldEngine.Status()` 复用请求路径刚算过的数值：`Transform` 把 `_statusRevision` 一并推进，缓存命中时不再摊整份投影（此前每追加一条，界面那一次读都要重跑 `ItemsFor` + `FoldPrune.BuildView`）。`StatusRecomputes` 计数供 `StatusAfterARequestReusesTheFreshSnapshot` 断言。
 
 ## 为什么不做历史分页
 
@@ -253,6 +255,7 @@
 
 ```sh
 dotnet run --project tools/PiWeft.SessionBench
+dotnet run -c Release --project tools/PiWeft.SessionBench -- entries
 xvfb-run -a dotnet test PiWeft.slnx
 xvfb-run -a dotnet test tests/PiWeft.Desktop.Tests --filter FullyQualifiedName~ConversationPerformanceTests --logger 'console;verbosity=detailed'
 PI_WORKSPACE_SMOKE_APP="$PWD/artifacts/desktop-optimized-linux-x64/PiWeft" \

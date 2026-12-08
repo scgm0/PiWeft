@@ -22,6 +22,14 @@ public sealed partial class SessionManager
 	private System.Buffers.ArrayBufferWriter<byte> _persistBuffer = new(1024);
 	private string? _leafId;
 	private IReadOnlyList<SessionEntry>? _entriesSnapshot;
+
+	// Entries 的增量快照。缓冲区持有条目引用，_fileEntries 里已扫描到的行数记在
+	// _entriesScanLine，最后一行按引用比对：只有列表被整体改写或插入/删除才重建，
+	// 追加时只需扫新增的那几行。
+	private SessionEntry[] _entriesBuffer = [];
+	private int _entriesCount;
+	private int _entriesScanLine;
+	private object? _entriesScanLast;
 	private IReadOnlyDictionary<string, string>? _labelsSnapshot;
 	private ImmutableList<SessionEntry>? _branchSnapshot;
 	private IReadOnlyList<Message>? _projectedSnapshot;
@@ -89,7 +97,7 @@ public sealed partial class SessionManager
 	{
 		get
 		{
-			lock (_stateGate) return _entriesSnapshot ??= Array.AsReadOnly([.. EnumerateEntries()]);
+			lock (_stateGate) return EntrySnapshotLocked();
 		}
 	}
 
@@ -101,6 +109,88 @@ public sealed partial class SessionManager
 			if (line is SessionEntry entry)
 			{
 				yield return entry;
+			}
+		}
+	}
+
+	/// 取条目快照。已扫描过的前缀按引用校验，只把新增的行接上去；前缀被整体替换才重建。
+	private IReadOnlyList<SessionEntry> EntrySnapshotLocked()
+	{
+		if (_entriesSnapshot is { } cached)
+		{
+			return cached;
+		}
+
+		// 前缀被删、被插入或被整体换掉：从头重建。按引用比对最后一行，
+		// 覆盖了 Clear+AddRange（行数相同但内容不同）这类计数看不出来的改写。
+		var stale = _entriesScanLine > _fileEntries.Count ||
+			(_entriesScanLine > 0 && !ReferenceEquals(_fileEntries[_entriesScanLine - 1].Value, _entriesScanLast));
+		if (stale)
+		{
+			_entriesBuffer = [];
+			_entriesCount = 0;
+			_entriesScanLine = 0;
+			_entriesScanLast = null;
+		}
+		else if (_entriesScanLine == _fileEntries.Count)
+		{
+			return _entriesSnapshot = new EntryListView(_entriesBuffer, _entriesCount);
+		}
+
+		for (var lineIndex = _entriesScanLine; lineIndex < _fileEntries.Count; lineIndex++)
+		{
+			var line = _fileEntries[lineIndex];
+			if (line is SessionEntry entry)
+			{
+				if (_entriesCount == _entriesBuffer.Length)
+				{
+					// 翻倍扩容：旧数组不回收，已经发出去的视图仍按自己的计数读它。
+					var grown = new SessionEntry[Math.Max(8, _entriesBuffer.Length * 2)];
+					Array.Copy(_entriesBuffer, grown, _entriesCount);
+					_entriesBuffer = grown;
+				}
+
+				_entriesBuffer[_entriesCount++] = entry;
+			}
+
+			// union 是值类型，按载荷引用比对：换掉整份 _fileEntries 时这里会不等。
+			_entriesScanLast = line.Value;
+		}
+
+		_entriesScanLine = _fileEntries.Count;
+		return _entriesSnapshot = new EntryListView(_entriesBuffer, _entriesCount);
+	}
+
+	/// 条目快照的只读视图：抓到当时的数组与计数。数组只会被整份替换（扩容）或重建，
+	/// 旧数组里前 N 项不会被改写，所以视图发出去之后内容不会再变。
+	private sealed class EntryListView(SessionEntry[] buffer, int count) : IReadOnlyList<SessionEntry>
+	{
+		public int Count => count;
+
+		public SessionEntry this[int index] =>
+			(uint)index < (uint)count ? buffer[index] : throw new ArgumentOutOfRangeException(nameof(index));
+
+		public Enumerator GetEnumerator() => new(buffer, count);
+
+		IEnumerator<SessionEntry> IEnumerable<SessionEntry>.GetEnumerator() => GetEnumerator();
+
+		System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+		/// 结构体枚举器：每次 foreach 不再分配一个 List 枚举器，这一层被会话投影每轮扫很多遍。
+		internal struct Enumerator(SessionEntry[] buffer, int count) : IEnumerator<SessionEntry>
+		{
+			private int _index = -1;
+
+			public readonly SessionEntry Current => buffer[_index];
+
+			readonly object System.Collections.IEnumerator.Current => Current;
+
+			public bool MoveNext() => ++_index < count;
+
+			public void Reset() => _index = -1;
+
+			public readonly void Dispose()
+			{
 			}
 		}
 	}
