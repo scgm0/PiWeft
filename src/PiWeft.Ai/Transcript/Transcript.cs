@@ -21,7 +21,8 @@ public static class Transcript
 			&& ModelCompat.FlagOr(compatModel, "supportsMidConvoSystemMessages", false);
 		var source = model is null ? context.Messages : MessageTransform.Transform(context.Messages, model);
 		var prompt = new StringBuilder();
-		var sections = new Dictionary<string, string?>(StringComparer.Ordinal);
+		// 多数请求没有章节：字典按需建，省掉每次归一化的一份空表。
+		Dictionary<string, string?>? sections = null;
 		IReadOnlyList<Tool>? tools = context.Tools;
 
 		if (!string.IsNullOrEmpty(context.SystemPrompt))
@@ -63,6 +64,7 @@ public static class Transcript
 
 				if (system.Sections is { Count: > 0 } systemSections)
 				{
+					sections ??= new Dictionary<string, string?>(StringComparer.Ordinal);
 					foreach (var (name, value) in systemSections)
 					{
 						// null 表示删除章节，不能留成键值都存在的 null。
@@ -91,7 +93,7 @@ public static class Transcript
 		}
 
 		var normalized = new List<Message>(rest.Count + 1);
-		if (prompt.Length > 0 || sections.Count > 0 || (tools is { Count: > 0 }))
+		if (prompt.Length > 0 || sections is { Count: > 0 } || (tools is { Count: > 0 }))
 		{
 			normalized.Add(new SystemMessage
 			{
@@ -177,7 +179,7 @@ public static class Transcript
 	/// 按它预分配缓冲，大图请求不必反复翻倍扩容。
 	public static int EstimateRequestBytes(IReadOnlyList<Message> messages, IReadOnlyList<Tool>? tools = null)
 	{
-		var total = 4096;
+		long total = 4096;
 		foreach (var message in messages)
 		{
 			switch (message)
@@ -223,8 +225,12 @@ public static class Transcript
 			total += tools.Count * 2048;
 		}
 
-		return total;
+		// 这个值只用来预分配缓冲。累计成 long 再封顶：历史里几张大图就能让 int 溢出成负数，
+		// 而超过上限的请求本来就发不出去，按估算值申请只是白占内存。
+		return (int)Math.Min(total, MaxEstimateBytes);
 	}
+
+	private const int MaxEstimateBytes = 512 * 1024 * 1024;
 
 	// 宁可高估：扩一次容就要整块拷贝，比多分配几百字节贵得多。
 	private static int EstimateText(string? text) => text is null ? 0 : text.Length * 2 + 16;

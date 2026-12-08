@@ -185,6 +185,9 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 当前声明给模型的工具（已转成线上的 Tool）。每轮请求要用它算差量，转一次就够。
 	private IReadOnlyList<PiWeft.Ai.Tool> _promptDeclarations = [];
 
+	/// 声明工具的名字集合，算差量时按名字查。
+	private HashSet<string> _promptDeclarationNames = new(StringComparer.Ordinal);
+
 	/// 两组章节的签名，只在章节更新时重算；每轮请求只比较字符串。
 	private string _dynamicSignature = string.Empty;
 	private string _extensionSignature = string.Empty;
@@ -194,6 +197,13 @@ public sealed partial class CodingAgentSession : IDisposable
 	private long _projectedCacheRevision = -1;
 	private SystemMessage? _projectedCachePrompt;
 	private string _projectedCacheDynamic = string.Empty;
+	private string _projectedCacheExtension = string.Empty;
+
+	/// 回放声明的名字与顺序，按 revision 与提示词实例缓存：差量要扫全历史，不必每轮重扫。
+	private long _replayedToolsRevision = -1;
+	private SystemMessage? _replayedToolsPrompt;
+	private HashSet<string> _replayedToolNames = new(StringComparer.Ordinal);
+	private List<string> _replayedToolOrder = [];
 	private FoldEngine? _contextFold;
 
 	private PiWeft.BrowserUser.BrowserSession? _browser;
@@ -2474,6 +2484,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		_callableByName = callableByName.ToFrozenDictionary(StringComparer.Ordinal);
 		_promptTools = declared;
 		_promptDeclarations = [.. declared.Select(static tool => tool.Tool.ToDeclaration())];
+		_promptDeclarationNames = new HashSet<string>(
+			_promptDeclarations.Select(static tool => tool.Name),
+			StringComparer.Ordinal);
 		// 首个真正发给模型的声明是冻结基线：之后工具增删只发差量，前缀不重写。
 		_initialTools ??= _promptDeclarations;
 		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(declared, out _dynamicSections));
@@ -5241,22 +5254,20 @@ public sealed partial class CodingAgentSession : IDisposable
 		var prompt = CurrentPromptMessage;
 		var projected = Session.BuildProjectedMessages();
 		var projectedIds = Session.BuildProjectedMessageIds();
-		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
-		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, prompt);
-		var dynamicSignature = string.Concat(
-			_dynamicSignature,
-			"\u0002",
-			_extensionSignature,
-			"\u0002",
-			ToolDeltaSignature(toolsAdded, toolsRemoved));
 		var revision = Session.Revision;
+		// 三段签名分开比，不拼成一整串：拼接每次都要把几十 KB 的章节复制一遍。
 		if (_projectedCache is { } cached && _projectedIdsCache is { } cachedIds &&
 			_projectedCacheRevision == revision &&
 			ReferenceEquals(_projectedCachePrompt, prompt) &&
-			string.Equals(_projectedCacheDynamic, dynamicSignature, StringComparison.Ordinal))
+			string.Equals(_projectedCacheDynamic, _dynamicSignature, StringComparison.Ordinal) &&
+			string.Equals(_projectedCacheExtension, _extensionSignature, StringComparison.Ordinal))
 		{
 			return (cached, cachedIds);
 		}
+
+		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
+		// 它依赖自 revision、提示词实例与声明；走到这里时这几项都已确认变化，所以放在命中判断之后算。
+		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, prompt);
 
 		// 只有未命中时才合并章节：命中路径不该为签名再遍历一遍几十 KB 的提示词。
 		var dynamicSections = CurrentDynamicSections();
@@ -5312,7 +5323,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		_projectedIdsCache = ids;
 		_projectedCacheRevision = revision;
 		_projectedCachePrompt = prompt;
-		_projectedCacheDynamic = dynamicSignature;
+		_projectedCacheDynamic = _dynamicSignature;
+		_projectedCacheExtension = _extensionSignature;
 		return (result, ids);
 	}
 
@@ -5351,48 +5363,76 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		var declared = _promptDeclarations;
+		var declaredNames = _promptDeclarationNames;
 		// 投影本身不含开头 system（宿主每次注入），回放要把当前提示词的初始声明一起算。
-		var replayed = Transcript.GetTools([prompt, .. projected]);
-		var added = declared
-			.Where(tool => !replayed.Any(existing => string.Equals(existing.Name, tool.Name, StringComparison.Ordinal)))
-			.ToList();
-		var addedNames = new HashSet<string>(added.Select(static tool => tool.Name), StringComparer.Ordinal);
-		var removed = replayed
-			.Where(tool => !declared.Any(declaredTool => string.Equals(declaredTool.Name, tool.Name, StringComparison.Ordinal)))
-			.Select(static tool => new PiWeft.Ai.ToolReference { Name = tool.Name })
-			.Where(reference => !addedNames.Contains(reference.Name))
-			.ToList();
-		return (added.Count > 0 ? added : null, removed.Count > 0 ? removed : null);
-	}
+		var replayedNames = ReplayedToolNames(projected, prompt);
 
-	/// 工具差量的签名。wire 只关心新增工具的名字与删除的名字。
-	private static string ToolDeltaSignature(
-		IReadOnlyList<PiWeft.Ai.Tool>? added,
-		IReadOnlyList<PiWeft.Ai.ToolReference>? removed)
-	{
-		if (added is null && removed is null)
+		List<PiWeft.Ai.Tool>? added = null;
+		for (var index = 0; index < declared.Count; index++)
 		{
-			return string.Empty;
-		}
-
-		var builder = new StringBuilder();
-		if (added is not null)
-		{
-			foreach (var tool in added)
+			var tool = declared[index];
+			if (!replayedNames.Contains(tool.Name))
 			{
-				builder.Append('+').Append(tool.Name).Append('\u0001');
+				(added ??= []).Add(tool);
 			}
 		}
 
-		if (removed is not null)
+		List<PiWeft.Ai.ToolReference>? removed = null;
+		foreach (var name in _replayedToolOrder)
+		{
+			if (!declaredNames.Contains(name))
+			{
+				(removed ??= []).Add(new PiWeft.Ai.ToolReference { Name = name });
+			}
+		}
+
+		return (added, removed);
+	}
+
+	/// 回放过的工具名。只记名字与顺序：差量需要的值都在当前声明里。
+	private HashSet<string> ReplayedToolNames(IReadOnlyList<Message> projected, SystemMessage prompt)
+	{
+		var revision = Session.Revision;
+		if (_replayedToolsRevision == revision && ReferenceEquals(_replayedToolsPrompt, prompt))
+		{
+			return _replayedToolNames;
+		}
+
+		var order = new Dictionary<string, byte>(StringComparer.Ordinal);
+		ApplyToolDeclaration(prompt, order);
+		foreach (var message in projected)
+		{
+			if (message is SystemMessage system)
+			{
+				ApplyToolDeclaration(system, order);
+			}
+		}
+
+		_replayedToolOrder = [.. order.Keys];
+		_replayedToolNames = new HashSet<string>(order.Keys, StringComparer.Ordinal);
+		_replayedToolsRevision = revision;
+		_replayedToolsPrompt = prompt;
+		return _replayedToolNames;
+	}
+
+	/// 按 Transcript.GetTools 的语义合并一条 system 的工具声明：先删后加，重加的名字排到末尾。
+	private static void ApplyToolDeclaration(SystemMessage system, Dictionary<string, byte> order)
+	{
+		if (system.ToolsRemoved is { Count: > 0 } removed)
 		{
 			foreach (var reference in removed)
 			{
-				builder.Append('-').Append(reference.Name).Append('\u0001');
+				order.Remove(reference.Name);
 			}
 		}
 
-		return builder.ToString();
+		if (system.ToolsAdded is { Count: > 0 } added)
+		{
+			foreach (var tool in added)
+			{
+				order[tool.Name] = 0;
+			}
+		}
 	}
 
 	private static string DynamicSignature(Dictionary<string, string?>? sections)

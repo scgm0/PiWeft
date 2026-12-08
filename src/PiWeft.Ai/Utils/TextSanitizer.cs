@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace PiWeft.Ai.Utils;
@@ -6,8 +7,27 @@ public static class TextSanitizer
 {
 	/// 丢弃落单的 UTF-16 代理项。含孤立代理项的请求会被 provider 拒绝或破坏，而这类字符正是
 	/// 流在码点中间被截断时产生的。
+	// 代理项全在一个连续区间里：一次向量化查找就能判掉绝大多数请求（提示词是几十 KB）。
+	private static readonly SearchValues<char> Surrogates = CreateSurrogates();
+
+	private static SearchValues<char> CreateSurrogates()
+	{
+		var chars = new char[0xE000 - 0xD800];
+		for (var i = 0; i < chars.Length; i++)
+		{
+			chars[i] = (char)(0xD800 + i);
+		}
+
+		return SearchValues.Create(chars);
+	}
+
 	public static string SanitizeSurrogates(string value)
 	{
+		if (value.AsSpan().IndexOfAny(Surrogates) < 0)
+		{
+			return value;
+		}
+
 		var needsWork = false;
 		for (var i = 0; i < value.Length; i++)
 		{

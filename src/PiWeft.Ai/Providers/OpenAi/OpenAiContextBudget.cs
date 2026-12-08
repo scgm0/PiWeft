@@ -31,7 +31,9 @@ internal static class OpenAiContextBudget
 
 	private static long Estimate(IReadOnlyList<Message> messages)
 	{
+		// 字符与图片都在这趟里数完：每请求都要过一遍全部历史，多一次遍历就多一次开销。
 		long chars = 0;
+		long images = 0;
 		foreach (var message in messages)
 		{
 			switch (message)
@@ -47,50 +49,67 @@ internal static class OpenAiContextBudget
 					}
 
 					break;
+
 				case UserMessage user:
-					chars += ContentChars(user.Content);
+					chars += ContentChars(user.Content, ref images);
 					break;
+
 				case AssistantMessage assistant:
 					foreach (var block in assistant.Content)
 					{
+						// ThinkingLength 直接读流式缓冲长度，Thinking 会把整段思考物化成字符串。
 						chars += block switch
 						{
 							TextContent text => text.TextLength,
-							ThinkingContent thinking => thinking.Thinking.Length,
+							ThinkingContent thinking => thinking.ThinkingLength,
 							ToolCall call => call.Name.Length + JsonSize(call.Arguments),
 							_ => 0,
 						};
+
+						if (block is ImageContent)
+						{
+							images++;
+						}
 					}
 
 					break;
+
 				case ToolResultMessage result:
-					chars += ContentChars(result.Content);
+					chars += ContentChars(result.Content, ref images);
 					break;
+
 				case CustomMessage custom:
-					chars += ContentChars(custom.Content);
+					chars += ContentChars(custom.Content, ref images);
 					break;
 			}
 		}
 
 		// 图片无法按字符估：每张按 1024 token 留余量，宁可少请求输出也不要 400。
-		var images = messages.Sum(static message => message switch
-		{
-			UserMessage user => user.Content.Blocks?.Count(static block => block is ImageContent) ?? 0,
-			ToolResultMessage result => result.Content.Count(static block => block is ImageContent),
-			_ => 0,
-		});
 		return chars / 4 + images * 1024L;
 	}
 
-	private static long ContentChars(MessageContent content) =>
-		content.Blocks is { Count: > 0 } blocks
-			? blocks.Sum(static block => block switch
+	private static long ContentChars(MessageContent content, ref long images) =>
+		content.Blocks is { Count: > 0 } blocks ? ContentChars(blocks, ref images) : content.Text?.Length ?? 0;
+
+	private static long ContentChars(IReadOnlyList<ContentBlock> blocks, ref long images)
+	{
+		long chars = 0;
+		for (var index = 0; index < blocks.Count; index++)
+		{
+			switch (blocks[index])
 			{
-				TextContent text => text.TextLength,
-				ImageContent => 0,
-				_ => 0,
-			})
-			: content.Text?.Length ?? 0;
+				case TextContent text:
+					chars += text.TextLength;
+					break;
+
+				case ImageContent:
+					images++;
+					break;
+			}
+		}
+
+		return chars;
+	}
 
 	/// 估算一个 JSON 节点序列化后的字符数，不分配字符串：每个请求都要过一遍全部工具参数与调用参数，
 	/// <c>ToJsonString()</c> 会给每个调用分配一份完整副本。
@@ -107,12 +126,4 @@ internal static class OpenAiContextBudget
 		JsonObject obj => 2 + obj.Sum(static pair => pair.Key.Length + 4 + JsonSize(pair.Value)),
 		_ => 8,
 	};
-
-	private static long ContentChars(IReadOnlyList<ContentBlock> blocks) =>
-		blocks.Sum(static block => block switch
-		{
-			TextContent text => text.TextLength,
-			ImageContent => 0,
-			_ => 0,
-		});
 }

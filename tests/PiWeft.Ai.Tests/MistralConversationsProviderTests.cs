@@ -176,6 +176,42 @@ public class MistralConversationsProviderTests
 	}
 
 	[Fact]
+	public async Task ReasoningOffOmitsThePromptModeField()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(ArrayContentBody) };
+		var provider = new MistralConversationsProvider(new HttpClient(handler));
+
+		await foreach (var _ in provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Off }))
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		Assert.False(document.RootElement.TryGetProperty("prompt_mode", out _));
+		Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+	}
+
+	[Fact]
+	public async Task ReasoningEffortWithoutAMapSendsPromptModeReasoning()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(ArrayContentBody) };
+		var provider = new MistralConversationsProvider(new HttpClient(handler));
+
+		await foreach (var _ in provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Low }))
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		Assert.Equal("reasoning", document.RootElement.GetProperty("prompt_mode").GetString());
+		Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+	}
+
+	[Fact]
 	public async Task ErrorFinishReasonIsRetryable()
 	{
 		const string body = """
@@ -241,5 +277,10 @@ public class MistralConversationsProviderTests
 		Assert.Equal("low", MistralConversationsProvider.ResolveReasoningEffort(mapped, new StreamOptions { ThinkingLevel = ThinkingLevels.Low }));
 		Assert.Equal("high", MistralConversationsProvider.ResolveReasoningEffort(mapped, new StreamOptions { ThinkingLevel = "max" }));
 		Assert.Null(MistralConversationsProvider.ResolveReasoningEffort(Model() with { Reasoning = false }, new StreamOptions()));
+		// off 且映射表没有 off 档：pi 不发档位字段。
+		Assert.Null(MistralConversationsProvider.ResolveReasoningEffort(mapped, new StreamOptions { ThinkingLevel = ThinkingLevels.Off }));
+		// 映射表显式给了 off 档时照常发映射值。
+		var withOff = Model() with { ThinkingLevelMap = new Dictionary<string, string> { [ThinkingLevels.Off] = "none" } };
+		Assert.Equal("none", MistralConversationsProvider.ResolveReasoningEffort(withOff, new StreamOptions { ThinkingLevel = ThinkingLevels.Off }));
 	}
 }

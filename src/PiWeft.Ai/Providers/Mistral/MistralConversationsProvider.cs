@@ -132,6 +132,7 @@ public sealed class MistralConversationsProvider : IApiProvider
 				writer.WriteNumber("temperature", temperature);
 			}
 
+			// off 且没有级别映射时 ResolveReasoningEffort 返回 null，这里只剩真正要发的档位。
 			if (reasoningEffort is not null)
 			{
 				// 带思考级别映射的模型用 reasoning_effort，其它用 prompt_mode。
@@ -141,7 +142,7 @@ public sealed class MistralConversationsProvider : IApiProvider
 				}
 				else
 				{
-					writer.WriteString("prompt_mode", reasoningEffort == ThinkingLevels.Off ? "reasoning" : "reasoning");
+					writer.WriteString("prompt_mode", "reasoning");
 				}
 			}
 
@@ -246,12 +247,13 @@ public sealed class MistralConversationsProvider : IApiProvider
 		}
 
 		var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
-		if (model.ThinkingLevelMap?.TryGetValue(level, out var mapped) == true)
+		if (model.ThinkingLevelMap is { Count: > 0 } map)
 		{
-			return mapped;
+			// 映射表缺 off 就等于关掉思考：pi 此时不发任何档位字段。
+			return map.TryGetValue(level, out var mapped) ? mapped : null;
 		}
 
-		return level;
+		return level == ThinkingLevels.Off ? null : level;
 	}
 
 	private static void PushFailure(

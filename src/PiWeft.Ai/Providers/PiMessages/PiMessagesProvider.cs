@@ -179,7 +179,7 @@ public sealed class PiMessagesProvider : IApiProvider
 			writer.WriteEndObject();
 		}, Transcript.EstimateRequestBytes(context.Messages, context.Tools));
 
-		options.NotifyRequestPayload(bytes.Span, model);
+		// 与其余 provider 同序：先把改写结果落定，再把它当请求体通知观察者。
 		if (options.OnPayload is { } onPayload)
 		{
 			var node = JsonNode.Parse(bytes.Span);
@@ -188,6 +188,8 @@ public sealed class PiMessagesProvider : IApiProvider
 				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
 			}
 		}
+
+		options.NotifyRequestPayload(bytes.Span, model);
 
 		var baseUrl = ProviderEnvironment.ExpandBaseUrl(model.Provider, model.BaseUrl).TrimEnd('/');
 		var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/messages")

@@ -90,7 +90,23 @@ public sealed record Model
 
 	public int MaxTokens { get; init; }
 
-	public bool SupportsImages => Input.Contains("image", StringComparer.Ordinal);
+	// Input 是 init 属性，with 复制会把两个字段一起搬走；引用一变就重算，所以不会取到旧值。
+	private IReadOnlyList<string>? _supportsImagesInput;
+	private bool _supportsImages;
+
+	public bool SupportsImages
+	{
+		get
+		{
+			if (!ReferenceEquals(_supportsImagesInput, Input))
+			{
+				_supportsImagesInput = Input;
+				_supportsImages = Input.Contains("image", StringComparer.Ordinal);
+			}
+
+			return _supportsImages;
+		}
+	}
 }
 
 public static class ThinkingLevels

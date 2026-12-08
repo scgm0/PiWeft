@@ -9,12 +9,15 @@ public static class AcpTags
 	public const string Open = "<acp ";
 	public const string Close = "</acp>";
 
+	/// 截断的闭标签。写成常量，避免每次切片都生成新的空串。
+	private const string CloseHead = "</acp";
+
 	/// 去掉正文里的标签；成对标签包着引用时整段删除，包着正文时保留正文。
 	public static string Strip(string text)
 	{
 		var open = text.IndexOf(Open, StringComparison.OrdinalIgnoreCase);
 		var loneClose = text.IndexOf(Close, StringComparison.OrdinalIgnoreCase);
-		var partialClose = text.IndexOf(Close[..^1], StringComparison.OrdinalIgnoreCase);
+		var partialClose = text.IndexOf(CloseHead, StringComparison.OrdinalIgnoreCase);
 		if (open < 0 && loneClose < 0 && partialClose < 0)
 		{
 			return text;
@@ -36,7 +39,7 @@ public static class AcpTags
 			var close = text.IndexOf(Close, openEnd + 1, StringComparison.OrdinalIgnoreCase);
 			if (close < 0)
 			{
-				var truncatedClose = text.IndexOf(Close[..^1], openEnd + 1, StringComparison.OrdinalIgnoreCase);
+				var truncatedClose = text.IndexOf(CloseHead, openEnd + 1, StringComparison.OrdinalIgnoreCase);
 				if (truncatedClose >= 0)
 				{
 					var truncatedBody = text[(openEnd + 1)..truncatedClose];
@@ -76,7 +79,7 @@ public static class AcpTags
 		var tail = start == 0 ? text : builder.Append(text, start, text.Length - start).ToString();
 		return tail
 			.Replace(Close, string.Empty, StringComparison.OrdinalIgnoreCase)
-			.Replace(Close[..^1], string.Empty, StringComparison.OrdinalIgnoreCase);
+			.Replace(CloseHead, string.Empty, StringComparison.OrdinalIgnoreCase);
 	}
 
 	/// 同一消息重复打标签时，删掉开头属于引用或旧引用的标签。

@@ -92,7 +92,7 @@ public sealed class AnthropicProvider : IApiProvider
 					}
 				}
 
-				using var request = BuildRequest(model, bytes, messages, options, apiKey, nativeToolChanges, threadSessionId is not null);
+				using var request = BuildRequest(model, bytes, messages, options, apiKey, nativeToolChanges, threadSessionId is not null, tools.Count > 0);
 				// 这是请求体（模型请求快照的观测点），不是流式事件。
 				options.NotifyRequestPayload(bytes.Span, model);
 
@@ -287,7 +287,8 @@ public sealed class AnthropicProvider : IApiProvider
 		StreamOptions options,
 		string apiKey,
 		bool nativeToolChanges,
-		bool messageThreads)
+		bool messageThreads,
+		bool hasTools)
 	{
 		var isAnthropicOAuth = apiKey.StartsWith("sk-ant-oat", StringComparison.Ordinal);
 
@@ -356,7 +357,7 @@ public sealed class AnthropicProvider : IApiProvider
 			betas.Add(MessageThreadsBeta);
 		}
 
-		if (Transcript.GetTools(messages).Count > 0 &&
+		if (hasTools &&
 			!ModelCompat.FlagOr(model, "supportsEagerToolInputStreaming", true))
 		{
 			// 不支持逐工具 eager_input_streaming 的端点退回旧版细化工具流式 beta。

@@ -153,7 +153,8 @@ internal static class OpenAiResponsesWire
 		var leadingSystemSeen = false;
 		var declaredAdditionalTools = false;
 		// 宣告过移除、之后没有重新声明的工具。additional_tools 项不能删除工具，只能靠文本提示。
-		var unavailableTools = new HashSet<string>(StringComparer.Ordinal);
+		// 输出顺序按宣告顺序：这段文本进请求前缀，顺序变一次缓存就失效。
+		var unavailableTools = new List<string>();
 		foreach (var message in messages)
 		{
 			switch (message)
@@ -211,7 +212,10 @@ internal static class OpenAiResponsesWire
 							text = JoinBlocks(text, RenderToolRemovalNotice(removed));
 							foreach (var name in removed)
 							{
-								unavailableTools.Add(name);
+								if (!unavailableTools.Contains(name))
+								{
+									unavailableTools.Add(name);
+								}
 							}
 						}
 					}

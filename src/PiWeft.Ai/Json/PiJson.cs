@@ -54,7 +54,9 @@ public static class PiJson
 
 	/// 内容块列表的源生成序列化；扩展事件与工具结果都走这里，避免 AOT 反射警告。
 	public static JsonNode? SerializeBlocks(IReadOnlyList<ContentBlock> blocks) =>
-		JsonSerializer.SerializeToNode(blocks.ToList(), PiJsonContext.Default.ListContentBlock);
+		JsonSerializer.SerializeToNode(
+			blocks as List<ContentBlock> ?? blocks.ToList(),
+			PiJsonContext.Default.ListContentBlock);
 
 	/// 读回扩展返回的内容块列表；不是数组时调用方应视为未修改。
 	public static List<ContentBlock>? DeserializeBlocks(string json) =>

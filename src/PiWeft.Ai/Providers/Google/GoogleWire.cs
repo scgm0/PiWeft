@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai.Utils;
@@ -36,6 +37,7 @@ internal static class GoogleWire
 
 		// 工具表与 toolConfig 判定共用一次；严格模式只看模型，与具体工具无关。
 		var supportsStrictMode = SupportsStrictToolSampling(model);
+		var anyStrictTool = false;
 		if (tools.Count > 0)
 		{
 			writer.WritePropertyName("tools");
@@ -46,6 +48,7 @@ internal static class GoogleWire
 			foreach (var tool in tools)
 			{
 				var strict = ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode);
+				anyStrictTool |= strict == true;
 				writer.WriteStartObject();
 				writer.WriteString("name", tool.Name);
 				writer.WriteString("description", tool.Description);
@@ -75,8 +78,7 @@ internal static class GoogleWire
 			writer.WriteEndObject();
 			writer.WriteEndObject();
 		}
-		else if (tools.Count > 0 && tools.Any(tool =>
-			ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode) == true))
+		else if (anyStrictTool)
 		{
 			// 有严格工具时必须用 VALIDATED 模式：否则 Gemini 不会真的执行受约束解码。
 			writer.WritePropertyName("toolConfig");
@@ -458,11 +460,20 @@ internal static class GoogleWire
 		return digits > 0 ? major : null;
 	}
 
+	// 改写结果只取决于源 schema，按实例缓存：与 StrictSchemas 同法，源 schema 构造后不再修改。
+	private static readonly ConditionalWeakTable<JsonObject, JsonObject> ConstAsEnumSchemas = new();
+
 	/// Gemini 忽略 parametersJsonSchema 里的 <c>const</c>：字符串/数字常量改写成单值 enum。
-	private static JsonNode RewriteConstAsEnum(JsonObject schema)
+	private static JsonObject RewriteConstAsEnum(JsonObject schema)
 	{
+		if (ConstAsEnumSchemas.TryGetValue(schema, out var cached))
+		{
+			return cached;
+		}
+
 		var cloned = (JsonObject)schema.DeepClone();
 		Rewrite(cloned);
+		ConstAsEnumSchemas.AddOrUpdate(schema, cloned);
 		return cloned;
 
 		static void Rewrite(JsonNode? node)
