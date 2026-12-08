@@ -37,6 +37,9 @@ internal static class AnthropicThreads
 	}
 
 	private static readonly Dictionary<string, object> State = new(StringComparer.Ordinal);
+	// 淘汰要按插入顺序：Dictionary 的 Remove 再 Add 会复用空槽，枚举首键不一定是「最旧」。
+	private static readonly Dictionary<string, LinkedListNode<string>> OrderNodes = new(StringComparer.Ordinal);
+	private static readonly LinkedList<string> Order = [];
 	private static readonly Lock Gate = new();
 
 	/// 服务器拒绝续接时返回 <c>thread_not_found</c> 等错误码，重发一次新 thread 即可恢复。
@@ -69,7 +72,7 @@ internal static class AnthropicThreads
 	{
 		lock (Gate)
 		{
-			State.Remove(sessionId);
+			Forget(sessionId);
 		}
 	}
 
@@ -94,7 +97,7 @@ internal static class AnthropicThreads
 		{
 			lock (Gate)
 			{
-				State.Remove(sessionId);
+				Forget(sessionId);
 			}
 
 			prefixCount = entry.PrefixCount;
@@ -291,17 +294,23 @@ internal static class AnthropicThreads
 	{
 		lock (Gate)
 		{
-			State.Remove(sessionId);
+			Forget(sessionId);
 			State[sessionId] = value;
-			if (State.Count > MaxSessions)
+			OrderNodes[sessionId] = Order.AddLast(sessionId);
+			// 最旧的会话先丢：它的 thread 在服务器上大概率也已经过期。
+			while (State.Count > MaxSessions && Order.First is { } oldest)
 			{
-				// 最旧的会话先丢：它的 thread 在服务器上大概率也已经过期。
-				using var enumerator = State.Keys.GetEnumerator();
-				if (enumerator.MoveNext() && enumerator.Current is { } oldest)
-				{
-					State.Remove(oldest);
-				}
+				Forget(oldest.Value);
 			}
+		}
+	}
+
+	private static void Forget(string sessionId)
+	{
+		State.Remove(sessionId);
+		if (OrderNodes.Remove(sessionId, out var node))
+		{
+			Order.Remove(node);
 		}
 	}
 }

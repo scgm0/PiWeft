@@ -208,6 +208,12 @@ public static class Transcript
 					total += EstimateBlocks(result.Content);
 					break;
 
+				case CustomMessage custom:
+					total += custom.Content.IsText
+						? EstimateText(custom.Content.Text)
+						: EstimateBlocks(custom.Content.Blocks);
+					break;
+
 				case SystemMessage system:
 					// 中段 system 只带章节、正文为空：按渲染后的文本估，否则缓冲区会估小一半。
 					total += system.Sections is { Count: > 0 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Providers.PiMessages;
 using Xunit;
@@ -120,6 +121,33 @@ public class PiMessagesProviderTests
 		Assert.Equal(3, message.Usage.CacheRead);
 		Assert.Equal(1, message.Usage.CacheWrite);
 		Assert.Equal(20, message.Usage.TotalTokens);
+	}
+
+	[Fact]
+	public async Task NotifiesTheRewrittenPayload()
+	{
+		// 与其余 provider 同序：改写先落定，观察者看到的是真正发出去的请求体。
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new PiMessagesProvider(new HttpClient(handler));
+		var observed = new List<string?>();
+
+		await foreach (var _ in provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions
+			{
+				ApiKey = "test-key",
+				OnPayload = (node, _) =>
+				{
+					((JsonObject)node)["marker"] = "rewritten";
+					return node;
+				},
+				OnProviderRequestPayload = (node, _) => observed.Add(node["marker"]?.GetValue<string>()),
+			}))
+		{
+		}
+
+		Assert.Equal(["rewritten"], observed);
 	}
 
 	[Fact]
