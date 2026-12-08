@@ -130,6 +130,8 @@ public static class FileTools
 		// pi 用 Buffer.toString("utf-8") 读文本：BOM 会作为 U+FEFF 留在正文里，
 		// 而 File.ReadAllText 会静默吃掉它。大文件不能整份读进内存：��保留会显示的行，
 		// 其余只计数；取消在解码块之间检查。
+		// 读内容之前取戳：读完再取会把读期间的并发改动记成「我看到的版本」。
+		var stamp = readState is null ? null : FileReadState.Capture(absolutePath);
 		var startLine = offset is { } o ? Math.Max(0, o - 1) : 0;
 		var startLineDisplay = startLine + 1;
 		var selectedLines = SelectLines(
@@ -147,7 +149,10 @@ public static class FileTools
 
 		// 只记「这一轮看过它」：之后的 edit/write 拿它判断文件有没有被外部改过。
 		// 截断过的读也记：写之前的改动判断与读到多少行无关。
-		readState?.Remember(absolutePath);
+		if (readState is not null && stamp is { } seen)
+		{
+			readState.Remember(absolutePath, seen);
+		}
 
 		var truncation = selectedLines.Truncation;
 		int? userLimitedLines = limit is { } userLimit

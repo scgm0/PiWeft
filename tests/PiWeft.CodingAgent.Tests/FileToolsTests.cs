@@ -229,6 +229,43 @@ public class FileToolsTests : IDisposable
 	}
 
 	[Fact]
+	public void WriteAfterTheFileWasDeletedCreatesItAgain()
+	{
+		var state = new FileReadState();
+		var file = Path.Combine(_root, "gone.txt");
+		File.WriteAllText(file, "anchor");
+
+		Execute(FileTools.Read(_root, readState: state), new JsonObject { ["path"] = "gone.txt" });
+		// 读之后被外部工具删了（git clean、dotnet clean）：读过的内容也没了，不该拦新建。
+		File.Delete(file);
+
+		var result = Execute(FileTools.Write(_root, state), new JsonObject
+		{
+			["path"] = "gone.txt",
+			["content"] = "recreated",
+		});
+
+		Assert.False(result.IsError);
+		Assert.Equal("recreated", File.ReadAllText(file));
+	}
+
+	[Fact]
+	public void AnotherSpellingOfTheSamePathKeepsTheGuard()
+	{
+		var state = new FileReadState();
+		var file = Path.Combine(_root, "spelled.txt");
+		File.WriteAllText(file, "anchor");
+
+		Execute(FileTools.Read(_root, readState: state), new JsonObject { ["path"] = "spelled.txt" });
+		File.WriteAllText(file, "anchor plus something");
+
+		var result = Execute(FileTools.Edit(_root, state), EditArguments("./spelled.txt", "#1"));
+
+		Assert.True(result.IsError);
+		Assert.Contains("STALE_FILE", Text(result), StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void UnreadFilesStayWritable()
 	{
 		var file = Path.Combine(_root, "never-read.txt");

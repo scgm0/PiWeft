@@ -8,16 +8,26 @@ namespace PiWeft.CodingAgent.Tools;
 public sealed class FileReadState
 {
 	private readonly Lock _gate = new();
-	private readonly Dictionary<string, Stamp> _stamps = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, FileStamp> _stamps = new(StringComparer.Ordinal);
+
+	/// <summary>
+	/// 读内容之前先取一次戳。读完再取会把读期间的并发改动记成「我看到的版本」，
+	/// 之后的 edit 拿旧内容去比就判成没变。
+	/// </summary>
+	public static FileStamp? Capture(string absolutePath) => StampOf(absolutePath);
 
 	/// <summary>记下文件此刻的状态。文件不存在时什么都不记，由调用方报自己的错。</summary>
 	public void Remember(string absolutePath)
 	{
-		if (StampOf(absolutePath) is not { } stamp)
+		if (StampOf(absolutePath) is { } stamp)
 		{
-			return;
+			Remember(absolutePath, stamp);
 		}
+	}
 
+	/// <summary>记下读内容之前取到的那个戳。</summary>
+	public void Remember(string absolutePath, FileStamp stamp)
+	{
 		lock (_gate)
 		{
 			_stamps[Key(absolutePath)] = stamp;
@@ -27,7 +37,7 @@ public sealed class FileReadState
 	/// <summary>读过的文件是否已被外部改动。<see cref="FileReadVerdict.Never"/> 表示这一轮没读过，不拦。</summary>
 	public FileReadVerdict Verdict(string absolutePath)
 	{
-		Stamp? remembered;
+		FileStamp remembered;
 		lock (_gate)
 		{
 			if (!_stamps.TryGetValue(Key(absolutePath), out var stamp))
@@ -38,20 +48,23 @@ public sealed class FileReadState
 			remembered = stamp;
 		}
 
-		// 文件消失时交给调用方的存在性检查报「File not found」，这里只答「变了」。
-		return StampOf(absolutePath) is { } current && current == remembered.Value
-			? FileReadVerdict.Same
-			: FileReadVerdict.Changed;
+		// 文件已经不在了：读过的内容也随之消失，之后的新建不该被当成覆盖。
+		// 真的被删了而调用方要改，它自己的存在性检查会先报 File not found。
+		return StampOf(absolutePath) is { } current
+			? current == remembered ? FileReadVerdict.Same : FileReadVerdict.Changed
+			: FileReadVerdict.Never;
 	}
 
-	private static string Key(string absolutePath) => Path.GetFullPath(absolutePath);
+	// 与 FileMutationQueue 用同一套归一化：符号链接、Windows 大小写、./ 前缀
+	// 换一种写法不能变成另一个键，否则读记录对不上，保护静默失效。
+	private static string Key(string absolutePath) => FileMutationQueue.Canonical(absolutePath);
 
-	private static Stamp? StampOf(string absolutePath)
+	private static FileStamp? StampOf(string absolutePath)
 	{
 		try
 		{
 			var info = new FileInfo(absolutePath);
-			return info.Exists ? new Stamp(info.Length, info.LastWriteTimeUtc.Ticks) : null;
+			return info.Exists ? new FileStamp(info.Length, info.LastWriteTimeUtc.Ticks) : null;
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
 		{
@@ -59,9 +72,10 @@ public sealed class FileReadState
 			return null;
 		}
 	}
-
-	private readonly record struct Stamp(long Length, long WriteTicks);
 }
+
+/// <summary>一个文件在某一刻的可比对状态：长度与最后写入时刻。</summary>
+public readonly record struct FileStamp(long Length, long WriteTicks);
 
 /// <summary>这一轮对某个文件的读取记录相对当前状态的判定。</summary>
 public enum FileReadVerdict

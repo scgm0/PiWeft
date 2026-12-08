@@ -44,7 +44,7 @@ internal static class FileMutationQueue
 
 	/// 解析到真实路径：<c>./a</c>、符号链接与目标文件必须落在同一把锁上，
 	/// 否则换个写法就能绕过串行化。文件还不存在时用绝对路径当键。
-	private static string Canonical(string path)
+	internal static string Canonical(string path)
 	{
 		string full;
 		try
