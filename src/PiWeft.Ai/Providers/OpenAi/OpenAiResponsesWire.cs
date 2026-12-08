@@ -83,11 +83,16 @@ internal static class OpenAiResponsesWire
 			writer.WriteEndArray();
 		}
 
-		// 支持 additional_tools 的端点把工具声明全部放进 input：请求级列表留空，
-		// 工具增删只追加输入项，前缀（含首条 system）不重写。
-		var additionalTools = ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
-			&& ModelCompat.FlagOr(model, "supportsAdditionalTools", false);
-		var declaredTools = additionalTools ? [] : tools;
+		// 三种表达工具变化的方式（与 pi 的 getResponsesToolSupport 同序）：
+		// additional_tools 项能改不能删；tool search 项只能加；都没有时全靠请求级列表。
+		var midConvo = ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false);
+		var additionalTools = midConvo && ModelCompat.FlagOr(model, "supportsAdditionalTools", false);
+		var toolSearchAdditions = midConvo && !additionalTools && ModelCompat.FlagOr(model, "supportsToolSearch", false);
+		var declaredTools = additionalTools
+			? []
+			: toolSearchAdditions
+				? Transcript.ResolveFoldedTools(messages).Tools
+				: tools;
 
 		writer.WritePropertyName("input");
 		WriteInput(
@@ -97,6 +102,7 @@ internal static class OpenAiResponsesWire
 			systemPromptAsInputItem ? systemPrompt : null,
 			configurationUpdateEffort,
 			additionalTools,
+			toolSearchAdditions,
 			supportsStrictMode);
 
 		if (declaredTools.Count > 0)
@@ -136,6 +142,7 @@ internal static class OpenAiResponsesWire
 		string? leadingSystemText,
 		string? configurationUpdateEffort,
 		bool additionalTools = false,
+		bool toolSearchAdditions = false,
 		bool supportsStrictMode = false)
 	{
 		writer.WriteStartArray();
@@ -155,8 +162,10 @@ internal static class OpenAiResponsesWire
 		// 宣告过移除、之后没有重新声明的工具。additional_tools 项不能删除工具，只能靠文本提示。
 		// 输出顺序按宣告顺序：这段文本进请求前缀，顺序变一次缓存就失效。
 		var unavailableTools = new List<string>();
+		var messageIndex = -1;
 		foreach (var message in messages)
 		{
+			messageIndex++;
 			switch (message)
 			{
 				case SystemMessage system:
@@ -186,6 +195,13 @@ internal static class OpenAiResponsesWire
 							WriteResponseToolItems(writer, addedTools, supportsStrictMode);
 							writer.WriteEndObject();
 						}
+					}
+
+					if (toolSearchAdditions && system.ToolsAdded is { Count: > 0 } searchTools)
+					{
+						// 合成的工具搜索项：把「这一段工具已加载」写成一次已完成的客户端搜索，
+						// 模型据此拿到新声明，而请求级 tools 列表保持折叠后的集合。
+						WriteToolSearchItems(writer, searchTools, supportsStrictMode, messageIndex);
 					}
 
 					// 首条已作为 leadingSystemText 写过（若被调用方取走）。
@@ -291,7 +307,8 @@ internal static class OpenAiResponsesWire
 	private static void WriteResponseToolItems(
 		Utf8JsonWriter writer,
 		IReadOnlyList<Tool> tools,
-		bool supportsStrictMode)
+		bool supportsStrictMode,
+		bool deferLoading = false)
 	{
 		writer.WriteStartArray();
 		foreach (var tool in tools)
@@ -308,10 +325,86 @@ internal static class OpenAiResponsesWire
 				writer.WriteBoolean("strict", strict == true);
 			}
 
+			if (deferLoading)
+			{
+				// 工具搜索结果的工具声明默认延迟加载，声明本身只为让模型看见。
+				writer.WriteBoolean("defer_loading", true);
+			}
+
 			writer.WriteEndObject();
 		}
 
 		writer.WriteEndArray();
+	}
+
+	/// 合成一对工具搜索输入项：<c>call</c> 说明加载了什么，<c>output</c> 带上声明本身。
+	/// <c>execution: client</c> 与 <c>status: completed</c> 让模型把它当成已经发生过的客户端搜索。
+	private static void WriteToolSearchItems(
+		Utf8JsonWriter writer,
+		IReadOnlyList<Tool> tools,
+		bool supportsStrictMode,
+		int systemIndex)
+	{
+		var names = new string[tools.Count];
+		for (var index = 0; index < tools.Count; index++)
+		{
+			names[index] = tools[index].Name;
+		}
+
+		// call_id 必须让同一段声明在同一次历史里稳定：它进请求前缀，变了缓存就失效。
+		var callId = "pi_tool_load_" + ShortHash($"system:{systemIndex}:" + string.Join(',', names));
+
+		writer.WriteStartObject();
+		writer.WriteString("type", "tool_search_call");
+		writer.WriteString("call_id", callId);
+		writer.WriteString("execution", "client");
+		writer.WriteString("status", "completed");
+		writer.WritePropertyName("arguments");
+		writer.WriteStartObject();
+		writer.WriteString("query", string.Join(' ', names));
+		writer.WriteNumber("limit", names.Length);
+		writer.WriteEndObject();
+		writer.WriteEndObject();
+
+		writer.WriteStartObject();
+		writer.WriteString("type", "tool_search_output");
+		writer.WriteString("call_id", callId);
+		writer.WriteString("execution", "client");
+		writer.WriteString("status", "completed");
+		writer.WritePropertyName("tools");
+		WriteResponseToolItems(writer, tools, supportsStrictMode, deferLoading: true);
+		writer.WriteEndObject();
+	}
+
+	/// 与 pi 的 <c>shortHash</c> 同算法：32 位乘加，base36 输出。两边算出的 call_id 才能一致。
+	private static string ShortHash(string value)
+	{
+		var h1 = 0xdeadbeefu;
+		var h2 = 0x41c6ce57u;
+		foreach (var character in value)
+		{
+			h1 = unchecked((h1 ^ character) * 2654435761u);
+			h2 = unchecked((h2 ^ character) * 1597334677u);
+		}
+
+		h1 = unchecked((h1 ^ (h1 >> 16)) * 2246822507u) ^ unchecked((h2 ^ (h2 >> 13)) * 3266489909u);
+		h2 = unchecked((h2 ^ (h2 >> 16)) * 2246822507u) ^ unchecked((h1 ^ (h1 >> 13)) * 3266489909u);
+		return ToBase36(h2) + ToBase36(h1);
+	}
+
+	private static string ToBase36(uint value)
+	{
+		Span<char> buffer = stackalloc char[8];
+		var index = buffer.Length;
+		do
+		{
+			var digit = (int)(value % 36);
+			buffer[--index] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
+			value /= 36;
+		}
+		while (value > 0);
+
+		return new string(buffer[index..]);
 	}
 
 	private static string InstructionRole(Model model) =>
