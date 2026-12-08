@@ -5252,10 +5252,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		// The prompt is built once and only replaced when tools/resources rebuild it. Reusing the
 		// projected list also keeps the historical Message instances stable for incremental views.
 		var prompt = CurrentPromptMessage;
-		var projected = Session.BuildProjectedMessages();
-		var projectedIds = Session.BuildProjectedMessageIds();
 		var revision = Session.Revision;
 		// 三段签名分开比，不拼成一整串：拼接每次都要把几十 KB 的章节复制一遍。
+		// 命中时不再碰 Session：两次投影取用各要进一次会话锁，而界面每帧都会读这个属性。
 		if (_projectedCache is { } cached && _projectedIdsCache is { } cachedIds &&
 			_projectedCacheRevision == revision &&
 			ReferenceEquals(_projectedCachePrompt, prompt) &&
@@ -5264,6 +5263,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			return (cached, cachedIds);
 		}
+
+		var projected = Session.BuildProjectedMessages();
+		var projectedIds = Session.BuildProjectedMessageIds();
 
 		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
 		// 它依赖自 revision、提示词实例与声明；走到这里时这几项都已确认变化，所以放在命中判断之后算。
