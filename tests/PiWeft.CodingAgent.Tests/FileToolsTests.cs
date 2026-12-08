@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
+using PiWeft.Ai;
+using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Tools;
 using Xunit;
 
@@ -170,5 +172,96 @@ public class FileToolsTests : IDisposable
 		var tool = FileTools.Edit(_root);
 
 		Assert.Throws<FileNotFoundException>(() => Execute(tool, EditArguments("missing.txt", "#1")));
+	}
+
+	[Fact]
+	public void EditAfterAnExternalChangeIsRejected()
+	{
+		var state = new FileReadState();
+		var file = Path.Combine(_root, "stale.txt");
+		File.WriteAllText(file, "anchor\nfirst line\n");
+
+		Execute(FileTools.Read(_root, readState: state), new JsonObject { ["path"] = "stale.txt" });
+		// 内容变长、时间戳也换：另一种会话（或 bash、编辑器）改过的样子。
+		File.WriteAllText(file, "anchor\nfirst line\nsecond line\n");
+
+		var result = Execute(FileTools.Edit(_root, state), EditArguments("stale.txt", "#1"));
+
+		Assert.True(result.IsError);
+		Assert.Contains("STALE_FILE", Text(result), StringComparison.Ordinal);
+		Assert.DoesNotContain("anchor #1", File.ReadAllText(file), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void WriteAfterAnExternalChangeIsRejected()
+	{
+		var state = new FileReadState();
+		var file = Path.Combine(_root, "stale-write.txt");
+		File.WriteAllText(file, "anchor");
+
+		Execute(FileTools.Read(_root, readState: state), new JsonObject { ["path"] = "stale-write.txt" });
+		File.WriteAllText(file, "anchor plus something");
+
+		var result = Execute(FileTools.Write(_root, state), new JsonObject
+		{
+			["path"] = "stale-write.txt",
+			["content"] = "overwritten",
+		});
+
+		Assert.True(result.IsError);
+		Assert.Contains("STALE_FILE", Text(result), StringComparison.Ordinal);
+		Assert.Equal("anchor plus something", File.ReadAllText(file));
+	}
+
+	[Fact]
+	public void ReadingWithoutAChangeKeepsEditsAllowed()
+	{
+		var state = new FileReadState();
+		var file = Path.Combine(_root, "fresh.txt");
+		File.WriteAllText(file, "anchor");
+
+		Execute(FileTools.Read(_root, readState: state), new JsonObject { ["path"] = "fresh.txt" });
+
+		// 写完自己的改动之后会重新记一次，所以同一个会话里的第二次 edit 不该被自己拦。
+		Assert.False(Execute(FileTools.Edit(_root, state), EditArguments("fresh.txt", "#1")).IsError);
+		Assert.False(Execute(FileTools.Edit(_root, state), EditArguments("fresh.txt", "#2")).IsError);
+		Assert.Equal("anchor #2 #1", File.ReadAllText(file));
+	}
+
+	[Fact]
+	public void UnreadFilesStayWritable()
+	{
+		var file = Path.Combine(_root, "never-read.txt");
+		File.WriteAllText(file, "anchor");
+
+		Assert.False(Execute(FileTools.Edit(_root, new FileReadState()), EditArguments("never-read.txt", "#1")).IsError);
+	}
+
+	private static string Text(AgentToolResult result) =>
+		string.Join("\n", result.Content.OfType<TextContent>().Select(content => content.Text));
+
+	[Fact]
+	public void SessionEditToolUsesTheSessionsReadRecord()
+	{
+		var file = Path.Combine(_root, "wired.txt");
+		File.WriteAllText(file, "anchor");
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Session = SessionManager.InMemory(_root),
+			Tools = null,
+			Skills = [],
+			PromptTemplates = [],
+			Model = new Model { Id = "test", Provider = "test", ContextWindow = 128000 },
+			StreamFn = static (_, _, _) => throw new InvalidOperationException(),
+		});
+
+		Execute(session.Tools.Single(tool => tool.Name == "read"), new JsonObject { ["path"] = "wired.txt" });
+		File.WriteAllText(file, "anchor plus something");
+
+		var result = Execute(session.Tools.Single(tool => tool.Name == "edit"), EditArguments("wired.txt", "#1"));
+
+		Assert.True(result.IsError);
+		Assert.Contains("STALE_FILE", Text(result), StringComparison.Ordinal);
 	}
 }

@@ -281,6 +281,10 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private readonly Lazy<AgentTool>? _toolSearch;
 
+	// 会话级的读记录：read 记下文件当时的长度与修改时间，edit/write 在它之后才发现
+	// 文件被外部改过就拒绝覆盖。跨会话不共享，因为别的会话改了同一文件正是要拦的情况。
+	private readonly FileReadState _fileReadState = new();
+
 	private const string ToolLoadEntryType = "tool-load";
 
 	private readonly Func<BeforeToolCallContext, CancellationToken, ValueTask<BeforeToolCallResult?>>? _userBeforeToolCall;
@@ -605,7 +609,15 @@ public sealed partial class CodingAgentSession : IDisposable
 			else if (builtins[index].Tool.Name == "read")
 			{
 				// read 需要模型能力来判断是否给出非 vision 提示；图片识别本身按 magic bytes。
-				builtins[index] = builtins[index] with { Tool = FileTools.Read(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize) };
+				builtins[index] = builtins[index] with { Tool = FileTools.Read(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize, _fileReadState) };
+			}
+			else if (builtins[index].Tool.Name == "edit")
+			{
+				builtins[index] = builtins[index] with { Tool = FileTools.Edit(Cwd, _fileReadState) };
+			}
+			else if (builtins[index].Tool.Name == "write")
+			{
+				builtins[index] = builtins[index] with { Tool = FileTools.Write(Cwd, _fileReadState) };
 			}
 		}
 
@@ -5629,7 +5641,18 @@ public sealed partial class CodingAgentSession : IDisposable
 					continue;
 				case "read":
 					rebuilt.Add(known.TryGetValue(tool.Name, out var readDescribed)
-						? readDescribed with { Tool = FileTools.Read(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize) }
+						? readDescribed with { Tool = FileTools.Read(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize, _fileReadState) }
+						: new BuiltinTool(tool, tool.Description, []));
+					continue;
+				// edit/write 与 read 共用会话的读记录：MCP 刷新重建工具集时也要重新绑定。
+				case "edit":
+					rebuilt.Add(known.TryGetValue(tool.Name, out var editDescribed)
+						? editDescribed with { Tool = FileTools.Edit(Cwd, _fileReadState) }
+						: new BuiltinTool(tool, tool.Description, []));
+					continue;
+				case "write":
+					rebuilt.Add(known.TryGetValue(tool.Name, out var writeDescribed)
+						? writeDescribed with { Tool = FileTools.Write(Cwd, _fileReadState) }
 						: new BuiltinTool(tool, tool.Description, []));
 					continue;
 			}

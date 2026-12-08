@@ -10,7 +10,7 @@ namespace PiWeft.CodingAgent.Tools;
 
 public static class FileTools
 {
-	public static AgentTool Read(string cwd, Func<Model?>? model = null, Func<bool>? autoResize = null) => new()
+	public static AgentTool Read(string cwd, Func<Model?>? model = null, Func<bool>? autoResize = null, FileReadState? readState = null) => new()
 	{
 		Name = "read",
 		Label = "read",
@@ -32,14 +32,15 @@ public static class FileTools
 		ConstrainedSampling = PiWeft.Ai.ConstrainedSampling.JsonSchema(),
 		// 读文件本身是同步 IO，图片还要解码/缩放：放到线程池，别在内核把工具调用
 		// 同步跑在桌面 UI 线程上时卡住整窗（一张 12MP 照片要几百毫秒）。
-		Execute = invocation => Task.Run(() => ReadFile(cwd, invocation, model, autoResize)),
+		Execute = invocation => Task.Run(() => ReadFile(cwd, invocation, model, autoResize, readState)),
 	};
 
 	private static AgentToolResult ReadFile(
 		string cwd,
 		AgentToolInvocation invocation,
 		Func<Model?>? model,
-		Func<bool>? autoResize)
+		Func<bool>? autoResize,
+		FileReadState? readState)
 	{
 		ThrowIfAborted(invocation.CancellationToken);
 		var path = RequiredString(invocation, "path");
@@ -143,6 +144,10 @@ public static class FileTools
 			return AgentToolResult.Error(
 				$"Offset {offset} is beyond end of file ({totalFileLines} lines total)");
 		}
+
+		// 只记「这一轮看过它」：之后的 edit/write 拿它判断文件有没有被外部改过。
+		// 截断过的读也记：写之前的改动判断与读到多少行无关。
+		readState?.Remember(absolutePath);
 
 		var truncation = selectedLines.Truncation;
 		int? userLimitedLines = limit is { } userLimit
@@ -350,7 +355,7 @@ public static class FileTools
 			}),
 	};
 
-	public static AgentTool Write(string cwd) => new()
+	public static AgentTool Write(string cwd, FileReadState? readState = null) => new()
 	{
 		Name = "write",
 		Label = "write",
@@ -366,7 +371,7 @@ public static class FileTools
 			["required"] = new JsonArray("path", "content"),
 		},
 		ConstrainedSampling = PiWeft.Ai.ConstrainedSampling.JsonSchema(),
-		Execute = invocation => Task.FromResult(WriteFile(cwd, invocation)),
+		Execute = invocation => Task.FromResult(WriteFile(cwd, invocation, readState)),
 	};
 
 	/// 就地写入（与 pi 的 <c>fs.writeFile</c> 同语义）：打开现有的 inode、截断、写满。
@@ -411,27 +416,39 @@ public static class FileTools
 
 	private const int WriteChunkChars = 16 * 1024;
 
-	private static AgentToolResult WriteFile(string cwd, AgentToolInvocation invocation)
+	private static AgentToolResult WriteFile(string cwd, AgentToolInvocation invocation, FileReadState? readState)
 	{
 		var path = RequiredString(invocation, "path");
 		var content = RequiredString(invocation, "content");
 		var absolutePath = ToolPaths.ResolveToCwd(path, cwd);
 
-		FileMutationQueue.Mutate(absolutePath, () =>
+		return FileMutationQueue.Mutate(absolutePath, () =>
 		{
 			ThrowIfAborted(invocation.CancellationToken);
 			EnsureWritableIfExisting(absolutePath, path);
+			if (IsStale(readState, absolutePath))
+			{
+				return StaleResult(path);
+			}
+
 			ToolPaths.EnsureParentDirectory(absolutePath);
 			WriteInPlace(absolutePath, content);
+			readState?.Remember(absolutePath);
+			return new AgentToolResult
+			{
+				Content = [new TextContent { Text = $"Successfully wrote to {path}" }],
+			};
 		});
-
-		return new AgentToolResult
-		{
-			Content = [new TextContent { Text = $"Successfully wrote to {path}" }],
-		};
 	}
 
-	public static AgentTool Edit(string cwd) => new()
+	/// <summary>读过的文件在读过之后被改过：基于旧内容的写入会盖掉别人的改动。</summary>
+	private static bool IsStale(FileReadState? readState, string absolutePath) =>
+		readState?.Verdict(absolutePath) is FileReadVerdict.Changed;
+
+	private static AgentToolResult StaleResult(string path) => AgentToolResult.Error(
+		$"STALE_FILE: {path} changed after you read it. Read it again and redo this change against the current content.");
+
+	public static AgentTool Edit(string cwd, FileReadState? readState = null) => new()
 	{
 		Name = "edit",
 		Label = "edit",
@@ -472,10 +489,10 @@ public static class FileTools
 		},
 		PrepareArguments = PrepareEditArguments,
 		ConstrainedSampling = PiWeft.Ai.ConstrainedSampling.JsonSchema(),
-		Execute = invocation => Task.FromResult(EditFile(cwd, invocation)),
+		Execute = invocation => Task.FromResult(EditFile(cwd, invocation, readState)),
 	};
 
-	private static AgentToolResult EditFile(string cwd, AgentToolInvocation invocation)
+	private static AgentToolResult EditFile(string cwd, AgentToolInvocation invocation, FileReadState? readState)
 	{
 		var path = RequiredString(invocation, "path");
 		var absolutePath = ToolPaths.ResolveToCwd(path, cwd);
@@ -485,14 +502,15 @@ public static class FileTools
 
 		return FileMutationQueue.Mutate(
 			absolutePath,
-			() => ApplyEdits(path, absolutePath, arguments, invocation.CancellationToken));
+			() => ApplyEdits(path, absolutePath, arguments, invocation.CancellationToken, readState));
 	}
 
 	private static AgentToolResult ApplyEdits(
 		string path,
 		string absolutePath,
 		JsonObject arguments,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		FileReadState? readState)
 	{
 		if (!File.Exists(absolutePath))
 		{
@@ -501,6 +519,10 @@ public static class FileTools
 
 		ThrowIfAborted(cancellationToken);
 		EnsureWritableIfExisting(absolutePath, path);
+		if (IsStale(readState, absolutePath))
+		{
+			return StaleResult(path);
+		}
 
 		var editsNode = arguments["edits"] as JsonArray
 			?? throw new InvalidOperationException("edits must be an array");
@@ -530,6 +552,7 @@ public static class FileTools
 		var applied = EditDiff.ApplyEdits(withoutBom, normalized, edits, path);
 		var diff = EditDiff.DisplayDiff(applied.BaseContent, applied.NewContent);
 		WriteInPlace(absolutePath, hadBom ? "\uFEFF" + applied.FinalContent : applied.FinalContent);
+		readState?.Remember(absolutePath);
 		return new AgentToolResult
 		{
 			Content =
