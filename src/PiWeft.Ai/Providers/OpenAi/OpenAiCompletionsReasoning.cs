@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai.Json;
@@ -101,6 +102,74 @@ internal sealed record CompletionsReasoningReplay(
 		}
 
 		return opaque ?? firstWithText;
+	}
+
+	/// <summary>
+	/// 流式累积 <c>reasoning_details</c> 条目：同一条目续写时只往 StringBuilder 追加，
+	/// 收尾时才写回 JsonObject。逐段字符串拼接在长思考上是 O(n²)。
+	/// </summary>
+	internal sealed class DetailAccumulator
+	{
+		private JsonObject? _entry;
+		private StringBuilder? _text;
+		private StringBuilder? _summary;
+
+		/// <summary>追加一段 detail；形状或 index 变了先把上一条并入数组。</summary>
+		public void Append(JsonArray details, JsonObject detail)
+		{
+			if (_entry is not null && !IsSameEntry(_entry, detail))
+			{
+				Flush(details);
+			}
+
+			if (_entry is null)
+			{
+				_entry = (JsonObject)detail.DeepClone();
+				return;
+			}
+
+			switch (GetString(_entry, "type"))
+			{
+				case "reasoning.text":
+					(_text ??= new StringBuilder(GetString(_entry, "text"))).Append(GetString(detail, "text"));
+					if (detail["signature"] is not null)
+					{
+						_entry["signature"] ??= detail["signature"]!.DeepClone();
+					}
+
+					break;
+
+				case "reasoning.summary":
+					(_summary ??= new StringBuilder(GetString(_entry, "summary"))).Append(GetString(detail, "summary"));
+					break;
+			}
+
+			FillMissingCommonFields(_entry, detail);
+		}
+
+		/// <summary>把正在累积的条目并入数组；没有待并入条目时什么都不做。</summary>
+		public void Flush(JsonArray details)
+		{
+			if (_entry is null)
+			{
+				return;
+			}
+
+			if (_text is not null)
+			{
+				_entry["text"] = _text.ToString();
+			}
+
+			if (_summary is not null)
+			{
+				_entry["summary"] = _summary.ToString();
+			}
+
+			details.Add(_entry);
+			_entry = null;
+			_text = null;
+			_summary = null;
+		}
 	}
 
 	/// <summary>单条 <c>reasoning_details</c> 是否形状合法。</summary>

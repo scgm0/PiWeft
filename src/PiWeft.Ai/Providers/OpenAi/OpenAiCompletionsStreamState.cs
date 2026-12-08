@@ -19,6 +19,9 @@ internal sealed class OpenAiCompletionsStreamState
 	// Copilot 的 reasoning_opaque 与 OpenRouter 的 reasoning_details 只在流结束时写进思考块签名。
 	private string? _reasoningOpaque;
 	private JsonArray? _reasoningDetails;
+	private readonly CompletionsReasoningReplay.DetailAccumulator _reasoningDetailAccumulator = new();
+	/// 签名待重编码：details/opaque 变了但还没到出请求或收尾的时刻。
+	private bool _thinkingSignatureDirty;
 
 	private AssistantMessage _partial;
 	private int _textIndex = -1;
@@ -131,6 +134,7 @@ internal sealed class OpenAiCompletionsStreamState
 		}
 
 		EnsureStarted();
+		FlushThinkingSignature();
 
 		if (_textIndex >= 0 && _textIndex < _content.Count)
 		{
@@ -292,7 +296,7 @@ internal sealed class OpenAiCompletionsStreamState
 
 				EnsureThinkingBlock();
 				_reasoningDetails ??= [];
-				CompletionsReasoningReplay.AppendDetail(_reasoningDetails, detail);
+				_reasoningDetailAccumulator.Append(_reasoningDetails, detail);
 				UpdateThinkingSignature();
 			}
 		}
@@ -311,12 +315,32 @@ internal sealed class OpenAiCompletionsStreamState
 		Push(new ThinkingStartEvent { ContentIndex = _thinkingIndex, Partial = Snapshot() });
 	}
 
-	/// details 比 opaque 更完整，两者都有时只回放 details；opaque 与正文共用块，按块记录字段名。
+	/// 每来一个 reasoning 事件就把块刷成最新正文；签名只在 <see cref="Finish"/> 前编码一次。
+	/// 编码是整份 details 的序列化，逐 delta 做会让长思考的分配变成 O(n²)。
 	private void UpdateThinkingSignature()
 	{
 		if (_thinkingIndex < 0)
 		{
 			return;
+		}
+
+		_thinkingSignatureDirty = true;
+		_content[_thinkingIndex] = ThinkingContent.FromStreaming(_thinking, _thinkingSignature);
+	}
+
+	/// details 比 opaque 更完整，两者都有时只回放 details；opaque 与正文共用块，按块记录字段名。
+	private void FlushThinkingSignature()
+	{
+		if (!_thinkingSignatureDirty || _thinkingIndex < 0 || _thinkingIndex >= _content.Count)
+		{
+			return;
+		}
+
+		_thinkingSignatureDirty = false;
+		if (_reasoningDetails is { } pendingDetails)
+		{
+			// 最后一段 detail 还在累积器里，先并入数组再判有没有内容。
+			_reasoningDetailAccumulator.Flush(pendingDetails);
 		}
 
 		_thinkingSignature = _reasoningDetails is { Count: > 0 } details

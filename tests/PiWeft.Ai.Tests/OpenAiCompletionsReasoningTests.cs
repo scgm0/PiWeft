@@ -167,6 +167,39 @@ public class OpenAiCompletionsReasoningTests
 	}
 
 	[Fact]
+	public void DetailAccumulatorProducesTheSameArrayAsAppendDetail()
+	{
+		// 累积器只换了合并的存储方式（StringBuilder），条目切分与字段合并必须与 AppendDetail 一致。
+		System.Text.Json.Nodes.JsonObject[] sequence =
+		[
+			new() { ["type"] = "reasoning.text", ["text"] = "a", ["index"] = 0 },
+			new() { ["type"] = "reasoning.text", ["text"] = "b", ["index"] = 0, ["signature"] = "sig" },
+			new() { ["type"] = "reasoning.summary", ["summary"] = "s1", ["index"] = 0 },
+			new() { ["type"] = "reasoning.summary", ["summary"] = "s2", ["index"] = 0 },
+			new() { ["type"] = "reasoning.text", ["text"] = "c", ["index"] = 1 },
+			new() { ["type"] = "reasoning.text", ["text"] = "d", ["index"] = 0 },
+			new() { ["type"] = "reasoning.encrypted", ["data"] = "secret", ["index"] = 2 },
+		];
+
+		var expected = new System.Text.Json.Nodes.JsonArray();
+		foreach (var detail in sequence)
+		{
+			CompletionsReasoningReplay.AppendDetail(expected, detail);
+		}
+
+		var actual = new System.Text.Json.Nodes.JsonArray();
+		var accumulator = new CompletionsReasoningReplay.DetailAccumulator();
+		foreach (var detail in sequence)
+		{
+			accumulator.Append(actual, detail);
+		}
+
+		accumulator.Flush(actual);
+
+		Assert.Equal(expected.ToJsonString(), actual.ToJsonString());
+	}
+
+	[Fact]
 	public async Task CopilotOpaqueReasoningIsStoredAndReplayedWithTheText()
 	{
 		// Copilot 先流 reasoning_text，末尾补一个 reasoning_opaque；丢掉它，下一轮就续不上思考状态。

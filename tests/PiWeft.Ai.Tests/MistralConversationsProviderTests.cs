@@ -280,7 +280,7 @@ public class MistralConversationsProviderTests
 		// off 且映射表没有 off 档：pi 不发档位字段。
 		Assert.Null(MistralConversationsProvider.ResolveReasoningEffort(mapped, new StreamOptions { ThinkingLevel = ThinkingLevels.Off }));
 		// 映射表显式给了 off 档时照常发映射值。
-		var withOff = Model() with { ThinkingLevelMap = new Dictionary<string, string> { [ThinkingLevels.Off] = "none" } };
+		var withOff = Model() with { ThinkingLevelMap = new Dictionary<string, string?> { [ThinkingLevels.Off] = "none" } };
 		Assert.Equal("none", MistralConversationsProvider.ResolveReasoningEffort(withOff, new StreamOptions { ThinkingLevel = ThinkingLevels.Off }));
 	}
 }
