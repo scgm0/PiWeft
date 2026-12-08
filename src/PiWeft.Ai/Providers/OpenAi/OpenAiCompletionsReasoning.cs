@@ -165,7 +165,8 @@ internal sealed record CompletionsReasoningReplay(
 				_entry["summary"] = _summary.ToString();
 			}
 
-			details.Add(_entry);
+			// 显式转成 JsonNode 走非泛型重载：泛型 Add<T> 带裁剪/AOT 警告。
+			details.Add((JsonNode)_entry);
 			_entry = null;
 			_text = null;
 			_summary = null;
