@@ -332,6 +332,9 @@ public static partial class Strings
 	public const string SubagentWorktreeDiscardDetail =
 		"分支上的提交会一起删掉；需要保留就先应用改动或复制提交。";
 
+	public static string SubagentWorktreeBusy(string name) =>
+		$"子代理「{name}」还在这个副本里跑，先停掉再删。";
+
 	public static string SubagentWorktreeApplyConfirm(string name) =>
 		$"把子代理「{name}」的改动应用到主工作区？应用前会先打一个检查点。";
 
@@ -460,6 +463,10 @@ public static partial class Strings
 		SubagentState.Failed => "失败",
 		_ => "已停止",
 	};
+
+	/// 上一轮被进程退出打断就没有结果：与「正常停掉」区分开，否则会被当成做完了。
+	public static string SubagentStateText(SubagentRun run) =>
+		run.Interrupted ? $"{SubagentStateText(run.State)} · 被重启打断" : SubagentStateText(run.State);
 
 	public const string SubagentResumable = "可继续";
 

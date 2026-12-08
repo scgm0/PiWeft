@@ -442,7 +442,7 @@ internal sealed class SubagentCard
 			return Strings.SubagentQuestionState;
 		}
 
-		var phase = Strings.SubagentStateText(run.State);
+		var phase = Strings.SubagentStateText(run);
 		var status = run.Turns > 0 ? $"{phase} · {Strings.LinkedTurns(run.Turns)}" : phase;
 		if (run.DeliverySuppressed)
 		{

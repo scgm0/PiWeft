@@ -357,8 +357,16 @@ public sealed partial class MainWindow
 
 		var removed = 0;
 		var failed = 0;
+		var skipped = 0;
 		foreach (var entry in orphans)
 		{
+			// 父会话文件不在了不代表那一轮结束了：还在跑的写会落到副本里。
+			if (IsWorktreeInUse(entry.Path))
+			{
+				skipped++;
+				continue;
+			}
+
 			var result = await Task.Run(
 				() => GitWriter.WorktreeRemove(entry.Repository, entry.Path, entry.Branch)).ConfigureAwait(true);
 			if (result.Ok)
@@ -372,10 +380,14 @@ public sealed partial class MainWindow
 			}
 		}
 
-		Toasts.Show(this, failed == 0
-			? Strings.WorktreeCleanupDone(removed)
-			: Strings.WorktreeCleanupPartial(removed, failed));
+		Toasts.Show(this, skipped > 0
+			? Strings.WorktreeCleanupSkipped(removed, failed, skipped)
+			: failed == 0 ? Strings.WorktreeCleanupDone(removed) : Strings.WorktreeCleanupPartial(removed, failed));
 	}
+
+	/// <summary>这个副本路径上有没有没结束的子代理（任意一个打开的标签）。</summary>
+	private bool IsWorktreeInUse(string path) =>
+		_tabEntries.OfType<SessionTab>().Any(tab => tab.Session.Subagents?.ActiveRunsInWorktree(path).Count > 0);
 
 	/// 隔离副本的「应用」与「丢弃」：git 在后台跑，确认框与 toast 留在 UI 线程。
 	private async Task RunWorktreeActionAsync(SessionTab tab, SubagentRun run, WorktreeAction action)
@@ -390,6 +402,13 @@ public sealed partial class MainWindow
 		{
 			if (action == WorktreeAction.Discard)
 			{
+				// 副本在跑着的时候被删，之后每一次写都落到不存在的目录上。
+				if (tab.Session.Subagents?.ActiveRunsInWorktree(path) is { Count: > 0 } busy)
+				{
+					Toasts.Error(this, Strings.SubagentWorktreeBusy(busy[0]));
+					return;
+				}
+
 				if (!await MessageBox.ConfirmAsync(
 						Strings.SubagentWorktreeDiscardConfirm(run.Name),
 						detail: Strings.SubagentWorktreeDiscardDetail,
@@ -481,7 +500,25 @@ public sealed partial class MainWindow
 			throw new InvalidOperationException($"cannot create worktree: {added.Message}");
 		}
 
-				context.WorktreeBaseResolved?.Invoke(baseline.BaseCommit);
+		// 带上未提交改动时种子提交成了副本自己的基线：之后的 patch 只含子代理的改动。
+		var resolvedBase = baseline.BaseCommit;
+		if (context.CarryChanges)
+		{
+			var seeded = GitWriter.WorktreeSeed(baseline.Repository, path);
+			if (!seeded.Ok)
+			{
+				DiscardWorktree(new WorktreeLease(baseline.Repository, path, branch, baseline.BaseCommit));
+				throw new InvalidOperationException($"cannot carry uncommitted changes: {seeded.Message}");
+			}
+
+			var seededBase = GitWriter.WorktreeBase(path, "HEAD");
+			if (seededBase.Ok && seededBase.BaseCommit.Length > 0)
+			{
+				resolvedBase = seededBase.BaseCommit;
+			}
+		}
+
+		context.WorktreeBaseResolved?.Invoke(resolvedBase);
 		WorktreeRegistry.Record(new WorktreeEntry(
 			baseline.Repository,
 			path,
@@ -489,7 +526,7 @@ public sealed partial class MainWindow
 			context.Parent.Session.SessionFile ?? string.Empty,
 			context.Name,
 			DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
-		return new WorktreeLease(baseline.Repository, path, branch, baseline.BaseCommit);
+		return new WorktreeLease(baseline.Repository, path, branch, resolvedBase);
 	}
 
 	/// 失败回滚或用户丢弃时删副本与分支；只在后台线程调用。

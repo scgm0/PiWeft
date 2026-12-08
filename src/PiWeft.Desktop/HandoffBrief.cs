@@ -222,7 +222,7 @@ internal static class HandoffBrief
 		body.Append('\n').Append("## 子代理\n");
 		foreach (var run in runs)
 		{
-			body.Append("- ").Append(run.Name).Append(" · ").Append(Strings.SubagentStateText(run.State));
+			body.Append("- ").Append(run.Name).Append(" · ").Append(Strings.SubagentStateText(run));
 			if (run.Label.Length > 0)
 			{
 				body.Append(" · ").Append(SingleLine(run.Label, 120));

@@ -184,6 +184,44 @@ public sealed class GitWorktreeTests : IDisposable
 		Assert.True(GitWriter.WorktreeRemove(baseline.Repository, _worktree, "piweft/conflict").Ok);
 	}
 
+	[Fact]
+	public void SeedingCarriesUncommittedChangesIntoTheCopy()
+	{
+		Git("init", "--initial-branch=main");
+		File.WriteAllText(Path.Combine(_root, "a.txt"), "one\n");
+		File.WriteAllText(Path.Combine(_root, "b.txt"), "bee\n");
+		Git("add", "a.txt", "b.txt");
+		Git("-c", "user.name=piweft", "-c", "user.email=piweft@example.com", "commit", "-m", "init");
+
+		// 主工作区的未提交改动：一个已跟踪文件被改，一个未跟踪文件。
+		File.WriteAllText(Path.Combine(_root, "a.txt"), "changed\n");
+		File.WriteAllText(Path.Combine(_root, "new.txt"), "brand new\n");
+
+		var baseline = GitWriter.WorktreeBase(_root, "HEAD");
+		Assert.True(baseline.Ok, baseline.BaseCommit);
+		Assert.True(GitWriter.WorktreeAdd(baseline.Repository, _worktree, "piweft/seed", baseline.BaseCommit).Ok);
+
+		var seeded = GitWriter.WorktreeSeed(baseline.Repository, _worktree);
+		Assert.True(seeded.Ok, seeded.Message);
+		Assert.Equal("changed\n", File.ReadAllText(Path.Combine(_worktree, "a.txt")));
+		Assert.Equal("brand new\n", File.ReadAllText(Path.Combine(_worktree, "new.txt")));
+
+		// 种子改动提交成了副本自己的基线：工作树干净，基线前移。
+		var seededBase = GitWriter.WorktreeBase(_worktree, "HEAD");
+		Assert.True(seededBase.Ok, seededBase.BaseCommit);
+		Assert.NotEqual(baseline.BaseCommit, seededBase.BaseCommit);
+		Assert.Equal(string.Empty, GitWriter.WorktreeStat(_worktree, seededBase.BaseCommit).Text);
+
+		// 之后的 patch 只含子代理的改动，不会把父会话的未提交改动再带一遍。
+		File.WriteAllText(Path.Combine(_worktree, "b.txt"), "child\n");
+		var patch = GitWriter.WorktreePatch(_worktree, seededBase.BaseCommit);
+		Assert.True(patch.Ok, patch.Text);
+		Assert.Contains("b.txt", patch.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("a.txt", patch.Text, StringComparison.Ordinal);
+
+		Assert.True(GitWriter.WorktreeRemove(baseline.Repository, _worktree, "piweft/seed").Ok);
+	}
+
 	private void Git(params string[] arguments)
 	{
 		var startInfo = new ProcessStartInfo("git")

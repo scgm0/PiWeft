@@ -783,6 +783,86 @@ public static class GitWriter
 		}
 	}
 
+	/// <summary>
+	/// 把主工作区的未提交改动拷进一个刚建好的副本：已跟踪文件的差异走 patch，
+	/// 未跟踪文件逐个拷贝，最后提交成副本自己的基线。
+	/// </summary>
+	/// <remarks>
+	/// 提交这一步不是为了留历史：不提交的话，之后「应用改动」算出的 patch 会把父会话的未提交改动
+	/// 也带进主工作区，同一个改动叠两遍。提交后基线前移到种子 commit，patch 只含子代理的改动。
+	/// </remarks>
+	public static GitResult WorktreeSeed(string repository, string path)
+	{
+		var changed = false;
+		var diff = RunCapture(repository, ["diff", "--binary", "HEAD"], LocalTimeout);
+		if (!diff.Ok)
+		{
+			return Failure(diff);
+		}
+
+		if (diff.Stdout.Length > 0)
+		{
+			var applied = WorktreeApply(path, diff.Stdout);
+			if (!applied.Ok)
+			{
+				return applied;
+			}
+
+			changed = true;
+		}
+
+		var untracked = RunCapture(repository, ["ls-files", "--others", "--exclude-standard", "-z"], LocalTimeout);
+		if (!untracked.Ok)
+		{
+			return Failure(untracked);
+		}
+
+		foreach (var entry in untracked.Stdout.Split('\0'))
+		{
+			var relative = entry.Trim('\r', '\n');
+			if (relative.Length == 0)
+			{
+				continue;
+			}
+
+			var source = Path.GetFullPath(Path.Combine(repository, relative));
+			var target = Path.GetFullPath(Path.Combine(path, relative));
+			if (!File.Exists(source))
+			{
+				continue;
+			}
+
+			Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+			File.Copy(source, target, overwrite: true);
+			changed = true;
+		}
+
+		if (!changed)
+		{
+			return GitResult.Success();
+		}
+
+		lock (RepoLockFor(path))
+		{
+			var staged = RunCapture(path, ["add", "-A"], LocalTimeout);
+			if (!staged.Ok)
+			{
+				return Failure(staged);
+			}
+
+			// 用户可能没配提交身份：副本里的种子提交不是用户的提交，固定一个，不干扰全局配置。
+			var committed = RunCapture(
+				path,
+				[
+					"-c", "user.name=piweft",
+					"-c", "user.email=piweft@localhost",
+					"commit", "--no-verify", "--quiet", "-m", "piweft: carry uncommitted changes",
+				],
+				LocalTimeout);
+			return committed.Ok ? GitResult.Success(Strings.GitWorktreeSeeded) : Failure(committed);
+		}
+	}
+
 	private static GitResult Run(
 		string cwd,
 		string[] arguments,

@@ -342,6 +342,7 @@ public static class SubagentTools
 				Verify = verify,
 				Worktree = worktree,
 				WorktreeBase = worktreeBase is { Length: > 0 } ? worktreeBase : null,
+				CarryChanges = JsonArgs.Bool(invocation.Arguments["carry_changes"]) ?? false,
 			},
 			invocation.CancellationToken).ConfigureAwait(false);
 
@@ -615,6 +616,14 @@ public static class SubagentTools
 			{
 				["type"] = "string",
 				["description"] = "Optional base ref for the worktree; defaults to HEAD.",
+			},
+			["carry_changes"] = new JsonObject
+			{
+				["type"] = "boolean",
+				["description"] =
+					"With worktree: also copy the parent's uncommitted changes (tracked diffs and untracked files) " +
+					"into the new worktree, so the child starts from the current state instead of HEAD. " +
+					"The parent workspace is not touched.",
 			},
 		},
 		["required"] = new JsonArray("agent", "task"),

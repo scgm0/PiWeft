@@ -152,6 +152,12 @@ public sealed record SubagentRun
 	/// <summary>从会话条目恢复出来的历史运行，没有活会话。</summary>
 	public bool Restored { get; init; }
 
+	/// <summary>
+	/// 上次进程退出时这一轮还没收尾。恢复后状态仍归到 stopped/idle，
+	/// 但父会话不能把它当成「做完了」：它没留下结果。
+	/// </summary>
+	public bool Interrupted { get; init; }
+
 	/// <summary>是否真的在跑：启动中或运行中。</summary>
 	public bool IsActive => State is SubagentState.Starting or SubagentState.Running;
 
@@ -226,6 +232,9 @@ public sealed record SubagentStartRequest(string Agent, string Task, string? Nam
 
 	/// <summary>隔离副本的基线 ref；null 时用角色文件或 HEAD。</summary>
 	public string? WorktreeBase { get; init; }
+
+	/// <summary>把父工作区的未提交改动带进副本；只在 <see cref="Worktree"/> 时生效。</summary>
+	public bool CarryChanges { get; init; }
 }
 
 /// <summary>启动结果：成功时带名字与子会话 id。</summary>
@@ -280,6 +289,9 @@ public sealed record SubagentStartContext(
 
 	/// <summary>隔离副本的基线 ref；null 时 HEAD。</summary>
 	public string? WorktreeBase { get; init; }
+
+	/// <summary>把父工作区的未提交改动也拷进副本；<see cref="Worktree"/> 为 false 时忽略。</summary>
+	public bool CarryChanges { get; init; }
 
 	/// <summary>宿主解析出基线 commit 后回写；diff 钉在它上面，父仓库 HEAD 移动也不影响。</summary>
 	public Action<string>? WorktreeBaseResolved { get; init; }
@@ -1093,6 +1105,8 @@ public sealed class SubagentHub : IDisposable
 		var order = new List<string>();
 		var undelivered = new List<string>();
 		var forgotten = new HashSet<string>(StringComparer.Ordinal);
+		// 每个名字最后一条是什么条目：终态之前的都是没跑完的，恢复后要标成被打断。
+		var lastKind = new Dictionary<string, string>(StringComparer.Ordinal);
 		foreach (var entry in _owner.Session.Entries)
 		{
 			if (entry is not CustomEntry { CustomType: EntryType, Data: JsonObject data })
@@ -1106,6 +1120,8 @@ public sealed class SubagentHub : IDisposable
 			{
 				continue;
 			}
+
+			lastKind[name] = kind;
 
 			if (kind == "forgotten")
 			{
@@ -1316,6 +1332,16 @@ public sealed class SubagentHub : IDisposable
 		if (forgotten.Count > 0)
 		{
 			order.RemoveAll(forgotten.Contains);
+		}
+
+		// 最后一条是 start/started：进程在这一轮收尾前就退出了，它没留下结果。
+		// 从条目派生而不是另写一条标记，每次恢复重算，不会因为重启次数变多而变长。
+		foreach (var name in order)
+		{
+			if (lastKind.TryGetValue(name, out var kind) && kind is "start" or "started")
+			{
+				restored[name].Run = restored[name].Run with { Interrupted = true };
+			}
 		}
 
 		lock (_gate)
@@ -1840,6 +1866,7 @@ public sealed class SubagentHub : IDisposable
 					Worktree = worktree,
 					WorktreeBranch = worktreeBranch,
 					WorktreeBase = worktree ? worktreeBase ?? "HEAD" : null,
+					CarryChanges = worktree && request.CarryChanges,
 					WorktreeBaseResolved = worktree
 						? commit =>
 						{
@@ -2196,6 +2223,7 @@ public sealed class SubagentHub : IDisposable
 					["thinking"] = run.Thinking,
 					["state"] = StateName(run.State),
 					["restored"] = run.Restored,
+					["interrupted"] = run.Interrupted,
 					["turns"] = run.Turns,
 					["changed_files"] = run.ChangedFiles is { Count: > 0 } changed
 						? new JsonArray([.. changed.Select(static file => (JsonNode)file)])
@@ -2439,6 +2467,7 @@ public sealed class SubagentHub : IDisposable
 					["awaiting_user"] = run.AwaitingUser,
 					["question"] = run.Question,
 					["restored"] = run.Restored,
+					["interrupted"] = run.Interrupted,
 					["max_tokens"] = run.MaxTokens,
 					["max_cost"] = run.MaxCost > 0 ? run.MaxCost : null,
 					["max_tool_calls"] = run.MaxToolCalls > 0 ? run.MaxToolCalls : null,
@@ -2453,6 +2482,7 @@ public sealed class SubagentHub : IDisposable
 
 				text.Append("- ").Append(run.Name).Append(" (").Append(run.Agent).Append(") · ")
 					.Append(StateName(run.State))
+					.Append(run.Interrupted ? " · interrupted by restart" : string.Empty)
 					.Append(" · ").Append(run.Turns).Append(" turns");
 				if (run.ToolCalls > 0)
 				{
@@ -3013,6 +3043,42 @@ public sealed class SubagentHub : IDisposable
 		return members;
 	}
 
+	/// <summary>
+	/// 这个副本路径上还有哪些子代理没结束。删除副本前查它：目录在跑着的时候被删掉，
+	/// 子代理之后的写会落到一个不存在的路径上，而回报里只剩一句写入失败。
+	/// 空闲但与副本绑定的运行也算占用：它下一轮还会回同一个目录。
+	/// </summary>
+	public IReadOnlyList<string> ActiveRunsInWorktree(string path)
+	{
+		var target = NormalizeWorktreePath(path);
+		var active = new List<string>();
+		lock (_gate)
+		{
+			foreach (var name in _order)
+			{
+				var run = _runs[name].Run;
+				if (run.WorktreePath is not { Length: > 0 } candidate ||
+					run.State is not (SubagentState.Starting or SubagentState.Running or SubagentState.Idle))
+				{
+					continue;
+				}
+
+				if (string.Equals(NormalizeWorktreePath(candidate), target, StringComparison.Ordinal))
+				{
+					active.Add(run.Name);
+				}
+			}
+		}
+
+		return active;
+	}
+
+	private static string NormalizeWorktreePath(string path)
+	{
+		var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+		return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
+	}
+
 	/// <summary>给一个子代理开树句柄；子会话用它给父会话或同伴发消息。</summary>
 	public ISubagentPeer CreatePeer(string name)
 	{
@@ -3456,6 +3522,7 @@ public sealed class SubagentHub : IDisposable
 	{
 		RunState? state;
 		CodingAgentSession? session;
+		string? droppedSteer;
 		lock (_gate)
 		{
 			state = ResolveOneLocked(target);
@@ -3477,6 +3544,8 @@ public sealed class SubagentHub : IDisposable
 			// 挂在问题上的那一轮先解开：否则子代理的工具要等满问题时限才醒。
 			state.Question?.Timeout.Cancel();
 			state.Question = null;
+			// 排队还没投的 steer 随着这一轮一起作废：正文带回给调用方，否则它以为送到了。
+			droppedSteer = state.PendingSteer?.Content.Text;
 			state.PendingSteer = null;
 			state.Run = state.Run with { Question = null, SteerPending = false };
 			CancelDeadlineLocked(state);
@@ -3508,7 +3577,9 @@ public sealed class SubagentHub : IDisposable
 			// 子会话可能已经在关闭；状态已经落成 stopped。
 		}
 
-		return new SubagentOutcome(true, $"stopped {state.Run.Name}");
+		return new SubagentOutcome(true, droppedSteer is { Length: > 0 } pending
+			? $"stopped {state.Run.Name}. A message queued for that run never arrived, so send it again after resuming: {Clip(pending, 200)}"
+			: $"stopped {state.Run.Name}");
 	}
 
 	/// <summary>隔离副本已被删除：清掉运行里的路径与分支，重启后不再显示一个不存在的目标。</summary>

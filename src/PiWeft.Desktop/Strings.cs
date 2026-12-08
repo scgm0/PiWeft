@@ -563,6 +563,13 @@ public static partial class Strings
 
 	public static string WorktreeCleanupPartial(int removed, int failed) => $"清理了 {removed} 个，{failed} 个失败。";
 
+	public const string GitWorktreeSeeded = "隔离副本已带上父工作区的未提交改动。";
+
+	public static string WorktreeCleanupSkipped(int removed, int failed, int skipped) =>
+		failed == 0
+			? $"清理了 {removed} 个，{skipped} 个还有子代理在跑，先停掉再清理。"
+			: $"清理了 {removed} 个，{failed} 个失败，{skipped} 个还有子代理在跑。";
+
 	public const string GitStage = "暂存";
 
 	public const string GitUnstage = "取消暂存";
