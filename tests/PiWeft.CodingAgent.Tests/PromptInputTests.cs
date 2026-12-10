@@ -82,6 +82,21 @@ public class PromptInputTests : IDisposable
 	}
 
 	[Fact]
+	public void AppendSystemPrompt_TakesOverFromTheLoadedFile()
+	{
+		var agentDir = Path.Combine(_root, "agent");
+		Directory.CreateDirectory(agentDir);
+		File.WriteAllText(Path.Combine(agentDir, "APPEND_SYSTEM.md"), "from the file");
+
+		using var fromFile = Session(new ScriptedStreamFn());
+		Assert.Equal("from the file", Prompt(fromFile).Sections!["addendum"]);
+
+		// 与 pi 一致：显式参数取代文件，不是两段叠在一起。
+		using var overridden = Session(new ScriptedStreamFn(), append: "from the flag");
+		Assert.Equal("from the flag", Prompt(overridden).Sections!["addendum"]);
+	}
+
+	[Fact]
 	public void NoContextFiles_SuppressesProjectContext()
 	{
 		File.WriteAllText(Path.Combine(_root, "AGENTS.md"), "# Project rules\nkeep it secret");

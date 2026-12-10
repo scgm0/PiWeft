@@ -350,7 +350,7 @@ public sealed partial class CodingAgentSession
 			Cwd = WorkingDirectory,
 			Skills = Skills.Skills.FormatForPrompt(Resources.Skills),
 			CustomPrompt = _sessionOptions.CustomSystemPrompt ?? SystemPromptFiles.LoadSystem(WorkingDirectory, ProjectTrusted),
-			Addendum = CombineAddendum(
+			Addendum = ResolveAddendum(
 				SystemPromptFiles.LoadAppend(WorkingDirectory, ProjectTrusted),
 				_sessionOptions.AppendSystemPrompt),
 			ProjectContext = _sessionOptions.NoContextFiles ? null : ContextFiles.Load(WorkingDirectory),

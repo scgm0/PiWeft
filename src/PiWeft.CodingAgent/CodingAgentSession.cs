@@ -731,7 +731,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			Cwd = WorkingDirectory,
 			ExtraGuidelines = options.ExtraGuidelines ?? SystemPrompt.BaselineGuidelines,
 			CustomPrompt = options.CustomSystemPrompt ?? SystemPromptFiles.LoadSystem(WorkingDirectory, options.ProjectTrusted),
-			Addendum = CombineAddendum(
+			Addendum = ResolveAddendum(
 				SystemPromptFiles.LoadAppend(WorkingDirectory, options.ProjectTrusted),
 				options.AppendSystemPrompt),
 			Skills = Skills.Skills.FormatForPrompt(DiscoveredSkills),
@@ -2619,12 +2619,10 @@ public sealed partial class CodingAgentSession : IDisposable
 			? AgentQueueMode.All
 			: AgentQueueMode.OneAtATime;
 
-	private static string? CombineAddendum(string? fileText, string? optionText)
-	{
-		if (string.IsNullOrEmpty(fileText)) return optionText;
-		if (string.IsNullOrEmpty(optionText)) return fileText;
-		return $"{fileText}\n\n{optionText}";
-	}
+	/// pi 的语义：显式给了 <c>--append-system-prompt</c> 就不再读 APPEND_SYSTEM.md，两者不叠加。
+	/// 叠加会让"临时换一段追加提示词"变成"还得先把文件挪走"。
+	private static string? ResolveAddendum(string? fileText, string? optionText) =>
+		string.IsNullOrEmpty(optionText) ? fileText : optionText;
 
 	private SystemPromptOptions SectionsFor(IReadOnlyList<BuiltinTool> tools) => SectionsFor(tools, out _);
 
