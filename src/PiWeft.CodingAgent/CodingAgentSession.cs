@@ -7,6 +7,8 @@ using PiWeft.Agent;
 using PiWeft.Ai;
 using PiWeft.Imaging;
 using PiWeft.Ai.Json;
+using PiWeft.Ai.Auth;
+using PiWeft.Ai.Providers;
 using PiWeft.Ai.Utils;
 using PiWeft.CodingAgent.Compatibility;
 using PiWeft.CodingAgent.Compaction;
@@ -201,6 +203,15 @@ public sealed partial class CodingAgentSession : IDisposable
 	private long _projectedCacheRevision = -1;
 	private SystemMessage? _projectedCachePrompt;
 	private SystemMessage? _projectedCacheHead;
+
+	// 投影里 system 消息的扫描结果，按投影实例缓存：head、章节补丁、工具回放共用。
+	private IReadOnlyList<Message>? _scanProjected;
+	private List<SystemMessage> _scanSystems = [];
+	private SystemMessage? _scanSnapshot;
+
+	// head 的 token 估算按实例缓存。
+	private SystemMessage? _headTokensSource;
+	private long _headTokens;
 	private string _projectedCacheDynamic = string.Empty;
 	private string _projectedCacheExtension = string.Empty;
 
@@ -1799,6 +1810,11 @@ public sealed partial class CodingAgentSession : IDisposable
 		_projectedCacheRevision = -1;
 		_projectedCachePrompt = null;
 		_projectedCacheHead = null;
+		// 冻结的 head 属于上一个会话：新会话按自己的历史（有压缩检查点就用它）重新定。
+		_frozenHead = null;
+		_scanProjected = null;
+		_scanSnapshot = null;
+		_scanSystems = [];
 		_agent.SetMessages(Session.BuildProjectedMessages());
 
 		// 恢复会话记录的思考级别（模型仍由宿主当前选择决定）。
@@ -1988,13 +2004,24 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		var head = PromptHead(projected);
+		EnsureScan(projected);
+		var head = PromptHead();
 		// head 不在投影里时（普通会话）要自己算上；压缩检查点已经在投影里，不重复计。
-		var tokens = projected.Any(static message => message is SystemMessage { Content.Text.Length: > 0 })
-			? 0
-			: Compaction.ContextTokens.EstimateTokens(head);
+		// 估算按 head 实例缓存：加消息、改章节时 head 往往没变，不必每轮再扫几十 KB。
+		var tokens = 0L;
+		if (_scanSnapshot is null)
+		{
+			if (!ReferenceEquals(head, _headTokensSource))
+			{
+				_headTokensSource = head;
+				_headTokens = Compaction.ContextTokens.EstimateTokens(head);
+			}
+
+			tokens = _headTokens;
+		}
+
 		// 工具差量不计：它已经在 wire 的工具表里（另一份账），这里只补还没落盘的章节。
-		if (SectionDelta(projected, head, prompt) is { Count: > 0 } sections)
+		if (SectionDelta(head, prompt) is { Count: > 0 } sections)
 		{
 			tokens += Compaction.ContextTokens.EstimateTokens(new SystemMessage
 			{
@@ -3380,7 +3407,13 @@ public sealed partial class CodingAgentSession : IDisposable
 		IEnumerable<Model> models = registry.List(request.Provider).Where(model => model.Type == type);
 		if (request.Operation == CodeModeModelOperation.Available)
 		{
-			models = models.Where(model => IsProviderAvailable(model.Provider));
+			// 与 pi 的 getAvailableOfType 一致：凭据可来自 --api-key、models.json、auth.json
+			// （API key / 命令型 / env）或进程环境；OAuth 过期刷新留给实际请求。
+			var available = AvailableProviders(registry);
+			if (available is not null)
+			{
+				models = models.Where(model => available.Contains(model.Provider));
+			}
 		}
 
 		var array = new JsonArray();
@@ -3388,8 +3421,39 @@ public sealed partial class CodingAgentSession : IDisposable
 		return array;
 	}
 
-	private bool IsProviderAvailable(string provider) =>
-		_apiKeyForProvider is null || _apiKeyForProvider(provider) is { Length: > 0 };
+	/// <summary>
+	/// 有凭据的 provider 集合；<c>null</c> 表示会话没有凭据来源（测试或嵌入宿主），不做过滤。
+	/// </summary>
+	private HashSet<string>? AvailableProviders(ModelRegistry registry)
+	{
+		if (_apiKeyForProvider is null)
+		{
+			return null;
+		}
+
+		var names = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var provider in registry.Providers)
+		{
+			if (_apiKeyForProvider(provider) is { Length: > 0 } ||
+				ProviderEnvironment.ResolveEnvironmentKey(provider) is { Length: > 0 })
+			{
+				names.Add(provider);
+			}
+		}
+
+		// 命令型凭据只算「已配置」，不在这里执行命令；实际请求仍走 ReadApiKeyAsync。
+		foreach (var (provider, credential) in AuthStore.ReadAllStoredApiKeys())
+		{
+			if (credential.IsConfigured) names.Add(provider);
+		}
+
+		foreach (var (provider, _) in OAuthStore.ReadAll())
+		{
+			names.Add(provider);
+		}
+
+		return names;
+	}
 
 	private static JsonObject ModelInfo(Model model)
 	{
@@ -5056,6 +5120,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				{
 					ShellPath = Settings.ShellPath,
 					CommandPrefix = Settings.ShellCommandPrefix,
+					KillContainerOnExit = Settings.ShellKillContainerOnExit,
 					// pi 的 bash-executor 对用户 `!` 命令去掉 CR；工具输出仍保留原始 CR。
 					StripCarriageReturns = true,
 				})
@@ -5429,10 +5494,11 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var projected = Session.BuildProjectedMessages();
 		var projectedIds = Session.BuildProjectedMessageIds();
-		head = PromptHead(projected);
+		EnsureScan(projected);
+		head = PromptHead();
 
 		// 中段 system 落盘后就成为历史的一部分：命中时这里返回 null，前缀缓存从它之后继续命中。
-		var dynamicMessage = BuildDynamicSystemMessage(projected, head, prompt);
+		var dynamicMessage = BuildDynamicSystemMessage(head, prompt);
 
 		IReadOnlyList<Message> result;
 		IReadOnlyList<string?> ids;
@@ -5481,30 +5547,56 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 请求最前面那份提示词。会话里已有完整提示词（压缩检查点）就是它；否则用本进程首次请求时
 	/// 冻结的那一份。冻结后提示词的任何变化都走中段补丁，head 逐字节不变，前缀缓存才稳。
-	private SystemMessage PromptHead(IReadOnlyList<Message> projected)
+	private SystemMessage PromptHead() => _scanSnapshot is { } snapshot
+		? _frozenHead = snapshot
+		: _frozenHead ??= CurrentPromptMessage;
+
+	/// 投影里 system 消息的一次扫描：head、已落盘章节、工具回放三处共用同一趟遍历。
+	/// 一万八千条消息上每轮省掉两次全扫（约 1 ms），界面每帧读投影时也走这条路。
+	private void EnsureScan(IReadOnlyList<Message> projected)
 	{
-		foreach (var message in projected)
+		if (ReferenceEquals(_scanProjected, projected))
 		{
-			if (message is SystemMessage { Content.Text: { Length: > 0 } } snapshot)
+			return;
+		}
+
+		// 不复用列表：EnsureScan 之后调用方可能跨一次会话变更继续持有它。
+		var systems = new List<SystemMessage>();
+		SystemMessage? snapshot = null;
+		for (var index = 0; index < projected.Count; index++)
+		{
+			// 正文非空的是完整提示词快照（压缩检查点）：它定义新的 head，也不参与章节补丁。
+			if (projected[index] is not SystemMessage system)
 			{
-				return _frozenHead = snapshot;
+				continue;
+			}
+
+			if (system.Content.Text is { Length: > 0 })
+			{
+				snapshot ??= system;
+				continue;
+			}
+
+			if (system.Sections is { Count: > 0 } || system.ToolsAdded is { Count: > 0 } || system.ToolsRemoved is { Count: > 0 })
+			{
+				systems.Add(system);
 			}
 		}
 
-		return _frozenHead ??= CurrentPromptMessage;
+		_scanProjected = projected;
+		_scanSystems = systems;
+		_scanSnapshot = snapshot;
+		_replayedToolsRevision = -1;
 	}
 
 	/// 本轮要发的中段 system：只带与已落盘状态不同的章节与工具增删。
 	/// 内容没变就不发，投影里也就没有这一条。
-	private SystemMessage? BuildDynamicSystemMessage(
-		IReadOnlyList<Message> projected,
-		SystemMessage head,
-		SystemMessage prompt)
+	private SystemMessage? BuildDynamicSystemMessage(SystemMessage head, SystemMessage prompt)
 	{
 		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
 		// 它依赖自 revision、提示词实例与声明；走到这里时这几项都已确认变化。
-		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, head);
-		var sections = SectionDelta(projected, head, prompt);
+		var (toolsAdded, toolsRemoved) = CurrentToolDelta(head);
+		var sections = SectionDelta(head, prompt);
 		if (sections is null && toolsAdded is null && toolsRemoved is null)
 		{
 			return null;
@@ -5522,19 +5614,11 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 章节的中段差量：基线是「冻结的 head 章节 + 历史补丁」，目标是「当前提示词的章节 + 本轮动态章节」。
 	/// 正文带在 <see cref="SystemMessage.Content"/> 里的条目是完整提示词快照（压缩检查点），跳过。
-	private Dictionary<string, string?>? SectionDelta(
-		IReadOnlyList<Message> projected,
-		SystemMessage head,
-		SystemMessage prompt)
+	private Dictionary<string, string?>? SectionDelta(SystemMessage head, SystemMessage prompt)
 	{
 		Dictionary<string, string?>? committed = null;
-		foreach (var message in projected)
+		foreach (var system in _scanSystems)
 		{
-			if (message is not SystemMessage system || system.Content.Text is { Length: > 0 })
-			{
-				continue;
-			}
-
 			if (system.Sections is not { Count: > 0 } patch)
 			{
 				continue;
@@ -5619,8 +5703,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		var projected = Session.BuildProjectedMessages();
-		if (BuildDynamicSystemMessage(projected, PromptHead(projected), CurrentPromptMessage) is not { } message)
+		EnsureScan(Session.BuildProjectedMessages());
+		if (BuildDynamicSystemMessage(PromptHead(), CurrentPromptMessage) is not { } message)
 		{
 			return;
 		}
@@ -5662,7 +5746,6 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 章节的稳定签名，只用于缓存失效判断；长度前缀避免内容里的分隔符钞车。
 	/// 当前声明与回放声明的差量。同名工具按重定义处理：只报新增，不报删除。
 	private (IReadOnlyList<PiWeft.Ai.Tool>? Added, IReadOnlyList<PiWeft.Ai.ToolReference>? Removed) CurrentToolDelta(
-		IReadOnlyList<Message> projected,
 		SystemMessage prompt)
 	{
 		if (_initialTools is null)
@@ -5674,7 +5757,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		var declared = _promptDeclarations;
 		var declaredByName = _promptDeclarationsByName;
 		// 投影本身不含开头 system（宿主每次注入），回放要把当前提示词的初始声明一起算。
-		var replayed = ReplayedTools(projected, prompt);
+		var replayed = ReplayedTools(prompt);
 
 		List<PiWeft.Ai.Tool>? added = null;
 		for (var index = 0; index < declared.Count; index++)
@@ -5701,7 +5784,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	/// 回放过的声明。比对需要完整定义，不能只记名字：同名改 schema 的工具得重新声明。
-	private Dictionary<string, PiWeft.Ai.Tool> ReplayedTools(IReadOnlyList<Message> projected, SystemMessage prompt)
+	private Dictionary<string, PiWeft.Ai.Tool> ReplayedTools(SystemMessage prompt)
 	{
 		var revision = Session.Revision;
 		if (_replayedToolsRevision == revision && ReferenceEquals(_replayedToolsPrompt, prompt))
@@ -5711,12 +5794,9 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var order = new Dictionary<string, PiWeft.Ai.Tool>(StringComparer.Ordinal);
 		ApplyToolDeclaration(prompt, order);
-		foreach (var message in projected)
+		foreach (var system in _scanSystems)
 		{
-			if (message is SystemMessage system)
-			{
-				ApplyToolDeclaration(system, order);
-			}
+			ApplyToolDeclaration(system, order);
 		}
 
 		_replayedTools = order;
@@ -6040,6 +6120,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		ThinkingLevel = _agent.ThinkingLevel,
 		ShellPath = Settings.ShellPath,
 		CommandPrefix = Settings.ShellCommandPrefix,
+		KillContainerOnExit = Settings.ShellKillContainerOnExit,
 	};
 
 	private ValueTask PersistAsync(AgentEvent @event)
