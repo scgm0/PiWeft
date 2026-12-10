@@ -287,6 +287,35 @@ public class ModelsFileTests : IDisposable
 	}
 
 	[Fact]
+	public void ModelOverrideCanChangeApiBaseUrlAndType()
+	{
+		WriteUser(
+			"""
+			{
+			  "modelOverrides": {
+			    "claude-sonnet-5": {
+			      "api": "custom-api",
+			      "baseUrl": "https://proxy.example.test/v1",
+			      "type": "image"
+			    }
+			  }
+			}
+			""");
+
+		var registry = ModelRegistry.LoadDefault();
+		var applied = ModelsFileLoader.ApplyOverrides(
+			registry,
+			ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir)),
+			ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(ProjectCwd)));
+
+		Assert.True(applied >= 1);
+		var model = registry.Resolve("anthropic", "claude-sonnet-5")!;
+		Assert.Equal("custom-api", model.Api);
+		Assert.Equal("https://proxy.example.test/v1", model.BaseUrl);
+		Assert.Equal(ModelType.Image, model.Type);
+	}
+
+	[Fact]
 	public void ApplyOverrides_IgnoresUnknownIds()
 	{
 		var registry = ModelRegistry.LoadDefault();

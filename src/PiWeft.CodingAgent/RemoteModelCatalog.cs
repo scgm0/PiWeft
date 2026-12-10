@@ -16,6 +16,9 @@ public sealed record RemoteModelInfo
 	/// 展示名；端点没给时为 <see langword="null"/>。
 	public string? Name { get; init; }
 
+	/// 端点声明的 API 协议；没给时为 <see langword="null"/>，合并时继承供应商。
+	public string? Api { get; init; }
+
 	/// 上下文窗口。
 	public int? ContextWindow { get; init; }
 
@@ -206,6 +209,8 @@ public static class RemoteModelCatalog
 		"" => "openai-completions",
 		"anthropic" => "anthropic-messages",
 		"openai-chat-completions" => "openai-completions",
+		// OpenDesign 的图像网关仍提供 OpenAI 形状的 /v1/models；拉取列表只是探测，不改变模型条目的 api。
+		"opendesign-images" => "openai-completions",
 		var value when value is
 			"openai-completions" or "openai-responses" or "mistral-conversations" or
 			"anthropic-messages" or "google-generative-ai" => value,
@@ -444,10 +449,12 @@ public static class RemoteModelCatalog
 				};
 			}
 
+			var declaredApi = Text(item["api"]);
 			byId[id] = new RemoteModelInfo
 			{
 				Id = id,
 				Name = string.IsNullOrWhiteSpace(name) ? null : name.Trim(),
+				Api = string.IsNullOrWhiteSpace(declaredApi) ? null : declaredApi.Trim(),
 				ContextWindow = context,
 				MaxTokens = max,
 				Reasoning = reasoning,

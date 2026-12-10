@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Providers;
+using PiWeft.Ai.Providers.OpenDesign;
 using PiWeft.Cli;
 using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Settings;
@@ -17,7 +18,13 @@ public static class ConfigurationModels
 	public static JsonObject UpsertProvider(JsonObject source, string? oldName, string name, string baseUrl, string api, string? key)
 	{
 		ValidateId(name);
-		if (!CliEnvironment.SupportsApi(api)) throw new ArgumentException(Strings.ConfigUnsupportedApi);
+		// 旧配置里的 api 可能已不在当前列表；只要没改动就允许原样保存，避免编辑别的字段时被拒。
+		var existingApi = oldName is not null ? Text(source["providers"]?[oldName], "api") : null;
+		if (!CliEnvironment.SupportsProviderApi(api) && !string.Equals(api, existingApi, StringComparison.Ordinal))
+		{
+			throw new ArgumentException(Strings.ConfigUnsupportedApi);
+		}
+
 		if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0)
 			throw new ArgumentException(Strings.ConfigUrlRequired);
 		var root = source.DeepClone().AsObject();
@@ -34,7 +41,7 @@ public static class ConfigurationModels
 		return root;
 	}
 
-	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null)
+	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null, string? api = null)
 	{
 		ValidateId(id);
 		if (context <= 0 || maxTokens <= 0 || maxTokens > context) throw new ArgumentException(Strings.ConfigPositiveNumber);
@@ -47,10 +54,18 @@ public static class ConfigurationModels
 		var model = index is { } position && models[position] is JsonObject existing ? existing.DeepClone().AsObject() : new JsonObject();
 		model["id"] = id.Trim();
 		model["name"] = string.IsNullOrWhiteSpace(name) ? id.Trim() : name.Trim();
+		// 空值删键即继承供应商的 api；写空串会让 ModelsFileLoader 当成显式空协议。
+		if (string.IsNullOrWhiteSpace(api)) model.Remove("api");
+		else model["api"] = api.Trim();
 		model["contextWindow"] = context;
 		model["maxTokens"] = maxTokens;
 		model["reasoning"] = reasoning;
 		model["input"] = image ? new JsonArray("text", "image") : new JsonArray("text");
+		// 供应商协议本身只做图像时，手工新增的模型也必须是 image，否则会落成聊天模型。
+		if (Text(entry, "api") is OpenDesignImagesProvider.ApiId)
+		{
+			model["type"] = "image";
+		}
 		if (cost is { } values)
 		{
 			if (!IsValidCost(values))
@@ -126,6 +141,10 @@ public static class ConfigurationModels
 					? new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))])
 					: new JsonArray("text"),
 			};
+			if (!string.IsNullOrWhiteSpace(model.Api))
+			{
+				node["api"] = model.Api.Trim();
+			}
 			if (model.Type is ModelType.Image or ModelType.Classifier)
 			{
 				node["type"] = model.Type == ModelType.Image ? "image" : "classifier";
@@ -185,6 +204,13 @@ public static class ConfigurationModels
 				thinking = new Dictionary<string, string?>(map, StringComparer.Ordinal);
 			}
 
+			// api 只在同一 provider 下补：不同 provider 的同名 id 可能走完全不同的协议。
+			var api = model.Api;
+			if (api is null && string.Equals(match.Provider, provider, StringComparison.Ordinal) && match.Api is { Length: > 0 })
+			{
+				api = match.Api;
+			}
+
 			var context = model.ContextWindow ?? (match.ContextWindow > 0 ? match.ContextWindow : null);
 			var max = model.MaxTokens ?? (match.MaxTokens > 0 ? match.MaxTokens : null);
 			if (max is { } output && context is { } window && output > window)
@@ -194,6 +220,7 @@ public static class ConfigurationModels
 
 			enriched.Add(model with
 			{
+				Api = api,
 				Input = input,
 				Type = type,
 				Reasoning = model.Reasoning ?? (match.Reasoning ? true : null),
@@ -255,16 +282,32 @@ public static class ConfigurationModels
 		{
 			var id = Text(node, "id");
 			if (id is null || !byId.TryGetValue(id, out var fetchedModel)) continue;
-			// 有字符串 type 就视为用户/新版配置，保留原值。
-			if (node["type"] is JsonValue existing && existing.TryGetValue<string>(out var declared) && declared.Length > 0) continue;
+			// 有字符串 type 就视为用户/新版配置：显式 chat/classifier 不碰；
+			// 显式 image 仍要补 api/input，这类条目是上一版拉取留下的。
+			var declared = node["type"] is JsonValue existing && existing.TryGetValue<string>(out var text) && text.Length > 0
+				? text
+				: null;
+			if (declared is not null && !string.Equals(declared, "image", StringComparison.Ordinal))
+			{
+				continue;
+			}
 
-			node["type"] = "image";
+			if (declared is null)
+			{
+				node["type"] = "image";
+				repaired++;
+			}
+
+			// 旧条目也可能没有模型级 api，继续继承 provider 的聊天协议；端点/目录能确定时补上。
+			if (fetchedModel.Api is { Length: > 0 } api && string.IsNullOrWhiteSpace(Text(node, "api")))
+			{
+				node["api"] = api;
+			}
 			// 旧条目默认只写了 text；端点声明了图片输入时一并补上，否则图像生成收不到参考图。
 			if (fetchedModel.Input is { Count: > 0 } input && IsLegacyTextInput(node["input"]))
 			{
 				node["input"] = new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))]);
 			}
-			repaired++;
 		}
 
 		return (root, repaired);

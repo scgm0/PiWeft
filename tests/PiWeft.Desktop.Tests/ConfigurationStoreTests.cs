@@ -100,6 +100,40 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void ManualModelUnderImageProviderGetsImageType()
+	{
+		var root = JsonNode.Parse("""{"providers":{"images":{"api":"opendesign-images","models":[]}}}""")!.AsObject();
+
+		var next = ConfigurationModels.UpsertModel(
+			root, "images", null, "test-image", "Test Image", 128000, 8192, false, false);
+
+		var model = next["providers"]!["images"]!["models"]![0]!;
+		Assert.Equal("image", model["type"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public void ProviderFormKeepsAnUnchangedLegacyApi()
+	{
+		var root = JsonNode.Parse("""{"providers":{"legacy":{"api":"legacy-api","models":[]}}}""")!.AsObject();
+
+		var next = ConfigurationModels.UpsertProvider(
+			root, "legacy", "legacy", "https://example.com/v1", "legacy-api", null);
+
+		Assert.Equal("legacy-api", next["providers"]!["legacy"]!["api"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public void ProviderFormAcceptsImageProviderApi()
+	{
+		var root = JsonNode.Parse("""{"providers":{}}""")!.AsObject();
+
+		var next = ConfigurationModels.UpsertProvider(
+			root, null, "images", "https://example.com/api/v1", "opendesign-images", null);
+
+		Assert.Equal("opendesign-images", next["providers"]!["images"]!["api"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void ModelCostIsWrittenOnlyWhenProvided()
 	{
 		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"m","cost":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4},"headers":{"X":"y"}}]}}}""")!.AsObject();
@@ -122,6 +156,21 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void ModelApiIsWrittenAndCanBeClearedToInheritProvider()
+	{
+		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"m"}]}}}""")!.AsObject();
+
+		var withApi = ConfigurationModels.UpsertModel(
+			root, "local", 0, "m", "M", 1000, 100, false, false, api: "custom-image-api");
+		Assert.Equal("custom-image-api", withApi["providers"]!["local"]!["models"]![0]!["api"]!.GetValue<string>());
+
+		// 清空输入框 = 删键，回到继承供应商协议。
+		var cleared = ConfigurationModels.UpsertModel(
+			withApi, "local", 0, "m", "M", 1000, 100, false, false, api: "");
+		Assert.Null(cleared["providers"]!["local"]!["models"]![0]!["api"]);
+	}
+
+	[Fact]
 	public void AddMissingModelsKeepsExistingEntriesAndUsesReportedMetadata()
 	{
 		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"keep","headers":{"X":"y"}}]}}}""")!.AsObject();
@@ -141,7 +190,7 @@ public sealed class ConfigurationStoreTests : IDisposable
 			},
 			new RemoteModelInfo { Id = "fresh" },
 			new RemoteModelInfo { Id = "plain", ContextWindow = 4096, MaxTokens = 8192 },
-			new RemoteModelInfo { Id = "image", Type = ModelType.Image, Input = ["text", "image"] },
+			new RemoteModelInfo { Id = "image", Type = ModelType.Image, Input = ["text", "image"], Api = "custom-image-api" },
 		]);
 
 		Assert.Equal(3, added);
@@ -172,6 +221,7 @@ public sealed class ConfigurationStoreTests : IDisposable
 		var image = models[3]!;
 		Assert.Equal("image", image["type"]!.GetValue<string>());
 		Assert.Equal("image", image["input"]![1]!.GetValue<string>());
+		Assert.Equal("custom-image-api", image["api"]!.GetValue<string>());
 
 		// 原对象不被修改。
 		Assert.Single(root["providers"]!["local"]!["models"]!.AsArray());
@@ -184,23 +234,29 @@ public sealed class ConfigurationStoreTests : IDisposable
 			{"providers":{"local":{"models":[
 				{"id":"nano","input":["text"]},
 				{"id":"custom","type":"chat"},
-				{"id":"done","type":"image"}
+				{"id":"done","type":"image"},
+				{"id":"legacy-image","type":"image","input":["text"]}
 			]}}}
 			""")!.AsObject();
 
 		var (next, repaired) = ConfigurationModels.RepairFetchedImageModels(root, "local",
 		[
-			new RemoteModelInfo { Id = "nano", Type = ModelType.Image, Input = ["text", "image"] },
+			new RemoteModelInfo { Id = "nano", Type = ModelType.Image, Input = ["text", "image"], Api = "custom-image-api" },
 			new RemoteModelInfo { Id = "custom", Type = ModelType.Image, Input = ["text", "image"] },
 			new RemoteModelInfo { Id = "done", Type = ModelType.Image },
+			new RemoteModelInfo { Id = "legacy-image", Type = ModelType.Image, Api = "custom-image-api", Input = ["text", "image"] },
 		]);
 
 		Assert.Equal(1, repaired);
 		var models = next["providers"]!["local"]!["models"]!.AsArray();
 		Assert.Equal("image", models[0]!["type"]!.GetValue<string>());
+		Assert.Equal("custom-image-api", models[0]!["api"]!.GetValue<string>());
 		Assert.Equal(["text", "image"], models[0]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
 		Assert.Equal("chat", models[1]!["type"]!.GetValue<string>());
 		Assert.Equal("image", models[2]!["type"]!.GetValue<string>());
+		// 显式 type:image 的上一版条目也要补 api/input。
+		Assert.Equal("custom-image-api", models[3]!["api"]!.GetValue<string>());
+		Assert.Equal(["text", "image"], models[3]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
 		Assert.Null(root["providers"]!["local"]!["models"]![0]!["type"]);
 	}
 
@@ -250,6 +306,29 @@ public sealed class ConfigurationStoreTests : IDisposable
 		Assert.False(enriched[3].Reasoning);
 		Assert.Equal(1000, enriched[3].ContextWindow);
 		Assert.Equal(1000, enriched[3].MaxTokens);
+	}
+
+	[Fact]
+	public void EnrichRemoteModelsFillsApiOnlyFromTheSameProvider()
+	{
+		var known = new[]
+		{
+			new Model { Provider = "custom", Id = "custom-image", Api = "custom-image-api", Type = ModelType.Image },
+			new Model { Provider = "other", Id = "shared", Api = "other-api" },
+		};
+
+		var enriched = ConfigurationModels.EnrichRemoteModels(known, "custom",
+		[
+			new RemoteModelInfo { Id = "custom-image" },
+			new RemoteModelInfo { Id = "shared" },
+			new RemoteModelInfo { Id = "custom-image", Api = "endpoint-api" },
+		]);
+
+		Assert.Equal("custom-image-api", enriched[0].Api);
+		// 跨 provider 的同名 id 不抄协议。
+		Assert.Null(enriched[1].Api);
+		// 端点实报优先。
+		Assert.Equal("endpoint-api", enriched[2].Api);
 	}
 
 	[Fact]

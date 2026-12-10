@@ -232,7 +232,7 @@ public class RemoteModelCatalogTests
 	{
 		const string body = """
 			{"data":[
-				{"id":"nano-banana-3","architecture":{"input_modalities":["text","image","file"],"output_modalities":["image"]}},
+				{"id":"test-image-model","architecture":{"input_modalities":["text","image","file"],"output_modalities":["image"]}},
 				{"id":"text-model","architecture":{"input_modalities":["text"],"output_modalities":["text"]}},
 				{"id":"declared-image","type":"image","input":["text"]}
 			]}
@@ -240,11 +240,31 @@ public class RemoteModelCatalogTests
 
 		var models = RemoteModelCatalog.Parse(body, "openai-responses");
 
-		var image = models.Single(static model => model.Id == "nano-banana-3");
+		var image = models.Single(static model => model.Id == "test-image-model");
 		Assert.Equal(ModelType.Image, image.Type);
 		Assert.Equal(["text", "image"], image.Input);
 		Assert.Null(models.Single(static model => model.Id == "text-model").Type);
 		Assert.Equal(ModelType.Image, models.Single(static model => model.Id == "declared-image").Type);
+	}
+
+	[Fact]
+	public void SupportsImageProviderApisForListing()
+	{
+		Assert.True(RemoteModelCatalog.Supports("opendesign-images"));
+		Assert.True(RemoteModelCatalog.Supports("openai-completions"));
+	}
+
+	[Fact]
+	public void ParseKeepsPerModelApiDeclaration()
+	{
+		var models = RemoteModelCatalog.Parse(
+			"""{"data":[{"id":"custom-image","api":"custom-image-api"},{"id":"plain"},{"id":"legacy","apiType":"custom-chat-api"}]}""",
+			"openai-completions");
+
+		Assert.Equal("custom-image-api", models.Single(static model => model.Id == "custom-image").Api);
+		Assert.Null(models.Single(static model => model.Id == "plain").Api);
+		// apiType 可能是人类可读标签，不能直接当 wire api 写入配置。
+		Assert.Null(models.Single(static model => model.Id == "legacy").Api);
 	}
 
 	[Fact]

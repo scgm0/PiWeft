@@ -6,11 +6,12 @@ using Xunit;
 
 namespace PiWeft.Ai.Tests;
 
+/// 只测协议解析与任务轮询，全程 <see cref="FakeHttpHandler"/>；不发真实请求，也不依赖订阅。
 public class OpenDesignImagesTests
 {
 	private static Model Model() => new()
 	{
-		Id = "nano-banana-3",
+		Id = "test-image-model",
 		Provider = "opendesign",
 		Api = OpenDesignImagesProvider.ApiId,
 		Type = ModelType.Image,
@@ -118,10 +119,10 @@ public class OpenDesignImagesTests
 		Assert.Equal("AQIDBA==", image.Data);
 		Assert.Equal("image/png", image.MimeType);
 		Assert.Equal("req-1", result.ResponseId);
-		Assert.Equal("nano-banana-3", result.Model);
+		Assert.Equal("test-image-model", result.Model);
 
 		var submitted = JsonNode.Parse(handler.Bodies[0])!.AsObject();
-		Assert.Equal("nano-banana-3", submitted["model"]!.GetValue<string>());
+		Assert.Equal("test-image-model", submitted["model"]!.GetValue<string>());
 		Assert.Equal("a red circle", submitted["prompt"]!.GetValue<string>());
 		Assert.Equal("1:1", submitted["output"]!["aspect_ratio"]!.GetValue<string>());
 		Assert.Equal("1K", submitted["output"]!["resolution"]!.GetValue<string>());

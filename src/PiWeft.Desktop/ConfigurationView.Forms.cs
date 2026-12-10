@@ -142,8 +142,14 @@ internal sealed partial class ConfigurationView
 			.Placeholder(Strings.ConfigProviderNamePlaceholder);
 		var url = Input(ConfigurationModels.Text(provider, "baseUrl")).Width(360)
 			.Placeholder(Strings.ConfigBaseUrlPlaceholder);
-		var api = new ComboBox().ItemsSource(ItemsView.Create(CliEnvironment.SupportedApis)).Width(240);
-		var selected = Array.IndexOf(CliEnvironment.SupportedApis, ConfigurationModels.Text(provider, "api"));
+		// 旧配置里的 api 可能不在当前列表（例如更早的 pi-image 条目）；把它追加进去，
+		// 否则下拉会落到第一项，用户只改别的字段也会把 api 静默改掉。
+		var currentApi = ConfigurationModels.Text(provider, "api");
+		var apiOptions = currentApi is { Length: > 0 } && !CliEnvironment.ProviderApis.Contains(currentApi, StringComparer.Ordinal)
+			? [.. CliEnvironment.ProviderApis, currentApi]
+			: CliEnvironment.ProviderApis;
+		var api = new ComboBox().ItemsSource(ItemsView.Create(apiOptions)).Width(240);
+		var selected = Array.IndexOf(apiOptions, currentApi);
 		api.SelectedIndex = Math.Max(0, selected);
 		api.SelectionChanged += _ => SetDirty(true);
 		var key = new PasswordBox().Width(360).Placeholder(Strings.ConfigKeyPlaceholder);
@@ -163,7 +169,7 @@ internal sealed partial class ConfigurationView
 			FormFooter());
 		_saveForm = () =>
 		{
-			var next = ConfigurationModels.UpsertProvider(_root, oldName, name.Text.Trim(), url.Text, CliEnvironment.SupportedApis[Math.Max(0, api.SelectedIndex)], key.Password);
+			var next = ConfigurationModels.UpsertProvider(_root, oldName, name.Text.Trim(), url.Text, apiOptions[Math.Max(0, api.SelectedIndex)], key.Password);
 			Save(next);
 			key.Password = string.Empty;
 			SetDirty(false);
@@ -186,6 +192,7 @@ internal sealed partial class ConfigurationView
 		var model = index is { } at ? _root["providers"]?[providerName]?["models"]?[at] : null;
 		var id = Input(ConfigurationModels.Text(model, "id")).Width(360).Placeholder(Strings.ConfigModelIdPlaceholder);
 		var name = Input(ConfigurationModels.Text(model, "name")).Width(360).Placeholder(Strings.ConfigModelNamePlaceholder);
+		var api = Input(ConfigurationModels.Text(model, "api")).Width(360).Placeholder(Strings.ConfigModelApiPlaceholder);
 		var context = Input(ConfigurationModels.Number(model, "contextWindow", 128000).ToString(CultureInfo.InvariantCulture)).Width(180);
 		var max = Input(ConfigurationModels.Number(model, "maxTokens", 8192).ToString(CultureInfo.InvariantCulture)).Width(180);
 		var reasoning = SettingsUi.SwitchRow(Strings.ConfigReasoning, Strings.ConfigReasoningHint,
@@ -200,6 +207,7 @@ internal sealed partial class ConfigurationView
 		var costWrite = Input(ConfigurationModels.Decimal(cost, "cacheWrite").ToString(CultureInfo.InvariantCulture)).Width(180);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(id, Strings.ConfigModelId);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(name, Strings.ConfigName);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(api, Strings.ConfigModelApi);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(context, Strings.ConfigContext);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(max, Strings.ConfigMaxTokens);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(costInput, Strings.ConfigCostInput);
@@ -211,6 +219,7 @@ internal sealed partial class ConfigurationView
 			SettingsUi.Group("wrench", Strings.ConfigModelInfo, SettingsUi.Rows([
 				SettingsUi.Row(Strings.ConfigModelId, Strings.ConfigModelInfoHint, id),
 				SettingsUi.Row(Strings.ConfigName, Strings.ConfigModelNameHint, name),
+				SettingsUi.Row(Strings.ConfigModelApi, Strings.ConfigModelApiHint, api),
 				SettingsUi.Row(Strings.ConfigContext, Strings.ConfigContextHint, context),
 				SettingsUi.Row(Strings.ConfigMaxTokens, Strings.ConfigMaxTokensHint, max),
 				reasoning,
@@ -231,7 +240,7 @@ internal sealed partial class ConfigurationView
 				!TryCost(costRead.Text, out var costCacheRead) || !TryCost(costWrite.Text, out var costCacheWrite)) throw new ArgumentException(Strings.ConfigCostInvalid);
 			var next = ConfigurationModels.UpsertModel(_root, providerName, index, id.Text, name.Text, contextNumber, maxNumber,
 				reasoningToggle.IsChecked == true, visionToggle.IsChecked == true,
-				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite));
+				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite), api.Text);
 			Save(next);
 		};
 	}

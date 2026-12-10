@@ -31,6 +31,12 @@ public static partial class Strings
 
 	public const string ConfigModelNameHint = "可留空，列表里就显示模型 ID。";
 
+	public const string ConfigModelApi = "API 协议";
+
+	public const string ConfigModelApiHint = "留空继承供应商的 API 协议；远程模型的协议与供应商不同时在这里覆盖。";
+
+	public const string ConfigModelApiPlaceholder = "留空继承供应商";
+
 	public const string ConfigContextHint = "该模型一次能接收的最大 token 数。";
 
 	public const string ConfigMaxTokensHint = "单次回复的最大输出 token 数。";

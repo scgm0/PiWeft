@@ -34,6 +34,15 @@ public sealed record ModelsOverrideEntry
 {
 	public string? Name { get; init; }
 
+	/// 覆盖模型级 <c>api</c>；留空继承目录/供应商。
+	public string? Api { get; init; }
+
+	/// 覆盖模型级 <c>baseUrl</c>；留空继承目录/供应商。
+	public string? BaseUrl { get; init; }
+
+	/// 覆盖模型类型；留空继承目录。
+	public ModelType? Type { get; init; }
+
 	public IReadOnlyList<string>? Input { get; init; }
 
 	public bool? Reasoning { get; init; }
@@ -227,6 +236,9 @@ public static partial class ModelsFileLoader
 				registry.Add(existing with
 				{
 					Name = entry.Name ?? existing.Name,
+					Api = string.IsNullOrWhiteSpace(entry.Api) ? existing.Api : entry.Api.Trim(),
+					BaseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl.Trim(),
+					Type = entry.Type ?? existing.Type,
 					Input = entry.Input ?? existing.Input,
 					Reasoning = entry.Reasoning ?? existing.Reasoning,
 					ContextWindow = entry.ContextWindow ?? existing.ContextWindow,

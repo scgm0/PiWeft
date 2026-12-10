@@ -114,9 +114,20 @@ public sealed class CliEnvironment
 		VirtualModels.Api,
 	];
 
+	/// 供应商配置里可选的协议：聊天协议加上只走图像网关的协议。
+	/// 图像协议不能出现在聊天的 <see cref="SupportedApis"/> 校验里，否则显式选图像模型当聊天会通过校验再在网关报错。
+	public static readonly string[] ProviderApis =
+	[
+		.. SupportedApis,
+		OpenDesignImagesProvider.ApiId,
+	];
+
 	private static readonly FrozenSet<string> SupportedApiSet = SupportedApis.ToFrozenSet(StringComparer.Ordinal);
+	private static readonly FrozenSet<string> ProviderApiSet = ProviderApis.ToFrozenSet(StringComparer.Ordinal);
 
 	public static bool SupportsApi(string api) => SupportedApiSet.Contains(api);
+
+	public static bool SupportsProviderApi(string api) => ProviderApiSet.Contains(api);
 
 	public static (CliEnvironment? Environment, string? Error) Create(CliArguments arguments, string cwd) =>
 		Create(arguments, cwd, handler: null);
