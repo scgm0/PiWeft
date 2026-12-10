@@ -254,6 +254,7 @@ public static class BugReport
 		builder.AppendLine($"- defaultProjectTrust: {settings.DefaultProjectTrust}");
 		builder.AppendLine($"- defaultTools: {string.Join(", ", settings.DefaultTools)}");
 		builder.AppendLine($"- shellPath: {settings.ShellPath ?? "(platform default)"}");
+		builder.AppendLine($"- shellKillContainerOnExit: {settings.ShellKillContainerOnExit}");
 		builder.AppendLine($"- sessionDir: {settings.SessionDir ?? "(default)"}");
 		builder.AppendLine($"- compaction: enabled={settings.Compaction.Enabled}, reserve={settings.Compaction.ReserveTokens}, keepRecent={settings.Compaction.KeepRecentTokens}");
 		builder.AppendLine($"- retry: enabled={settings.Retry.Enabled}, maxRetries={settings.Retry.MaxRetries}, baseDelayMs={settings.Retry.BaseDelayMs}");

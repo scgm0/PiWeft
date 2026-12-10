@@ -384,7 +384,8 @@ public sealed class SettingsParityTests : IDisposable
 		WriteGlobal("{}");
 		var fresh = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
 		Assert.False(fresh.ShellKillContainerOnExit);
-		// 默认关等于默认行为：写回时不往配置文件里加这个键。
+		// 默认关等于默认行为：写回时不往配置文件里加这个键。null 表示不改键，
+		// 所以 SaveProject 改不掉项目文件里已有的 true；项目层显式值由设置页直接写。
 		Assert.Null(CodingAgentSettings.ToFile(fresh).ShellKillContainerOnExit);
 
 		WriteGlobal("""{"shellKillContainerOnExit":true}""");

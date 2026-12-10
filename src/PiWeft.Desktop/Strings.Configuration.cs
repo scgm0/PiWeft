@@ -160,8 +160,8 @@ public static partial class Strings
 
 	public const string ConfigShellTitle = "命令执行";
 	public const string ConfigShellKillContainer = "命令结束时清理后台进程";
-	public const string ConfigShellKillContainerHint = "默认关闭：后台进程活过这次调用，与 pi 一致。";
-	public const string ConfigShellKillContainerDetail = "写入 settings.json 的 shellKillContainerOnExit。打开后每次调用结束都收掉整个容器：Linux 的 systemd scope、Windows 的 Job、其余 Unix 的进程组。dotnet build 留下的 MSBuild 节点与 VBCSCompiler 因此不会活过工具调用。取消与超时不管这个开关，一律按容器处置。";
+	public const string ConfigShellKillContainerHint = "关闭时后台进程活过这次调用，与 pi 一致。";
+	public const string ConfigShellKillContainerDetail = "写入 settings.json 的 shellKillContainerOnExit。打开后每次调用结束都收掉整个容器：Linux 的 systemd scope、Windows 的 Job、其余 Unix 的进程组。dotnet build 留下的 MSBuild 节点与 VBCSCompiler 因此不会活过工具调用。取消与超时不管这个开关，一律按容器处置；既没有 user systemd 也没有 setsid 的主机没有容器可收，开关在那里不生效。";
 
 	public const string ConfigSubagentsTitle = "子代理";
 	public const string ConfigSubagentsHint = "delegate 系列的配额，写入 settings.json 的 subagents。角色文件里的 timeoutMinutes / maxTokens 优先于这里的默认值。写者上限只作用于新启动的写子代理：同一工作目录已有 N 个在跑时，第二个直接拒绝。";

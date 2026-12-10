@@ -1004,11 +1004,6 @@ public static partial class ShellRunner
 		string[] scopes;
 		lock (GroupGate)
 		{
-			if (ActiveGroups.Count == 0 && ActiveScopes.Count == 0)
-			{
-				return;
-			}
-
 			groups = [.. ActiveGroups];
 			scopes = [.. ActiveScopes];
 			ActiveGroups.Clear();
@@ -1024,6 +1019,9 @@ public static partial class ShellRunner
 		{
 			LinuxCommandScope.KillUnit(unit, LinuxCommandScope.ShutdownTimeoutMs);
 		}
+
+		// Windows 的 Job 不进上面两张表：关掉关闭清理后句柄一关就脱手，正在跑的调用在这里补。
+		WindowsJobObject.KillActive();
 	}
 
 	internal static string? FindOnPath(string executable)

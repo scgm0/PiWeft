@@ -1457,7 +1457,8 @@ public sealed record CodingAgentSettings
 			MaxRounds = settings.Goal.MaxRounds,
 			MaxTokens = settings.Goal.MaxTokens,
 		},
-		// 默认关等于默认行为，不往配置文件里写这个键。
+		// 默认关等于默认行为，不往配置文件里写这个键。null 表示不改键，所以 SaveProject 表达不了
+		// 「项目层显式 false」；项目层的显式值由设置页直接写 JSON，见 ConfigurationView。
 		ShellKillContainerOnExit = settings.ShellKillContainerOnExit ? true : null,
 		Subagents = new SubagentsFile
 		{

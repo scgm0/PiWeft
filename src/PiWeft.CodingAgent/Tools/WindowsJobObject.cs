@@ -7,7 +7,8 @@ namespace PiWeft.CodingAgent.Tools;
 /// Windows 上的命令容器：每次 shell 调用建一个 Job。开了关闭清理时设 <c>KILL_ON_JOB_CLOSE</c>，
 /// 句柄一关，Job 里所有进程一起死，被 reparent 到 explorer 的后代也在内；
 /// taskkill /T 只能顺着还活着的父子链找，孤儿它看不见。
-/// 关闭清理关掉时不设这个限制，调用结束只关句柄，残留进程继续活着。
+/// 关闭清理关掉时不设这个限制，调用结束只关句柄，残留进程继续活着；仍在跑的调用靠
+/// <see cref="KillActive"/> 在进程正常退出时收尾。
 /// </summary>
 internal sealed partial class WindowsJobObject : IDisposable
 {
@@ -15,6 +16,10 @@ internal sealed partial class WindowsJobObject : IDisposable
 	private const uint LimitKillOnJobClose = 0x2000;
 
 	private const int ExtendedLimitInformationClass = 9;
+
+	/// <summary>仍在跑的 Job。默认关闭时 Job 不带 KILL_ON_JOB_CLOSE，进程退出只关句柄不会杀进程，要靠 <see cref="KillActive"/> 补。</summary>
+	private static readonly Lock ActiveGate = new();
+	private static readonly HashSet<WindowsJobObject> Active = [];
 
 	private nint _handle;
 
@@ -61,6 +66,11 @@ internal sealed partial class WindowsJobObject : IDisposable
 				return null;
 			}
 
+			lock (ActiveGate)
+			{
+				Active.Add(job);
+			}
+
 			return job;
 		}
 		catch (Exception)
@@ -74,9 +84,38 @@ internal sealed partial class WindowsJobObject : IDisposable
 	/// <summary>立刻终止 Job 里的所有进程（取消、超时）。句柄已关闭或调用失败时返回 <c>false</c>。</summary>
 	public bool Terminate() => _handle != nint.Zero && TerminateJobObject(_handle, 1);
 
+	/// <summary>
+	/// 进程正常退出时收掉仍在跑的 Job。关闭清理关掉时不设 <c>KILL_ON_JOB_CLOSE</c>，
+	/// 句柄随进程关闭就把进程脱手了，这里补上 Linux 的 ActiveScopes 那层。
+	/// </summary>
+	public static void KillActive()
+	{
+		WindowsJobObject[] jobs;
+		lock (ActiveGate)
+		{
+			if (Active.Count == 0)
+			{
+				return;
+			}
+
+			jobs = [.. Active];
+			Active.Clear();
+		}
+
+		foreach (var job in jobs)
+		{
+			_ = job.Terminate();
+		}
+	}
+
 	/// <summary>关闭句柄。开了 <c>KILL_ON_JOB_CLOSE</c> 时，Job 里还有进程就一起被杀。</summary>
 	public void Dispose()
 	{
+		lock (ActiveGate)
+		{
+			Active.Remove(this);
+		}
+
 		var handle = Interlocked.Exchange(ref _handle, nint.Zero);
 		if (handle != nint.Zero)
 		{
