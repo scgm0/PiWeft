@@ -30,6 +30,8 @@ public sealed class RightPanel : IDisposable
 	private readonly Action<string>? _openSessionIn;
 	// 差异浮层的「引用到输入框」落到当前会话的 composer。
 	private readonly Action<string>? _quoteToComposer;
+	// 删除副本前问主窗口占用情况；面板自己看不到其它标签。
+	private readonly Func<string, bool>? _worktreeInUse;
 	private readonly DispatcherTimer _trajectoryTimer = new(TimeSpan.FromSeconds(1));
 	private Func<TrajectorySource>? _trajectorySource;
 	private FileBrowserView? _files;
@@ -48,13 +50,15 @@ public sealed class RightPanel : IDisposable
 		Action? openGitSettings = null,
 		RightPanelSection section = RightPanelSection.Files,
 		Action<string>? openSessionIn = null,
-		Action<string>? quoteToComposer = null)
+		Action<string>? quoteToComposer = null,
+		Func<string, bool>? worktreeInUse = null)
 	{
 		_cwd = cwd;
 		_gitAssistant = gitAssistant;
 		_openGitSettings = openGitSettings;
 		_openSessionIn = openSessionIn;
 		_quoteToComposer = quoteToComposer;
+		_worktreeInUse = worktreeInUse;
 		_section = section;
 
 		var tabs = new StackPanel()
@@ -207,6 +211,23 @@ public sealed class RightPanel : IDisposable
 	public void ExpandFirstCheckpointDiffForSmoke() => _checkpoints?.ExpandFirstDiffForSmoke();
 
 
+	/// 会话进入或退出副本后重读当前目录；已建的视图立刻刷新，没建的等打开时按新目录构造。
+	internal void WorkingDirectoryChanged()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+
+		_files?.ResetCwd();
+		_git?.ResetCwd();
+		_checkpoints?.Refresh();
+		if (_open)
+		{
+			Refresh();
+		}
+	}
+
 	public void Refresh(bool auto = false)
 	{
 		if (_disposed || !_open)
@@ -277,7 +298,8 @@ public sealed class RightPanel : IDisposable
 					_gitAssistant,
 					_openGitSettings,
 					openSessionIn: _openSessionIn,
-					quoteToComposer: _quoteToComposer)).View,
+					quoteToComposer: _quoteToComposer,
+					worktreeInUse: _worktreeInUse)).View,
 				RightPanelSection.Trajectory => (_trajectory = new TrajectoryView(ProjectTrajectory)).View,
 				// 检查点跟随 Git 面板选中的仓库：放弃子仓库改动时打的快照要能在这一节里找回。
 				_ => (_checkpoints = new CheckpointsView(() => _git?.CurrentRepositoryPath ?? _cwd())).View,

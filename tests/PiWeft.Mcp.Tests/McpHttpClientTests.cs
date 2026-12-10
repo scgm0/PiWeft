@@ -10,17 +10,55 @@ namespace PiWeft.Mcp.Tests;
 
 internal sealed class FakeMcpHttpHandler : HttpMessageHandler
 {
+	// 请求由 HttpClient 的后台发送路径追加，测试同时在读；列表必须加锁并返回快照。
+	private readonly Lock _gate = new();
 	private readonly List<JsonObject> _requests = [];
+	private readonly List<Dictionary<string, string>> _requestHeaders = [];
+	private readonly List<string?> _notificationStreamRequests = [];
 	private readonly Queue<Func<JsonObject, HttpResponseMessage>> _responses = new();
+	private string? _lastSessionHeader;
 
-	public string? LastSessionHeader { get; private set; }
+	public string? LastSessionHeader
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _lastSessionHeader;
+			}
+		}
+	}
 
-	public IReadOnlyList<JsonObject> Requests => _requests;
+	public IReadOnlyList<JsonObject> Requests
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return [.. _requests];
+			}
+		}
+	}
 
 	/// 每个 POST 请求的头，按发送顺序。
-	public List<Dictionary<string, string>> RequestHeaders { get; } = [];
+	public IReadOnlyList<Dictionary<string, string>> RequestHeaders
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return [.. _requestHeaders];
+			}
+		}
+	}
 
-	public void Enqueue(Func<JsonObject, HttpResponseMessage> responder) => _responses.Enqueue(responder);
+	public void Enqueue(Func<JsonObject, HttpResponseMessage> responder)
+	{
+		lock (_gate)
+		{
+			_responses.Enqueue(responder);
+		}
+	}
 
 	public void EnqueueJson(JsonObject result, string? sessionId = null) => Enqueue(request => new HttpResponseMessage(HttpStatusCode.OK)
 	{
@@ -56,7 +94,16 @@ internal sealed class FakeMcpHttpHandler : HttpMessageHandler
 		Content = new StringContent(body, Encoding.UTF8, "application/json"),
 	});
 
-	public List<string?> NotificationStreamRequests { get; } = [];
+	public IReadOnlyList<string?> NotificationStreamRequests
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return [.. _notificationStreamRequests];
+			}
+		}
+	}
 
 	public Func<HttpResponseMessage>? NotificationStreamResponse { get; set; }
 
@@ -65,25 +112,31 @@ internal sealed class FakeMcpHttpHandler : HttpMessageHandler
 		// 独立通知流走 GET：默认回 405，这样脚本化队列只服务于 POST 请求-响应。
 		if (request.Method == HttpMethod.Get)
 		{
-			NotificationStreamRequests.Add(
-				request.Headers.TryGetValues("Mcp-Session-Id", out var session) ? session.FirstOrDefault() : null);
+			var streamSessionId = request.Headers.TryGetValues("Mcp-Session-Id", out var session) ? session.FirstOrDefault() : null;
+			lock (_gate)
+			{
+				_notificationStreamRequests.Add(streamSessionId);
+			}
+
 			return NotificationStreamResponse?.Invoke() ?? new HttpResponseMessage(HttpStatusCode.MethodNotAllowed);
 		}
 
 		var body = request.Content is null ? "{}" : await request.Content.ReadAsStringAsync(cancellationToken);
 		var record = JsonNode.Parse(body)!.AsObject();
-		_requests.Add(record);
 		var captured = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		foreach (var header in request.Headers)
 		{
 			captured[header.Key] = string.Join(", ", header.Value);
 		}
 
-		RequestHeaders.Add(captured);
-
-		if (request.Headers.TryGetValues("Mcp-Session-Id", out var values))
+		lock (_gate)
 		{
-			LastSessionHeader = values.FirstOrDefault();
+			_requests.Add(record);
+			_requestHeaders.Add(captured);
+			if (request.Headers.TryGetValues("Mcp-Session-Id", out var values))
+			{
+				_lastSessionHeader = values.FirstOrDefault();
+			}
 		}
 
 		// 无状态订阅是后台长流，脚本化队列不参与它。
@@ -103,9 +156,15 @@ internal sealed class FakeMcpHttpHandler : HttpMessageHandler
 			};
 		}
 
-		var response = _responses.Count > 0
-			? _responses.Dequeue()(record)
-			: new HttpResponseMessage(HttpStatusCode.InternalServerError);
+		Func<JsonObject, HttpResponseMessage>? responder;
+		lock (_gate)
+		{
+			responder = _responses.Count > 0 ? _responses.Dequeue() : null;
+		}
+
+		var response = responder is null
+			? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+			: responder(record);
 
 		// The real transport may issue a session id on the initialize response.
 		if (record["method"]?.GetValue<string>() == "initialize" && SessionIdToIssue is { Length: > 0 } sessionId)

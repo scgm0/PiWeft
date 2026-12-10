@@ -79,6 +79,7 @@ public sealed partial class MainWindow
 				subagentHost: SubagentSessionsHost,
 				linkedParent: context.Parent,
 				linkedParentTitle: context.ParentTitle,
+				worktreeHost: _worktreeHost,
 				initialPlanMode: context.Parent.PlanModeEnabled),
 			cancellationToken).ConfigureAwait(false);
 
@@ -171,7 +172,8 @@ public sealed partial class MainWindow
 					linkedSessionHost: LinkedSessionsHost,
 					subagentHost: SubagentSessionsHost,
 					linkedParent: context.Parent,
-					linkedParentTitle: context.ParentTitle),
+					linkedParentTitle: context.ParentTitle,
+					worktreeHost: _worktreeHost),
 				cancellationToken).ConfigureAwait(false);
 		}
 		catch (Exception exception) when (exception is not OperationCanceledException)

@@ -1725,7 +1725,7 @@ public sealed class SubagentHub : IDisposable
 
 			try
 			{
-				childCwd = Path.GetFullPath(requestedCwd, _owner.Cwd);
+				childCwd = Path.GetFullPath(requestedCwd, _owner.WorkingDirectory);
 			}
 			catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
 			{
@@ -1739,7 +1739,7 @@ public sealed class SubagentHub : IDisposable
 
 			// 只允许父工作区内的子目录：跨仓库仍由父会话处理，避免子代理加载另一项目的
 			// 设置、MCP 与项目资源，也避免侧栏把子会话挂到另一个项目下。
-			if (!IsWithinWorkspace(_owner.Cwd, childCwd))
+			if (!IsWithinWorkspace(_owner.WorkingDirectory, childCwd))
 			{
 				return new SubagentStartOutcome(false, "cwd must stay inside the parent workspace; cross-repo delegation is not supported");
 			}
@@ -1822,7 +1822,7 @@ public sealed class SubagentHub : IDisposable
 				? $"piweft/{name}-{shortOwnerId}"
 				: null;
 			IDisposable? writerLease = null;
-			if (writer && !worktree && !WorkspaceWriterGate.TryAcquire(_owner.Cwd, _limits.MaxWriters, out writerLease))
+			if (writer && !worktree && !WorkspaceWriterGate.TryAcquire(_owner.WorkingDirectory, _limits.MaxWriters, out writerLease))
 			{
 				return new SubagentStartOutcome(false,
 					$"writer limit reached: this workspace already has {_limits.MaxWriters} writing subagent(s). " +
@@ -1844,7 +1844,7 @@ public sealed class SubagentHub : IDisposable
 					Label = label,
 					Brief = Clip(task, MaxBriefChars),
 					Depth = _depth + 1,
-					Cwd = childCwd ?? Path.GetFullPath(_owner.Cwd),
+					Cwd = childCwd ?? Path.GetFullPath(_owner.WorkingDirectory),
 					PlanMode = planMode,
 					MaxTokens = maxTokens,
 					MaxCost = maxCost,
@@ -3293,7 +3293,7 @@ public sealed class SubagentHub : IDisposable
 				// 隔离副本不占父工作区名额，它和主工作区不在一个目录。
 				if (state.Writer && state.Run.WorktreePath is null && state.WriterLease is null)
 				{
-					if (!WorkspaceWriterGate.TryAcquire(_owner.Cwd, _limits.MaxWriters, out var writerLease))
+					if (!WorkspaceWriterGate.TryAcquire(_owner.WorkingDirectory, _limits.MaxWriters, out var writerLease))
 					{
 						return new SubagentOutcome(false,
 							$"writer limit reached: this workspace already has {_limits.MaxWriters} writing subagent(s). " +
@@ -4340,7 +4340,7 @@ public sealed class SubagentHub : IDisposable
 				pathValue.TryGetValue<string>(out var path) &&
 				path.Length > 0)
 			{
-				var cwd = state.Session?.Cwd ?? _owner.Cwd;
+				var cwd = state.Session?.WorkingDirectory ?? _owner.WorkingDirectory;
 				var full = path;
 				try
 				{
@@ -4682,7 +4682,7 @@ public sealed class SubagentHub : IDisposable
 		using var _ = cancellation;
 		var commands = state.VerifyCommands;
 		var session = state.Session;
-		var cwd = session?.Cwd ?? _owner.Cwd;
+		var cwd = session?.WorkingDirectory ?? _owner.WorkingDirectory;
 		var results = new List<SubagentVerifyResult>(commands.Count);
 		int generation;
 		lock (_gate)

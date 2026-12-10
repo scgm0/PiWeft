@@ -76,6 +76,9 @@ public sealed partial class MainWindow : Window
 	private readonly HashSet<string> _expandedSessionRows = new(StringComparer.Ordinal);
 	// 窗口级子代理状态：侧栏与命令面板读这一份，不再逐个标签扫 hub。
 	private readonly SubagentStatusIndex _subagentStatus = new();
+
+	// 会话级隔离副本没有状态：git 命令与清理登记都在静态类里。
+	private readonly SessionWorktreeHost _worktreeHost = new();
 	// 窗口级会话活动：父会话自己在跑、自己改过多少文件。
 	private readonly SessionActivityIndex _sessionActivity = new();
 	// 侧栏每行要的父会话汇总，重建树时算一次，不必每行扫一遍全部子代理。
@@ -1841,7 +1844,8 @@ public sealed partial class MainWindow : Window
 					var session = environment.CreateSession(
 						_arguments, manager.Cwd, session: manager, extraTools: extraTools,
 						recordInitialThinkingLevel: false, uiHost: uiHost, preferredModel: RememberedModel(environment),
-						linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost);
+						linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost,
+						worktreeHost: _worktreeHost);
 					// 聊天记录投影是纯模型工作（无 UI 依赖），提前在后台做完，标签页直接接手。
 					var chat = new ChatViewModel();
 					chat.Attach(session);
@@ -2010,7 +2014,7 @@ public sealed partial class MainWindow : Window
 		OpenPreparedSession(
 			environment.CreateSession(_arguments, manager.Cwd, session: manager, extraTools: McpToolsFor(manager.Cwd),
 				recordInitialThinkingLevel: false, uiHost: uiHost, preferredModel: RememberedModel(environment),
-				linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost),
+				linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost, worktreeHost: _worktreeHost),
 			uiHost);
 	}
 
@@ -2166,16 +2170,37 @@ public sealed partial class MainWindow : Window
 		// 这个会话自己的右侧面板：文件 / Git / 轨迹 / 检查点都以它的工作目录为基准，默认收起。
 		// 面板视图挂在共享宿主里，切换会话只切可见性，终端等状态不会丢。
 		var panel = new RightPanel(
-			() => session.Cwd,
+			() => session.WorkingDirectory,
 			CreateGitAssistant(session, environment),
 			OpenGitAssistantSettings,
 			openSessionIn: NewSessionIn,
-			quoteToComposer: tab.AppendToComposer);
+			quoteToComposer: tab.AppendToComposer,
+			worktreeInUse: IsWorktreeInUse);
 		panel.BindTrajectory(() => tab.TrajectorySnapshot());
 		panel.SetHeaderRightInset(_panelHeaderRightInset);
 		_sessionPanels[tab] = panel;
 		_panelHost.Children(panel.View);
 		panel.View.IsVisible(false);
+
+		// 进入/退出副本会换当前目录：面板与标签上的副本标记一起跟上。
+		session.WorkingDirectoryChanged += _ => Dispatch(() =>
+		{
+			if (_sessionPanels.TryGetValue(tab, out var current))
+			{
+				current.WorkingDirectoryChanged();
+			}
+
+			tab.RefreshWorktreeState();
+		});
+
+		// 副本标记点开 Git 面板：切到该标签再展开，避免打开的是上一个会话的面板。
+		tab.RightPanelRequested += (owner, section) =>
+		{
+			if (CurrentTab() == owner)
+			{
+				SetRightPanel(open: true, section);
+			}
+		};
 
 		return tab;
 	}
@@ -3567,6 +3592,7 @@ public sealed partial class MainWindow : Window
 		var commands = new List<PaletteCommand>
 		{
 			new(Strings.NewSession, Strings.ShortcutNewSession, NewSessionFromCurrentView),
+			new(Strings.NewSessionInWorktree, Strings.NewSessionInWorktreeDetail, () => _ = NewSessionInWorktreeAsync()),
 			new(Strings.SessionSearch, Strings.ShortcutSearchSessions, () => _sessionSearch.Toggle(this)),
 			new(Strings.AddProject, "Ctrl+Shift+O", () => _ = ChooseProjectAsync()),
 			new(Strings.ImportTitle, string.Empty, () => _importDialog.Show(this)),

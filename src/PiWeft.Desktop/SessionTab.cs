@@ -197,6 +197,9 @@ public sealed partial class SessionTab : IDisposable
 	private readonly Button _addButton;
 	private readonly Button _quickMessagesButton;
 	private readonly Button _modeChip;
+	private readonly Button _worktreeChip;
+	private readonly TextBlock _worktreeChipLabel = new();
+	private (string Path, string Branch)? _renderedWorktree;
 	private readonly Image _goalModeIcon;
 	private readonly Image _planModeIcon;
 	private readonly TextBlock _modeChipLabel = new();
@@ -256,6 +259,9 @@ public sealed partial class SessionTab : IDisposable
 	private double _terminalDockHeight = AppTheme.TerminalDockHeight;
 
 	public event Action<SessionTab>? TitleChanged;
+
+	/// 会话想打开某个右侧面板分段（副本标记点开 Git）。
+	public event Action<SessionTab, RightPanelSection>? RightPanelRequested;
 
 	public event Action<SessionTab>? Forked;
 
@@ -460,7 +466,7 @@ public sealed partial class SessionTab : IDisposable
 			.OnTextInput(input => UserReferenceRichText.TryHandleTextInput(_composer!, input));
 
 		// 草稿里的文件引用和 /skill:名称 都用行内 chip 显示；原始 @"..." / /skill:... 仍留在文档里。
-		UserReferenceRichText.Attach(_composer, editable: true, cwd: Session.Cwd, skillLocation: SkillLocation,
+		UserReferenceRichText.Attach(_composer, editable: true, cwdProvider: () => Session.WorkingDirectory, skillLocation: SkillLocation,
 			commandNames: ReferenceCommandNames);
 
 		// 默认右键菜单的「粘贴」只看剪贴板有无文本，纯图片时菜单项是灰的。
@@ -530,6 +536,22 @@ public sealed partial class SessionTab : IDisposable
 					modeChipClose))
 			.OnClick(() => SelectMode(ComposerMode.Normal))
 			.IsVisible(false);
+		_worktreeChipLabel.FontSize(AppTheme.FontSizeCaption).PrimaryText()
+			.TextTrimming(TextTrimming.CharacterEllipsis);
+		_worktreeChip = new Button().Ghost()
+			.Padding(new Thickness(6, 2, 6, 2))
+			.MinHeight(AppTheme.ControlHeightMd)
+			.CornerRadius(AppTheme.RadiusSm)
+			.Content(new StackPanel()
+				.Orientation(Orientation.Horizontal)
+				.Spacing(4)
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Children(
+					AppIcons.Icon("git-branch", AppStyles.RoleSubtle, 12),
+					_worktreeChipLabel))
+			.MaxWidth(180)
+			.OnClick(() => RightPanelRequested?.Invoke(this, RightPanelSection.Git))
+			.IsVisible(false);
 		_terminalButton = AppIcons.Button("terminal", Strings.Terminal, ToggleTerminal);
 		_securityOffIcon = AppIcons.Icon("shield-off", AppStyles.RoleSubtle, 16).IsVisible(false);
 		_securityAlertIcon = AppIcons.Icon("shield-alert", AppStyles.RoleSubtle, 16).IsVisible(false);
@@ -566,7 +588,7 @@ public sealed partial class SessionTab : IDisposable
 		// 中群是模型与思考强度铭牌（PiDeck 同款：provider/model · max ▾，居中）；
 		// 右群是连接测试与发送/中断，发送固定在最右。
 		var leftActions = new WrapPanel().Spacing(4).VerticalAlignment(VerticalAlignment.Center)
-			.Children(_addButton, _quickMessagesButton, _modeChip, _terminalButton, _securityButton);
+			.Children(_addButton, _quickMessagesButton, _modeChip, _worktreeChip, _terminalButton, _securityButton);
 		var centerActions = new StackPanel()
 			.Orientation(Orientation.Horizontal)
 			.Spacing(2)
@@ -629,7 +651,7 @@ public sealed partial class SessionTab : IDisposable
 			ShowWorktreeDiff);
 
 		// 目标条贴着输入卡（PiDeck 同位置）：目标属于下一轮的输入，不属于本轮结论。
-		_goalStrip = new GoalStripCard(PauseGoal, ResumeGoal, ConfirmClearGoal, EditGoal, Session.Cwd);
+		_goalStrip = new GoalStripCard(PauseGoal, ResumeGoal, ConfirmClearGoal, EditGoal, () => Session.WorkingDirectory);
 
 		// 工作台接管所有扩展卡：卡头不再各占一行，摘要行给标题与计数，内容区一次只展开一节。
 		_todoCard.ShowHeader(false);
@@ -821,7 +843,7 @@ public sealed partial class SessionTab : IDisposable
 			.Children(_widgetColumn, _emptyCard.IsVisible(false), composerPane);
 
 		// 问询卡片与会话同宽同列：真实窗口里该宽由 ReadingPreferences 随阅读宽度再算一次。
-		_askPanel = new AskQuestionPanel(OnAskVisibilityChanged, () => Session.Cwd);
+		_askPanel = new AskQuestionPanel(OnAskVisibilityChanged, () => Session.WorkingDirectory);
 		_askCard = _askPanel.View
 			.MaxWidth(AppTheme.MessageMaxWidth + AppTheme.Space6)
 			.HorizontalAlignment(HorizontalAlignment.Center)
@@ -1616,7 +1638,7 @@ public sealed partial class SessionTab : IDisposable
 			// 发送前自动打一个检查点（每仓库每分钟最多一次，且工作区有改动才打），
 			// 让模型的改动可以回滚；快照走后台，避免阻塞界面。
 			await AwaitDirectMcpToolsOnceAsync(cancellationToken).ConfigureAwait(false);
-			await Task.Run(() => Checkpoints.AutoSnapshot(Session.Cwd, TimeSpan.FromMinutes(1)), cancellationToken).ConfigureAwait(false);
+			await Task.Run(() => Checkpoints.AutoSnapshot(Session.WorkingDirectory, TimeSpan.FromMinutes(1)), cancellationToken).ConfigureAwait(false);
 			// 检查点期间用户也可能按中断：agent 还没开始，要在这里停下，
 			// 否则中断按钮看似生效，消息仍会在快照结束后发出。
 			cancellationToken.ThrowIfCancellationRequested();
@@ -2196,7 +2218,7 @@ public sealed partial class SessionTab : IDisposable
 
 		if (_terminal is null)
 		{
-			_terminal = new TerminalDock(() => Session.Cwd, compact: true, onClose: () => SetTerminalOpen(false));
+			_terminal = new TerminalDock(() => Session.WorkingDirectory, compact: true, onClose: () => SetTerminalOpen(false));
 			_terminalPane.Child(_terminal.View);
 		}
 
@@ -2671,12 +2693,46 @@ public sealed partial class SessionTab : IDisposable
 		return [.. entries, _pendingRow];
 	}
 
+	/// 副本标记跟着会话当前目录走：进入/退出后由主窗口调用，Render 也会兜底一次。
+	internal void RefreshWorktreeState()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+
+		var current = Session.CurrentWorktree;
+		if (current is null)
+		{
+			if (_renderedWorktree is not null)
+			{
+				_renderedWorktree = null;
+				_worktreeChip.IsVisible(false);
+			}
+
+			return;
+		}
+
+		var key = (current.Path, current.Branch);
+		if (_renderedWorktree == key)
+		{
+			return;
+		}
+
+		_renderedWorktree = key;
+		_worktreeChipLabel.Text(Strings.WorktreeChip(current.Branch));
+		_worktreeChip.HoverTip(Strings.WorktreeChipTip(current.Path, current.Branch));
+		_worktreeChip.IsVisible(true);
+	}
+
 	private void Render(bool force = false)
 	{
 		if (_disposed)
 		{
 			return;
 		}
+
+		RefreshWorktreeState();
 
 		// 应用侧重绘请求：帧档用「请求 → 呈现」量真实成本，把按请求重绘前的空闲切掉。
 		Diagnostics.NoteFrameRequest();
@@ -3434,7 +3490,7 @@ public sealed partial class SessionTab : IDisposable
 			lock (fold.SyncRoot)
 			{
 				var turn = fold.Snapshot();
-				outcome = FoldActions.Decompress(turn.State, turn.Items, blockId, full: true, inline: true, toFile: null, cwd: Session.Cwd);
+				outcome = FoldActions.Decompress(turn.State, turn.Items, blockId, full: true, inline: true, toFile: null, cwd: Session.WorkingDirectory);
 				if (outcome.State is { } state)
 				{
 					fold.Commit(state);
@@ -3549,7 +3605,7 @@ public sealed partial class SessionTab : IDisposable
 			ChatRole.Notice => NoticeRow(entry),
 			ChatRole.Report => ReportRow(entry),
 			ChatRole.System => SystemRow(entry),
-			_ => new AssistantMessageView(entry, CopyText, _textFocus, PreviewImage, OpenMessageLink, Session.Cwd, ShowFileDiff, BeginAssistantEdit).View,
+			_ => new AssistantMessageView(entry, CopyText, _textFocus, PreviewImage, OpenMessageLink, null, ShowFileDiff, BeginAssistantEdit, () => Session.WorkingDirectory).View,
 		};
 		_textFocus.TrackTree(row);
 		return row;
@@ -3690,8 +3746,8 @@ public sealed partial class SessionTab : IDisposable
 		{
 			body = MessageText.Create(collapsible ? collapsedText : text);
 			UserReferenceRichText.Attach(body, editable: false,
-				onOpen: path => Shell.OpenMessageLink(path, Session.Cwd, message => NotifyError(message)),
-				cwd: Session.Cwd, skillLocation: SkillLocation, commandNames: ReferenceCommandNames);
+				onOpen: path => Shell.OpenMessageLink(path, Session.WorkingDirectory, message => NotifyError(message)),
+				cwdProvider: () => Session.WorkingDirectory, skillLocation: SkillLocation, commandNames: ReferenceCommandNames);
 			_textFocus.Track(body);
 			bubble.Children(body);
 		}
@@ -3830,14 +3886,14 @@ public sealed partial class SessionTab : IDisposable
 
 	internal static UIElement ImageView(ChatImage image, Action<ImageSource>? preview = null) => ChatImages.Create(image, preview);
 
-	private void OpenMessageLink(string url) => Shell.OpenMessageLink(url, Session.Cwd, message => NotifyError(message));
+	private void OpenMessageLink(string url) => Shell.OpenMessageLink(url, Session.WorkingDirectory, message => NotifyError(message));
 
 	private void PreviewImage(ImageSource source) => _imagePreview.Show(View, source);
 
 	/// 轮末文件 chip 的左键：打开本轮该文件的补丁浮层。
 	private void ShowFileDiff(ChatFileChange file)
 	{
-		var fullPath = MessageLinkTarget.Resolve(file.Path, Session.Cwd)?.Target ?? file.Path;
+		var fullPath = MessageLinkTarget.Resolve(file.Path, Session.WorkingDirectory)?.Target ?? file.Path;
 		_fileDiffPreview.Show(
 			View,
 			new DiffPreviewContent(file.FileName, string.Empty, fullPath, file.Added, file.Removed, file.Patch),

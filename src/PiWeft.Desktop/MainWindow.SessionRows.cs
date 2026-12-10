@@ -312,6 +312,31 @@ public sealed partial class MainWindow
 		RefreshSessions(force: true);
 	}
 
+	/// 从当前工作区建一个新副本，先开项目会话再进去；会话头 cwd 仍是原项目，侧栏不会多出一行副本路径。
+	private async Task NewSessionInWorktreeAsync()
+	{
+		var source = CurrentSession()?.WorkingDirectory ?? _cwd;
+		var before = CurrentSession();
+		NewSessionIn(source);
+		if (CurrentSession() is not { } created || ReferenceEquals(created, before))
+		{
+			return;
+		}
+
+		try
+		{
+			var outcome = await created.EnterWorktreeAsync(name: null, from: "HEAD").ConfigureAwait(true);
+			if (!outcome.Ok)
+			{
+				Toasts.Error(this, outcome.Text);
+			}
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			Toasts.Error(this, exception.Message);
+		}
+	}
+
 	private void StartRename(SessionListItem item)
 	{
 		_renamingPath = item.Path;
@@ -485,10 +510,18 @@ public sealed partial class MainWindow
 			? [.. _linkedLinks.Select(static link => link.ChildSessionId)]
 			: [];
 		_workspaceOpen ??= id => _ = ActivateSessionAsync(id);
+		// 打开的标签能拿到真实的当前目录（可能在隔离副本里），侧栏摘要只有会话头 cwd。
+		var openWorkspaces = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var open in _tabEntries.OfType<SessionTab>())
+		{
+			openWorkspaces[SessionIdOf(open)] = open.Session.WorkingDirectory;
+		}
+
 		foreach (var tab in _tabEntries.OfType<SessionTab>())
 		{
 			var tabId = SessionIdOf(tab);
 			var tabKey = ProjectKey(tab.Session.Cwd);
+			var tabWorkspace = tab.Session.WorkingDirectory;
 			var ownFiles = _sessionActivity.Get(tabId)?.Files ?? [];
 			_workspaceNotices.Clear();
 			foreach (var item in _sessions)
@@ -501,7 +534,9 @@ public sealed partial class MainWindow
 					continue;
 				}
 
-				if (DescribeWorkspaceUsage(item, ownFiles) is { } usage)
+				var itemWorkspace = openWorkspaces.GetValueOrDefault(item.Id, item.Cwd);
+				var sameWorkspace = SessionGroups.SamePath(itemWorkspace, tabWorkspace);
+				if (DescribeWorkspaceUsage(item, ownFiles, sameWorkspace) is { } usage)
 				{
 					_workspaceNotices.Add(new WorkspaceNoticeEntry(
 						item.Id, usage.Kind, usage.Title, usage.ChangedFiles, usage.FileName, usage.Subagent));
@@ -512,7 +547,7 @@ public sealed partial class MainWindow
 		}
 	}
 
-	private WorkspaceUsage? DescribeWorkspaceUsage(SessionListItem item, IReadOnlyList<string> ownFiles)
+	private WorkspaceUsage? DescribeWorkspaceUsage(SessionListItem item, IReadOnlyList<string> ownFiles, bool sameWorkspace)
 	{
 		_subagentSummaries.TryGetValue(item.Id, out var summary);
 		if (summary.Active > 0)
@@ -531,7 +566,7 @@ public sealed partial class MainWindow
 			return new(WorkspaceNoticeKind.Changed, item.Display, Subagent: true);
 		}
 
-		if (activity is { ChangedFiles: > 0 } && ownFiles.Count > 0)
+		if (sameWorkspace && activity is { ChangedFiles: > 0 } && ownFiles.Count > 0)
 		{
 			foreach (var file in activity.Files)
 			{

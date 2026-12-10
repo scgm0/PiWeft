@@ -14,7 +14,7 @@ public sealed partial class SessionTab
 	internal string BuildHandoffBrief()
 	{
 		var input = CaptureHandoffInput();
-		var status = GitStatusReader.Read(Session.Cwd, TimeSpan.FromSeconds(5));
+		var status = GitStatusReader.Read(Session.WorkingDirectory, TimeSpan.FromSeconds(5));
 		return HandoffBrief.Build(WithGit(input, status));
 	}
 
@@ -30,7 +30,7 @@ public sealed partial class SessionTab
 		var (userMessages, lastAssistant) = RecentConversation(entries);
 		return new HandoffBriefInput(
 			Title: Title,
-			Cwd: Session.Cwd,
+			Cwd: Session.WorkingDirectory,
 			Model: $"{Session.Model.Provider}/{Session.Model.Id}",
 			Thinking: Session.ThinkingLevel,
 			SessionFile: Session.Session.SessionFile ?? string.Empty,
@@ -47,7 +47,8 @@ public sealed partial class SessionTab
 			Subagents: subagents,
 			RecentUserMessages: userMessages,
 			LastAssistant: lastAssistant,
-			Now: DateTimeOffset.Now);
+			Now: DateTimeOffset.Now,
+			ProjectCwd: Session.Cwd);
 	}
 
 	private static HandoffBriefInput WithGit(HandoffBriefInput input, GitStatus status) => input with
@@ -74,7 +75,7 @@ public sealed partial class SessionTab
 		{
 			brief = await Task.Run(() =>
 			{
-				var status = GitStatusReader.Read(Session.Cwd, TimeSpan.FromSeconds(5));
+				var status = GitStatusReader.Read(Session.WorkingDirectory, TimeSpan.FromSeconds(5));
 				return HandoffBrief.Build(WithGit(input, status));
 			}).ConfigureAwait(true);
 		}

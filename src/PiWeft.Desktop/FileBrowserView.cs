@@ -88,6 +88,18 @@ public sealed class FileBrowserView
 
 	public void ApplyTheme() => AppStyles.ApplyTextColors(View);
 
+	/// 会话切换当前目录后回到根目录并关闭编辑器：相对路径不能跟着换目录继续写。
+	public void ResetCwd()
+	{
+		var hadEditor = _openFile is not null;
+		_relativeDir = string.Empty;
+		CloseEditor();
+		if (hadEditor)
+		{
+			Notice(Strings.FileBrowserCwdChanged);
+		}
+	}
+
 	public void Refresh()
 	{
 		var cwd = _cwd();

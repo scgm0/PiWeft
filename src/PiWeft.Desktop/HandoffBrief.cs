@@ -25,7 +25,8 @@ internal sealed record HandoffBriefInput(
 	IReadOnlyList<SubagentRun> Subagents,
 	IReadOnlyList<string> RecentUserMessages,
 	string LastAssistant,
-	DateTimeOffset Now);
+	DateTimeOffset Now,
+	string ProjectCwd = "");
 
 /// 交接简报：把当前会话的进度压成一页 Markdown，交给另一个人或另一个会话接手。
 /// 只写“现在在哪、改了什么、还差什么”，不复述完整对话；每条有长度上限。
@@ -45,6 +46,11 @@ internal static class HandoffBrief
 		body.Append("# 交接简报：").Append(SingleLine(input.Title, 120)).Append('\n').Append('\n');
 		body.Append("- 时间：").Append(input.Now.ToLocalTime().ToString("yyyy-MM-dd HH:mm")).Append('\n');
 		body.Append("- 目录：`").Append(input.Cwd).Append("`\n");
+		if (input.ProjectCwd.Length > 0 &&
+			!string.Equals(input.ProjectCwd, input.Cwd, StringComparison.Ordinal))
+		{
+			body.Append("- 项目：`").Append(input.ProjectCwd).Append("`\n");
+		}
 		body.Append("- 模型：").Append(input.Model);
 		if (input.Thinking.Length > 0)
 		{

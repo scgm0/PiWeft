@@ -22,7 +22,7 @@ public sealed partial class SessionTab
 		// A format being advertised doesn't guarantee it contains a usable file or image.
 		e.Accepted = false;
 		e.Effect = DragDropEffects.None;
-		var paths = ComposerDrop.Paths(e.Data, Session.Cwd);
+		var paths = ComposerDrop.Paths(e.Data, Session.WorkingDirectory);
 		if (paths.Count > 0)
 		{
 			e.Accepted = true;

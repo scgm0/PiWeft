@@ -17,6 +17,7 @@ using PiWeft.Mcp;
 using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Subagents;
+using PiWeft.CodingAgent.Workspaces;
 using PiWeft.CodingAgent.Tools;
 
 namespace PiWeft.Cli;
@@ -667,6 +668,7 @@ public sealed class CliEnvironment
 		ISubagentHost? subagentHost = null,
 		int subagentDepth = 0,
 		SubagentCatalog? agents = null,
+		ISessionWorktreeHost? worktreeHost = null,
 		string sessionStartReason = "startup",
 		string? previousSessionFile = null,
 		bool initialPlanMode = false)
@@ -776,6 +778,7 @@ public sealed class CliEnvironment
 			SubagentHost = subagentHost,
 			SubagentDepth = subagentDepth,
 			Agents = agents,
+			WorktreeHost = worktreeHost,
 			NoContextFiles = arguments.NoContextFiles,
 			// 显式路径来自 settings.extensions 与 -e；-ne 只关发现，显式路径仍然加载（与 pi 一致）。
 			ExtensionPaths = [.. Settings.Extensions, .. arguments.Extensions],

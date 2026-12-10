@@ -251,7 +251,15 @@ You review HTTP handlers. Report findings with file and line references.
 - 任务快照 append 到父会话的 `piweft-team-task` 条目，重启后按最后一条恢复；一个团队最多 256 个未删除任务。落盘失败时修改仍然生效，但结果里写明「未确认落盘」并给 `code=TEAM_TASK_PERSISTENCE_UNCONFIRMED`，`Details.persisted` 为 false；重试前先读一次该任务。
 - Team 工具不进角色白名单：它是委派边界的一部分，开了 Team 每个成员都有。计划模式允许它，因为改的是任务板，不是工作区。
 - 输入区上方多一条「团队任务」：进行中在前、待领取其次、已完成最后，默认 5 行，其余用「显示其余 N 个」展开；行里是状态、标题、owner，悬停看描述与依赖。点行展开描述、revision、依赖与写范围，并可一键复制完整详情；owner 是子代理时给「打开」直接挂它的转录，也可「只看该 owner」筛选，任务条标题显示当前筛选并可清除。owner 已经结束但任务仍是进行中时，行尾标「已结束」，并弹一次轻提示。Team 打开就出现：有任务列出任务，没任务给一句「还没有任务」，否则用户看不出这一节存在。展开区与悬停提示里带写范围重叠（`写范围与 task-1 重叠`），判断与工具结果同一套。
-- 限制：共享同一个 checkout，`write_scopes` 只是建议；跨进程、跨团队、worktree 与任务 board 的联动都不做。
+- 限制：共享同一个 checkout，`write_scopes` 只是建议；跨进程、跨团队与任务 board 的联动不做；顶层会话自己的隔离见下。
+
+### 顶层会话的隔离副本
+
+- 顶层会话可用 `enter_worktree` / `exit_worktree`。桌面宿主建 `<agentDir>/worktrees/<repo>-<name>-<short>`，分支 `piweft/<name>`；已有同分支的副本时进入它，否则新建。`from` 默认 `HEAD`。
+- 当前目录记录为 `piweft-worktree` 条目（`enter` / `exit`），重开时重放恢复；副本被删则回退到原项目并给一条 warning。
+- `Cwd` 仍是原项目：侧栏分组、MCP、扩展与项目设置不变；文件、Git、新开的终端、`@` 引用、检查点跟 `WorkingDirectory`。标签上出现「副本 · 分支」，点开 Git 面板。
+- 退出只换目录，不删副本与分支；合并/删除走 Git 面板。父会话进副本后，之后开出的子代理默认以副本为 cwd；已经开着的子代理保持原目录。子代理角色目录与 MCP、扩展一样在会话创建时加载，副本里新增的角色要重开会话才可见。
+- 工具只在桌面宿主存在时注册；CLI 没有这个入口。Team 任务板仍按父会话树共享，不跨会话。
 
 ## 限制
 
@@ -264,8 +272,8 @@ You review HTTP handlers. Report findings with file and line references.
 - `carry_changes: true` 时副本先接主工作区的未提交改动：`git diff --binary --no-ext-diff --no-textconv HEAD` 打补丁（外部 diff 驱动产出的不是可应用 patch）、`git ls-files --others` 逐个拷贝（超过 8 MB 的按构建产物看待，只计数不拷），然后把这一份状态提交成副本自己的基线。提交不是留历史，是为了让之后的 patch 只含子代理的改动：不提交的话，应用改动会把父会话的未提交改动也再带一遍。没开 `worktree` 就传 `carry_changes` 直接报错，不静默忽略。
 - 子代理的 `cwd` 是隔离副本，`SessionManager` 与工具都以它为根；侧栏仍把会话归到父项目下。结果正文带 `worktree:` 行，`list_subagents` / `read_subagent` 的 `Details` 带 `worktree_path` / `worktree_branch` / `worktree_base`；`start` / 终态条目落盘，重启后冷恢复仍用副本路径，副本被删则拒绝恢复。
 - 卡片显示「隔离副本 · 分支」，行尾可打开目录；展开区列出路径、分支与基线短 SHA，终态时给「查看改动」「应用改动」「丢弃副本」。查看改动把整份 worktree patch 放进现有 diff 浮层，不重读主工作区。应用 = `git diff <base> --binary` → `git apply --check` → `git apply`，不自动提交；冲突就停在检查，主工作区不动。丢弃要确认，删副本与分支，主工作区不受影响。
-- 父会话自己的写仍在主工作区；隔离副本只隔离子代理。`bash` 里的 git 写不经过桌面 Git 写锁，副本内可以随意；跨会话的主工作区冲突仍靠占用提示与 `maxWriters`。
-- 副本登记在 `<agentDir>/worktrees/index.json`。父会话文件已不存在、目录还在的副本算孤儿：总在创建满一天后才出现在命令面板的「清理隔离副本」里，确认后逐个删副本与分支；不自动清理，避免把刚归档会话的改动删掉。删任何副本之前都查 `ActiveRunsInWorktree`：还在跑或空闲但绑在那个副本上的运行会让删除被拒（「丢弃副本」弹提示，「清理隔离副本」跳过并计数），否则子代理之后的写会落到一个不存在的目录上。
+- 父会话默认在主工作区写；需要隔离时用 `enter_worktree`（见上）。子代理副本只隔离写子代理。`bash` 里的 git 写不经过桌面 Git 写锁，副本内可以随意；跨会话的主工作区冲突仍靠占用提示与 `STALE_FILE` 兜底，`maxWriters` 只算子代理。
+- 副本登记在 `<agentDir>/worktrees/index.json`。父会话文件已不存在、目录还在的副本算孤儿：总在创建满一天后才出现在命令面板的「清理隔离副本」里，确认后逐个删副本与分支；不自动清理，避免把刚归档会话的改动删掉。删任何副本之前都查 `ActiveRunsInWorktree` 与会话的副本栈（含父副本）：还在跑、空闲但绑在那个副本上的运行，或打开着的会话正在使用它，都会让删除被拒（「丢弃副本」弹提示，「清理隔离副本」跳过并计数），否则子代理或会话之后的写会落到一个不存在的目录上。
 - 子代理在自己的标签里提问。父会话阻塞在 `wait_subagents` 时也能在子标签作答，因为标签与回合是独立的。
 - `wait_subagents` 默认等 10 分钟；超时后结果里直接给出下一步（结束回合等消息），免得模型再等一轮。
 - 子代理条上的历史项标「可继续」：给它发消息就会从会话文件重新打开；点行打开转录。

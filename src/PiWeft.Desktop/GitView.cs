@@ -25,6 +25,8 @@ public sealed partial class GitView : IDisposable
 	private readonly Func<string> _worktreeRoot;
 	// 差异浮层里的「引用到输入框」：把草稿追加到当前会话的 composer。
 	private readonly Action<string>? _quoteToComposer;
+	// 删除副本前问主窗口：还有会话或子代理在里面跑时不能删。
+	private readonly Func<string, bool>? _worktreeInUse;
 	private bool _worktreeEditorVisible;
 	private bool _focusWorktreeAfterBuild;
 	private string _worktreeDraft = string.Empty;
@@ -201,7 +203,8 @@ public sealed partial class GitView : IDisposable
 		Func<string, string, Task<bool>>? confirm = null,
 		Action<string>? openSessionIn = null,
 		Func<string>? worktreeRoot = null,
-		Action<string>? quoteToComposer = null)
+		Action<string>? quoteToComposer = null,
+		Func<string, bool>? worktreeInUse = null)
 	{
 		_cwd = cwd;
 		_assistant = assistant;
@@ -209,6 +212,7 @@ public sealed partial class GitView : IDisposable
 		_openSessionIn = openSessionIn;
 		_worktreeRoot = worktreeRoot ?? DefaultWorktreeRoot;
 		_quoteToComposer = quoteToComposer;
+		_worktreeInUse = worktreeInUse;
 
 		_confirm = confirm ?? ((message, detail) =>
 			MessageBox.ConfirmAsync(message, PromptIconKind.Warning, detail));
@@ -326,6 +330,30 @@ public sealed partial class GitView : IDisposable
 		}
 
 		StartRefresh(dispatcher);
+	}
+
+	/// 会话切换当前目录后重读仓库列表；选中的子仓库与缓存签名都不再可信。
+	public void ResetCwd()
+	{
+		if (_disposed)
+		{
+			return;
+		}
+
+		var hadDraft = _commitDraft.Length > 0 || _branchDraft.Length > 0 ||
+			_worktreeDraft.Length > 0 || _worktreeBaseDraft.Length > 0;
+		_repoPath = string.Empty;
+		_repos = [];
+		// 草稿属于旧仓库：不清掉会被提交/建分支到新目录。
+		_commitDraft = string.Empty;
+		_branchDraft = string.Empty;
+		ResetRepositoryState();
+		HideOverlays();
+		Refresh();
+		if (hadDraft)
+		{
+			Toasts.Show(View, Strings.GitCwdChanged);
+		}
 	}
 
 	/// 自动刷新（轮询发现仓库变了、窗口回到前台、回合结束）：正在写提交信息时不动列表，
@@ -2411,6 +2439,12 @@ public sealed partial class GitView : IDisposable
 
 		var repository = Repo();
 		var path = worktree.Path;
+		if (_worktreeInUse?.Invoke(path) == true)
+		{
+			Toasts.Error(View, Strings.GitWorktreeInUse);
+			return;
+		}
+
 		await ConfirmRunAsync(
 			Strings.GitWorktreeRemoveConfirm(worktree.BranchName, path),
 			Strings.GitWorktreeRemoveDetail,

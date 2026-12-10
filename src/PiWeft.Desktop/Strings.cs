@@ -37,6 +37,10 @@ public static partial class Strings
 	public static string ModelCapabilities(PiWeft.Ai.Model model) =>
 		$"{model.Provider} · {ModelMeta(model)}";
 	public const string NewSession = "新建";
+
+	public const string NewSessionInWorktree = "在新隔离副本中新建会话";
+
+	public const string NewSessionInWorktreeDetail = "从当前工作区 HEAD 建副本，新会话在里面工作";
 	public const string UntitledSession = "未命名会话";
 	public const string Rename = "重命名";
 	public const string TogglePin = "置顶";
@@ -549,6 +553,16 @@ public static partial class Strings
 
 	public const string GitWorktreeDirtyMain = "主工作区有未提交改动，patch 可能冲突。";
 
+	public const string GitWorktreeInUse = "这个副本还有会话或子代理在用，先退出或停掉它们。";
+
+	public const string GitCwdChanged = "工作目录已切换，未提交的输入已清空。";
+
+	public static string WorktreeChip(string branch) =>
+		$"副本 · {branch.Replace("piweft/", string.Empty, StringComparison.Ordinal)}";
+
+	public static string WorktreeChipTip(string path, string branch) =>
+		$"隔离副本：{path}\n分支：{branch}\n点击查看 Git";
+
 	public const string GitWorktreeNoChanges = "隔离副本没有改动。";
 
 	public const string WorktreeCleanup = "清理隔离副本";
@@ -570,8 +584,8 @@ public static partial class Strings
 
 	public static string WorktreeCleanupSkipped(int removed, int failed, int skipped) =>
 		failed == 0
-			? $"清理了 {removed} 个，{skipped} 个还有子代理在跑，先停掉再清理。"
-			: $"清理了 {removed} 个，{failed} 个失败，{skipped} 个还有子代理在跑。";
+			? $"清理了 {removed} 个，{skipped} 个还有会话或子代理在用，先退出或停掉再清理。"
+			: $"清理了 {removed} 个，{failed} 个失败，{skipped} 个还有会话或子代理在用。";
 
 	public const string GitStage = "暂存";
 
@@ -1400,6 +1414,8 @@ public static partial class Strings
 	public const string FileBrowserConflict = "文件已被外部修改，请刷新后再保存。";
 
 	public const string FileBrowserNoFile = "请先在左侧选择一个文件。";
+
+	public const string FileBrowserCwdChanged = "工作目录已切换，文件编辑器已关闭。";
 
 	public const string ShortcutFilesPanel = "在右侧面板打开文件浏览器";
 

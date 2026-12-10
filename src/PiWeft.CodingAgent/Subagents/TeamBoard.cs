@@ -72,6 +72,8 @@ public sealed class TeamBoard
 	public const string Policy =
 		"Agent Teams is available. Shared task board: list, get, claim with the current expected_revision, " +
 		"do the work, then complete. The lead can reassign tasks; other members claim their own. " +
+		"Agents share one checkout and filesystem: split write scopes so two agents do not edit the same file, " +
+		"and use blocked_by for work that must land in order. " +
 		"Task readiness never starts anyone — send a message when another agent should act. " +
 		"Write scopes are advisory, not locks.";
 

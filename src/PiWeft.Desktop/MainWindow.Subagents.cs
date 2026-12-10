@@ -149,7 +149,7 @@ public sealed partial class MainWindow
 				return (SubagentChildPreparation?)null;
 			}
 
-			var cwd = string.IsNullOrEmpty(cwdOverride) ? parent.Cwd : Path.GetFullPath(cwdOverride);
+			var cwd = string.IsNullOrEmpty(cwdOverride) ? parent.WorkingDirectory : Path.GetFullPath(cwdOverride);
 			if (!Directory.Exists(cwd))
 			{
 				// hub 已经校验过；这里挡住并发删除或设置文件里写坏的路径。
@@ -162,7 +162,7 @@ public sealed partial class MainWindow
 				: null;
 			// 同一工作区内的子目录复用父环境：设置、MCP 与项目信任一致，也避免
 			// 为每个子目录重新建一份 registry。worktree 或跨项目路径仍用自己的环境。
-			var environmentCwd = IsWithinWorkspace(parent.Cwd, cwd) ? parent.Cwd : cwd;
+			var environmentCwd = IsWithinWorkspace(parent.WorkingDirectory, cwd) ? parent.WorkingDirectory : cwd;
 			return new SubagentChildPreparation(
 				EnvironmentFor(environmentCwd),
 				McpToolsFor(environmentCwd),
@@ -385,9 +385,11 @@ public sealed partial class MainWindow
 			: failed == 0 ? Strings.WorktreeCleanupDone(removed) : Strings.WorktreeCleanupPartial(removed, failed));
 	}
 
-	/// <summary>这个副本路径上有没有没结束的子代理（任意一个打开的标签）。</summary>
+	/// <summary>这个副本路径上有没有没结束的子代理，或有没有打开的会话正用着它（含父副本）。</summary>
 	private bool IsWorktreeInUse(string path) =>
-		_tabEntries.OfType<SessionTab>().Any(tab => tab.Session.Subagents?.ActiveRunsInWorktree(path).Count > 0);
+		_tabEntries.OfType<SessionTab>().Any(tab =>
+			tab.Session.Subagents?.ActiveRunsInWorktree(path).Count > 0 ||
+			tab.Session.IsUsingWorktree(path));
 
 	/// 隔离副本的「应用」与「丢弃」：git 在后台跑，确认框与 toast 留在 UI 线程。
 	private async Task RunWorktreeActionAsync(SessionTab tab, SubagentRun run, WorktreeAction action)
@@ -397,7 +399,7 @@ public sealed partial class MainWindow
 			return;
 		}
 
-		var repository = tab.Session.Cwd;
+		var repository = tab.Session.WorkingDirectory;
 		try
 		{
 			if (action == WorktreeAction.Discard)
@@ -406,6 +408,12 @@ public sealed partial class MainWindow
 				if (tab.Session.Subagents?.ActiveRunsInWorktree(path) is { Count: > 0 } busy)
 				{
 					Toasts.Error(this, Strings.SubagentWorktreeBusy(busy[0]));
+					return;
+				}
+
+				if (tab.Session.IsUsingWorktree(path))
+				{
+					Toasts.Error(this, Strings.GitWorktreeInUse);
 					return;
 				}
 
@@ -478,7 +486,7 @@ public sealed partial class MainWindow
 	/// 建隔离副本。基线先解析成 commit，子代理运行期间父仓库的 HEAD 移动也不会把 diff 带偏。
 	private static WorktreeLease CreateWorktree(SubagentStartContext context)
 	{
-		var baseline = GitWriter.WorktreeBase(context.Parent.Cwd, context.WorktreeBase ?? "HEAD");
+		var baseline = GitWriter.WorktreeBase(context.Parent.WorkingDirectory, context.WorktreeBase ?? "HEAD");
 		if (!baseline.Ok)
 		{
 			throw new InvalidOperationException($"cannot create worktree: {baseline.BaseCommit}");

@@ -30,10 +30,10 @@ internal sealed class GoalStripCard
 	/// 编辑器按需创建：未编辑时视觉树里只有浏览行，主输入框不会撞上第二个 MultiLineTextBox。
 	private MultiLineTextBox? _editor;
 	private readonly Action<string> _editAction;
-	private readonly string? _cwd;
+	private readonly Func<string?>? _cwd;
 	private bool _editing;
 
-	public GoalStripCard(Action pause, Action resume, Action clear, Action<string> edit, string? cwd = null)
+	public GoalStripCard(Action pause, Action resume, Action clear, Action<string> edit, Func<string?>? cwd = null)
 	{
 		_editAction = edit;
 		_cwd = cwd;
@@ -330,7 +330,7 @@ internal sealed class GoalStripCard
 
 		e.Accepted = false;
 		e.Effect = DragDropEffects.None;
-		var paths = ComposerDrop.Paths(e.Data, _cwd ?? Environment.CurrentDirectory);
+		var paths = ComposerDrop.Paths(e.Data, _cwd?.Invoke() ?? Environment.CurrentDirectory);
 		if (paths.Count == 0)
 		{
 			return;
@@ -395,7 +395,7 @@ internal sealed class GoalStripCard
 			.Margin(new Thickness(0, 2, AppTheme.Space1, 2))
 			.HoverTip(Strings.GoalEditHint);
 		// 与主输入框同一套 @ 引用：原始文本仍是完整路径，只是显示成行内 chip。
-		UserReferenceRichText.Attach(editor, editable: true, cwd: _cwd);
+		UserReferenceRichText.Attach(editor, editable: true, cwdProvider: _cwd);
 		editor.OnKeyDown(key =>
 		{
 			if (UserReferenceRichText.TryHandleKey(editor, key))

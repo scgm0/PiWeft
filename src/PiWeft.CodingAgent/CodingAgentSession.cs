@@ -1769,6 +1769,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		Session.Branch(entryId);
+		ReloadWorktreeState();
 		_agent.SetMessages(Session.BuildProjectedMessages());
 	}
 
@@ -1857,6 +1858,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 
 			_agent.SetMessages(Session.BuildProjectedMessages());
+			ReloadWorktreeState();
 			PublishTodoWidget(CurrentTodo());
 			NotifySessionReplaced("fork", null);
 			return selectedText;
@@ -2518,7 +2520,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			// model-only 只声明给模型，脚本碰不到，别在描述里当可调用工具列出来。
 			RebindCodeMode(
 				[.. effective
-					.Where(static tool => tool.Tool.Exposure != ToolExposure.ModelOnly)
+					.Where(static tool => tool.Tool.Exposure != ToolExposure.ModelOnly && !WorktreeTools.IsName(tool.Tool.Name))
 					.Select(static tool => tool.Tool)],
 				applyTools: false);
 			// RebindCodeMode 换掉了 _fullTools 里的 codemode 实例：不重算的话，
@@ -3035,7 +3037,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		new CodeModeHost
 		{
 			// 执行时用代理当前的工具集（MCP 刷新/计划模式之后仍然正确）。
-			Tools = () => _agent?.Tools ?? tools,
+			// 副本切换会重建工具集，只允许模型直接调用，脚本里看不到。
+			Tools = () =>
+			{
+				var current = _agent?.Tools ?? tools;
+				// 没有副本工具时直接返回原列表，避免每次执行脚本都分配一份新数组。
+				return current.Any(static tool => WorktreeTools.IsName(tool.Name))
+					? [.. current.Where(static tool => !WorktreeTools.IsName(tool.Name))]
+					: current;
+			},
 			ExecuteTool = ExecuteNestedToolAsync,
 			LoadStore = LoadCodeModeStore,
 			SaveStore = SaveCodeModeStore,
@@ -3059,6 +3069,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			.. tools.Where(tool =>
 				!string.Equals(tool.Name, CodeModeToolFactory.Name, StringComparison.Ordinal)
 				&& !string.Equals(tool.Name, ToolSearchName, StringComparison.Ordinal)
+				&& !WorktreeTools.IsName(tool.Name)
 				&& !string.Equals(tool.Exposure, ToolExposure.Hidden, StringComparison.Ordinal)
 				&& (string.Equals(tool.Exposure, ToolExposure.Codemode, StringComparison.Ordinal)
 					|| (only && !string.Equals(tool.Exposure, ToolExposure.Deferred, StringComparison.Ordinal)))),
@@ -3199,6 +3210,17 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		var tools = _agent.Tools;
 		var toolCall = new ToolCall { Id = toolCallId, Name = name, Arguments = arguments };
+		// 副本切换会重建工具集，只允许模型直接调用；脚本里与写工具并发会把路径换在半路。
+		if (WorktreeTools.IsName(name))
+		{
+			return new AgentToolCallOutcome
+			{
+				ToolCall = toolCall,
+				Result = AgentToolResult.Error($"{name} must be called directly, not from codemode"),
+				IsError = true,
+			};
+		}
+
 		// 嵌套调用是 codemode 的热路径：按名字查冻结表，不再每次扫一遍工具列表。
 		if (!_callableByName.TryGetValue(name, out var tool))
 		{

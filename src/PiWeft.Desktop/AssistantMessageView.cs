@@ -45,14 +45,16 @@ internal sealed class AssistantMessageView : IDisposable
 
 	public AssistantMessageView(ChatEntry entry, Action<string> copy, TextFocusScrollGuard focus, Action<ImageSource>? preview = null,
 		Action<string>? openLink = null, string? cwd = null, Action<ChatFileChange>? openDiff = null,
-		Action<ChatEntry>? edit = null)
+		Action<ChatEntry>? edit = null, Func<string>? cwdProvider = null)
 	{
 		_focus = focus;
 		_openLink = openLink ?? (url => Shell.OpenMessageLink(url, Environment.CurrentDirectory));
 		_previewImage = preview;
-		_fileHint = cwd is { Length: > 0 }
-			? file => MessageLinkTarget.Resolve(file.Path, cwd)?.Target ?? file.Path
-			: static file => file.Path;
+		_fileHint = cwdProvider is not null
+			? file => MessageLinkTarget.Resolve(file.Path, cwdProvider())?.Target ?? file.Path
+			: cwd is { Length: > 0 }
+				? file => MessageLinkTarget.Resolve(file.Path, cwd)?.Target ?? file.Path
+				: static file => file.Path;
 		_openDiff = openDiff;
 		_header.FontSize(AppTheme.FontSizeMicro).FontFamily(AppTheme.MonoFont).SubtleText();
 		_thinkingHeader.FontSize(AppTheme.FontSizeCaption).FontWeight(FontWeight.Medium)
