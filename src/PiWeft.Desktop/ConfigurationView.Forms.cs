@@ -78,6 +78,7 @@ internal sealed partial class ConfigurationView
 					.VerticalAlignment(VerticalAlignment.Center)
 					.Children(new TextBlock().Text(id).FontFamily(AppTheme.MonoFont)
 						.FontSize(AppTheme.FontSizeCaption).PrimaryText());
+				if (ConfigurationModels.Text(model, "type") == "image") heading.Children(SettingsUi.Badge(Strings.ConfigImageModel));
 				if (ConfigurationModels.Flag(model, "reasoning")) heading.Children(SettingsUi.Badge(Strings.ConfigReasoning));
 				if (model?["input"] is JsonArray input && input.Any(value => value is JsonValue v && v.TryGetValue<string>(out var text) && text == "image"))
 				{
@@ -314,9 +315,17 @@ internal sealed partial class ConfigurationView
 
 			_remoteModelFetches[provider] = new RemoteModelFetch(
 				result.Models, baseUrl, api, projectAtStart, result.SuggestedBaseUrl?.TrimEnd('/'));
+			// 旧版本把输出图像模型写成了聊天模型；端点现在有 architecture 声明，顺手补回 type。
+			var (repairedRoot, repaired) = ConfigurationModels.RepairFetchedImageModels(_root, provider, result.Models);
+			if (repaired > 0)
+			{
+				_root = repairedRoot;
+				SetDirty(true);
+			}
 			// 表单打开时不要顶掉用户正在编辑的内容；结果先存着，回到列表再显示。
 			if (!_source && !_formOpen) BuildProviders();
 			Toasts.Show(View, Strings.ConfigFetchFetched(result.Models.Count));
+			if (repaired > 0) Toasts.Show(View, Strings.ConfigFetchRepaired(repaired));
 		}
 		catch (Exception ex)
 		{
@@ -540,6 +549,10 @@ internal sealed partial class ConfigurationView
 		{
 			label.Children(new TextBlock().Text(model.Id).FontSize(AppTheme.FontSizeMicro)
 				.MaxWidth(180).TextTrimming(TextTrimming.CharacterEllipsis).SubtleText());
+		}
+		if (model.Type == ModelType.Image)
+		{
+			label.Children(SettingsUi.Badge(Strings.ConfigImageModel));
 		}
 
 		var check = AppIcons.Icon("check", AppStyles.RoleAccent, 12);

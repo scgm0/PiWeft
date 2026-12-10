@@ -1208,6 +1208,8 @@ public static partial class Strings
 
 	public static string ConfigFetchSelectionSummary(int selected, int total) => $"已选择 {selected} / {total} 个获取到的模型";
 
+	public static string ConfigFetchRepaired(int count) => $"已修正 {count} 个图像模型的类型，保存后生效。";
+
 	public static string ConfigFetchFetched(int count) => $"已获取 {count} 个模型，勾选后保存。";
 
 	public static string ConfigFetchShowAll(int count) => $"显示全部 {count} 个";

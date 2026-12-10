@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using PiWeft.Ai;
 
 namespace PiWeft.CodingAgent;
 
@@ -25,6 +26,9 @@ public sealed record RemoteModelInfo
 
 	/// 输入模态，只保留 <c>text</c> 与 <c>image</c>。
 	public IReadOnlyList<string>? Input { get; init; }
+
+	/// 端点声明的模型类型；输出模态含 <c>image</c> 时按图像生成模型处理。
+	public ModelType? Type { get; init; }
 
 	/// 思考档位到 wire 值的映射。
 	public IReadOnlyDictionary<string, string?>? ThinkingLevelMap { get; init; }
@@ -392,6 +396,7 @@ public static class RemoteModelCatalog
 				max = null;
 			}
 
+			var architecture = item["architecture"] as JsonObject;
 			byId[id] = new RemoteModelInfo
 			{
 				Id = id,
@@ -399,7 +404,8 @@ public static class RemoteModelCatalog
 				ContextWindow = context,
 				MaxTokens = max,
 				Reasoning = item["reasoning"] is JsonValue reasoning && reasoning.TryGetValue<bool>(out var flag) ? flag : null,
-				Input = Inputs(item["input"]),
+				Input = Inputs(item["input"]) ?? Inputs(architecture?["input_modalities"]) ?? Inputs(architecture?["input"]),
+				Type = ModelTypeOf(item, architecture),
 				ThinkingLevelMap = ThinkingMap(item["thinkingLevelMap"]),
 			};
 		}
@@ -412,6 +418,36 @@ public static class RemoteModelCatalog
 			return order != 0 ? order : StringComparer.Ordinal.Compare(left.Id, right.Id);
 		});
 		return models;
+	}
+
+	private static ModelType? ModelTypeOf(JsonObject item, JsonObject? architecture)
+	{
+		var declared = Text(item["type"]);
+		if (declared == "image") return ModelType.Image;
+		if (declared == "classifier") return ModelType.Classifier;
+		if (declared == "chat") return ModelType.Chat;
+
+		// OpenAI 兼容网关（OpenDesign、OpenRouter）在 architecture.output_modalities 里声明输出，
+		// 不在顶层 input/type。图像生成模型必须保留成 image，否则会被当成聊天模型。
+		return DeclaresImageOutput(architecture) || DeclaresImageOutput(item) ? ModelType.Image : null;
+	}
+
+	private static bool DeclaresImageOutput(JsonObject? node) =>
+		node is not null &&
+		(HasModality(node["output_modalities"], "image") ||
+		 HasModality(node["output"], "image") ||
+		 ModalityOutputsImage(Text(node["modality"])));
+
+	private static bool HasModality(JsonNode? node, string value) =>
+		node is JsonArray array && array.Any(item => Text(item) == value);
+
+	private static bool ModalityOutputsImage(string? modality)
+	{
+		if (modality is null) return false;
+		var arrow = modality.LastIndexOf("->", StringComparison.Ordinal);
+		return arrow >= 0 &&
+			modality[(arrow + 2)..].Split(['+', ',', ' '], StringSplitOptions.RemoveEmptyEntries)
+				.Any(static part => part == "image");
 	}
 
 	private static string? StripModelsPrefix(string? value, string api) =>

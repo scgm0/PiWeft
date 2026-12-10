@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using PiWeft.Ai;
 using PiWeft.CodingAgent;
 using Xunit;
 
@@ -222,6 +223,26 @@ public class RemoteModelCatalogTests
 		Assert.Equal("low", b.ThinkingLevelMap!["low"]);
 		Assert.Null(b.ThinkingLevelMap["medium"]);
 		Assert.False(b.ThinkingLevelMap.ContainsKey("bogus"));
+	}
+
+	[Fact]
+	public void ParseRecognizesImageModelsFromArchitectureModalities()
+	{
+		const string body = """
+			{"data":[
+				{"id":"nano-banana-3","architecture":{"input_modalities":["text","image","file"],"output_modalities":["image"]}},
+				{"id":"text-model","architecture":{"input_modalities":["text"],"output_modalities":["text"]}},
+				{"id":"declared-image","type":"image","input":["text"]}
+			]}
+			""";
+
+		var models = RemoteModelCatalog.Parse(body, "openai-responses");
+
+		var image = models.Single(static model => model.Id == "nano-banana-3");
+		Assert.Equal(ModelType.Image, image.Type);
+		Assert.Equal(["text", "image"], image.Input);
+		Assert.Null(models.Single(static model => model.Id == "text-model").Type);
+		Assert.Equal(ModelType.Image, models.Single(static model => model.Id == "declared-image").Type);
 	}
 
 	[Fact]

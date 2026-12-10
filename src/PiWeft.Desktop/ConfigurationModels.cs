@@ -126,6 +126,10 @@ public static class ConfigurationModels
 					? new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))])
 					: new JsonArray("text"),
 			};
+			if (model.Type is ModelType.Image or ModelType.Classifier)
+			{
+				node["type"] = model.Type == ModelType.Image ? "image" : "classifier";
+			}
 			if (model.ThinkingLevelMap is { Count: > 0 } thinking)
 			{
 				node["thinkingLevelMap"] = new JsonObject(thinking.Select(static pair =>
@@ -139,6 +143,53 @@ public static class ConfigurationModels
 		entry["models"] = new JsonArray([.. nodes]);
 		return (root, added);
 	}
+
+	/// 修正旧版本拉取留下的缺省类型：端点已声明为图像模型、配置里没有 type 的条目补上 image。
+	/// 只动没有 type 的旧条目；用户显式写成 chat/classifier 的不覆盖。
+	public static (JsonObject Root, int Repaired) RepairFetchedImageModels(
+		JsonObject source,
+		string provider,
+		IReadOnlyList<RemoteModelInfo> fetched)
+	{
+		ValidateId(provider);
+		var root = source.DeepClone().AsObject();
+		if (root["providers"]?[provider]?["models"] is not JsonArray models)
+		{
+			return (root, 0);
+		}
+
+		var byId = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
+		foreach (var model in fetched)
+		{
+			if (model.Type == ModelType.Image && model.Id.Length > 0)
+			{
+				byId[model.Id] = model;
+			}
+		}
+
+		var repaired = 0;
+		foreach (var node in models.OfType<JsonObject>())
+		{
+			var id = Text(node, "id");
+			if (id is null || !byId.TryGetValue(id, out var fetchedModel)) continue;
+			// 有字符串 type 就视为用户/新版配置，保留原值。
+			if (node["type"] is JsonValue existing && existing.TryGetValue<string>(out var declared) && declared.Length > 0) continue;
+
+			node["type"] = "image";
+			// 旧条目默认只写了 text；端点声明了图片输入时一并补上，否则图像生成收不到参考图。
+			if (fetchedModel.Input is { Count: > 0 } input && IsLegacyTextInput(node["input"]))
+			{
+				node["input"] = new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))]);
+			}
+			repaired++;
+		}
+
+		return (root, repaired);
+	}
+
+	private static bool IsLegacyTextInput(JsonNode? node) =>
+		node is null || (node is JsonArray array && array.Count == 1 &&
+		array[0] is JsonValue value && value.TryGetValue<string>(out var text) && text == "text");
 
 	/// 读取供应商的 <c>headers</c> 并展开 <c>${VAR}</c> 与 <c>!command</c>；只在请求里用，不回写配置。
 	public static IReadOnlyDictionary<string, string>? ProviderHeaders(JsonObject provider)

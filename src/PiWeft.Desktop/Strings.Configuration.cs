@@ -65,6 +65,8 @@ public static partial class Strings
 	public const string ConfigMaxTokens = "最大输出";
 	public const string ConfigReasoning = "推理";
 	public const string ConfigVision = "图片输入";
+
+	public const string ConfigImageModel = "图像";
 	public const string ConfigSave = "保存";
 	public const string ConfigReload = "重新加载";
 	public const string ConfigImport = "导入 JSON";

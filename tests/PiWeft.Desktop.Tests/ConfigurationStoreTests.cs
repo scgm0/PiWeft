@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using PiWeft.Ai;
 using PiWeft.CodingAgent;
 using Xunit;
 
@@ -140,11 +141,12 @@ public sealed class ConfigurationStoreTests : IDisposable
 			},
 			new RemoteModelInfo { Id = "fresh" },
 			new RemoteModelInfo { Id = "plain", ContextWindow = 4096, MaxTokens = 8192 },
+			new RemoteModelInfo { Id = "image", Type = ModelType.Image, Input = ["text", "image"] },
 		]);
 
-		Assert.Equal(2, added);
+		Assert.Equal(3, added);
 		var models = next["providers"]!["local"]!["models"]!.AsArray();
-		Assert.Equal(3, models.Count);
+		Assert.Equal(4, models.Count);
 		// 已存在的条目保留未建模字段。
 		Assert.Equal("y", models[0]!["headers"]!["X"]!.GetValue<string>());
 
@@ -165,9 +167,41 @@ public sealed class ConfigurationStoreTests : IDisposable
 		Assert.Equal(4096, plain["maxTokens"]!.GetValue<int>());
 		Assert.False(plain["reasoning"]!.GetValue<bool>());
 		Assert.Equal("text", plain["input"]![0]!.GetValue<string>());
+		Assert.Null(plain["type"]);
+
+		var image = models[3]!;
+		Assert.Equal("image", image["type"]!.GetValue<string>());
+		Assert.Equal("image", image["input"]![1]!.GetValue<string>());
 
 		// 原对象不被修改。
 		Assert.Single(root["providers"]!["local"]!["models"]!.AsArray());
+	}
+
+	[Fact]
+	public void RepairFetchedImageModelsOnlyFixesLegacyEntriesWithoutType()
+	{
+		var root = JsonNode.Parse("""
+			{"providers":{"local":{"models":[
+				{"id":"nano","input":["text"]},
+				{"id":"custom","type":"chat"},
+				{"id":"done","type":"image"}
+			]}}}
+			""")!.AsObject();
+
+		var (next, repaired) = ConfigurationModels.RepairFetchedImageModels(root, "local",
+		[
+			new RemoteModelInfo { Id = "nano", Type = ModelType.Image, Input = ["text", "image"] },
+			new RemoteModelInfo { Id = "custom", Type = ModelType.Image, Input = ["text", "image"] },
+			new RemoteModelInfo { Id = "done", Type = ModelType.Image },
+		]);
+
+		Assert.Equal(1, repaired);
+		var models = next["providers"]!["local"]!["models"]!.AsArray();
+		Assert.Equal("image", models[0]!["type"]!.GetValue<string>());
+		Assert.Equal(["text", "image"], models[0]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+		Assert.Equal("chat", models[1]!["type"]!.GetValue<string>());
+		Assert.Equal("image", models[2]!["type"]!.GetValue<string>());
+		Assert.Null(root["providers"]!["local"]!["models"]![0]!["type"]);
 	}
 
 	[Fact]
