@@ -2,6 +2,7 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using PiWeft.Ai;
 using PiWeft.Ai.Auth;
+using PiWeft.Ai.Providers;
 using PiWeft.Cli;
 using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Settings;
@@ -14,6 +15,7 @@ internal sealed partial class ConfigurationView
 {
 	private void BuildProviders()
 	{
+		_formOpen = false;
 		_body.Clear();
 		_saveForm = () => Save(_root);
 		var providers = _root["providers"] as JsonObject ?? new JsonObject();
@@ -55,7 +57,10 @@ internal sealed partial class ConfigurationView
 					SettingsUi.IconAction("copy", Strings.ConfigDuplicate, () => Guard(() => DuplicateProvider(name))),
 					SettingsUi.IconAction("trash", Strings.Delete, () => _ = DeleteAsync(name, () =>
 					{
-						_root["providers"]!.AsObject().Remove(name); SetDirty(true); BuildProviders();
+						_root["providers"]!.AsObject().Remove(name);
+						_remoteModelFetches.Remove(name);
+						SetDirty(true);
+						BuildProviders();
 					})));
 
 			var modelRows = new List<UIElement>();
@@ -100,7 +105,13 @@ internal sealed partial class ConfigurationView
 			var expander = new Expander()
 				.Header(new TextBlock().Text(Strings.ConfigModels).FontSize(AppTheme.FontSizeCaption).PrimaryText())
 				.Content(modelList);
-			var content = new StackPanel().Spacing(AppTheme.Space2).Children(expander);
+			var content = new StackPanel().Spacing(AppTheme.Space2);
+			if (_remoteModelFetches.TryGetValue(name, out var fetch))
+			{
+				content.Children(RemoteModelPicker(name, fetch));
+			}
+
+			content.Children(expander);
 			_body.Children(SettingsUi.Group("package", name, content,
 				description: url.Length == 0 ? api : $"{api} · {url}",
 				action: actions,
@@ -110,6 +121,7 @@ internal sealed partial class ConfigurationView
 
 	internal void EditProvider(string? oldName)
 	{
+		_formOpen = true;
 		var provider = oldName is not null ? _root["providers"]?[oldName] : null;
 		var name = Input(oldName ?? "").IsReadOnly(oldName is not null).Width(360)
 			.Placeholder(Strings.ConfigProviderNamePlaceholder);
@@ -155,6 +167,7 @@ internal sealed partial class ConfigurationView
 
 	internal void EditModel(string providerName, int? index)
 	{
+		_formOpen = true;
 		var model = index is { } at ? _root["providers"]?[providerName]?["models"]?[at] : null;
 		var id = Input(ConfigurationModels.Text(model, "id")).Width(360).Placeholder(Strings.ConfigModelIdPlaceholder);
 		var name = Input(ConfigurationModels.Text(model, "name")).Width(360).Placeholder(Strings.ConfigModelNamePlaceholder);
@@ -226,19 +239,48 @@ internal sealed partial class ConfigurationView
 			return;
 		}
 
-		var api = ConfigurationModels.Text(entry, "api");
+		// 项目配置里的凭据命令与请求头不能因为点一次「拉取」就执行。
+		if (_project && !_projectTrusted)
+		{
+			Toasts.Error(View, Strings.ConfigFetchProjectUntrusted);
+			return;
+		}
+
+		var api = ProviderApi(provider);
 		if (!RemoteModelCatalog.Supports(api))
 		{
 			Toasts.Error(View, Strings.ConfigFetchUnsupported(api));
 			return;
 		}
 
+		var baseUrl = ProviderBaseUrl(provider);
+		var projectAtStart = _project;
+		var resolved = ResolvedModel(provider);
+		var knownHeaders = resolved?.Headers;
+		var knownAuthHeader = resolved?.AuthHeader == true || ConfigurationModels.Flag(entry, "authHeader");
 		Toasts.Show(View, Strings.ConfigFetchingModels);
 		try
 		{
-			var result = await RemoteModelCatalog
-				.FetchAsync(api, ConfigurationModels.Text(entry, "baseUrl"), ConfigurationModels.Text(entry, "apiKey"))
-				.ConfigureAwait(true);
+			// 命令型凭据最长 10 秒：解析与请求都放到线程池，不卡设置页。
+			var result = await Task.Run(async () =>
+			{
+				var requestUrl = ProviderEnvironment.ExpandBaseUrl(provider, baseUrl, _store.AgentDir);
+				var apiKey = await ConfigurationModels.ProviderApiKeyAsync(entry, provider, _store.AgentDir).ConfigureAwait(false);
+				var headers = ConfigurationModels.ProviderHeaders(entry);
+				if (knownHeaders is { Count: > 0 })
+				{
+					var merged = new Dictionary<string, string>(knownHeaders, StringComparer.OrdinalIgnoreCase);
+					if (headers is not null)
+					{
+						foreach (var (name, value) in headers) merged[name] = value;
+					}
+
+					headers = merged;
+				}
+
+				return await RemoteModelCatalog.FetchAsync(
+					api, requestUrl, apiKey, headers: headers, authHeader: knownAuthHeader).ConfigureAwait(false);
+			}).ConfigureAwait(true);
 
 			if (!result.Ok)
 			{
@@ -246,22 +288,300 @@ internal sealed partial class ConfigurationView
 				return;
 			}
 
-			var (next, added) = ConfigurationModels.AddMissingModels(_root, provider, result.Models);
-			if (added > 0)
+			// 请求在路上时用户可能切页、改端点/协议或打开表单；结果只回填到仍属于同一配置的供应商。
+			if (_file != ConfigFile.Models ||
+				_project != projectAtStart ||
+				_root["providers"]?[provider] is not JsonObject ||
+				!string.Equals(ProviderBaseUrl(provider), baseUrl, StringComparison.Ordinal) ||
+				!string.Equals(ProviderApi(provider), api, StringComparison.Ordinal))
 			{
-				// 保存本身不再提示，改成一条说明拉到了几个模型。
-				Save(next, notify: false);
-				Toasts.Success(View, Strings.ConfigFetchDone(added, result.Models.Count));
+				return;
 			}
-			else
-			{
-				Toasts.Show(View, Strings.ConfigFetchNoNew);
-			}
+
+			_remoteModelFetches[provider] = new RemoteModelFetch(
+				result.Models, baseUrl, api, projectAtStart, result.SuggestedBaseUrl?.TrimEnd('/'));
+			// 表单打开时不要顶掉用户正在编辑的内容；结果先存着，回到列表再显示。
+			if (!_source && !_formOpen) BuildProviders();
+			Toasts.Show(View, Strings.ConfigFetchFetched(result.Models.Count));
 		}
 		catch (Exception ex)
 		{
 			Toasts.Error(View, Strings.ConfigFetchFailed(ex.Message));
 		}
+	}
+
+	/// 拉取结果的选择面板：搜索、全选、逐条勾选与「保存所选模型」，对应 PiDeck 的模型列表。
+	private UIElement RemoteModelPicker(string provider, RemoteModelFetch fetch)
+	{
+		// 端点的模型列表可以到几百条：首屏先挂一页 chip，免得一次把设置页卡住。
+		const int PageSize = 80;
+		var chips = new WrapPanel().Spacing(6);
+		var summary = new TextBlock().FontSize(AppTheme.FontSizeMicro).SubtleText();
+		var limit = PageSize;
+		var configured = ConfiguredModelIds(provider);
+		var matching = new List<RemoteModelInfo>();
+		// 每个已挂到界面上的 chip 都能原地换选中态：点一下不必重建整页 chip。
+		var rendered = new Dictionary<string, Action<bool>>(StringComparer.Ordinal);
+		var save = AppIcons.PrimaryButton("check", Strings.ConfigFetchSaveSelected, () => Guard(SaveSelection));
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(save, Strings.ConfigFetchSaveSelected);
+		var selectAllLabel = new TextBlock().FontSize(AppTheme.FontSizeControl).PrimaryText()
+			.VerticalAlignment(VerticalAlignment.Center);
+		var selectAll = new Button().Ghost()
+			.Content(new StackPanel().Orientation(Orientation.Horizontal).Spacing(6)
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Children(AppIcons.Icon("list-checks", AppStyles.RoleSubtle, 14), selectAllLabel))
+			.OnClick(ToggleVisibleSelection);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(selectAll, Strings.ConfigFetchSelectAll);
+		var search = new TextBox().PrimarySelection().StyleName(AppStyles.TextInputLine)
+			.Height(AppTheme.ControlHeightSm).FontSize(AppTheme.FontSizeCaption)
+			.Placeholder(Strings.ConfigFetchSearch).MinWidth(220).Text(fetch.Filter);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(search, Strings.ConfigFetchSearch);
+		var chipHost = new ScrollViewer().AutoVerticalScroll().NoHorizontalScroll().MaxHeight(190).Content(chips);
+		search.OnTextChanged(_ =>
+		{
+			fetch.Filter = search.Text;
+			limit = PageSize;
+			RecomputeMatching();
+			RenderChips();
+			RefreshChrome();
+		});
+
+		void SaveSelection()
+		{
+			var selected = fetch.Models.Where(model => fetch.Selected.Contains(model.Id)).ToList();
+			if (selected.Count == 0)
+			{
+				return;
+			}
+
+			// 探测补出来的版本段是会话不会自己补的：写回配置，交互请求才走同一个路径。
+			var source = _root;
+			var normalized = false;
+			var currentUrl = ConfigurationModels.Text(_root["providers"]?[provider], "baseUrl").TrimEnd('/');
+			if (fetch.SuggestedBaseUrl is { Length: > 0 } suggested &&
+				!string.Equals(suggested, currentUrl, StringComparison.Ordinal) &&
+				_root["providers"]?[provider] is JsonObject)
+			{
+				source = _root.DeepClone().AsObject();
+				source["providers"]![provider]!["baseUrl"] = suggested;
+				normalized = true;
+			}
+
+			var (next, added) = ConfigurationModels.AddMissingModels(source, provider, selected);
+			if (added == 0 && !normalized)
+			{
+				Toasts.Show(View, Strings.ConfigFetchNoNew);
+				return;
+			}
+
+			Save(next, notify: false);
+			if (added > 0)
+			{
+				Toasts.Success(View, Strings.ConfigFetchDone(added, selected.Count));
+			}
+			else
+			{
+				Toasts.Show(View, Strings.ConfigFetchNoNew);
+			}
+
+			if (normalized)
+			{
+				Toasts.Show(View, Strings.ConfigFetchBaseUrlUpdated(fetch.SuggestedBaseUrl!));
+			}
+		}
+
+		void ToggleVisibleSelection()
+		{
+			var selectable = new List<string>();
+			foreach (var model in matching)
+			{
+				if (!configured.Contains(model.Id)) selectable.Add(model.Id);
+			}
+
+			var allSelected = selectable.Count > 0 && selectable.TrueForAll(fetch.Selected.Contains);
+			if (allSelected)
+			{
+				fetch.Selected.RemoveWhere(selectable.Contains);
+			}
+			else
+			{
+				fetch.Selected.UnionWith(selectable);
+			}
+
+			ApplyRendered();
+			RefreshChrome();
+		}
+
+		void RecomputeMatching()
+		{
+			matching.Clear();
+			var filter = fetch.Filter.Trim();
+			foreach (var model in fetch.Models)
+			{
+				if (filter.Length == 0 ||
+					model.Id.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+					(model.Name?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
+				{
+					matching.Add(model);
+				}
+			}
+		}
+
+		void RenderChips()
+		{
+			chips.Clear();
+			rendered.Clear();
+			var shown = Math.Min(limit, matching.Count);
+			for (var i = 0; i < shown; i++)
+			{
+				var model = matching[i];
+				var (chip, apply) = RemoteModelChip(
+					model, fetch.Selected.Contains(model.Id), configured.Contains(model.Id), () => Toggle(model.Id));
+				rendered[model.Id] = apply;
+				chips.Children(chip);
+			}
+
+			if (matching.Count > shown)
+			{
+				chips.Children(AppIcons.TextButton("arrow-down", Strings.ConfigFetchShowAll(matching.Count),
+					() =>
+					{
+						limit = matching.Count;
+						RenderChips();
+						RefreshChrome();
+					}));
+			}
+			else if (matching.Count == 0)
+			{
+				chips.Children(Hint(Strings.ConfigFetchNoMatch));
+			}
+		}
+
+		void Toggle(string id)
+		{
+			var selected = !fetch.Selected.Contains(id);
+			if (selected)
+			{
+				fetch.Selected.Add(id);
+			}
+			else
+			{
+				fetch.Selected.Remove(id);
+			}
+
+			if (rendered.TryGetValue(id, out var apply)) apply(selected);
+			RefreshChrome();
+		}
+
+		void ApplyRendered()
+		{
+			foreach (var (id, apply) in rendered)
+			{
+				apply(fetch.Selected.Contains(id));
+			}
+		}
+
+		void RefreshChrome()
+		{
+			var selectable = 0;
+			var selected = 0;
+			foreach (var model in matching)
+			{
+				if (configured.Contains(model.Id)) continue;
+				selectable++;
+				if (fetch.Selected.Contains(model.Id)) selected++;
+			}
+
+			selectAllLabel.Text(selectable > 0 && selected == selectable
+				? Strings.ConfigFetchSelectNone
+				: Strings.ConfigFetchSelectAll);
+			summary.Text(Strings.ConfigFetchSelectionSummary(fetch.Selected.Count, fetch.Models.Count));
+			save.IsEnabled(fetch.Selected.Count > 0);
+		}
+
+		foreach (var id in configured) fetch.Selected.Remove(id);
+		RecomputeMatching();
+		RenderChips();
+		RefreshChrome();
+		return new Border().StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
+			.Padding(new Thickness(AppTheme.Space3))
+			.Child(new StackPanel().Spacing(AppTheme.Space2).Children(
+				new Grid().Columns("*,Auto").Spacing(AppTheme.Space2).Children(search.Column(0), selectAll.Column(1)),
+				summary,
+				chipHost,
+				new Grid().Columns("*,Auto").Children(save.Column(1))));
+	}
+
+	private static (Button Chip, Action<bool> Apply) RemoteModelChip(
+		RemoteModelInfo model, bool selected, bool configured, Action onClick)
+	{
+		var name = new TextBlock().Text(model.Name ?? model.Id)
+			.FontSize(AppTheme.FontSizeMicro).FontWeight(FontWeight.Medium)
+			.MaxWidth(220).TextTrimming(TextTrimming.CharacterEllipsis)
+			.Role(selected ? AppStyles.RoleAccent : AppStyles.RolePrimary);
+		var label = new StackPanel().Orientation(Orientation.Horizontal).Spacing(4)
+			.VerticalAlignment(VerticalAlignment.Center);
+		label.Children(name);
+		if (model.Name is { Length: > 0 } display && !string.Equals(display, model.Id, StringComparison.Ordinal))
+		{
+			label.Children(new TextBlock().Text(model.Id).FontSize(AppTheme.FontSizeMicro)
+				.MaxWidth(180).TextTrimming(TextTrimming.CharacterEllipsis).SubtleText());
+		}
+
+		var check = AppIcons.Icon("check", AppStyles.RoleAccent, 12);
+		check.IsVisible = selected;
+		label.Children(check);
+		if (configured)
+		{
+			label.Children(SettingsUi.Badge(Strings.ConfigFetchedConfigured));
+		}
+
+		var chip = new Button()
+			.StyleName(selected ? AppStyles.SelectedButton : AppStyles.ChangedFileChip)
+			.Padding(new Thickness(8, 3, 8, 3))
+			.MinHeight(28)
+			.HoverTip(model.Id)
+			.Content(label)
+			.OnClick(onClick);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(chip, model.Id);
+		chip.IsEnabled(!configured);
+
+		void Apply(bool nowSelected)
+		{
+			chip.StyleName(nowSelected ? AppStyles.SelectedButton : AppStyles.ChangedFileChip);
+			name.Role(nowSelected ? AppStyles.RoleAccent : AppStyles.RolePrimary);
+			check.IsVisible = nowSelected;
+		}
+
+		return (chip, Apply);
+	}
+
+	private HashSet<string> ConfiguredModelIds(string provider)
+	{
+		var ids = new HashSet<string>(StringComparer.Ordinal);
+		if (_models?.Invoke() is { } known)
+		{
+			foreach (var model in known)
+			{
+				if (string.Equals(model.Provider, provider, StringComparison.Ordinal) && model.Id.Length > 0)
+				{
+					ids.Add(model.Id);
+				}
+			}
+		}
+
+		if (_root["providers"]?[provider]?["models"] is JsonArray models)
+		{
+			foreach (var model in models)
+			{
+				if (ConfigurationModels.Text(model, "id") is { Length: > 0 } id)
+				{
+					ids.Add(id);
+				}
+			}
+		}
+
+		return ids;
 	}
 
 	private void DuplicateProvider(string name)

@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using PiWeft.CodingAgent;
 using Xunit;
 
 namespace PiWeft.Desktop.Tests;
@@ -120,23 +121,118 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
-	public void AddMissingModelsKeepsExistingEntriesAndDefaultsNewOnes()
+	public void AddMissingModelsKeepsExistingEntriesAndUsesReportedMetadata()
 	{
 		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"keep","headers":{"X":"y"}}]}}}""")!.AsObject();
 
-		var (next, added) = ConfigurationModels.AddMissingModels(root, "local", ["keep", "fresh", "fresh"]);
+		var (next, added) = ConfigurationModels.AddMissingModels(root, "local",
+		[
+			new RemoteModelInfo { Id = "keep" },
+			new RemoteModelInfo
+			{
+				Id = "fresh",
+				Name = "Fresh Model",
+				ContextWindow = 200000,
+				MaxTokens = 32768,
+				Reasoning = true,
+				Input = ["text", "image"],
+				ThinkingLevelMap = new Dictionary<string, string?> { ["low"] = "low", ["medium"] = null },
+			},
+			new RemoteModelInfo { Id = "fresh" },
+			new RemoteModelInfo { Id = "plain", ContextWindow = 4096, MaxTokens = 8192 },
+		]);
 
-		Assert.Equal(1, added);
+		Assert.Equal(2, added);
 		var models = next["providers"]!["local"]!["models"]!.AsArray();
-		Assert.Equal(2, models.Count);
+		Assert.Equal(3, models.Count);
 		// 已存在的条目保留未建模字段。
 		Assert.Equal("y", models[0]!["headers"]!["X"]!.GetValue<string>());
-		Assert.Equal("fresh", models[1]!["id"]!.GetValue<string>());
-		Assert.Equal(128000, models[1]!["contextWindow"]!.GetValue<int>());
-		Assert.Equal("text", models[1]!["input"]![0]!.GetValue<string>());
+
+		var fresh = models[1]!;
+		Assert.Equal("fresh", fresh["id"]!.GetValue<string>());
+		Assert.Equal("Fresh Model", fresh["name"]!.GetValue<string>());
+		Assert.Equal(200000, fresh["contextWindow"]!.GetValue<int>());
+		Assert.Equal(32768, fresh["maxTokens"]!.GetValue<int>());
+		Assert.True(fresh["reasoning"]!.GetValue<bool>());
+		Assert.Equal("image", fresh["input"]![1]!.GetValue<string>());
+		Assert.Equal("low", fresh["thinkingLevelMap"]!["low"]!.GetValue<string>());
+		Assert.Null(fresh["thinkingLevelMap"]!["medium"]);
+
+		// 端点没给容量时用默认值；maxTokens 不能超过上下文。
+		var plain = models[2]!;
+		Assert.Equal("plain", plain["name"]!.GetValue<string>());
+		Assert.Equal(4096, plain["contextWindow"]!.GetValue<int>());
+		Assert.Equal(4096, plain["maxTokens"]!.GetValue<int>());
+		Assert.False(plain["reasoning"]!.GetValue<bool>());
+		Assert.Equal("text", plain["input"]![0]!.GetValue<string>());
 
 		// 原对象不被修改。
 		Assert.Single(root["providers"]!["local"]!["models"]!.AsArray());
+	}
+
+	[Fact]
+	public void ProviderHeadersResolveTemplatesAndSkipInvalidValues()
+	{
+		var name = "PIWEFT_TEST_HEADER_" + Guid.NewGuid().ToString("N");
+		Environment.SetEnvironmentVariable(name, "resolved");
+		try
+		{
+			var provider = JsonNode.Parse("{\"headers\":{\"X-Token\":\"${" + name + "}\",\"Y\":42,\" \":\"ignored\"}}")!.AsObject();
+
+			var headers = ConfigurationModels.ProviderHeaders(provider);
+
+			Assert.NotNull(headers);
+			Assert.Equal("resolved", headers["X-Token"]);
+			Assert.False(headers.ContainsKey("Y"));
+			Assert.False(headers.ContainsKey(" "));
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(name, null);
+		}
+	}
+
+	[Fact]
+	public async Task ProviderApiKeyPrefersInlineThenCredentialChain()
+	{
+		var agentDir = Path.Combine(_root, "agent");
+		var scoped = "PIWEFT_TEST_SCOPED_" + Guid.NewGuid().ToString("N");
+		Directory.CreateDirectory(agentDir);
+		File.WriteAllText(Path.Combine(agentDir, "auth.json"), new JsonObject
+		{
+			["local"] = new JsonObject { ["type"] = "api_key", ["key"] = "stored-key" },
+			["scoped"] = new JsonObject
+			{
+				["type"] = "api_key",
+				["key"] = $"${{{scoped}}}",
+				["env"] = new JsonObject { [scoped] = "scoped-key" },
+			},
+		}.ToJsonString());
+
+		var inline = JsonNode.Parse("""{"apiKey":"inline-key"}""")!.AsObject();
+		Assert.Equal("inline-key", await ConfigurationModels.ProviderApiKeyAsync(inline, "local", agentDir));
+
+		var fallback = JsonNode.Parse("{}")!.AsObject();
+		Assert.Equal("stored-key", await ConfigurationModels.ProviderApiKeyAsync(fallback, "local", agentDir));
+		Assert.Null(await ConfigurationModels.ProviderApiKeyAsync(fallback, "missing", agentDir));
+		// auth.json 的 credential env 优先于进程环境，与真实会话的凭据链一致。
+		Assert.Equal("scoped-key", await ConfigurationModels.ProviderApiKeyAsync(fallback, "scoped", agentDir));
+
+		// 模板展开为空时与真实会话一致：回落到 auth.json。
+		var unset = JsonNode.Parse("""{"apiKey":"${PIWEFT_TEST_UNSET_KEY}"}""")!.AsObject();
+		Assert.Equal("stored-key", await ConfigurationModels.ProviderApiKeyAsync(unset, "local", agentDir));
+
+		var name = "PIWEFT_TEST_KEY_" + Guid.NewGuid().ToString("N");
+		Environment.SetEnvironmentVariable(name, "from-env");
+		try
+		{
+			var templated = JsonNode.Parse("{\"apiKey\":\"${" + name + "}\"}")!.AsObject();
+			Assert.Equal("from-env", await ConfigurationModels.ProviderApiKeyAsync(templated, "other", agentDir));
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(name, null);
+		}
 	}
 
 	[Fact]

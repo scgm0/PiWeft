@@ -7,76 +7,308 @@ namespace PiWeft.CodingAgent.Tests;
 
 public class RemoteModelCatalogTests
 {
-	private sealed class StubHandler(HttpStatusCode status, string body) : HttpMessageHandler
+	private sealed class StubHandler(params Func<HttpRequestMessage, HttpResponseMessage>[] responses) : HttpMessageHandler
 	{
-		public HttpRequestMessage? LastRequest { get; private set; }
+		private readonly Queue<Func<HttpRequestMessage, HttpResponseMessage>> _responses = new(responses);
+
+		public List<HttpRequestMessage> Requests { get; } = [];
 
 		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 		{
-			LastRequest = request;
-			return Task.FromResult(new HttpResponseMessage(status)
-			{
-				Content = new StringContent(body, Encoding.UTF8, "application/json"),
-			});
+			Requests.Add(request);
+			if (_responses.Count == 0) throw new InvalidOperationException($"unexpected request: {request.RequestUri}");
+			return Task.FromResult(_responses.Dequeue()(request));
 		}
 	}
 
-	[Fact]
-	public async Task OpenAICompatibleUsesModelsPathAndBearerToken()
+	private static Func<HttpRequestMessage, HttpResponseMessage> Json(HttpStatusCode status, string body) => _ =>
+		new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+	private static Func<HttpRequestMessage, HttpResponseMessage> Html(string body) => _ =>
+		new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "text/html") };
+
+	private static Func<HttpRequestMessage, HttpResponseMessage> Oversized() => _ =>
 	{
-		var handler = new StubHandler(HttpStatusCode.OK, """{"data":[{"id":"gpt-5"},{"id":"o4-mini"}]}""");
+		var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+		response.Content.Headers.ContentLength = RemoteModelCatalog.MaxResponseBytes + 1;
+		return response;
+	};
+
+	[Fact]
+	public async Task OpenAiAddsVersionPathAndSuggestsIt()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"gpt-5"},{"id":"o4-mini"}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com", "sk-test", handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal(["gpt-5", "o4-mini"], result.Models.Select(static model => model.Id));
+		Assert.Equal("https://api.example.com/v1/models", Assert.Single(handler.Requests).RequestUri!.ToString());
+		Assert.Equal("https://api.example.com/v1", result.SuggestedBaseUrl);
+		Assert.Equal("Bearer sk-test", handler.Requests[0].Headers.GetValues("authorization").Single());
+	}
+
+	[Fact]
+	public async Task OpenAiKeepsVersionedBaseUrlAndFallsBackToBareModels()
+	{
+		var handler = new StubHandler(
+			Json(HttpStatusCode.NotFound, """{"error":"not found"}"""),
+			Json(HttpStatusCode.OK, """{"data":[{"id":"local"}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://gateway.test/proxy", "sk-test", handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal(
+			["https://gateway.test/proxy/v1/models", "https://gateway.test/proxy/models"],
+			handler.Requests.Select(static request => request.RequestUri!.ToString()));
+		Assert.Null(result.SuggestedBaseUrl);
+	}
+
+	[Fact]
+	public async Task OpenAiDoesNotTryTheSameUrlTwice()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"gpt-5"}]}"""));
 
 		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com/v1", "sk-test", handler);
 
 		Assert.True(result.Ok);
-		Assert.Equal(["gpt-5", "o4-mini"], result.Models);
-		Assert.Equal("https://api.example.com/v1/models", handler.LastRequest!.RequestUri!.ToString());
-		Assert.Equal("Bearer", handler.LastRequest.Headers.Authorization!.Scheme);
+		Assert.Equal("https://api.example.com/v1/models", Assert.Single(handler.Requests).RequestUri!.ToString());
+		Assert.Null(result.SuggestedBaseUrl);
 	}
 
 	[Fact]
-	public async Task AnthropicUsesApiKeyHeaderAndVersionedPath()
+	public async Task AnthropicDoesNotDoubleVersionPath()
 	{
-		var handler = new StubHandler(HttpStatusCode.OK, """{"data":[{"id":"claude-sonnet-4-5"}]}""");
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"claude-sonnet-4-5"}]}"""));
 
-		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://api.anthropic.com", "sk-ant-abc", handler);
+		var result = await RemoteModelCatalog.FetchAsync("anthropic", "https://api.anthropic.com/v1", "sk-ant-abc", handler);
 
 		Assert.True(result.Ok);
-		Assert.Equal(["claude-sonnet-4-5"], result.Models);
-		Assert.Equal("sk-ant-abc", handler.LastRequest!.Headers.GetValues("x-api-key").Single());
-		Assert.Contains("/v1/models", handler.LastRequest.RequestUri!.ToString(), StringComparison.Ordinal);
+		Assert.Equal(["claude-sonnet-4-5"], result.Models.Select(static model => model.Id));
+		Assert.Equal("https://api.anthropic.com/v1/models?limit=1000", Assert.Single(handler.Requests).RequestUri!.ToString());
+		Assert.Equal("sk-ant-abc", handler.Requests[0].Headers.GetValues("x-api-key").Single());
+		Assert.Equal("2023-06-01", handler.Requests[0].Headers.GetValues("anthropic-version").Single());
+		Assert.Null(result.SuggestedBaseUrl);
 	}
 
 	[Fact]
-	public async Task GoogleStripsTheModelsPrefix()
+	public async Task AnthropicFallsBackToBareModelsPath()
 	{
-		var handler = new StubHandler(HttpStatusCode.OK, """{"models":[{"name":"models/gemini-3-pro"},{"name":"models/gemini-3-flash"}]}""");
+		var handler = new StubHandler(
+			Json(HttpStatusCode.NotFound, "{}"),
+			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-opus-5-5"}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://proxy.test", "sk-ant-oat-token", handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal(
+			["https://proxy.test/v1/models?limit=1000", "https://proxy.test/models"],
+			handler.Requests.Select(static request => request.RequestUri!.ToString()));
+		Assert.Equal("Bearer sk-ant-oat-token", handler.Requests[0].Headers.GetValues("authorization").Single());
+	}
+
+	[Fact]
+	public async Task GoogleUsesVersionedModelsPathAndReportsMetadata()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK,
+			"""{"models":[{"name":"models/gemini-3-pro","displayName":"Gemini 3 Pro","inputTokenLimit":1048576,"outputTokenLimit":65536,"reasoning":true,"input":["text","image"]}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("google-generative-ai", "https://generativelanguage.googleapis.com", "key", handler);
+
+		Assert.True(result.Ok);
+		var model = Assert.Single(result.Models);
+		Assert.Equal("gemini-3-pro", model.Id);
+		Assert.Equal("Gemini 3 Pro", model.Name);
+		Assert.Equal(1048576, model.ContextWindow);
+		Assert.Equal(65536, model.MaxTokens);
+		Assert.True(model.Reasoning);
+		Assert.Equal(["text", "image"], model.Input);
+		Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", Assert.Single(handler.Requests).RequestUri!.ToString());
+		Assert.Equal("https://generativelanguage.googleapis.com/v1beta", result.SuggestedBaseUrl);
+		Assert.Equal("key", handler.Requests[0].Headers.GetValues("x-goog-api-key").Single());
+	}
+
+	[Fact]
+	public async Task AnthropicAuthHeaderAddsBearerAlongsideApiKey()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"claude"}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync(
+			"anthropic-messages", "https://proxy.test/v1", "key", handler, authHeader: true);
+
+		Assert.True(result.Ok);
+		Assert.Equal("Bearer key", handler.Requests[0].Headers.GetValues("authorization").Single());
+		Assert.Equal("key", handler.Requests[0].Headers.GetValues("x-api-key").Single());
+	}
+
+	[Fact]
+	public async Task MistralAddsVersionPathAndSuggestsIt()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"mistral-large"}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("mistral-conversations", "https://api.mistral.ai", "key", handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal("https://api.mistral.ai/v1/models", Assert.Single(handler.Requests).RequestUri!.ToString());
+		Assert.Equal("https://api.mistral.ai/v1", result.SuggestedBaseUrl);
+	}
+
+	[Fact]
+	public async Task AnthropicSendsVersionHeaderWithoutKey()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"claude"}]}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://proxy.test/v1", null, handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal("2023-06-01", handler.Requests[0].Headers.GetValues("anthropic-version").Single());
+	}
+
+	[Fact]
+	public async Task GoogleDropsModelsWithoutGenerateContent()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK,
+			"""{"models":[{"name":"models/gemini-3-pro","supportedGenerationMethods":["generateContent"]},{"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]},{"name":"models/no-methods"}]}"""));
 
 		var result = await RemoteModelCatalog.FetchAsync("google-generative-ai", "https://generativelanguage.googleapis.com/v1beta", "key", handler);
 
 		Assert.True(result.Ok);
-		Assert.Equal(["gemini-3-pro", "gemini-3-flash"], result.Models);
-		Assert.Equal("key", handler.LastRequest!.Headers.GetValues("x-goog-api-key").Single());
+		Assert.Equal(["gemini-3-pro", "no-methods"], result.Models.Select(static model => model.Id));
 	}
 
 	[Fact]
-	public async Task HttpErrorAndUnsupportedApiReportFailure()
+	public async Task ProviderHeadersOverrideDefaults()
 	{
-		var handler = new StubHandler(HttpStatusCode.Unauthorized, """{"error":"bad key"}""");
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"m"}]}"""));
+		var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+		{
+			["user-agent"] = "gateway/1.0",
+			["x-gateway-token"] = "abc",
+		};
 
-		var failed = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com/v1", "sk", handler);
-		Assert.False(failed.Ok);
-		Assert.Contains("401", failed.Error);
+		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com/v1", "sk-test", handler, headers);
 
-		var unsupported = await RemoteModelCatalog.FetchAsync("bedrock-converse-stream", "https://example.com", "k", handler);
-		Assert.False(unsupported.Ok);
-		Assert.Contains("不支持", unsupported.Error);
+		Assert.True(result.Ok);
+		var request = Assert.Single(handler.Requests);
+		Assert.Equal("gateway/1.0", request.Headers.GetValues("user-agent").Single());
+		Assert.Equal("abc", request.Headers.GetValues("x-gateway-token").Single());
+		Assert.Equal("Bearer sk-test", request.Headers.GetValues("authorization").Single());
+	}
+
+	[Fact]
+	public void ParseKeepsReportedMetadataAndDropsImplausibleValues()
+	{
+		const string body = """
+			{"data":[
+				{"id":"b","context_window":200000,"max_output_tokens":32763840008,"reasoning":true,
+				 "input":["text","image","audio"],"thinkingLevelMap":{"low":"low","medium":null,"bogus":"x"}},
+				{"id":"a","context_length":"128000","max_tokens":4096},
+				{"id":"b","context_window":1},
+				{"display_name":"No Id"}
+			]}
+			""";
+
+		var models = RemoteModelCatalog.Parse(body, "openai-completions");
+
+		Assert.Equal(["a", "b"], models.Select(static model => model.Id));
+		var a = models[0];
+		Assert.Null(a.ContextWindow);
+		Assert.Equal(4096, a.MaxTokens);
+		var b = models[1];
+		Assert.Equal(200000, b.ContextWindow);
+		Assert.Null(b.MaxTokens);
+		Assert.True(b.Reasoning);
+		Assert.Equal(["text", "image"], b.Input);
+		Assert.Equal("low", b.ThinkingLevelMap!["low"]);
+		Assert.Null(b.ThinkingLevelMap["medium"]);
+		Assert.False(b.ThinkingLevelMap.ContainsKey("bogus"));
+	}
+
+	[Fact]
+	public void ParseDropsMaxTokensLargerThanContext()
+	{
+		var models = RemoteModelCatalog.Parse("""{"data":[{"id":"m","contextWindow":4096,"maxTokens":8192}]}""", "openai-completions");
+
+		Assert.Equal(4096, Assert.Single(models).ContextWindow);
+		Assert.Null(models[0].MaxTokens);
 	}
 
 	[Fact]
 	public void ParseIgnoresGarbageAndDeduplicates()
 	{
-		Assert.Empty(RemoteModelCatalog.Parse("not json"));
-		Assert.Equal(["a", "b"], RemoteModelCatalog.Parse("""{"data":[{"id":"a"},{"id":"a"},{"id":"b"},{"noid":1}]}"""));
+		Assert.Empty(RemoteModelCatalog.Parse("not json", "openai-completions"));
+		Assert.Empty(RemoteModelCatalog.Parse("[]", "openai-completions"));
+		Assert.Equal(
+			["a", "b"],
+			RemoteModelCatalog.Parse("""{"data":[{"id":"a"},{"id":"a"},{"id":"b"},{"noid":1}]}""", "openai-completions")
+				.Select(static model => model.Id));
+	}
+
+	[Fact]
+	public async Task HtmlPageIsReportedAsGatewayBlock()
+	{
+		var handler = new StubHandler(Html("<html>challenge</html>"));
+
+		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com/v1", "sk-test", handler);
+
+		Assert.False(result.Ok);
+		Assert.Contains("HTML", result.Error);
+	}
+
+	[Fact]
+	public async Task NonJsonBodyIsReportedAsGatewayBlock()
+	{
+		var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+		{
+			Content = new StringContent("blocked by waf", Encoding.UTF8, "text/plain"),
+		});
+
+		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com/v1", "sk-test", handler);
+
+		Assert.False(result.Ok);
+		Assert.Contains("JSON", result.Error);
+	}
+
+	[Fact]
+	public async Task AuthErrorStopsBeforeFallbackAndRedactsKey()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.Unauthorized, """{"error":"bad key sk-secret"}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("openai-completions", "https://api.example.com", "sk-secret", handler);
+
+		Assert.False(result.Ok);
+		Assert.Contains("401", result.Error);
+		Assert.DoesNotContain("sk-secret", result.Error);
+		Assert.Single(handler.Requests);
+	}
+
+	[Fact]
+	public async Task EmptyAndOversizedResponsesAreRejected()
+	{
+		var empty = new StubHandler(Json(HttpStatusCode.OK, """{"data":[]}"""));
+		var emptyResult = await RemoteModelCatalog.FetchAsync("openai-completions", "https://gateway.test/v1", "k", empty);
+		Assert.False(emptyResult.Ok);
+		Assert.Contains("可识别", emptyResult.Error);
+
+		var oversized = new StubHandler(Oversized());
+		var oversizedResult = await RemoteModelCatalog.FetchAsync("openai-completions", "https://gateway.test/v1", "k", oversized);
+		Assert.False(oversizedResult.Ok);
+		Assert.Contains("上限", oversizedResult.Error);
+	}
+
+	[Fact]
+	public async Task UnsupportedApiAndInvalidUrlReportFailure()
+	{
+		var unsupported = await RemoteModelCatalog.FetchAsync("bedrock-converse-stream", "https://example.com", "k");
+		Assert.False(unsupported.Ok);
+		Assert.Contains("不支持", unsupported.Error);
+
+		var invalid = await RemoteModelCatalog.FetchAsync("openai-completions", "not a url", "k");
+		Assert.False(invalid.Ok);
+		Assert.Contains("Base URL", invalid.Error);
+
+		Assert.False(RemoteModelCatalog.Supports("bedrock-converse-stream"));
+		Assert.True(RemoteModelCatalog.Supports("anthropic"));
+		Assert.True(RemoteModelCatalog.Supports(string.Empty));
 	}
 }

@@ -1,5 +1,9 @@
 using System.Text.Json.Nodes;
+using PiWeft.Ai;
+using PiWeft.Ai.Providers;
 using PiWeft.Cli;
+using PiWeft.CodingAgent;
+using PiWeft.CodingAgent.Settings;
 
 namespace PiWeft.Desktop;
 
@@ -69,12 +73,12 @@ public static class ConfigurationModels
 		return root;
 	}
 
-	/// 把远程目录里的模型 id 合并进供应商（已存在的跳过），新条目用保守默认值，
-	/// 用户可在表单里继续修改。返回新对象与新增数量。
+	/// 把远程目录合并进供应商：已存在的 id 跳过，新条目带上端点实报的参数；
+	/// 缺失的容量用保守默认值，用户可在表单里继续修改。返回新对象与新增数量。
 	public static (JsonObject Root, int Added) AddMissingModels(
 		JsonObject source,
 		string provider,
-		IReadOnlyList<string> ids,
+		IReadOnlyList<RemoteModelInfo> models,
 		int contextWindow = 128000,
 		int maxTokens = 8192)
 	{
@@ -97,27 +101,85 @@ public static class ConfigurationModels
 		}
 
 		var added = 0;
-		foreach (var id in ids)
+		foreach (var model in models)
 		{
-			if (id.Length == 0 || !known.Add(id))
+			if (model.Id.Length == 0 || !known.Add(model.Id))
 			{
 				continue;
 			}
 
-			nodes.Add(new JsonObject
+			var context = model.ContextWindow is > 0 ? model.ContextWindow.Value : contextWindow;
+			var output = model.MaxTokens is > 0 ? model.MaxTokens.Value : maxTokens;
+			if (output > context)
 			{
-				["id"] = id,
-				["name"] = id,
-				["contextWindow"] = contextWindow,
-				["maxTokens"] = maxTokens,
-				["reasoning"] = false,
-				["input"] = new JsonArray("text"),
-			});
+				output = context;
+			}
+
+			var node = new JsonObject
+			{
+				["id"] = model.Id,
+				["name"] = string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name.Trim(),
+				["contextWindow"] = context,
+				["maxTokens"] = output,
+				["reasoning"] = model.Reasoning ?? false,
+				["input"] = model.Input is { Count: > 0 } input
+					? new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))])
+					: new JsonArray("text"),
+			};
+			if (model.ThinkingLevelMap is { Count: > 0 } thinking)
+			{
+				node["thinkingLevelMap"] = new JsonObject(thinking.Select(static pair =>
+					new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value is null ? null : JsonValue.Create(pair.Value))));
+			}
+
+			nodes.Add(node);
 			added++;
 		}
 
 		entry["models"] = new JsonArray([.. nodes]);
 		return (root, added);
+	}
+
+	/// 读取供应商的 <c>headers</c> 并展开 <c>${VAR}</c> 与 <c>!command</c>；只在请求里用，不回写配置。
+	public static IReadOnlyDictionary<string, string>? ProviderHeaders(JsonObject provider)
+	{
+		if (provider["headers"] is not JsonObject headers)
+		{
+			return null;
+		}
+
+		var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var (name, value) in headers)
+		{
+			if (string.IsNullOrWhiteSpace(name) || value is not JsonValue node || !node.TryGetValue<string>(out var text))
+			{
+				continue;
+			}
+
+			resolved[name.Trim()] = ModelsFileLoader.ResolveValue(text) ?? string.Empty;
+		}
+
+		return resolved.Count > 0 ? resolved : null;
+	}
+
+	/// 拉取目录前解析 Key：先用 models.json 的 <c>apiKey</c>，没有（或展开为空）再走会话同一套凭据链：
+	/// auth.json 的 api_key（含 credential env 与 <c>!command</c>）、OAuth access token、provider 环境变量。
+	/// 返回 null 表示没有可用 Key（本地端点允许匿名）。
+	public static async Task<string?> ProviderApiKeyAsync(
+		JsonObject provider,
+		string name,
+		string agentDir,
+		CancellationToken cancellationToken = default)
+	{
+		var inline = ModelsFileLoader.ResolveValue(Text(provider, "apiKey"));
+		if (!string.IsNullOrEmpty(inline))
+		{
+			return inline;
+		}
+
+		return await ProviderEnvironment
+			.ResolveApiKeyAsync(name, new StreamOptions(), cancellationToken, agentDir)
+			.ConfigureAwait(false);
 	}
 
 	public static JsonObject SetApiKey(JsonObject source, string provider, string key)

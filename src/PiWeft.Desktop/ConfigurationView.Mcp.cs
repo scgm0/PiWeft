@@ -126,6 +126,7 @@ internal sealed partial class ConfigurationView
 
 	private void EditMcp(string? oldName)
 	{
+		_formOpen = true;
 		var server = oldName is not null ? _root["mcpServers"]?[oldName] : null;
 		var name = Input(oldName ?? "").Width(360).Placeholder(Strings.ConfigMcpNamePlaceholder);
 		var transport = new ComboBox().ItemsSource(ItemsView.Create(new[] { "stdio", "HTTP" })).Width(180)

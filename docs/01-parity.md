@@ -165,7 +165,7 @@ PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electro
 | `ConfigManager` | 配置领域与视图分离 | `ProviderProbe`、`RemoteModelCatalog` |
 
 - 设置分系统设置/配置管理；自定义供应商支持新增、编辑端点/协议、复制、删除、导入 JSON、脱敏导出；模型字段补丁保留 `headers`/`cost`/`compat`。
-- 「拉取远程模型」按协议先试 `/v1/models`，失败回退 `/models`；Anthropic 不重复 `/v1`，Google 补 `/v1beta`。请求带供应商 `headers` 与解析后的 key（`${VAR}`、`!command` 或 auth.json 同名条目），HTML 拦截、非 JSON 与超限响应给出可排查的原因。拉取后在面板里搜索、全选或逐条勾选要保存的模型（已配置的条目只读），保存只写入所选条目；端点实报的容量/推理/模态/思考档写入新模型，探测补过版本段时把 `baseUrl` 写回配置。
+- 「拉取远程模型」按协议先试 `/v1/models`，失败回退 `/models`；Anthropic 不重复 `/v1`，Google 补 `/v1beta`。配置省略 `api`/`baseUrl` 时按内置目录补全并展开 `{ENV}`；请求带供应商 `headers`，key 走会话语义相同的凭据链（models.json 内联值、auth.json 的 credential env/命令/OAuth access token、provider 环境变量）。项目范围未受信任时拒绝拉取；HTML 拦截、非 JSON 与超限响应给出可排查的原因。拉取后在面板里搜索、全选或逐条勾选要保存的模型（已配置的条目只读），保存只写入所选条目；端点实报的容量/推理/模态/思考档写入新模型，探测补过版本段时把 `baseUrl` 写回配置。
 - 认证：内置供应商目录（42 个）同时展示 OAuth 与 API Key；API Key 支持遮罩输入、命令型凭据、`${VAR}` 模板、环境变量来源和供应商专属字段（Cloudflare 账户/网关、Vertex 项目/区域/ADC、Bedrock AWS 密钥）。保存 API Key 会替换同名 OAuth，必须在界面确认；删除会清掉 auth.json 条目但不动环境变量。Agent 设置含默认供应商/模型/思考档、自动压缩/重试；未修改的继承值不写项目覆盖。
 - MCP：全局/项目配置、stdio/HTTP、参数数组、启停/删除，保留 env/headers；保存不自动重连。
 - 源文件（模型、认证、设置、MCP、`usage-probes.json`）可显示、编辑和修复损坏文件；草稿独立于主题刷新，切页/重载/关闭均保护未保存修改。

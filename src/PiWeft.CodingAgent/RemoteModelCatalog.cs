@@ -1,21 +1,63 @@
 using System.Net;
-using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace PiWeft.CodingAgent;
 
-public sealed record RemoteModelCatalogResult(bool Ok, IReadOnlyList<string> Models, string? Error);
+/// 从供应商 <c>/models</c> 端点读到的一条模型。只保留端点实报的字段，缺失不猜默认值。
+public sealed record RemoteModelInfo
+{
+	/// 模型 id，合并进 models.json 时用它去重。
+	public required string Id { get; init; }
+
+	/// 展示名；端点没给时为 <see langword="null"/>。
+	public string? Name { get; init; }
+
+	/// 上下文窗口。
+	public int? ContextWindow { get; init; }
+
+	/// 单次输出上限。
+	public int? MaxTokens { get; init; }
+
+	/// 是否声明推理能力。
+	public bool? Reasoning { get; init; }
+
+	/// 输入模态，只保留 <c>text</c> 与 <c>image</c>。
+	public IReadOnlyList<string>? Input { get; init; }
+
+	/// 思考档位到 wire 值的映射。
+	public IReadOnlyDictionary<string, string?>? ThinkingLevelMap { get; init; }
+}
+
+/// 拉取结果。成功时 <see cref="Models"/> 已按展示名排序；失败时 <see cref="Error"/> 是给界面看的原因。
+/// <see cref="SuggestedBaseUrl"/> 只在探测走了配置里缺的版本段时出现。
+public sealed record RemoteModelCatalogResult(
+	bool Ok,
+	IReadOnlyList<RemoteModelInfo> Models,
+	string? Error,
+	string? SuggestedBaseUrl = null);
 
 /// 按 API 从供应商端点拉取模型目录（PiDeck 的「拉取远程模型」）。
-/// 只覆盖能安全探测的协议：OpenAI 兼容家族的 <c>GET /models</c>、Anthropic 的
-/// <c>/v1/models</c>、Google Generative AI 的 <c>/models</c>；
-/// Azure/Vertex/Bedrock/Codex/pi-messages 需要各自的鉴权或专用端点，明确报告不支持。
+/// 只覆盖能安全探测的协议：OpenAI 兼容家族与 Anthropic 的 <c>/models</c>、Google Generative AI 的
+/// <c>/v1beta/models</c>；Azure/Vertex/Bedrock/Codex/pi-messages 需要各自的鉴权或专用端点，明确报告不支持。
+/// 请求形状与真实会话保持一致：同样的 provider headers 与 key 解析结果，UA 用本进程自己的值，
+/// 避免出现「探测通过、会话 403」的假阳性。
 public static class RemoteModelCatalog
 {
-	public const int MaxResponseBytes = 2 * 1024 * 1024;
+	/// 成功响应的字节上限。模型清单可能很大，但不能无界读进内存。
+	public const int MaxResponseBytes = 4 * 1024 * 1024;
 
+	/// 每个候选 URL 的超时。OpenAI 兼容协议最多尝试两个路径。
 	public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
+
+	/// 端点偶尔回报荒唐容量（实测 max_output_tokens=32763840008），超过这个值当作没给。
+	private const int MaxPlausibleCapacity = 100_000_000;
+
+	// 与 PiWeft.Ai 的 ProviderEnvironment.UserAgent 保持一致；真实会话用那个常量发请求。
+	private const string UserAgent = "PiWeft/0.1.0";
+
+	private static readonly string[] ThinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 	private static readonly HttpClient SharedClient = new(new SocketsHttpHandler
 	{
@@ -27,208 +69,486 @@ public static class RemoteModelCatalog
 		Timeout = Timeout.InfiniteTimeSpan,
 	};
 
-	public static bool Supports(string api) => api is
-		"openai-completions" or "openai-responses" or "mistral-conversations" or "anthropic-messages" or "google-generative-ai";
+	/// api 能否从供应商端点拉取目录；空值按会话默认的 openai-completions 处理，也接受 pi 的历史别名。
+	public static bool Supports(string api) => NormalizeApi(api) is not null;
 
+	/// 拉取一次目录。失败不抛异常，原因放进 <see cref="RemoteModelCatalogResult.Error"/>。
 	public static async Task<RemoteModelCatalogResult> FetchAsync(
 		string api,
 		string baseUrl,
 		string? apiKey,
 		HttpMessageHandler? handler = null,
-		CancellationToken cancellationToken = default)
+		IReadOnlyDictionary<string, string>? headers = null,
+		CancellationToken cancellationToken = default,
+		bool authHeader = false)
 	{
-		if (!Supports(api))
+		var normalized = NormalizeApi(api);
+		if (normalized is null)
 		{
-			return new RemoteModelCatalogResult(false, [], $"远程模型目录不支持 api '{api}'");
+			return Failed($"远程模型目录不支持 api '{api}'");
 		}
 
-		if (string.IsNullOrWhiteSpace(baseUrl))
+		var configured = baseUrl.Trim().TrimEnd('/');
+		if (configured.Length == 0)
 		{
-			return new RemoteModelCatalogResult(false, [], "缺少 Base URL");
+			return Failed("缺少 Base URL");
 		}
 
-		Uri url;
-		try
+		if (!Uri.TryCreate(configured, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https"))
 		{
-			url = new Uri(BuildUrl(api, baseUrl.TrimEnd('/')));
-		}
-		catch (UriFormatException)
-		{
-			return new RemoteModelCatalogResult(false, [], $"Base URL 无效：{baseUrl}");
+			return Failed($"Base URL 无效：{baseUrl}");
 		}
 
-		using var request = new HttpRequestMessage(HttpMethod.Get, url);
-		request.Headers.TryAddWithoutValidation("accept", "application/json");
-		request.Headers.TryAddWithoutValidation("user-agent", "PiWeft/0.1.0");
-		ApplyAuth(request, api, apiKey);
-
-		using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-		cancellation.CancelAfter(DefaultTimeout);
-
-		HttpClient client;
-		var ownsClient = handler is not null;
-		if (handler is not null)
+		using var client = handler is null ? null : new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+		var http = client ?? SharedClient;
+		var lastError = "拉取失败";
+		foreach (var candidate in BuildUrls(normalized, configured))
 		{
-			client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-		}
-		else
-		{
-			client = SharedClient;
-		}
-
-		try
-		{
-			using var response = await client
-				.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token)
-				.ConfigureAwait(false);
-
-			var body = await ReadBoundedAsync(response.Content, cancellation.Token).ConfigureAwait(false);
-
-			if (!response.IsSuccessStatusCode)
+			cancellationToken.ThrowIfCancellationRequested();
+			using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
+			try
 			{
-				var detail = Summarize(body);
-				return new RemoteModelCatalogResult(false, [], $"HTTP {(int)response.StatusCode}{(detail.Length > 0 ? $": {detail}" : string.Empty)}");
+				ApplyHeaders(request, normalized, apiKey, headers, authHeader);
+			}
+			catch (FormatException)
+			{
+				// 同一组 headers 对每个候选都一样坏，不用换路径重试。
+				lastError = "供应商 headers 里有非法请求头";
+				break;
 			}
 
-			var models = Parse(body);
-			return models.Count == 0
-				? new RemoteModelCatalogResult(false, [], "端点没有返回可识别的模型")
-				: new RemoteModelCatalogResult(true, models, null);
-		}
-		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-		{
-			return new RemoteModelCatalogResult(false, [], "拉取超时");
-		}
-		catch (OperationCanceledException)
-		{
-			return new RemoteModelCatalogResult(false, [], "已取消");
-		}
-		catch (HttpRequestException ex)
-		{
-			return new RemoteModelCatalogResult(false, [], ex.Message);
-		}
-		finally
-		{
-			if (ownsClient)
+			using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			cancellation.CancelAfter(DefaultTimeout);
+			try
 			{
-				client.Dispose();
+				using var response = await http
+					.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token)
+					.ConfigureAwait(false);
+
+				if (!response.IsSuccessStatusCode)
+				{
+					var detail = await ReadPreviewAsync(response.Content, apiKey, cancellation.Token).ConfigureAwait(false);
+					lastError = detail.Length == 0
+						? $"HTTP {(int)response.StatusCode}（{HostOf(candidate)}）"
+						: $"HTTP {(int)response.StatusCode}（{HostOf(candidate)}）：{detail}";
+					// 鉴权、限流与服务端错误说明路径本身是通的，换候选没有意义。
+					if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests ||
+						(int)response.StatusCode >= 500)
+					{
+						break;
+					}
+
+					continue;
+				}
+
+				var (body, truncated) = await ReadBoundedAsync(response.Content, MaxResponseBytes, cancellation.Token).ConfigureAwait(false);
+				if (truncated)
+				{
+					lastError = $"响应超过 {MaxResponseBytes} 字节上限";
+					continue;
+				}
+
+				if (LooksLikeHtml(response, body))
+				{
+					lastError = "响应是 HTML 页面，可能被网关拦截";
+					continue;
+				}
+
+				JsonNode? root;
+				try
+				{
+					root = JsonNode.Parse(body.TrimStart('\uFEFF'));
+				}
+				catch (JsonException)
+				{
+					lastError = "响应不是 JSON，可能被网关拦截";
+					continue;
+				}
+
+				var models = Parse(root, normalized);
+				if (models.Count == 0)
+				{
+					lastError = "端点没有返回可识别的模型";
+					continue;
+				}
+
+				return new RemoteModelCatalogResult(true, models, null, SuggestBaseUrl(normalized, configured, new Uri(candidate)));
+			}
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+			{
+				lastError = $"请求超时：{HostOf(candidate)}";
+			}
+			catch (OperationCanceledException)
+			{
+				return Failed("已取消");
+			}
+			catch (HttpRequestException ex)
+			{
+				lastError = $"网络错误（{HostOf(candidate)}）：{ex.Message}";
+			}
+			catch (IOException ex)
+			{
+				lastError = $"读取模型目录失败（{HostOf(candidate)}）：{ex.Message}";
 			}
 		}
+
+		return Failed(lastError);
 	}
 
-	private static string BuildUrl(string api, string baseUrl) => api switch
+	private static string? NormalizeApi(string api) => api.Trim() switch
 	{
-		"anthropic-messages" => $"{baseUrl}/v1/models?limit=100",
-		"google-generative-ai" => $"{baseUrl}/models",
-		_ => $"{baseUrl}/models",
+		// models.json 没写 api 时会话按 openai-completions 处理，探测也跟着走同一形状。
+		"" => "openai-completions",
+		"anthropic" => "anthropic-messages",
+		"openai-chat-completions" => "openai-completions",
+		var value when value is
+			"openai-completions" or "openai-responses" or "mistral-conversations" or
+			"anthropic-messages" or "google-generative-ai" => value,
+		_ => null,
 	};
 
-	private static void ApplyAuth(HttpRequestMessage request, string api, string? apiKey)
+	private static IReadOnlyList<string> BuildUrls(string api, string baseUrl) => api switch
 	{
-		if (string.IsNullOrEmpty(apiKey))
+		// 两个端点都有分页参数；取单页允许的最大值，减少一次拉取只拿到前 20/50 条的情况。
+		"google-generative-ai" => [$"{EnsureVersion(baseUrl, "v1beta")}/models?pageSize=1000"],
+		"anthropic-messages" => AnthropicUrls(baseUrl),
+		_ => OpenAiUrls(baseUrl),
+	};
+
+	private static IReadOnlyList<string> OpenAiUrls(string baseUrl)
+	{
+		var primary = $"{EnsureVersion(baseUrl, "v1")}/models";
+		var fallback = $"{baseUrl}/models";
+		return primary == fallback ? [primary] : [primary, fallback];
+	}
+
+	private static IReadOnlyList<string> AnthropicUrls(string baseUrl)
+	{
+		// 会话端的 Anthropic SDK 自己拼 /v1/messages；baseUrl 已带 /v1 时探测不能再叠一段。
+		var root = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? baseUrl[..^3].TrimEnd('/') : baseUrl;
+		return [$"{root}/v1/models?limit=1000", $"{root}/models"];
+	}
+
+	private static string EnsureVersion(string baseUrl, string version) =>
+		HasVersionPath(baseUrl) ? baseUrl : $"{baseUrl}/{version}";
+
+	private static bool HasVersionPath(string url)
+	{
+		var path = new Uri(url).AbsolutePath.TrimEnd('/');
+		var segment = path[(path.LastIndexOf('/') + 1)..];
+		return segment.Equals("api", StringComparison.OrdinalIgnoreCase) ||
+			(segment.Length > 1 && (segment[0] is 'v' or 'V') && char.IsAsciiDigit(segment[1]));
+	}
+
+	/// 探测实际走了补出来的版本段时给出一条建议：会话端不会自己补，配置必须显式带上。
+	/// 只对会话端吃版本段的协议给建议；Anthropic / Mistral 自己拼版本，改写反而会让会话 404。
+	private static string? SuggestBaseUrl(string api, string configured, Uri request)
+	{
+		var version = api switch
 		{
-			return;
+			"openai-completions" or "openai-responses" or "mistral-conversations" => "/v1",
+			"google-generative-ai" => "/v1beta",
+			_ => null,
+		};
+		if (version is null || HasVersionPath(configured))
+		{
+			return null;
 		}
 
-		switch (api)
+		var configuredPath = new Uri(configured).AbsolutePath.TrimEnd('/');
+		return string.Equals(request.AbsolutePath.TrimEnd('/'), $"{configuredPath}{version}/models", StringComparison.OrdinalIgnoreCase)
+			? configured + version
+			: null;
+	}
+
+	private static void ApplyHeaders(
+		HttpRequestMessage request,
+		string api,
+		string? apiKey,
+		IReadOnlyDictionary<string, string>? headers,
+		bool authHeader)
+	{
+		var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 		{
-			case "anthropic-messages":
-				if (apiKey.StartsWith("sk-ant-oat", StringComparison.Ordinal))
+			["accept"] = "application/json",
+			["user-agent"] = UserAgent,
+		};
+
+		if (api == "anthropic-messages")
+		{
+			values["anthropic-version"] = "2023-06-01";
+		}
+
+		if (apiKey is { Length: > 0 })
+		{
+			switch (api)
+			{
+				case "anthropic-messages":
+					if (apiKey.StartsWith("sk-ant-oat", StringComparison.Ordinal))
+					{
+						values["authorization"] = $"Bearer {apiKey}";
+					}
+					else
+					{
+						values["x-api-key"] = apiKey;
+					}
+
+					break;
+
+				case "google-generative-ai":
+					values["x-goog-api-key"] = apiKey;
+					break;
+
+				default:
+					values["authorization"] = $"Bearer {apiKey}";
+					break;
+			}
+		}
+
+		// provider 配置的 headers 最后覆盖默认值，与真实会话的优先级一致。
+		if (headers is not null)
+		{
+			foreach (var (name, value) in headers)
+			{
+				if (!string.IsNullOrWhiteSpace(name))
 				{
-					request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+					values[name.Trim()] = value;
 				}
-				else
-				{
-					request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
-				}
+			}
+		}
 
-				request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
-				break;
+		if (authHeader && apiKey is { Length: > 0 })
+		{
+			// pi 的 authHeader 是显式配置：在默认鉴权头与供应商 headers 之后覆盖 Authorization。
+			values["authorization"] = $"Bearer {apiKey}";
+		}
 
-			case "google-generative-ai":
-				request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
-				break;
-
-			default:
-				request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-				break;
+		foreach (var (name, value) in values)
+		{
+			request.Headers.TryAddWithoutValidation(name, value);
 		}
 	}
 
-	internal static IReadOnlyList<string> Parse(string body)
+	internal static IReadOnlyList<RemoteModelInfo> Parse(string body, string api)
 	{
-		JsonObject? root;
 		try
 		{
-			root = JsonNode.Parse(body) as JsonObject;
+			return Parse(JsonNode.Parse(body.TrimStart('\uFEFF')), api);
 		}
 		catch (JsonException)
 		{
 			return [];
 		}
+	}
 
-		if (root is null)
+	private static IReadOnlyList<RemoteModelInfo> Parse(JsonNode? root, string api)
+	{
+		var items = root switch
+		{
+			JsonArray array => array,
+			JsonObject obj => obj["data"] as JsonArray ?? obj["models"] as JsonArray,
+			_ => null,
+		};
+		if (items is null)
 		{
 			return [];
 		}
 
-		var models = new List<string>();
-		if (root["data"] is JsonArray data)
+		var byId = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
+		foreach (var node in items)
 		{
-			foreach (var item in data)
+			if (node is not JsonObject item)
 			{
-				Add(models, item?["id"]?.GetValue<string>(), stripPrefix: false);
+				continue;
 			}
+
+			var rawId = Text(item["id"]) ?? Text(item["name"]);
+			if (string.IsNullOrEmpty(rawId))
+			{
+				continue;
+			}
+
+			// Google 的目录混着 embedding/AQA 等非对话模型；没有 generateContent 的条目写进配置只会报错。
+			if (api == "google-generative-ai" &&
+				item["supportedGenerationMethods"] is JsonArray methods &&
+				!methods.Any(static method => Text(method) == "generateContent"))
+			{
+				continue;
+			}
+
+			var id = api == "google-generative-ai" && rawId.StartsWith("models/", StringComparison.Ordinal)
+				? rawId["models/".Length..]
+				: rawId;
+			if (id.Length == 0 || byId.ContainsKey(id))
+			{
+				continue;
+			}
+
+			var name = Text(item["displayName"]) ?? Text(item["display_name"]) ?? StripModelsPrefix(Text(item["name"]), api);
+			var context = Capacity(item["context_window"], item["context_length"], item["inputTokenLimit"], item["contextWindow"]);
+			var max = Capacity(item["max_output_tokens"], item["max_tokens"], item["outputTokenLimit"], item["maxTokens"]);
+			if (max is { } limit && context is { } window && limit > window)
+			{
+				max = null;
+			}
+
+			byId[id] = new RemoteModelInfo
+			{
+				Id = id,
+				Name = string.IsNullOrWhiteSpace(name) ? null : name.Trim(),
+				ContextWindow = context,
+				MaxTokens = max,
+				Reasoning = item["reasoning"] is JsonValue reasoning && reasoning.TryGetValue<bool>(out var flag) ? flag : null,
+				Input = Inputs(item["input"]),
+				ThinkingLevelMap = ThinkingMap(item["thinkingLevelMap"]),
+			};
 		}
 
-		if (root["models"] is JsonArray google)
+		var models = new List<RemoteModelInfo>(byId.Count);
+		models.AddRange(byId.Values);
+		models.Sort(static (left, right) =>
 		{
-			foreach (var item in google)
-			{
-				Add(models, item?["name"]?.GetValue<string>(), stripPrefix: true);
-			}
-		}
-
+			var order = StringComparer.OrdinalIgnoreCase.Compare(left.Name ?? left.Id, right.Name ?? right.Id);
+			return order != 0 ? order : StringComparer.Ordinal.Compare(left.Id, right.Id);
+		});
 		return models;
 	}
 
-	private static void Add(List<string> models, string? id, bool stripPrefix)
+	private static string? StripModelsPrefix(string? value, string api) =>
+		api == "google-generative-ai" && value is not null && value.StartsWith("models/", StringComparison.Ordinal)
+			? value["models/".Length..]
+			: value;
+
+	private static string? Text(JsonNode? node) =>
+		node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+
+	private static int? Capacity(params ReadOnlySpan<JsonNode?> candidates)
 	{
-		if (id is not { Length: > 0 })
+		foreach (var node in candidates)
 		{
-			return;
+			if (node is JsonValue value && value.TryGetValue<double>(out var number) &&
+				number > 0 && number <= MaxPlausibleCapacity && Math.Floor(number) == number)
+			{
+				return (int)number;
+			}
 		}
 
-		var value = stripPrefix && id.StartsWith("models/", StringComparison.Ordinal) ? id["models/".Length..] : id;
-		if (value.Length > 0 && !models.Contains(value, StringComparer.Ordinal))
-		{
-			models.Add(value);
-		}
+		return null;
 	}
 
-	private static async Task<string> ReadBoundedAsync(HttpContent content, CancellationToken cancellationToken)
+	private static IReadOnlyList<string>? Inputs(JsonNode? node)
 	{
-		await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-		using var buffer = new MemoryStream();
-		var chunk = new byte[16 * 1024];
-		int read;
-		while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+		if (node is not JsonArray array)
 		{
-			var remaining = MaxResponseBytes - (int)buffer.Length;
-			if (remaining <= 0)
+			return null;
+		}
+
+		var input = new List<string>(2);
+		foreach (var item in array)
+		{
+			var value = Text(item);
+			if (value is not ("text" or "image") || input.Contains(value))
+			{
+				continue;
+			}
+
+			input.Add(value);
+		}
+
+		return input.Count > 0 ? input : null;
+	}
+
+	private static IReadOnlyDictionary<string, string?>? ThinkingMap(JsonNode? node)
+	{
+		if (node is not JsonObject values)
+		{
+			return null;
+		}
+
+		var map = new Dictionary<string, string?>(StringComparer.Ordinal);
+		foreach (var level in ThinkingLevels)
+		{
+			if (!values.TryGetPropertyValue(level, out var wire))
+			{
+				continue;
+			}
+
+			if (wire is null)
+			{
+				map[level] = null;
+			}
+			else if (Text(wire) is { } text)
+			{
+				map[level] = text;
+			}
+		}
+
+		return map.Count > 0 ? map : null;
+	}
+
+	private static bool LooksLikeHtml(HttpResponseMessage response, string body)
+	{
+		if (response.Content.Headers.ContentType?.MediaType is { } mediaType &&
+			mediaType.Contains("html", StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		var start = body.AsSpan().TrimStart();
+		return start.Length > 0 && start[0] == '<';
+	}
+
+	private static async Task<(string Body, bool Truncated)> ReadBoundedAsync(
+		HttpContent content,
+		int maxBytes,
+		CancellationToken cancellationToken)
+	{
+		var truncated = content.Headers.ContentLength is { } length && length > maxBytes;
+		var capacity = content.Headers.ContentLength is { } size && size > 0 ? (int)Math.Min(size, maxBytes) : 0;
+		await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+		using var buffer = capacity > 0 ? new MemoryStream(capacity) : new MemoryStream();
+		var chunk = new byte[16 * 1024];
+		while (true)
+		{
+			var read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+			if (read == 0)
 			{
 				break;
 			}
 
-			buffer.Write(chunk, 0, Math.Min(read, remaining));
+			var room = maxBytes - (int)buffer.Length;
+			if (read > room)
+			{
+				buffer.Write(chunk, 0, room);
+				truncated = true;
+				break;
+			}
+
+			buffer.Write(chunk, 0, read);
 		}
 
-		return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+		return (Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), truncated);
 	}
 
-	private static string Summarize(string body)
+	private static async Task<string> ReadPreviewAsync(HttpContent content, string? apiKey, CancellationToken cancellationToken)
 	{
-		var trimmed = body.Trim();
-		return trimmed.Length <= 200 ? trimmed : trimmed[..200] + "…";
+		var (body, truncated) = await ReadBoundedAsync(content, 2048, cancellationToken).ConfigureAwait(false);
+		var text = body.Trim();
+		if (apiKey is { Length: > 0 })
+		{
+			text = text.Replace(apiKey, "***", StringComparison.Ordinal);
+		}
+
+		if (truncated)
+		{
+			text += "…";
+		}
+
+		return text.Length <= 200 ? text : text[..200] + "…";
 	}
+
+	private static string HostOf(string url) =>
+		Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
+
+	private static RemoteModelCatalogResult Failed(string error) => new(false, [], error);
 }

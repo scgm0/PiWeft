@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
+using PiWeft.Ai.Providers;
 using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Compaction;
 using PiWeft.CodingAgent.Extensions;
@@ -1237,16 +1238,26 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 					}
 
 					var api = command["api"]?.GetValue<string>() ?? model.Api;
-					var baseUrl = command["baseUrl"]?.GetValue<string>() ?? model.BaseUrl;
+					var baseUrl = ProviderEnvironment.ExpandBaseUrl(
+						model.Provider, command["baseUrl"]?.GetValue<string>() ?? model.BaseUrl);
+					// 会话在请求时才解析 auth.json / OAuth；拉取也要用同一条凭据链，否则登录过也会 401。
 					var apiKey = _arguments?.ApiKey ?? environment.ProviderApiKeys.GetValueOrDefault(model.Provider);
+					if (string.IsNullOrEmpty(apiKey))
+					{
+						apiKey = await ProviderEnvironment
+							.ResolveApiKeyAsync(model.Provider, new StreamOptions(), cancellationToken)
+							.ConfigureAwait(false);
+					}
+
 					var catalog = await RemoteModelCatalog
-						.FetchAsync(api, baseUrl, apiKey, cancellationToken: cancellationToken)
+						.FetchAsync(api, baseUrl, apiKey, headers: model.Headers, cancellationToken: cancellationToken,
+							authHeader: model.AuthHeader)
 						.ConfigureAwait(false);
 
 					var models = new List<JsonNode?>(catalog.Models.Count);
-					foreach (var catalogId in catalog.Models)
+					foreach (var entry in catalog.Models)
 					{
-						models.Add(JsonValue.Create(catalogId));
+						models.Add(JsonValue.Create(entry.Id));
 					}
 
 					WriteRecord(Response(id, "fetch_remote_models", true, new JsonObject

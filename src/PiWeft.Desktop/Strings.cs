@@ -1175,7 +1175,28 @@ public static partial class Strings
 
 	public const string ConfigFetchModels = "拉取远程模型";
 
+	/// 项目配置未受信任时拒绝执行其中的凭据或请求头命令。
+	public const string ConfigFetchProjectUntrusted = "项目配置未受信任，不能拉取远程模型。";
+
 	public const string ConfigFetchingModels = "正在拉取远程模型…";
+
+	public const string ConfigFetchSearch = "搜索模型 ID 或名称";
+
+	public const string ConfigFetchSelectAll = "全选";
+
+	public const string ConfigFetchSelectNone = "取消全选";
+
+	public const string ConfigFetchSaveSelected = "保存所选模型";
+
+	public const string ConfigFetchedConfigured = "已配置";
+
+	public const string ConfigFetchNoMatch = "没有匹配的模型";
+
+	public static string ConfigFetchSelectionSummary(int selected, int total) => $"已选择 {selected} / {total} 个获取到的模型";
+
+	public static string ConfigFetchFetched(int count) => $"已获取 {count} 个模型，勾选后保存。";
+
+	public static string ConfigFetchShowAll(int count) => $"显示全部 {count} 个";
 
 	public const string ConfigCostInput = "输入价";
 
@@ -1190,6 +1211,8 @@ public static partial class Strings
 	public const string ConfigFetchNoNew = "拉取到的模型都已存在，没有新增。";
 
 	public static string ConfigFetchDone(int added, int total) => $"拉取到 {total} 个模型，新增 {added} 个，参数可在表单里改。";
+
+	public static string ConfigFetchBaseUrlUpdated(string url) => $"Base URL 已补上版本段：{url}";
 
 	public static string ConfigFetchUnsupported(string api) => $"该 API 不支持远程拉取：{api}";
 

@@ -454,7 +454,9 @@ public static partial class ModelsFileLoader
 	private static string? FirstNonEmpty(string? first, string? second) =>
 		!string.IsNullOrEmpty(first) ? first : !string.IsNullOrEmpty(second) ? second : null;
 
-	internal static string? ResolveValue(string? value)
+	/// 展开配置值里的 <c>$NAME</c>/<c>${NAME}</c>；<c>!command</c> 按凭据命令规则执行。
+	/// 请求前的探测与加载配置走同一份解析，界面不需要另写一套。
+	public static string? ResolveValue(string? value)
 	{
 		if (value is { Length: > 1 } && value[0] == '!')
 		{

@@ -4,6 +4,7 @@ using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
 using PiWeft.Ai;
 using PiWeft.Ai.Auth;
+using PiWeft.CodingAgent;
 using Xunit;
 using static PiWeft.Desktop.Tests.VisualTree;
 
@@ -488,6 +489,122 @@ public sealed class ConfigurationViewTests : IDisposable
 		search.Text = "no-such-provider";
 		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.AuthKeyNoMatch && IsEffectivelyVisible(block));
 		Assert.DoesNotContain(Find<TextBlock>(view.View), block => block.Text == "Google Vertex AI" && IsEffectivelyVisible(block));
+	}
+
+	[Fact]
+	public async Task FetchedModelsAreSelectedBeforeSaving()
+	{
+		Store.Save(Store.Read(ConfigFile.Models), """
+			{"providers":{"local":{"baseUrl":"https://api.example.com","api":"openai-completions","models":[{"id":"existing","name":"Existing","contextWindow":1000,"maxTokens":100}]}}}
+			""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		view.ShowRemoteModelsForSmoke("local",
+		[
+			new RemoteModelInfo { Id = "existing", Name = "Existing" },
+			new RemoteModelInfo
+			{
+				Id = "fresh",
+				Name = "Fresh",
+				ContextWindow = 200000,
+				MaxTokens = 32768,
+				Reasoning = true,
+				Input = ["text", "image"],
+			},
+			new RemoteModelInfo { Id = "other", Name = "Other" },
+		], suggestedBaseUrl: "https://api.example.com/v1");
+
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchSelectionSummary(0, 3));
+		var chips = Find<Button>(view.View)
+			.Where(button => AutomationProperties.GetName(button) is "existing" or "fresh" or "other")
+			.ToDictionary(AutomationProperties.GetName);
+		Assert.Equal(3, chips.Count);
+		Assert.False(chips["existing"].IsEnabled);
+		Assert.True(chips["fresh"].IsEnabled);
+
+		ImagePreviewTests.Click(chips["fresh"]);
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchSelectionSummary(1, 3));
+
+		var save = Find<Button>(view.View).Single(button => AutomationProperties.GetName(button) == Strings.ConfigFetchSaveSelected);
+		Assert.True(save.IsEnabled);
+		ImagePreviewTests.Click(save);
+
+		var provider = Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!;
+		Assert.Equal("https://api.example.com/v1", provider["baseUrl"]!.GetValue<string>());
+		var models = provider["models"]!.AsArray();
+		Assert.Equal(2, models.Count);
+		Assert.Equal("existing", models[0]!["id"]!.GetValue<string>());
+		Assert.Equal(100, models[0]!["maxTokens"]!.GetValue<int>());
+		Assert.Equal("fresh", models[1]!["id"]!.GetValue<string>());
+		Assert.Equal(200000, models[1]!["contextWindow"]!.GetValue<int>());
+		Assert.Equal(32768, models[1]!["maxTokens"]!.GetValue<int>());
+		Assert.True(models[1]!["reasoning"]!.GetValue<bool>());
+		Assert.Equal("image", models[1]!["input"]![1]!.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task BuiltInModelsAreNotOfferedForFetchMerge()
+	{
+		Store.Save(Store.Read(ConfigFile.Models), """
+			{"providers":{"local":{"baseUrl":"https://api.example.com","api":"openai-completions","models":[]}}}
+			""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { }, () =>
+		[
+			new Model
+			{
+				Id = "builtin",
+				Provider = "local",
+				Api = "openai-completions",
+				BaseUrl = "https://api.example.com",
+			},
+		]);
+		await view.OpenAsync(ConfigFile.Models);
+		view.ShowRemoteModelsForSmoke("local",
+		[
+			new RemoteModelInfo { Id = "builtin" },
+			new RemoteModelInfo { Id = "new" },
+		]);
+
+		var chips = Find<Button>(view.View)
+			.Where(button => AutomationProperties.GetName(button) is "builtin" or "new")
+			.ToDictionary(AutomationProperties.GetName);
+		Assert.False(chips["builtin"].IsEnabled);
+		Assert.True(chips["new"].IsEnabled);
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchSelectionSummary(0, 2));
+
+		ImagePreviewTests.Click(chips["new"]);
+		ImagePreviewTests.Click(Find<Button>(view.View).Single(button =>
+			AutomationProperties.GetName(button) == Strings.ConfigFetchSaveSelected));
+
+		var models = Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!["models"]!.AsArray();
+		Assert.Equal("new", Assert.Single(models)!["id"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task FetchedModelSelectAllOnlyCoversVisibleUnconfiguredModels()
+	{
+		Store.Save(Store.Read(ConfigFile.Models), """
+			{"providers":{"local":{"baseUrl":"https://api.example.com","api":"openai-completions","models":[{"id":"existing"}]}}}
+			""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		view.ShowRemoteModelsForSmoke("local",
+		[
+			new RemoteModelInfo { Id = "existing" },
+			new RemoteModelInfo { Id = "alpha" },
+			new RemoteModelInfo { Id = "beta" },
+			new RemoteModelInfo { Id = "gamma" },
+		]);
+
+		var search = Find<TextBox>(view.View).Single(box => AutomationProperties.GetName(box) == Strings.ConfigFetchSearch);
+		search.Text = "a";
+		ImagePreviewTests.Click(Find<Button>(view.View).Single(button => AutomationProperties.GetName(button) == Strings.ConfigFetchSelectAll));
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchSelectionSummary(3, 4));
+
+		// 换关键字不丢已勾选；过滤为空时只显示空态。
+		search.Text = "zzz";
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchNoMatch);
+		Assert.True(Find<Button>(view.View).Single(button => AutomationProperties.GetName(button) == Strings.ConfigFetchSaveSelected).IsEnabled);
 	}
 
 	private static bool IsEffectivelyVisible(Element element)

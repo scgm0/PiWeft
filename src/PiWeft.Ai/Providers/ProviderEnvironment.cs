@@ -391,10 +391,10 @@ public static partial class ProviderEnvironment
 
 	/// 展开模型目录里的 <c>{ENV_NAME}</c>（Cloudflare 账户/网关 ID 等）。
 	/// 缺值直接报错：留着花括号会请求一个必然 404 的地址，更难排查。
-	public static string ExpandBaseUrl(string provider, string baseUrl)
+	public static string ExpandBaseUrl(string provider, string baseUrl, string? agentDir = null)
 	{
 		if (!baseUrl.Contains('{', StringComparison.Ordinal)) return baseUrl;
-		var stored = StoredEnvironment(provider);
+		var stored = StoredEnvironment(provider, agentDir);
 		return EnvironmentTemplate().Replace(baseUrl, match =>
 		{
 			var name = match.Groups[1].Value;
@@ -410,7 +410,8 @@ public static partial class ProviderEnvironment
 	public static async Task<string?> ResolveApiKeyAsync(
 		string provider,
 		StreamOptions options,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		string? agentDir = null)
 	{
 		if (!cancellationToken.CanBeCanceled)
 		{
@@ -425,7 +426,7 @@ public static partial class ProviderEnvironment
 		}
 
 		var root = await Auth.AuthStore
-			.ReadRootAsync(agentDir: null, cancellationToken)
+			.ReadRootAsync(agentDir, cancellationToken)
 			.ConfigureAwait(false);
 		var stored = await Auth.AuthStore
 			.ReadApiKeyFromRootAsync(root, provider, cancellationToken)

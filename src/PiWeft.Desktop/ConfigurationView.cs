@@ -1,6 +1,7 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using PiWeft.Ai;
+using PiWeft.CodingAgent;
 using System.Text.Json.Nodes;
 
 namespace PiWeft.Desktop;
@@ -10,6 +11,7 @@ internal sealed partial class ConfigurationView
 	private readonly ConfigurationStore _store;
 	private readonly Action<ConfigFile> _saved;
 	private readonly Func<IReadOnlyList<Model>>? _models;
+	private readonly bool _projectTrusted;
 	private readonly StackPanel _body = new();
 	private readonly ScrollViewer _scroll = new();
 	private readonly TextBlock _notice = new();
@@ -25,19 +27,46 @@ internal sealed partial class ConfigurationView
 	private bool _syncing;
 	private bool _revealed;
 	private bool _authBusy;
+	/// 当前页是否停在某个编辑表单上；异步拉取回来时据此决定要不要重建列表。
+	private bool _formOpen;
 	private Action? _saveForm;
 	private ToggleSwitch? _sourceReveal;
 	/// 下拉实例在页面级别复用：换页或重读时跟着释放，免得留下一个还挂在窗口上的原生弹层。
 	private ToolPickerMenu? _toolMenu;
 	/// 仅供 <c>--ui-smoke config-tools</c>：把「添加工具」下拉摆出来供截图；离开 Agent 页后在 Build 里清掉。
 	private Action? _showToolMenu;
+	/// 每个供应商最近一次拉取的模型列表。只活在设置页里：勾选、保存所选，重读或保存其它端点后作废。
+	private readonly Dictionary<string, RemoteModelFetch> _remoteModelFetches = new(StringComparer.Ordinal);
+
+	/// 一次「拉取远程模型」的结果与勾选状态。保存后不丢列表，已入库的条目在列表里标「已配置」。
+	private sealed class RemoteModelFetch(
+		IReadOnlyList<RemoteModelInfo> models, string baseUrl, string api, bool project, string? suggestedBaseUrl)
+	{
+		public IReadOnlyList<RemoteModelInfo> Models { get; } = models;
+
+		/// 拉取时配置里的地址，用来判定列表有没有因改端点而作废。
+		public string BaseUrl { get; } = baseUrl;
+
+		/// 拉取时的协议与范围；协议改了，列表也不能再拿来合并。
+		public string Api { get; } = api;
+
+		public bool Project { get; } = project;
+
+		/// 探测补出来的版本段；保存所选时写回配置。
+		public string? SuggestedBaseUrl { get; set; } = suggestedBaseUrl;
+
+		public string Filter { get; set; } = string.Empty;
+
+		public HashSet<string> Selected { get; } = new(StringComparer.Ordinal);
+	}
 
 	public ConfigurationView(string agentDir, string cwd, Action<ConfigFile> saved,
-		Func<IReadOnlyList<Model>>? models = null)
+		Func<IReadOnlyList<Model>>? models = null, bool projectTrusted = true)
 	{
 		_store = new(agentDir, cwd);
 		_saved = saved;
 		_models = models;
+		_projectTrusted = projectTrusted;
 		_scope.ItemsSource(ItemsView.Create(new[] { Strings.ConfigGlobal, Strings.ConfigProject })).Width(150).SelectedIndex(0);
 		_scope.SelectionChanged += _ =>
 		{
@@ -127,6 +156,14 @@ internal sealed partial class ConfigurationView
 
 	/// <summary>仅用于 <c>--ui-smoke config-dirty</c>：只标脏，不写盘。</summary>
 	internal void MarkDirtyForSmoke() => SetDirty(true);
+
+	/// <summary>仅用于测试：直接摆出一次拉取结果，不经过网络。</summary>
+	internal void ShowRemoteModelsForSmoke(string provider, IReadOnlyList<RemoteModelInfo> models, string? suggestedBaseUrl = null)
+	{
+		_remoteModelFetches[provider] = new RemoteModelFetch(
+			models, ProviderBaseUrl(provider), ProviderApi(provider), _project, suggestedBaseUrl?.TrimEnd('/'));
+		BuildProviders();
+	}
 	public void Discard() => Load();
 
 	/// <summary>弹窗重开时重读磁盘；有未保存草稿时保持现状。</summary>
@@ -179,6 +216,7 @@ internal sealed partial class ConfigurationView
 		{
 			_document = _store.Read(_file, _project);
 			_root = _document.Error is null ? _document.Parse() : new JsonObject();
+			_remoteModelFetches.Clear();
 			_revealed = false;
 			_path.Text(_document.Path);
 			_path.HoverTip(_document.Path);
@@ -222,10 +260,50 @@ internal sealed partial class ConfigurationView
 		if (_document is null) return;
 		_document = _store.Save(_document, next.ToJsonString(ConfigurationStore.WriteOptions));
 		_root = _document.Parse();
+		PruneRemoteModelFetches();
 		SetDirty(false);
 		Build();
 		if (notify) Toasts.Success(View, Strings.ConfigSaved);
 		_saved(_file);
+	}
+
+	/// 端点、协议或范围变了，上一份拉取结果就不能再拿来保存。
+	private void PruneRemoteModelFetches()
+	{
+		foreach (var (name, fetch) in _remoteModelFetches.ToList())
+		{
+			if (_root["providers"]?[name] is not JsonObject)
+			{
+				_remoteModelFetches.Remove(name);
+				continue;
+			}
+
+			var current = ProviderBaseUrl(name);
+			if (fetch.Project != _project ||
+				!string.Equals(fetch.Api, ProviderApi(name), StringComparison.Ordinal) ||
+				!(string.Equals(current, fetch.BaseUrl, StringComparison.Ordinal) ||
+					string.Equals(current, (fetch.SuggestedBaseUrl ?? fetch.BaseUrl).TrimEnd('/'), StringComparison.Ordinal)))
+			{
+				_remoteModelFetches.Remove(name);
+			}
+		}
+	}
+
+	/// 配置里省略的 api / baseUrl 按内置目录补全；会话加载的也是同一份目录。
+	private Model? ResolvedModel(string provider) =>
+		_models?.Invoke().FirstOrDefault(model => string.Equals(model.Provider, provider, StringComparison.Ordinal));
+
+	private string ProviderApi(string provider)
+	{
+		var api = ConfigurationModels.Text(_root["providers"]?[provider], "api");
+		return api.Length > 0 ? api : ResolvedModel(provider)?.Api ?? string.Empty;
+	}
+
+	private string ProviderBaseUrl(string provider)
+	{
+		var url = ConfigurationModels.Text(_root["providers"]?[provider], "baseUrl");
+		if (url.Length == 0) url = ResolvedModel(provider)?.BaseUrl ?? string.Empty;
+		return url.TrimEnd('/');
 	}
 
 	private void SetDirty(bool value)
@@ -267,6 +345,7 @@ internal sealed partial class ConfigurationView
 
 	private void BuildSource()
 	{
+		_formOpen = false;
 		_saveForm = null;
 		var files = new[] { ConfigFile.Models, ConfigFile.Auth, ConfigFile.Settings, ConfigFile.Mcp, ConfigFile.Usage };
 		var selector = new ComboBox().ItemsSource(ItemsView.Create(new[] { "models.json", "auth.json", "settings.json", "mcp.json", "usage-probes.json" }))

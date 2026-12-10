@@ -135,7 +135,8 @@ public sealed class SettingsView
 		};
 		_configuration = new(() =>
 		{
-			var view = new ConfigurationView(initial.AgentDir, initial.Cwd, _saved, () => _models);
+			var view = new ConfigurationView(
+				initial.AgentDir, initial.Cwd, _saved, () => _models, initial.ProjectTrusted);
 			view.StateChanged += () =>
 			{
 				UpdateDirtyIndicator();
