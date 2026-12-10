@@ -13,10 +13,14 @@ namespace PiWeft.Desktop;
 
 internal sealed partial class ConfigurationView
 {
-	private void BuildProviders()
+	private void BuildProviders(ScrollAnchor? anchor = null, bool captureAnchor = true)
 	{
+		_scrollRestoreGeneration++;
+		_pendingScrollRestore = null;
+		if (captureAnchor) anchor ??= CaptureScrollAnchor();
 		_formOpen = false;
 		_body.Clear();
+		_providerAnchors.Clear();
 		_saveForm = () => Save(_root);
 		var providers = _root["providers"] as JsonObject ?? new JsonObject();
 
@@ -59,6 +63,7 @@ internal sealed partial class ConfigurationView
 					{
 						_root["providers"]!.AsObject().Remove(name);
 						_remoteModelFetches.Remove(name);
+						_collapsedProviders.Remove(name);
 						SetDirty(true);
 						BuildProviders();
 					})));
@@ -104,7 +109,13 @@ internal sealed partial class ConfigurationView
 			var modelList = SettingsUi.Rows(modelRows);
 			var expander = new Expander()
 				.Header(new TextBlock().Text(Strings.ConfigModels).FontSize(AppTheme.FontSizeCaption).PrimaryText())
+				.IsExpanded(!_collapsedProviders.Contains(name))
 				.Content(modelList);
+			expander.ExpandedChanged += expanded =>
+			{
+				if (expanded) _collapsedProviders.Remove(name);
+				else _collapsedProviders.Add(name);
+			};
 			var content = new StackPanel().Spacing(AppTheme.Space2);
 			if (_remoteModelFetches.TryGetValue(name, out var fetch))
 			{
@@ -112,11 +123,14 @@ internal sealed partial class ConfigurationView
 			}
 
 			content.Children(expander);
-			_body.Children(SettingsUi.Group("package", name, content,
+			var card = SettingsUi.Group("package", name, content,
 				description: url.Length == 0 ? api : $"{api} · {url}",
 				action: actions,
-				meta: Strings.ConfigModelCount(models.Count)));
+				meta: Strings.ConfigModelCount(models.Count));
+			_providerAnchors[name] = card;
+			_body.Children(card);
 		}
+		RestoreScrollAnchor(anchor);
 	}
 
 	internal void EditProvider(string? oldName)

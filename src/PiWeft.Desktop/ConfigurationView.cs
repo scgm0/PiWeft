@@ -37,6 +37,16 @@ internal sealed partial class ConfigurationView
 	private Action? _showToolMenu;
 	/// 每个供应商最近一次拉取的模型列表。只活在设置页里：勾选、保存所选，重读或保存其它端点后作废。
 	private readonly Dictionary<string, RemoteModelFetch> _remoteModelFetches = new(StringComparer.Ordinal);
+	/// 折叠状态按供应商名保存：拉取、保存模型会重建整张列表，不能把用户收起的模型区重新展开。
+	private readonly HashSet<string> _collapsedProviders = new(StringComparer.Ordinal);
+	/// 重建列表时用来找回原锚点：按供应商名记录卡片控件。
+	private readonly Dictionary<string, UIElement> _providerAnchors = new(StringComparer.Ordinal);
+	/// 最近一次待应用的锚点恢复；无窗口测试布局完成后由 <see cref="RestoreScrollAfterLayoutForSmoke"/> 重放。
+	private Action? _pendingScrollRestore;
+	private int _scrollRestoreGeneration;
+
+	/// 重建前的视口锚点：记录顶部可见供应商卡片及其视口位置，重建后把同一张卡片放回原处。
+	private readonly record struct ScrollAnchor(string Provider, double ViewportY, double Offset);
 
 	/// 一次「拉取远程模型」的结果与勾选状态。保存后不丢列表，已入库的条目在列表里标「已配置」。
 	private sealed class RemoteModelFetch(
@@ -178,6 +188,7 @@ internal sealed partial class ConfigurationView
 	{
 		if (_file == file && _source == source) return true;
 		if (!await CanDiscardAsync()) return false;
+		if (_file != file) _collapsedProviders.Clear();
 		_file = file;
 		_source = source;
 		if (file == ConfigFile.Auth) _project = false;
@@ -193,6 +204,7 @@ internal sealed partial class ConfigurationView
 	private async Task SwitchScopeAsync(bool project)
 	{
 		if (!await CanDiscardAsync()) return;
+		_collapsedProviders.Clear();
 		_project = project && _file != ConfigFile.Auth;
 		Load();
 	}
@@ -224,12 +236,17 @@ internal sealed partial class ConfigurationView
 			_notice.IsVisible(_document.Error is not null);
 			SetDirty(false);
 			SyncScope();
-			Build();
+			Build(preserveScroll: false);
 		});
 	}
 
-	private void Build()
+	private void Build(bool preserveScroll = true)
 	{
+		// 新一次重建会让旧锚点失效，先取消尚未执行的恢复。
+		_scrollRestoreGeneration++;
+		_pendingScrollRestore = null;
+		// 换文件/换范围要回到顶部；同页重建才保留阅读位置。
+		var anchor = preserveScroll ? CaptureScrollAnchor() : null;
 		CloseTransientPanels();
 		_sourceReveal = null;
 		_saveForm = null;
@@ -237,6 +254,7 @@ internal sealed partial class ConfigurationView
 		_toolMenu?.Dispose();
 		_toolMenu = null;
 		_body.Clear();
+		if (!preserveScroll) _scroll.SetScrollOffsets(0, 0);
 		// 切走认证页后释放整棵 42 行控件树与凭据快照，避免旧页面控件被 _authRows 长期持有。
 		_authRows.Clear();
 		_authStatuses = [];
@@ -247,12 +265,98 @@ internal sealed partial class ConfigurationView
 		if (_source || _document?.Error is not null) { BuildSource(); return; }
 		switch (_file)
 		{
-			case ConfigFile.Models: BuildProviders(); break;
+			case ConfigFile.Models: BuildProviders(anchor, captureAnchor: false); break;
 			case ConfigFile.Auth: BuildAuth(); break;
 			case ConfigFile.Settings: BuildAgentSettings(); break;
 			case ConfigFile.Mcp: BuildMcp(); break;
 		}
 		StateChanged?.Invoke();
+	}
+
+	/// 记录视口顶部的稳定锚点：优先锚住顶部还在视口里的供应商卡片，
+	/// 让拉取面板插入、列表增高时当前阅读位置不被推走。
+	private ScrollAnchor? CaptureScrollAnchor()
+	{
+		if (_file != ConfigFile.Models || _providerAnchors.Count == 0) return null;
+		var viewport = _scroll.ViewportHeight > 0 ? _scroll.ViewportHeight : _scroll.Bounds.Height;
+		if (viewport <= 0) return null;
+		var offset = _scroll.VerticalOffset;
+		var ordered = _providerAnchors
+			.OrderBy(static item => item.Value.Bounds.Y)
+			.ToArray();
+		// 优先锚住第一个顶部还在视口里的卡片；上一张卡片只露出底边时，它不能代表用户在看什么。
+		foreach (var pair in ordered)
+		{
+			var top = pair.Value.Bounds.Y;
+			if (top >= -0.5 && top < viewport) return new ScrollAnchor(pair.Key, top, offset);
+		}
+		foreach (var pair in ordered)
+		{
+			var top = pair.Value.Bounds.Y;
+			if (top + pair.Value.Bounds.Height > 0.5 && top < viewport) return new ScrollAnchor(pair.Key, top, offset);
+		}
+		// 视口里没有一张完整卡片顶部时，至少保留绝对偏移，不要跳回顶部。
+		return new ScrollAnchor(string.Empty, 0, offset);
+	}
+
+	private void RestoreScrollAnchor(ScrollAnchor? anchor)
+	{
+		if (anchor is not { } value) return;
+
+		void Apply()
+		{
+			SmoothScroll.For(_scroll).Stop();
+			if (!_providerAnchors.TryGetValue(value.Provider, out var card))
+			{
+				// 供应商被删掉时没有卡片可锚，退回原来的绝对偏移，至少不要跳回顶部。
+				_scroll.SetScrollOffsets(0, Math.Clamp(value.Offset, 0, VerticalMaximum()));
+				return;
+			}
+			var viewportTop = card.Bounds.Y;
+			// Bounds 是相对视口的，加上当前偏移换算成内容坐标，再减回锚点原来的视口位置。
+			var contentTop = viewportTop + _scroll.VerticalOffset;
+			var target = Math.Clamp(contentTop - value.ViewportY, 0, VerticalMaximum());
+			_scroll.SetScrollOffsets(0, target);
+		}
+
+		if (Application.IsRunning && Application.Current.Dispatcher is { } dispatcher)
+		{
+			// 等布局完成再读新位置，否则拿到的是旧坐标。连续重建时只让最后一次恢复生效。
+			var generation = ++_scrollRestoreGeneration;
+			_pendingScrollRestore = Apply;
+			dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+			{
+				if (generation != _scrollRestoreGeneration) return;
+				Apply();
+				_pendingScrollRestore = null;
+			});
+			return;
+		}
+
+		_pendingScrollRestore = Apply;
+		// 无窗口测试没有渲染循环：手动排版一次再写偏移。
+		var width = _scroll.ViewportWidth > 0 ? _scroll.ViewportWidth : _scroll.Bounds.Width;
+		if (width > 0)
+		{
+			_body.Measure(new Size(width, double.PositiveInfinity));
+			_body.Arrange(new Rect(0, 0, width, Math.Max(_body.DesiredSize.Height, _scroll.ViewportHeight)));
+		}
+		Apply();
+	}
+
+	/// <summary>无窗口测试布局完成后重新应用待恢复的滚动锚点。</summary>
+	internal void RestoreScrollAfterLayoutForSmoke() => _pendingScrollRestore?.Invoke();
+
+	/// <summary>测试读取供应商卡片相对视口的位置。</summary>
+	internal double ProviderTopForSmoke(string provider) =>
+		_providerAnchors.TryGetValue(provider, out var card) ? card.Bounds.Y : double.NaN;
+
+	private double VerticalMaximum()
+	{
+		// 应用内以滚动条范围为准；无窗口测试里滚动条还没量过，只能读内容高度。
+		if (Application.IsRunning) return SmoothScroll.For(_scroll).MaxVerticalOffset;
+		var viewport = _scroll.ViewportHeight > 0 ? _scroll.ViewportHeight : _scroll.Bounds.Height;
+		return Math.Max(0, _body.DesiredSize.Height - viewport);
 	}
 
 	private void Save(JsonObject next, bool notify = true)
