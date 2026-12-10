@@ -200,6 +200,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	private IReadOnlyList<string?>? _projectedIdsCache;
 	private long _projectedCacheRevision = -1;
 	private SystemMessage? _projectedCachePrompt;
+	private SystemMessage? _projectedCacheHead;
 	private string _projectedCacheDynamic = string.Empty;
 	private string _projectedCacheExtension = string.Empty;
 
@@ -274,6 +275,9 @@ public sealed partial class CodingAgentSession : IDisposable
 	private long _contextAnchorRevision = -1;
 	// 会话文件不存系统提示，估算要单独把它与中段章节加回去，否则压缩阈值偏晚。
 	private bool _committingDynamicSystem;
+
+	/// 第一次请求时冻结的提示词。会话里没有落盘的 head 时，它就是请求最前面那一份。
+	private SystemMessage? _frozenHead;
 
 	private long _promptOverheadTokens;
 	private long _promptOverheadRevision = -1;
@@ -1794,6 +1798,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		_projectedIdsCache = null;
 		_projectedCacheRevision = -1;
 		_projectedCachePrompt = null;
+		_projectedCacheHead = null;
 		_agent.SetMessages(Session.BuildProjectedMessages());
 
 		// 恢复会话记录的思考级别（模型仍由宿主当前选择决定）。
@@ -1964,7 +1969,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			// 开头提示词不进会话文件，投影里没有：不计入就会系统性低估，
 			// 开了 context-fold 时光章节就四五 K token。已落盘的中段章节在投影里，不重复算。
 			RefreshPromptOverhead(messages);
-			return (_contextTokens.Tokens + _promptOverheadTokens, _contextTokens.LastUsageIndex);
+				return (_contextTokens.Tokens + _promptOverheadTokens, _contextTokens.LastUsageIndex);
 		}
 	}
 
@@ -1983,9 +1988,13 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		var tokens = Compaction.ContextTokens.EstimateTokens(prompt);
+		var head = PromptHead(projected);
+		// head 不在投影里时（普通会话）要自己算上；压缩检查点已经在投影里，不重复计。
+		var tokens = projected.Any(static message => message is SystemMessage { Content.Text.Length: > 0 })
+			? 0
+			: Compaction.ContextTokens.EstimateTokens(head);
 		// 工具差量不计：它已经在 wire 的工具表里（另一份账），这里只补还没落盘的章节。
-		if (SectionDelta(projected) is { Count: > 0 } sections)
+		if (SectionDelta(projected, head, prompt) is { Count: > 0 } sections)
 		{
 			tokens += Compaction.ContextTokens.EstimateTokens(new SystemMessage
 			{
@@ -5401,12 +5410,17 @@ public sealed partial class CodingAgentSession : IDisposable
 		// The prompt is built once and only replaced when tools/resources rebuild it. Reusing the
 		// projected list also keeps the historical Message instances stable for incremental views.
 		var prompt = CurrentPromptMessage;
+		// 请求最前面那份提示词发出去就冻结：之后工具、模型、cwd 的变化都写成中段补丁，
+		// 前缀缓存不会因为某节重写整段失效。
+		var head = _frozenHead ?? prompt;
 		var revision = Session.Revision;
 		// 三段签名分开比，不拼成一整串：拼接每次都要把几十 KB 的章节复制一遍。
 		// 命中时不再碰 Session：两次投影取用各要进一次会话锁，而界面每帧都会读这个属性。
 		if (_projectedCache is { } cached && _projectedIdsCache is { } cachedIds &&
 			_projectedCacheRevision == revision &&
+			// 两段都要比：head 冻结后不变，但当前提示词会变（换工具、换模型），投影必须跟着重算。
 			ReferenceEquals(_projectedCachePrompt, prompt) &&
+			ReferenceEquals(_projectedCacheHead, head) &&
 			string.Equals(_projectedCacheDynamic, _dynamicSignature, StringComparison.Ordinal) &&
 			string.Equals(_projectedCacheExtension, _extensionSignature, StringComparison.Ordinal))
 		{
@@ -5415,15 +5429,16 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var projected = Session.BuildProjectedMessages();
 		var projectedIds = Session.BuildProjectedMessageIds();
+		head = PromptHead(projected);
 
 		// 中段 system 落盘后就成为历史的一部分：命中时这里返回 null，前缀缓存从它之后继续命中。
-		var dynamicMessage = BuildDynamicSystemMessage(projected, prompt);
+		var dynamicMessage = BuildDynamicSystemMessage(projected, head, prompt);
 
 		IReadOnlyList<Message> result;
 		IReadOnlyList<string?> ids;
 		if (projected.Count == 0)
 		{
-			result = dynamicMessage is null ? [prompt] : [prompt, dynamicMessage];
+			result = dynamicMessage is null ? [head] : [head, dynamicMessage];
 			ids = dynamicMessage is null ? new string?[] { null } : new string?[] { null, null };
 		}
 		else if (projected[0] is SystemMessage existing)
@@ -5433,8 +5448,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			{
 				[0] = existing with
 				{
-					Sections = prompt.Sections,
-					ToolsAdded = prompt.ToolsAdded,
+					Sections = head.Sections,
+					ToolsAdded = head.ToolsAdded,
 				},
 			};
 			if (dynamicMessage is not null)
@@ -5450,7 +5465,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			// The prompt is the only new element; keep the projected list shared instead of
 			// copying thousands of message references on every revision.
-			result = new PromptedMessages(prompt, projected, dynamicMessage);
+			result = new PromptedMessages(head, projected, dynamicMessage);
 			ids = new PromptedIds(projectedIds, tail: dynamicMessage is not null);
 		}
 
@@ -5458,19 +5473,38 @@ public sealed partial class CodingAgentSession : IDisposable
 		_projectedIdsCache = ids;
 		_projectedCacheRevision = revision;
 		_projectedCachePrompt = prompt;
+		_projectedCacheHead = head;
 		_projectedCacheDynamic = _dynamicSignature;
 		_projectedCacheExtension = _extensionSignature;
 		return (result, ids);
 	}
 
+	/// 请求最前面那份提示词。会话里已有完整提示词（压缩检查点）就是它；否则用本进程首次请求时
+	/// 冻结的那一份。冻结后提示词的任何变化都走中段补丁，head 逐字节不变，前缀缓存才稳。
+	private SystemMessage PromptHead(IReadOnlyList<Message> projected)
+	{
+		foreach (var message in projected)
+		{
+			if (message is SystemMessage { Content.Text: { Length: > 0 } } snapshot)
+			{
+				return _frozenHead = snapshot;
+			}
+		}
+
+		return _frozenHead ??= CurrentPromptMessage;
+	}
+
 	/// 本轮要发的中段 system：只带与已落盘状态不同的章节与工具增删。
 	/// 内容没变就不发，投影里也就没有这一条。
-	private SystemMessage? BuildDynamicSystemMessage(IReadOnlyList<Message> projected, SystemMessage prompt)
+	private SystemMessage? BuildDynamicSystemMessage(
+		IReadOnlyList<Message> projected,
+		SystemMessage head,
+		SystemMessage prompt)
 	{
 		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
 		// 它依赖自 revision、提示词实例与声明；走到这里时这几项都已确认变化。
-		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, prompt);
-		var sections = SectionDelta(projected);
+		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, head);
+		var sections = SectionDelta(projected, head, prompt);
 		if (sections is null && toolsAdded is null && toolsRemoved is null)
 		{
 			return null;
@@ -5486,9 +5520,12 @@ public sealed partial class CodingAgentSession : IDisposable
 		};
 	}
 
-	/// 章节的中段差量。已落盘的章节只看中段 system：开头提示词的章节是静态基线，不参与比较。
+	/// 章节的中段差量：基线是「冻结的 head 章节 + 历史补丁」，目标是「当前提示词的章节 + 本轮动态章节」。
 	/// 正文带在 <see cref="SystemMessage.Content"/> 里的条目是完整提示词快照（压缩检查点），跳过。
-	private Dictionary<string, string?>? SectionDelta(IReadOnlyList<Message> projected)
+	private Dictionary<string, string?>? SectionDelta(
+		IReadOnlyList<Message> projected,
+		SystemMessage head,
+		SystemMessage prompt)
 	{
 		Dictionary<string, string?>? committed = null;
 		foreach (var message in projected)
@@ -5517,29 +5554,52 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 		}
 
-		var current = CurrentDynamicSections();
-		Dictionary<string, string?>? delta = null;
-		if (current is { Count: > 0 })
+		// 基线带上冻结 head 的章节：head 冻结之后，工具、模型、cwd 这些章节的变化也得说出去。
+		var baseline = head.Sections is { Count: > 0 } initial
+			? new Dictionary<string, string?>(initial, StringComparer.Ordinal)
+			: new Dictionary<string, string?>(StringComparer.Ordinal);
+		if (committed is { Count: > 0 })
 		{
-			foreach (var (name, text) in current)
+			foreach (var (name, value) in committed)
 			{
-				if (committed is null || !committed.TryGetValue(name, out var previous) ||
-					!string.Equals(previous, text, StringComparison.Ordinal))
+				if (value is null)
 				{
-					(delta ??= new Dictionary<string, string?>(StringComparer.Ordinal))[name] = text;
+					baseline.Remove(name);
+				}
+				else
+				{
+					baseline[name] = value;
 				}
 			}
 		}
 
-		if (committed is { Count: > 0 })
+		// 目标：当前提示词的章节，动态章节覆盖同名键。
+		var target = prompt.Sections is { Count: > 0 } promptSections
+			? new Dictionary<string, string?>(promptSections, StringComparer.Ordinal)
+			: new Dictionary<string, string?>(StringComparer.Ordinal);
+		if (CurrentDynamicSections() is { Count: > 0 } dynamic)
 		{
-			foreach (var name in committed.Keys)
+			foreach (var (name, value) in dynamic)
 			{
-				if (current is null || !current.ContainsKey(name))
-				{
-					// null 是章节撤回的写法，provider 侧会把这一节整段去掉。
-					(delta ??= new Dictionary<string, string?>(StringComparer.Ordinal))[name] = null;
-				}
+				target[name] = value;
+			}
+		}
+
+		Dictionary<string, string?>? delta = null;
+		foreach (var (name, text) in target)
+		{
+			if (!baseline.TryGetValue(name, out var previous) || !string.Equals(previous, text, StringComparison.Ordinal))
+			{
+				(delta ??= new Dictionary<string, string?>(StringComparer.Ordinal))[name] = text;
+			}
+		}
+
+		foreach (var name in baseline.Keys)
+		{
+			if (!target.ContainsKey(name))
+			{
+				// null 是章节撤回的写法，provider 侧会把这一节整段去掉。
+				(delta ??= new Dictionary<string, string?>(StringComparer.Ordinal))[name] = null;
 			}
 		}
 
@@ -5559,8 +5619,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		var prompt = CurrentPromptMessage;
-		if (BuildDynamicSystemMessage(Session.BuildProjectedMessages(), prompt) is not { } message)
+		var projected = Session.BuildProjectedMessages();
+		if (BuildDynamicSystemMessage(projected, PromptHead(projected), CurrentPromptMessage) is not { } message)
 		{
 			return;
 		}

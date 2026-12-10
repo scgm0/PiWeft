@@ -326,24 +326,27 @@ public class CodingAgentSessionTests : IDisposable
 
 		Assert.Contains(session.Tools, static tool => tool.Name == "late_tool");
 
-		var projected = PiWeft.Ai.Transcript.GetText(Assert.IsType<SystemMessage>(session.ProjectedMessages[0]));
-		Assert.Contains("late_tool", projected);
-		Assert.Contains("A tool that appeared later", projected);
+		// 开头提示词在首次请求后冻结：新工具写进中段补丁的 tools/rules 章节，head 逐字节不变。
+		var head = Assert.IsType<SystemMessage>(session.ProjectedMessages[0]);
+		Assert.DoesNotContain("late_tool", PiWeft.Ai.Transcript.GetText(head));
+		var projected = string.Join(
+			"\n\n",
+			session.ProjectedMessages
+				.Skip(1)
+				.OfType<SystemMessage>()
+				.Select(PiWeft.Ai.Transcript.GetText));
+		// tools 章节变了，所以这一节进补丁；rules 与 preamble 没变，留在 head 里。
+		Assert.Contains("- late_tool: A tool that appeared later", projected);
 
-		// The built-in tool entries keep the wording they were declared with.
-		Assert.Contains("- read: Read file contents", projected);
-		Assert.Contains("Use read to examine files instead of cat or sed.", projected);
-		Assert.Contains(SystemPrompt.Preamble, projected);
-
-		// 会话文件里不存系统提示词（与 pi 一致），文件不因换工具而变化，变化的只有投影。
-		Assert.DoesNotContain(
-			session.Session.Entries,
-			entry => entry is SessionMessageEntry { Message: SystemMessage });
+		var headText = PiWeft.Ai.Transcript.GetText(head);
+		Assert.Contains("- read: Read file contents", headText);
+		Assert.Contains("Use read to examine files instead of cat or sed.", headText);
+		Assert.Equal(SystemPrompt.Preamble, head.Sections!["preamble"]);
 
 		// 首条 system 的声明冻结成初始全集；新工具以中段 system 的差量发出。
 		var update = Assert.IsType<SystemMessage>(session.ProjectedMessages[^1]);
 		Assert.Contains(update.ToolsAdded!, static tool => tool.Name == "late_tool");
-		Assert.Equal(7, Assert.IsType<SystemMessage>(session.ProjectedMessages[0]).ToolsAdded!.Count);
+		Assert.Equal(7, head.ToolsAdded!.Count);
 	}
 
 	[Fact]

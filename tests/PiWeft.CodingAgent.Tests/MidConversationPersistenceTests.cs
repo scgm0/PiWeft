@@ -114,10 +114,9 @@ public class MidConversationPersistenceTests : IDisposable
 		var systems = MidConversationSystems(manager);
 		Assert.Equal(2, systems.Count);
 		Assert.Contains("plan_mode", systems[0].Sections!.Keys);
-		// 退出计划模式：撤回用 null 表达，第二条只带这一节。
-		var retraction = Assert.Single(systems[1].Sections!);
-		Assert.Equal("plan_mode", retraction.Key);
-		Assert.Null(retraction.Value);
+		// 退出计划模式：撤回用 null 表达。写权限回来了，tools/rules 章节跟着变，也一起发。
+		Assert.Null(systems[1].Sections!["plan_mode"]);
+		Assert.Contains("tools", systems[1].Sections!.Keys);
 		// 撤回之后回放出的章节里不再有 plan_mode。
 		Assert.False(EffectiveSections(session).ContainsKey("plan_mode"));
 	}

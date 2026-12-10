@@ -254,7 +254,7 @@ public sealed class ContextEstimateIncrementalTests : IDisposable
 		var reference = ContextTokens.EstimateContextTokens(manager.BuildProjectedMessages());
 		var incremental = session.ContextTokens();
 		// 会话文件不存系统提示：读数里多出的是开头提示词与本轮中段章节。
-		var prompt = PromptTokens(session);
+		var prompt = PromptTokens(session, manager);
 		if (UsageAnchorValid(manager))
 		{
 			Assert.Equal(reference.Tokens + prompt, incremental.Tokens);
@@ -267,17 +267,22 @@ public sealed class ContextEstimateIncrementalTests : IDisposable
 		Assert.Null(incremental.LastUsageIndex);
 	}
 
-	private static long PromptTokens(CodingAgentSession session)
+	/// 请求视图里不在会话文件投影中的 system：开头提示词与本轮还没落盘的章节差量。
+	/// 会话文件里本来就有 system 条目时（压缩检查点、手工写入），它们在 reference 里已经算过。
+	private static long PromptTokens(CodingAgentSession session, SessionManager manager)
 	{
-		var head = Assert.IsType<SystemMessage>(session.ProjectedMessages[0]);
-		var tokens = ContextTokens.EstimateTokens(head);
-		if (session.DynamicSections is { Count: > 0 } sections)
+		var persisted = new HashSet<Message>(manager.BuildProjectedMessages(), ReferenceEqualityComparer.Instance);
+		var messages = session.ProjectedMessages;
+		long tokens = 0;
+		for (var index = 0; index < messages.Count; index++)
 		{
-			tokens += ContextTokens.EstimateTokens(new SystemMessage
+			if (messages[index] is not SystemMessage system || persisted.Contains(system))
 			{
-				Content = MessageContent.Empty,
-				Sections = new Dictionary<string, string?>(sections),
-			});
+				continue;
+			}
+
+			// 中段条目的工具差量已经在 wire 的工具表里，不重复计；首条的声明是真实工具表，照算。
+			tokens += ContextTokens.EstimateTokens(index == 0 ? system : system with { ToolsAdded = null, ToolsRemoved = null });
 		}
 
 		return tokens;
