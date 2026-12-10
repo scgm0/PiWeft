@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json.Nodes;
+using PiWeft.Agent;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Tools;
 using Xunit;
@@ -298,7 +300,8 @@ public sealed class ShellOutputTests : IDisposable
 			_root,
 			timeoutSeconds: null,
 			onOutput: null,
-			CancellationToken.None);
+			CancellationToken.None,
+			new ShellInvocation { KillContainerOnExit = true });
 
 		Assert.Equal(0, result.ExitCode);
 		Assert.Contains("ok", result.Output);
@@ -307,6 +310,91 @@ public sealed class ShellOutputTests : IDisposable
 		Assert.True(
 			await WaitForProcessDeathAsync(pid, TimeSpan.FromSeconds(3)),
 			$"background process {pid} survived a successful command");
+	}
+
+	[Fact]
+	public async Task LeftoverBackgroundProcessSurvivesByDefault()
+	{
+		if (!OperatingSystem.IsLinux())
+		{
+			return; // 只看 Linux：ProcessIsAlive 读 /proc
+		}
+
+		var pidFile = Path.Combine(_root, "survivor.pid");
+		var result = await ShellRunner.RunAsync(
+			$"sleep 60 & echo $! > '{pidFile}'; echo ok",
+			_root,
+			timeoutSeconds: null,
+			onOutput: null,
+			CancellationToken.None);
+
+		Assert.Equal(0, result.ExitCode);
+		var pid = int.Parse(File.ReadAllText(pidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+		try
+		{
+			// 与 pi 一致：默认只杀超时与中断的 shell。命令正常结束后残留进程继续跑，
+			// 管道空闲收尾只决定什么时候停止读输出，不下杀手。
+			Assert.True(ProcessIsAlive(pid), $"background process {pid} was killed with the container kill off");
+		}
+		finally
+		{
+			KillProcess(pid);
+		}
+	}
+
+	[Fact]
+	public async Task BashToolCarriesKillContainerOnExitIntoTheRunner()
+	{
+		if (!OperatingSystem.IsLinux())
+		{
+			return; // 只看 Linux：ProcessIsAlive 读 /proc
+		}
+
+		// 默认：工具调用结束后残留进程还在。
+		var survivorFile = Path.Combine(_root, "tool-survivor.pid");
+		await RunToolAsync(new BashSessionEnvironment(), $"sleep 60 & echo $! > '{survivorFile}'; echo ok");
+		var survivor = int.Parse(File.ReadAllText(survivorFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+		try
+		{
+			Assert.True(ProcessIsAlive(survivor), $"background process {survivor} was killed with the container kill off");
+		}
+		finally
+		{
+			KillProcess(survivor);
+		}
+
+		// 打开开关：同一条命令的残留被杀。这一行断了，设置就传不到容器。
+		var killedFile = Path.Combine(_root, "tool-killed.pid");
+		await RunToolAsync(
+			new BashSessionEnvironment { KillContainerOnExit = true },
+			$"sleep 60 & echo $! > '{killedFile}'; echo ok");
+		var killed = int.Parse(File.ReadAllText(killedFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+		Assert.True(
+			await WaitForProcessDeathAsync(killed, TimeSpan.FromSeconds(3)),
+			$"background process {killed} survived with the container kill on");
+
+		async Task RunToolAsync(BashSessionEnvironment session, string command)
+		{
+			await BashTool.Create(_root, () => session).Execute(new AgentToolInvocation
+			{
+				ToolCallId = "call",
+				ToolName = "bash",
+				Arguments = new JsonObject { ["command"] = command },
+				CancellationToken = CancellationToken.None,
+			});
+		}
+	}
+
+	private static void KillProcess(int pid)
+	{
+		try
+		{
+			Process.GetProcessById(pid).Kill(entireProcessTree: true);
+		}
+		catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+		{
+			// 已经退出或没有权限：测试自己的收尾，不因为清理失败而失败。
+		}
 	}
 
 	[Fact]
@@ -324,7 +412,8 @@ public sealed class ShellOutputTests : IDisposable
 			_root,
 			timeoutSeconds: null,
 			onOutput: null,
-			CancellationToken.None);
+			CancellationToken.None,
+			new ShellInvocation { KillContainerOnExit = true });
 
 		Assert.Contains("started", result.Output);
 		Assert.True(File.Exists(pidFile), "the escaped process never wrote its pid");

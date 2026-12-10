@@ -198,6 +198,11 @@ public sealed record CodingAgentSettings
 
 	public string? ShellCommandPrefix { get; init; }
 
+	/// 命令退出后收掉整个容器，对应 <c>settings.shellKillContainerOnExit</c>。
+	/// 默认关：命令留下的后台进程活过这次调用，与 pi 只杀超时/中断的 shell 一致；
+	/// 打开后每次调用都是干净的进程边界，`dotnet build` 的 MSBuild 节点不会活过工具调用。
+	public bool ShellKillContainerOnExit { get; init; }
+
 	public string? SessionDir { get; init; }
 
 	public string SessionShareDestination { get; init; } = "auto";
@@ -657,6 +662,8 @@ public sealed record CodingAgentSettings
 		Write(root, "defaultProjectTrust", file.DefaultProjectTrust);
 		Write(root, "timeoutMs", file.TimeoutMs);
 		WriteTimeout(root, "httpIdleTimeoutMs", file.HttpIdleTimeoutMs);
+		// 关着不写：null 表示不改这个键，配置文件里不留一份「本端口认为的默认值」。
+		Write(root, "shellKillContainerOnExit", file.ShellKillContainerOnExit);
 		WritePackages(root, file.Packages);
 		Write(root, "skills", file.Skills);
 		Write(root, "prompts", file.Prompts);
@@ -1127,6 +1134,7 @@ public sealed record CodingAgentSettings
 				project?.Goal?.MaxTokens ?? global?.Goal?.MaxTokens,
 				0, 10_000_000, 0),
 		},
+		ShellKillContainerOnExit = project?.ShellKillContainerOnExit ?? global?.ShellKillContainerOnExit ?? false,
 		Subagents = new SubagentsSettings
 		{
 			MaxActive = NormalizeRange(project?.Subagents?.MaxActive ?? global?.Subagents?.MaxActive, 1, 32, 4),
@@ -1449,6 +1457,8 @@ public sealed record CodingAgentSettings
 			MaxRounds = settings.Goal.MaxRounds,
 			MaxTokens = settings.Goal.MaxTokens,
 		},
+		// 默认关等于默认行为，不往配置文件里写这个键。
+		ShellKillContainerOnExit = settings.ShellKillContainerOnExit ? true : null,
 		Subagents = new SubagentsFile
 		{
 			MaxActive = settings.Subagents.MaxActive,
@@ -1621,6 +1631,8 @@ public sealed record SettingsFile
 	public string? ShellPath { get; init; }
 
 	public string? ShellCommandPrefix { get; init; }
+
+	public bool? ShellKillContainerOnExit { get; init; }
 
 	public string? SessionDir { get; init; }
 

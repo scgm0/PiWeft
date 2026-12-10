@@ -4,9 +4,10 @@ using System.Runtime.InteropServices;
 namespace PiWeft.CodingAgent.Tools;
 
 /// <summary>
-/// Windows 上的命令容器：每次 shell 调用建一个 Job，设 <c>KILL_ON_JOB_CLOSE</c>。
-/// 句柄一关，Job 里所有进程一起死，被 reparent 到 explorer 的后代也在内。
+/// Windows 上的命令容器：每次 shell 调用建一个 Job。开了关闭清理时设 <c>KILL_ON_JOB_CLOSE</c>，
+/// 句柄一关，Job 里所有进程一起死，被 reparent 到 explorer 的后代也在内；
 /// taskkill /T 只能顺着还活着的父子链找，孤儿它看不见。
+/// 关闭清理关掉时不设这个限制，调用结束只关句柄，残留进程继续活着。
 /// </summary>
 internal sealed partial class WindowsJobObject : IDisposable
 {
@@ -20,10 +21,11 @@ internal sealed partial class WindowsJobObject : IDisposable
 	private WindowsJobObject(nint handle) => _handle = handle;
 
 	/// <summary>
-	/// 给刚启动的 <paramref name="process"/> 建 Job 并放进去。失败返回 <c>null</c>，
-	/// 调用方退回 taskkill 与整树 kill。
+	/// 给刚启动的 <paramref name="process"/> 建 Job 并放进去。
+	/// <paramref name="killOnClose"/> 为 false 时只当容器用（取消/超时能整组杀），关句柄不杀进程。
+	/// 失败返回 <c>null</c>，调用方退回 taskkill 与整树 kill。
 	/// </summary>
-	public static WindowsJobObject? TryAssign(Process process)
+	public static WindowsJobObject? TryAssign(Process process, bool killOnClose)
 	{
 		if (!OperatingSystem.IsWindows())
 		{
@@ -42,7 +44,10 @@ internal sealed partial class WindowsJobObject : IDisposable
 			job = new WindowsJobObject(handle);
 			var limits = new JobObjectExtendedLimitInformation
 			{
-				BasicLimitInformation = new JobObjectBasicLimitInformation { LimitFlags = LimitKillOnJobClose },
+				BasicLimitInformation = new JobObjectBasicLimitInformation
+				{
+					LimitFlags = killOnClose ? LimitKillOnJobClose : 0,
+				},
 			};
 			if (!SetInformationJobObject(
 				handle,
@@ -69,7 +74,7 @@ internal sealed partial class WindowsJobObject : IDisposable
 	/// <summary>立刻终止 Job 里的所有进程（取消、超时）。句柄已关闭或调用失败时返回 <c>false</c>。</summary>
 	public bool Terminate() => _handle != nint.Zero && TerminateJobObject(_handle, 1);
 
-	/// <summary>关闭句柄。Job 里还有进程时，<c>KILL_ON_JOB_CLOSE</c> 会把它们一起杀掉。</summary>
+	/// <summary>关闭句柄。开了 <c>KILL_ON_JOB_CLOSE</c> 时，Job 里还有进程就一起被杀。</summary>
 	public void Dispose()
 	{
 		var handle = Interlocked.Exchange(ref _handle, nint.Zero);

@@ -297,6 +297,56 @@ public sealed class ConfigurationViewTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ShellContainerSwitchWritesKillOnExitOnlyWhenEnabled()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Settings);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		var toggle = Find<ToggleSwitch>(view.View)
+			.Single(candidate => AutomationProperties.GetName(candidate) == Strings.ConfigShellKillContainer);
+		Assert.False(toggle.IsChecked);
+		toggle.IsChecked = true;
+		Assert.True(view.IsDirty);
+		view.SaveDraft();
+
+		var root = Store.Read(ConfigFile.Settings).Parse();
+		Assert.True(root["shellKillContainerOnExit"]!.GetValue<bool>());
+
+		// SaveDraft 会重建表单，控件得重新取。
+		toggle = Find<ToggleSwitch>(view.View)
+			.Single(candidate => AutomationProperties.GetName(candidate) == Strings.ConfigShellKillContainer);
+		Assert.True(toggle.IsChecked);
+
+		// 关掉等于删掉这个键，配置文件里不留 false。
+		toggle.IsChecked = false;
+		Assert.True(view.IsDirty);
+		view.SaveDraft();
+		Assert.Null(Store.Read(ConfigFile.Settings).Parse()["shellKillContainerOnExit"]);
+	}
+
+	[Fact]
+	public async Task ShellContainerSwitchWritesExplicitFalseInProjectLayer()
+	{
+		// 全局开着、项目层没写：开关显示继承来的 true。
+		Store.Save(Store.Read(ConfigFile.Settings), """{"shellKillContainerOnExit":true}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Settings);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+		Find<ComboBox>(view.View).First().SelectedIndex = 1;
+
+		var toggle = Find<ToggleSwitch>(view.View)
+			.Single(candidate => AutomationProperties.GetName(candidate) == Strings.ConfigShellKillContainer);
+		Assert.True(toggle.IsChecked);
+		toggle.IsChecked = false;
+		view.SaveDraft();
+
+		// 项目层删键会回落到全局 true，开关会自己弹回来：这里必须写明确的 false。
+		Assert.False(Store.Read(ConfigFile.Settings, project: true).Parse()["shellKillContainerOnExit"]!.GetValue<bool>());
+		Assert.True(Store.Read(ConfigFile.Settings).Parse()["shellKillContainerOnExit"]!.GetValue<bool>());
+	}
+
+	[Fact]
 	public async Task ImageBudgetFormRoundTripsThroughSettingsJson()
 	{
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });

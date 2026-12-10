@@ -994,6 +994,12 @@ internal sealed partial class ConfigurationView
 		var budgetChanged = false;
 		budgetInput.OnTextChanged(_ => { budgetChanged = true; SetDirty(true); });
 
+		// 命令容器：默认不杀，命令退出后留下的后台进程随它们去（与 pi 只杀超时与中断的 shell 一致）。
+		var shellKillContainerChanged = false;
+		var shellKillContainer = SettingsUi.SwitchRow(Strings.ConfigShellKillContainer, Strings.ConfigShellKillContainerHint,
+			ReadFlag(_root, "shellKillContainerOnExit", ReadFlag(global, "shellKillContainerOnExit", false)),
+			_ => { shellKillContainerChanged = true; SetDirty(true); }, out var shellKillContainerSwitch);
+
 		// 子代理配额：只回写真正改过的键，subagents 里未建模的字段保持原样。
 		var activeInput = Input(ReadInt(_root, "subagents", "maxActive", ReadInt(global, "subagents", "maxActive", 4))
 			.ToString(CultureInfo.InvariantCulture));
@@ -1279,7 +1285,10 @@ internal sealed partial class ConfigurationView
 				Fields(Field(Strings.ConfigCodemodeMode, mode, 180),
 					Field(Strings.ConfigCodemodeBudget, budgetInput, 180)),
 				Hint(Strings.ConfigCodemodeModeHint),
-				Hint(Strings.ConfigCodemodeBudgetHint)),
+				Hint(Strings.ConfigCodemodeBudgetHint),
+				SubLabel(Strings.ConfigShellTitle),
+				shellKillContainer,
+				Hint(Strings.ConfigShellKillContainerDetail)),
 			FormCard("sparkles", Strings.ConfigSubagentsTitle, Strings.ConfigSubagentsHint,
 				SubLabel(Strings.ConfigSubagentsConcurrency),
 				Fields(Field(Strings.ConfigSubagentsMaxActive, activeInput, 180),
@@ -1403,6 +1412,20 @@ internal sealed partial class ConfigurationView
 				if (openTabsChanged) section["openTabs"] = openTabsSwitch.IsChecked == true;
 				if (teamChanged) section["team"] = teamSwitch.IsChecked == true;
 				next["subagents"] = section;
+			}
+			if (shellKillContainerChanged)
+			{
+				var enabled = shellKillContainerSwitch.IsChecked == true;
+				// 全局层关掉等于删键；项目层删键会回落到全局，用户刚关掉的开关重开后又会自己弹回来，
+				// 所以项目层写明确值。
+				if (_project || enabled)
+				{
+					next["shellKillContainerOnExit"] = enabled;
+				}
+				else
+				{
+					next.Remove("shellKillContainerOnExit");
+				}
 			}
 			if (browserChanged.Count > 0)
 			{

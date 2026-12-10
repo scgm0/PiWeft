@@ -157,6 +157,12 @@ public static partial class Strings
 	public const string ConfigCodemodeBudget = "Codemode 声明预算";
 	public const string ConfigCodemodeBudgetHint = "codemode 描述里工具声明的 token 预算，默认 3000；0 表示只列命名空间。留空用默认。";
 	public const string ConfigCodemodeBudgetInvalid = "codemode 声明预算必须是非负整数。";
+
+	public const string ConfigShellTitle = "命令执行";
+	public const string ConfigShellKillContainer = "命令结束时清理后台进程";
+	public const string ConfigShellKillContainerHint = "默认关闭：后台进程活过这次调用，与 pi 一致。";
+	public const string ConfigShellKillContainerDetail = "写入 settings.json 的 shellKillContainerOnExit。打开后每次调用结束都收掉整个容器：Linux 的 systemd scope、Windows 的 Job、其余 Unix 的进程组。dotnet build 留下的 MSBuild 节点与 VBCSCompiler 因此不会活过工具调用。取消与超时不管这个开关，一律按容器处置。";
+
 	public const string ConfigSubagentsTitle = "子代理";
 	public const string ConfigSubagentsHint = "delegate 系列的配额，写入 settings.json 的 subagents。角色文件里的 timeoutMinutes / maxTokens 优先于这里的默认值。写者上限只作用于新启动的写子代理：同一工作目录已有 N 个在跑时，第二个直接拒绝。";
 	public const string ConfigSubagentsMaxActive = "同时活跃上限";

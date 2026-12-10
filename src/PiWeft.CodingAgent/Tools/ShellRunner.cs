@@ -59,6 +59,13 @@ public sealed record ShellInvocation
 	public bool PowerShell { get; init; }
 
 	/// <summary>
+	/// 命令退出后收掉整个容器（cgroup / Job / 进程组）。默认关，与 pi 只杀超时与中断的 shell 一致：
+	/// 背景进程可以活过工具调用。开启后每次调用都是干净的进程边界，`dotnet build` 留下的
+	/// MSBuild 节点与 VBCSCompiler 不会活过这次调用。
+	/// </summary>
+	public bool KillContainerOnExit { get; init; }
+
+	/// <summary>
 	/// 用户 <c>!</c> 命令的输出按 pi 的 bash-executor 去掉 <c>\r</c>；bash 工具本身保留原始 CR。
 	/// </summary>
 	public bool StripCarriageReturns { get; init; }
@@ -109,9 +116,9 @@ public static partial class ShellRunner
 	}
 
 	/// 在 <paramref name="cwd"/> 执行 <paramref name="command"/>，按到达顺序合并 stdout 与 stderr。
-	/// 命令结束后处置这次调用的整个容器：Linux 是 systemd scope（cgroup），Windows 是 Job，
-	/// 其余 Unix 是 setsid 进程组。命令自己 setsid、被 reparent 的后代也在容器里，
-	/// `dotnet build` 留下的 MSBuild 节点与 VBCSCompiler 因此不会活过工具调用。
+	/// 取消与超时总是处置整容器：Linux 是 systemd scope（cgroup），Windows 是 Job，
+	/// 其余 Unix 是 setsid 进程组。命令自己 setsid、被 reparent 的后代也在容器里。
+	/// 命令正常结束后的处置由 <see cref="ShellInvocation.KillContainerOnExit"/> 决定，默认不杀。
 	/// <paramref name="onOutput"/> 收到清洗后的文本块，不按行拆分。
 	public static async Task<ShellResult> RunAsync(
 		string command,
@@ -265,7 +272,9 @@ public static partial class ShellRunner
 		}
 
 		// Job 要尽早赋值：子进程在这之前派生的进程不会被算进 Job。
-		var job = scope is null ? WindowsJobObject.TryAssign(process) : null;
+		// 关闭清理关掉时不设 KILL_ON_JOB_CLOSE，句柄关掉后残留进程继续活着。
+		var killOnExit = invocation?.KillContainerOnExit == true;
+		var job = scope is null ? WindowsJobObject.TryAssign(process, killOnClose: killOnExit) : null;
 
 		try
 		{
@@ -301,9 +310,12 @@ public static partial class ShellRunner
 				await DrainAfterExitAsync(pumps, capture, readCancellation, cancellation.Token, timeoutSeconds is not null)
 					.ConfigureAwait(false);
 
-				// shell 退出不等于命令收工：`dotnet build` 的 MSBuild 节点与 VBCSCompiler
-				// 本来就要活过构建，还会占着 bin/obj 与 socket。容器是这次调用的边界。
-				KillLeftovers(scope, job, processGroupId);
+				// shell 退出不等于命令收工：`npm run dev &` 会在 shell 退出后继续写输出。
+				// 默认不杀，交给 setting 决定；开启后容器就是这次调用的边界。
+				if (killOnExit)
+				{
+					KillLeftovers(scope, job, processGroupId);
+				}
 
 				return CompleteCapture(
 					capture,
@@ -806,8 +818,9 @@ public static partial class ShellRunner
 
 		if (job is not null)
 		{
-			// 关句柄就是 KILL_ON_JOB_CLOSE；finally 里的 Dispose 不会重复。
-			job.Dispose();
+			// Terminate 对两种 Job 都管用：设了 KILL_ON_JOB_CLOSE 时与关句柄等价，
+			// 没设时也只有它能收掉存量进程。句柄仍由 finally 的 Dispose 关。
+			_ = job.Terminate();
 			return;
 		}
 

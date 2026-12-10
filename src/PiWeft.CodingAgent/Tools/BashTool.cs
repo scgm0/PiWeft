@@ -23,6 +23,9 @@ public sealed record BashSessionEnvironment
 	public string? ShellPath { get; init; }
 
 	public string? CommandPrefix { get; init; }
+
+	/// <summary>命令退出后收掉整个容器，对应 <c>settings.shellKillContainerOnExit</c>。</summary>
+	public bool KillContainerOnExit { get; init; }
 }
 
 public static class BashTool
@@ -108,6 +111,7 @@ public static class BashTool
 				{
 					ShellPath = session?.ShellPath,
 					CommandPrefix = session?.CommandPrefix,
+					KillContainerOnExit = session?.KillContainerOnExit == true,
 					Environment = environment.Count > 0 ? environment : null,
 					TempFilePrefix = "pi-bash",
 				},

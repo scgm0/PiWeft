@@ -4753,6 +4753,7 @@ public sealed class SubagentHub : IDisposable
 					{
 						ShellPath = _owner.Settings.ShellPath,
 						CommandPrefix = _owner.Settings.ShellCommandPrefix,
+						KillContainerOnExit = _owner.Settings.ShellKillContainerOnExit,
 						TempFilePrefix = "pi-subagent-verify",
 					})
 				.ConfigureAwait(false);

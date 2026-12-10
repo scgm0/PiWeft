@@ -66,6 +66,7 @@ public static class PowerShellTool
 				new ShellInvocation
 				{
 					PowerShell = true,
+					KillContainerOnExit = session?.KillContainerOnExit == true,
 					Environment = environment.Count > 0 ? environment : null,
 					TempFilePrefix = "pi-powershell",
 				},

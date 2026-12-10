@@ -379,6 +379,37 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void ShellKillContainerOnExitIsOffByDefaultAndMergesPerLayer()
+	{
+		WriteGlobal("{}");
+		var fresh = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.False(fresh.ShellKillContainerOnExit);
+		// 默认关等于默认行为：写回时不往配置文件里加这个键。
+		Assert.Null(CodingAgentSettings.ToFile(fresh).ShellKillContainerOnExit);
+
+		WriteGlobal("""{"shellKillContainerOnExit":true}""");
+		Assert.True(CodingAgentSettings.Load(Project, AgentDir, includeProject: false).ShellKillContainerOnExit);
+
+		// 项目层覆盖全局层。
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(
+			Path.Combine(Project, ".pi", "settings.json"),
+			"""{"shellKillContainerOnExit":false}""");
+		Assert.False(CodingAgentSettings.Load(Project, AgentDir, includeProject: true).ShellKillContainerOnExit);
+
+		// 开着写回时只加这一个键，旁边 shellPath 这类手写键保留。
+		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"shellPath":"/bin/bash"}""");
+		CodingAgentSettings.SaveProject(Project, CodingAgentSettings.Load(Project, AgentDir, includeProject: true) with
+		{
+			ShellKillContainerOnExit = true,
+		});
+		var written = System.Text.Json.Nodes.JsonNode.Parse(
+			File.ReadAllText(Path.Combine(Project, ".pi", "settings.json")))!;
+		Assert.True(written["shellKillContainerOnExit"]!.GetValue<bool>());
+		Assert.Equal("/bin/bash", written["shellPath"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void ThinkingBudgetsAndImageBlockAreReadAndWritten()
 	{
 		WriteGlobal("""{"thinkingBudgets":{"low":1234,"high":4321},"images":{"blockImages":true}}""");
