@@ -32,7 +32,8 @@ public static class Transcript
 			prompt.Append(context.SystemPrompt);
 		}
 
-		var rest = new List<Message>(source.Count);
+		// 多留一格：head 要插在最前面，容量不够会整份扩容复制一遍。
+		var rest = new List<Message>(source.Count + 1);
 		// Context.SystemPrompt 就是开头那一份：它非空时，消息里第一条 system 已经算中段，
 		// 否则中段章节会被当成首条折进开头，工具差量也会顶掉冻结的初始全集。
 		var leadingSeen = prompt.Length > 0;
@@ -143,10 +144,10 @@ public static class Transcript
 			rest.Add(message);
 		}
 
-		var normalized = new List<Message>(rest.Count + 1);
 		if (prompt.Length > 0 || sections is { Count: > 0 } || (tools is { Count: > 0 }))
 		{
-			normalized.Add(new SystemMessage
+			// 直接插在 rest 前面，不再复制一份：一万八千条消息的会话上，这一份列表就是 144 KB。
+			rest.Insert(0, new SystemMessage
 			{
 				// 章节已经拼进 Content：这里再留 Sections，provider 取初始系统文本时会再追加一遍，
 				// 同一段提示词发两遍（占 token 也可能让模型看到重复规则）。
@@ -159,8 +160,7 @@ public static class Transcript
 			});
 		}
 
-		normalized.AddRange(rest);
-		return normalized;
+		return rest;
 	}
 
 	/// 折叠模型拿不到中段 system：能接受连续 user 的协议把章节发成 <c>system-reminder</c>，

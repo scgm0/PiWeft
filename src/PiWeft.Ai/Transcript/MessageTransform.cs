@@ -288,10 +288,13 @@ public static class MessageTransform
 						continue;
 					}
 
-					var calls = assistant.Content.OfType<ToolCall>().ToList();
-					if (calls.Count > 0)
+					// 手写循环：OfType().ToList() 对每个助手回合都建一份列表，长会话每请求几千次。
+					foreach (var block in assistant.Content)
 					{
-						pendingCalls.AddRange(calls);
+						if (block is ToolCall call)
+						{
+							pendingCalls.Add(call);
+						}
 					}
 
 					result.Add(assistant);

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace PiWeft.Ai;
@@ -12,9 +13,19 @@ public static class AcpTags
 	/// 截断的闭标签。写成常量，避免每次切片都生成新的空串。
 	private const string CloseHead = "</acp";
 
+	/// 三种标签头合成一份搜索集：绝大多数正文里没有标签，一次扫描就能确定。
+	/// 分开做三次 IndexOf 会让每条消息都多扫两遍（会话解析与落盘都走这里）。
+	private static readonly SearchValues<string> TagMarkers =
+		SearchValues.Create([Open, Close, CloseHead], StringComparison.OrdinalIgnoreCase);
+
 	/// 去掉正文里的标签；成对标签包着引用时整段删除，包着正文时保留正文。
 	public static string Strip(string text)
 	{
+		if (!text.AsSpan().ContainsAny(TagMarkers))
+		{
+			return text;
+		}
+
 		var open = text.IndexOf(Open, StringComparison.OrdinalIgnoreCase);
 		var loneClose = text.IndexOf(Close, StringComparison.OrdinalIgnoreCase);
 		var partialClose = text.IndexOf(CloseHead, StringComparison.OrdinalIgnoreCase);
