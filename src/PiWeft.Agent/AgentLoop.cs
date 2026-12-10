@@ -840,6 +840,9 @@ public static class AgentLoop
 
 	/// 把“运行时能执行的工具”与“会话记录里已经声明的工具”之间的差异补上，
 	/// 这样重放会话记录总能得到与 <see cref="AgentContext.Tools"/> 完全一致的工具集。
+	/// <para>编码代理另有一套：它的 <c>TransformContext</c> 会用会话投影整段替掉消息，
+	/// 落盘时又只写真实的往来消息，所以运行在这层的东西在那里会被丢掉，
+	/// 生效的是 <c>CodingAgentSession</c> 按投影算的那份差量。两处规则必须一致。</para>
 	internal static List<Message> DeclareToolChanges(AgentContext context, IReadOnlyList<Message> pendingMessages)
 	{
 		var baseline = new List<Message>(pendingMessages);
@@ -886,10 +889,11 @@ public static class AgentLoop
 		var desired = context.ResolveDeclaredTools().Select(tool => tool.ToDeclaration()).ToList();
 
 		var added = desired
-			.Where(tool => !currentTools.Any(existingTool => string.Equals(existingTool.Name, tool.Name, StringComparison.Ordinal)))
+			.Where(tool => !currentTools.Any(existingTool => existingTool.DeclaresSameInterface(tool)))
 			.ToList();
 		var removed = currentTools
-			.Where(tool => !desired.Any(desiredTool => string.Equals(desiredTool.Name, tool.Name, StringComparison.Ordinal)))
+			// 改定义同样报删除：同名的新声明在 wire 上取代旧的，只报新增会让旧 schema 留在折叠后的工具表里。
+			.Where(tool => !desired.Any(desiredTool => desiredTool.DeclaresSameInterface(tool)))
 			.Select(tool => new ToolReference { Name = tool.Name })
 			.ToList();
 

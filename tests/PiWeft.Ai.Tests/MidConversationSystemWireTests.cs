@@ -160,9 +160,19 @@ public class MidConversationSystemWireTests
 
 		using var document = JsonDocument.Parse(handler.LastBody!);
 		var messages = document.RootElement.GetProperty("messages");
-		// 折叠成首条：整个请求只有一条 system，PLAN 在它里面。
+		// 首条 system 只留原提示词：章节改成 system-reminder，前缀不再每轮重写。
 		Assert.Single(messages.EnumerateArray(), static m => m.GetProperty("role").GetString() == "system");
-		Assert.Contains("PLAN", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
+		Assert.Equal("BASE", messages[0].GetProperty("content").GetString());
+		var reminder = messages.EnumerateArray().Single(static m =>
+			m.GetProperty("role").GetString() == "user" &&
+			m.GetProperty("content").ValueKind == JsonValueKind.String &&
+			m.GetProperty("content").GetString()!.StartsWith("<system-reminder>", StringComparison.Ordinal));
+		// 内容与 dsh 一致：章节正文裸文本，名字不上屏（章节正文自己说清是什么）。
+		Assert.Equal(
+			"<system-reminder>\nPLAN\n</system-reminder>",
+			reminder.GetProperty("content").GetString());
+		// 提醒停在原来那条中段 system 的位置，也就是它之后紧接着原来的用户消息。
+		Assert.Equal("next", messages[messages.GetArrayLength() - 1].GetProperty("content").GetString());
 	}
 
 	[Fact]
@@ -182,6 +192,38 @@ public class MidConversationSystemWireTests
 			content.ValueKind == JsonValueKind.String &&
 			content.GetString()!.StartsWith("Updated system prompt section", StringComparison.Ordinal));
 		Assert.Equal(ExpectedUpdate, mid.GetProperty("content").GetString());
+	}
+
+	[Fact]
+	public async Task Completions_KeepsToolsAddedMidConversationWhenFolding()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(CompletionsBody) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var model = DeepSeek() with { Compat = null };
+		var context = new Context
+		{
+			Messages =
+			[
+				new SystemMessage
+				{
+					Content = MessageContent.FromText("BASE"),
+					ToolsAdded = [Tool("read")],
+					Timestamp = 1,
+				},
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 2 },
+				new SystemMessage { Content = MessageContent.Empty, ToolsAdded = [Tool("write")], Timestamp = 3 },
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 4 },
+			],
+		};
+
+		await Drain(provider.Stream(model, context, Options()));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var tools = document.RootElement.GetProperty("tools").EnumerateArray()
+			.Select(static tool => tool.GetProperty("function").GetProperty("name").GetString()!)
+			.ToList();
+		// 折叠掉的中段 system 带的是差量：首条声明必须是合并后的全集，不能只剩最后加的那个。
+		Assert.Equal(["read", "write"], tools);
 	}
 
 	private static Tool Tool(string name) => new()

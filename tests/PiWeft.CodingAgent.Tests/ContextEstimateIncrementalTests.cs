@@ -231,20 +231,56 @@ public sealed class ContextEstimateIncrementalTests : IDisposable
 		}
 	}
 
+	[Fact]
+	public void ContextTokensCountTheSystemPromptAndTheMidConversationSections()
+	{
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		var session = Create(manager);
+		manager.AppendMessage(User("hi", 1));
+
+		var messagesOnly = ContextTokens.EstimateContextTokens(manager.BuildProjectedMessages()).Tokens;
+		var (withPrompt, _) = session.ContextTokens();
+		// 提示词不入会话文件，读数里必须单独补上，不然压缩总是偏晚。
+		Assert.True(withPrompt > messagesOnly, $"prompt not counted: {withPrompt} vs {messagesOnly}");
+
+		// 中段章节也会发给模型，变了读数就得变。
+		session.SetPlanMode(true);
+		var (withPlanMode, _) = session.ContextTokens();
+		Assert.True(withPlanMode > withPrompt, $"sections not counted: {withPlanMode} vs {withPrompt}");
+	}
+
 	private static void AssertSame(CodingAgentSession session, SessionManager manager)
 	{
 		var reference = ContextTokens.EstimateContextTokens(manager.BuildProjectedMessages());
 		var incremental = session.ContextTokens();
+		// 会话文件不存系统提示：读数里多出的是开头提示词与本轮中段章节。
+		var prompt = PromptTokens(session);
 		if (UsageAnchorValid(manager))
 		{
-			Assert.Equal(reference.Tokens, incremental.Tokens);
+			Assert.Equal(reference.Tokens + prompt, incremental.Tokens);
 			Assert.Equal(reference.LastUsageIndex, incremental.LastUsageIndex);
 			return;
 		}
 
-		var total = manager.BuildProjectedMessages().Sum(ContextTokens.EstimateTokens);
+		var total = manager.BuildProjectedMessages().Sum(ContextTokens.EstimateTokens) + prompt;
 		Assert.Equal(total, incremental.Tokens);
 		Assert.Null(incremental.LastUsageIndex);
+	}
+
+	private static long PromptTokens(CodingAgentSession session)
+	{
+		var head = Assert.IsType<SystemMessage>(session.ProjectedMessages[0]);
+		var tokens = ContextTokens.EstimateTokens(head);
+		if (session.DynamicSections is { Count: > 0 } sections)
+		{
+			tokens += ContextTokens.EstimateTokens(new SystemMessage
+			{
+				Content = MessageContent.Empty,
+				Sections = new Dictionary<string, string?>(sections),
+			});
+		}
+
+		return tokens;
 	}
 
 	private static bool UsageAnchorValid(SessionManager manager)

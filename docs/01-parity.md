@@ -115,7 +115,7 @@ PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electro
 - 「Agent 设置」的工具清单是整份目录：被 `settings.extensions` 挡住的内置扩展仍列在「内置扩展工具」里，名字压暗并提示原因；已写在 `defaultTools` 里的同样压暗，计数只算真会加载的工具。
 - 注册面：`pi.on`、`pi.registerTool`、`pi.registerCommand`、`pi.registerFlag`/`getFlag`、`pi.ui.*`。未知 `--flag` 交给注册者，无注册者时报错退出 2。
 - 事件：实际派发 `session_start`、`session_info_changed`、`session_shutdown`、`tool_call`、`tool_result`、`before_agent_start`、`agent_start`、`agent_end`、`turn_start`、`turn_end`、`message_start`、`message_end`、`tool_execution_start`、`tool_execution_end`、`model_select`、`thinking_level_select`；`session_start`/`session_shutdown` 带 `reason` 与 `previousSessionFile`。`message_update`、`tool_execution_update`、provider/context 类事件尚未派发。
-- 事件处理器可返回对象；返回值合并进 payload，与就地改写等价。`before_agent_start` 提供可变的 `systemPromptOptions.sections`，返回的 `systemPrompt` 覆盖整段提示词，返回的 `message` 作为隐藏 custom message 跟在用户消息后进入本轮并落盘。只改 `sections` 时改动以中段 system 发出，开头提示词保持逐字节不变（模型声明 `supportsMidConvoSystemMessages` 时 Anthropic/OpenAI 各协议就地渲染，其余折叠进开头）。首条 system 的工具声明冻结成初始全集；声明 `supportsMidConvoToolChanges` 的 Anthropic 模型把请求级工具列表固定成初始声明加一个永不激活的占位工具，增删以 `tool_addition`/`tool_removal` 块挂在尾部 system 上。
+- 事件处理器可返回对象；返回值合并进 payload，与就地改写等价。`before_agent_start` 提供可变的 `systemPromptOptions.sections`，返回的 `systemPrompt` 覆盖整段提示词，返回的 `message` 作为隐藏 custom message 跟在用户消息后进入本轮并落盘。只改 `sections` 时改动以中段 system 发出，开头提示词保持逐字节不变（模型声明 `supportsMidConvoSystemMessages` 且协议能就地渲染时，Anthropic/OpenAI 各协议就地发；其余折成末尾的 `system-reminder` 用户消息，Bedrock Converse 要求严格交替，只能拼回开头：章节按名覆盖，工具增删合并成完整工具集）。中段 system 发出去就落盘，只带与已落盘状态不同的章节与工具增删，内容没变就不发；压缩检查点的 system 靠正文非空与补丁区分。首条 system 的工具声明冻结成初始全集，增删与改定义以中段 system 的差量发出（同名但描述或 schema 变了算删再加）；声明 `supportsMidConvoToolChanges` 的 Anthropic 模型把请求级工具列表固定成初始声明加一个永不激活的占位工具，增删以 `tool_addition`/`tool_removal` 块挂在尾部 system 上。
 - 沙箱无 `fs`/`net`/`require`/动态 import；出口只有显式 `__pi*` 宿主函数，桥一律 `ClrFunction`（AOT 无警告）。
 - 扩展的 `tool_call` 钩子排在安全门之前，但放行的调用仍过档位检查；内置工具优先于同名扩展工具。
 - `/reload` 重建宿主；注入的宿主生命周期归注入方；并表从内置基线重建。单个扩展抛错只记自身诊断；卡死扩展 10 秒切断。
@@ -165,6 +165,7 @@ PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electro
 | `ConfigManager` | 配置领域与视图分离 | `ProviderProbe`、`RemoteModelCatalog` |
 
 - 设置分系统设置/配置管理；自定义供应商支持新增、编辑端点/协议、复制、删除、导入 JSON、脱敏导出；模型字段补丁保留 `headers`/`cost`/`compat`。
+- 「拉取远程模型」按协议先试 `/v1/models`，失败回退 `/models`；Anthropic 不重复 `/v1`，Google 补 `/v1beta`。请求带供应商 `headers` 与解析后的 key（`${VAR}`、`!command` 或 auth.json 同名条目），HTML 拦截、非 JSON 与超限响应给出可排查的原因。拉取后在面板里搜索、全选或逐条勾选要保存的模型（已配置的条目只读），保存只写入所选条目；端点实报的容量/推理/模态/思考档写入新模型，探测补过版本段时把 `baseUrl` 写回配置。
 - 认证：内置供应商目录（42 个）同时展示 OAuth 与 API Key；API Key 支持遮罩输入、命令型凭据、`${VAR}` 模板、环境变量来源和供应商专属字段（Cloudflare 账户/网关、Vertex 项目/区域/ADC、Bedrock AWS 密钥）。保存 API Key 会替换同名 OAuth，必须在界面确认；删除会清掉 auth.json 条目但不动环境变量。Agent 设置含默认供应商/模型/思考档、自动压缩/重试；未修改的继承值不写项目覆盖。
 - MCP：全局/项目配置、stdio/HTTP、参数数组、启停/删除，保留 env/headers；保存不自动重连。
 - 源文件（模型、认证、设置、MCP、`usage-probes.json`）可显示、编辑和修复损坏文件；草稿独立于主题刷新，切页/重载/关闭均保护未保存修改。
@@ -338,7 +339,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 | D-03 | 内置终端 | MiniPty 与主要 VT 行为；缺 Windows/macOS 实机回归、完整 VT100、多标签、快照回放 |
 | D-04 | Git 工作流 | 暂存/放弃/提交/分支/图/比较（含工作区范围与审查层）/revert/cherry-pick/soft reset/多仓库/远端/stash/隔离副本已实现；缺 rebase 交互、hard/mixed reset、多远端 |
 | D-05 | 检查点 | 快照/概览/恢复已实现；缺与回合关联、恢复后清理未跟踪文件、分页、按范围回退 |
-| D-06 | 配置深度 | 连接测试、远程目录、价格、订阅 OAuth 已实现；缺供应商迁移、收藏/排序、专用目录、多账号 |
+| D-06 | 配置深度 | 连接测试、远程目录（含协议回退与实报参数）、价格、订阅 OAuth 已实现；缺供应商迁移、收藏/排序、专用目录、多账号 |
 | D-07 | 用量 | `usage-probes.json`、三种形态、多窗口、自动查询、失败明细已实现；Sub2API 面板 JWT 余额与 refresh token 轮转回写已接入；桌面「使用统计」按本地会话聚合区间趋势、模型占比、活动热力图与连续天数；缺火山 AK/SK、热力图下钻 |
 | D-08 | 技能/插件生态 | 资源发现与资源页；缺商店、中文提示词库、包安装可视化、独立宿主插件 |
 | D-09 | 多后端/导入 | Claude Code / Codex CLI 导入；缺 DSH/ACP 与 SQLite 格式 |

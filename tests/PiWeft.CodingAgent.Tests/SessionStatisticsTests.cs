@@ -1,4 +1,5 @@
 using PiWeft.Ai;
+using PiWeft.CodingAgent.Compaction;
 using PiWeft.CodingAgent.Session;
 using Xunit;
 
@@ -68,14 +69,19 @@ public sealed class SessionStatisticsTests
 		Assert.Same(original, manager.BuildProjectedMessages());
 		Assert.Same(manager.Entries, manager.Entries);
 		var total = session.UsageTotals();
-		Assert.Equal(1020, session.ContextTokens().Tokens);
+		// 读数包含系统提示词（会话文件里不存），与消息部分拆开看。
+		var promptTokens = session.ContextTokens().Tokens -
+			ContextTokens.EstimateContextTokens(manager.BuildProjectedMessages()).Tokens;
+		Assert.True(promptTokens > 0);
+		Assert.Equal(1020 + promptTokens, session.ContextTokens().Tokens);
 		session.NavigateTo(first);
 		Assert.Equal(total, session.UsageTotals());
 		Assert.NotSame(original, manager.BuildProjectedMessages());
-		Assert.Equal(2, session.ContextTokens().Tokens);
+		Assert.Equal(2 + promptTokens, session.ContextTokens().Tokens);
 		manager.ResetLeaf();
 		Assert.Empty(manager.BuildProjectedMessages());
-		Assert.Equal(0, session.ContextTokens().Tokens);
+		// 空分支下就只剩提示词：它照样会发给模型。
+		Assert.Equal(promptTokens, session.ContextTokens().Tokens);
 		Assert.Equal(2, original.Count);
 	}
 
@@ -86,11 +92,13 @@ public sealed class SessionStatisticsTests
 		var user = manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("before") });
 		var assistant = manager.AppendMessage(Assistant(100, 800, 100));
 		using var session = Create(manager);
-		Assert.Equal(1020, session.ContextTokens().Tokens);
+		var promptTokens = session.ContextTokens().Tokens -
+			ContextTokens.EstimateContextTokens(manager.BuildProjectedMessages()).Tokens;
+		Assert.Equal(1020 + promptTokens, session.ContextTokens().Tokens);
 		manager.AppendContextEdit(assistant, null);
 		manager.AppendContextEdit(user, MessageContent.FromText("changed content"));
 		Assert.Equal("changed content", Assert.IsType<UserMessage>(Assert.Single(manager.BuildProjectedMessages())).Content.Text);
-		Assert.Equal(4, session.ContextTokens().Tokens);
+		Assert.Equal(4 + promptTokens, session.ContextTokens().Tokens);
 		var kept = manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("keep") });
 		manager.AppendCompaction("summary", kept, 1000);
 		Assert.Contains(manager.BuildProjectedMessages(), message => message is UserMessage u && (u.Content.Text?.Contains("summary") ?? false));

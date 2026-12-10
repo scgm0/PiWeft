@@ -123,8 +123,12 @@ public class TranscriptTests
 			},
 			model);
 
-		Assert.Single(normalized.OfType<SystemMessage>());
-		Assert.Contains("PLAN", Transcript.GetInitialSystemText(normalized), StringComparison.Ordinal);
+		// 开头提示词不随章节变：章节作为 system-reminder 跟着本轮消息走，否则每轮都要重写前缀。
+		Assert.Equal("BASE", Transcript.GetInitialSystemText(normalized));
+		var reminder = Assert.IsType<UserMessage>(normalized[^1]);
+		Assert.Equal(
+			"<system-reminder>\nPLAN\n</system-reminder>",
+			reminder.Content.Text);
 	}
 
 	[Fact]
@@ -151,8 +155,149 @@ public class TranscriptTests
 			model);
 
 		Assert.Single(normalized.OfType<SystemMessage>());
+		Assert.Equal("BASE", Transcript.GetInitialSystemText(normalized));
+		Assert.Contains("PLAN", Assert.IsType<UserMessage>(normalized[^1]).Content.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void NormalizeFoldsIntoTheLeadingPromptWhenRemindersAreUnsupported()
+	{
+		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+			Timestamp = 2,
+		};
+		// Bedrock Converse 要求 user/assistant 严格交替，夹不进额外的 user 提醒。
+		var model = new Model { Id = "bedrock-claude", Provider = "amazon-bedrock", Api = "bedrock-converse-stream" };
+
+		var normalized = Transcript.Normalize(new Context { Messages = [leading, update] }, model);
+
+		Assert.Single(normalized.OfType<SystemMessage>());
 		Assert.Contains("PLAN", Transcript.GetInitialSystemText(normalized), StringComparison.Ordinal);
 	}
+
+	[Fact]
+	public void NormalizeFoldsToolChangesIntoTheLeadingDeclaration()
+	{
+		var leading = new SystemMessage
+		{
+			Content = MessageContent.FromText("BASE"),
+			ToolsAdded = [Tool("read")],
+			Timestamp = 1,
+		};
+		var update = new SystemMessage
+		{
+			Content = MessageContent.Empty,
+			ToolsAdded = [Tool("write")],
+			Timestamp = 2,
+		};
+		var model = new Model { Id = "gemini-3-pro", Provider = "google", Api = "google-generative-ai" };
+
+		var normalized = Transcript.Normalize(
+			new Context { Messages = [leading, update] },
+			model);
+
+		// 折叠掉的中段 system 带的是差量；开头声明必须是合并后的全集，否则模型只能用最后加的那个工具。
+		Assert.Equal(
+			["read", "write"],
+			Assert.IsType<SystemMessage>(Assert.Single(normalized.OfType<SystemMessage>())).ToolsAdded!
+				.Select(static tool => tool.Name).ToList());
+	}
+
+	[Fact]
+	public void NormalizeFoldsToolRemovalsIntoTheLeadingDeclaration()
+	{
+		var leading = new SystemMessage
+		{
+			Content = MessageContent.FromText("BASE"),
+			ToolsAdded = [Tool("read"), Tool("write")],
+			Timestamp = 1,
+		};
+		var update = new SystemMessage
+		{
+			Content = MessageContent.Empty,
+			ToolsRemoved = [new ToolReference { Name = "write" }],
+			Timestamp = 2,
+		};
+		var model = new Model { Id = "gemini-3-pro", Provider = "google", Api = "google-generative-ai" };
+
+		var normalized = Transcript.Normalize(
+			new Context { Messages = [leading, update] },
+			model);
+
+		// 删掉的工具不能留在折叠后的声明里，否则计划模式这类只读限制形同虚设。
+		Assert.Equal(
+			["read"],
+			Assert.IsType<SystemMessage>(Assert.Single(normalized.OfType<SystemMessage>())).ToolsAdded!
+				.Select(static tool => tool.Name).ToList());
+	}
+
+	[Fact]
+	public void NormalizeFoldsToolChangesWithoutFallingBackToTheCallerToolSet()
+	{
+		var leading = new SystemMessage
+		{
+			Content = MessageContent.FromText("BASE"),
+			ToolsAdded = [Tool("read")],
+			Timestamp = 1,
+		};
+		var update = new SystemMessage
+		{
+			Content = MessageContent.Empty,
+			ToolsAdded = [Tool("late")],
+			Timestamp = 2,
+		};
+		var model = new Model { Id = "bedrock-claude", Provider = "amazon-bedrock", Api = "bedrock-converse-stream" };
+
+		// 调用方给的当前工具集与重放结果矛盾时以消息为准：pi 的 collapse 也是重放 messages。
+		var normalized = Transcript.Normalize(
+			new Context { Messages = [leading, update], Tools = [Tool("stale")] },
+			model);
+
+		Assert.Equal(
+			["read", "late"],
+			Assert.IsType<SystemMessage>(Assert.Single(normalized.OfType<SystemMessage>())).ToolsAdded!
+				.Select(static tool => tool.Name).ToList());
+	}
+
+	[Theory]
+	[InlineData("anthropic-messages", true)]
+	[InlineData("openai-completions", true)]
+	[InlineData("openai-responses", true)]
+	[InlineData("openai-codex-responses", true)]
+	[InlineData("azure-openai-responses", true)]
+	[InlineData("bedrock-converse-stream", false)]
+	[InlineData("google-generative-ai", false)]
+	[InlineData("mistral-conversations", false)]
+	public void NormalizeKeepsMidConversationSystemOnlyOnApisThatCanRenderIt(string api, bool expected)
+	{
+		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+			Timestamp = 2,
+		};
+		var model = new Model
+		{
+			Id = "m",
+			Provider = "p",
+			Api = api,
+			Compat = new JsonObject { ["supportsMidConvoSystemMessages"] = true },
+		};
+
+		var normalized = Transcript.Normalize(new Context { Messages = [leading, update] }, model);
+
+		// 新增 provider 忘了登记 api 时这条会失败：折叠掉的中段章节永远出现在开头。
+		Assert.Equal(expected, normalized.OfType<SystemMessage>().Count() == 2);
+	}
+
+	private static Tool Tool(string name) => new()
+	{
+		Name = name,
+		Description = $"Use {name}.",
+		Parameters = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+	};
 
 	[Fact]
 	public void RenderSystemMessageUpdateNamesTheSection()

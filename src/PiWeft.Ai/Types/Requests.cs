@@ -28,6 +28,22 @@ public sealed record Tool
 		.Value;
 
 	public JsonNode? ConstrainedSampling { get; init; }
+
+	/// <summary>
+	/// 两个声明对模型是否等价。改定义（描述、参数 schema、严格采样要求）算新声明：
+	/// 只按名字比会让模型一直拿着旧 schema，MCP 重连、设置开关都会触发这种情况。
+	/// </summary>
+	public bool DeclaresSameInterface(Tool other)
+	{
+		ArgumentNullException.ThrowIfNull(other);
+		return string.Equals(Name, other.Name, StringComparison.Ordinal)
+			&& string.Equals(Description, other.Description, StringComparison.Ordinal)
+			&& string.Equals(ParametersJson, other.ParametersJson, StringComparison.Ordinal)
+			&& string.Equals(ConstrainedSamplingJson, other.ConstrainedSamplingJson, StringComparison.Ordinal);
+	}
+
+	private string? ConstrainedSamplingJson =>
+		ConstrainedSampling?.ToJsonString(PiJson.NodeOptions);
 }
 
 public sealed record ToolReference

@@ -185,8 +185,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 当前声明给模型的工具（已转成线上的 Tool）。每轮请求要用它算差量，转一次就够。
 	private IReadOnlyList<PiWeft.Ai.Tool> _promptDeclarations = [];
 
-	/// 声明工具的名字集合，算差量时按名字查。
-	private HashSet<string> _promptDeclarationNames = new(StringComparer.Ordinal);
+	/// 当前声明按名字索引，算差量时查一份就够。
+	private Dictionary<string, PiWeft.Ai.Tool> _promptDeclarationsByName = new(StringComparer.Ordinal);
 
 	/// 两组章节的签名，只在章节更新时重算；每轮请求只比较字符串。
 	private string _dynamicSignature = string.Empty;
@@ -199,11 +199,13 @@ public sealed partial class CodingAgentSession : IDisposable
 	private string _projectedCacheDynamic = string.Empty;
 	private string _projectedCacheExtension = string.Empty;
 
-	/// 回放声明的名字与顺序，按 revision 与提示词实例缓存：差量要扫全历史，不必每轮重扫。
+	// 回放声明按 revision 与提示词实例缓存：差量要扫全历史，不必每轮重扫。
 	private long _replayedToolsRevision = -1;
 	private SystemMessage? _replayedToolsPrompt;
-	private HashSet<string> _replayedToolNames = new(StringComparer.Ordinal);
-	private List<string> _replayedToolOrder = [];
+
+	/// 回放过的声明。比对的不是名字：同名但 schema 换了的工具必须重新声明，
+	/// 否则模型一直拿旧参数定义（MCP 重连、设置开关都会触发）。
+	private Dictionary<string, PiWeft.Ai.Tool> _replayedTools = new(StringComparer.Ordinal);
 	private FoldEngine? _contextFold;
 
 	private PiWeft.BrowserUser.BrowserSession? _browser;
@@ -266,6 +268,14 @@ public sealed partial class CodingAgentSession : IDisposable
 	private (long Tokens, int? LastUsageIndex) _contextTokens;
 	private bool _contextAnchorValid = true;
 	private long _contextAnchorRevision = -1;
+	// 会话文件不存系统提示，估算要单独把它与中段章节加回去，否则压缩阈值偏晚。
+	private bool _committingDynamicSystem;
+
+	private long _promptOverheadTokens;
+	private long _promptOverheadRevision = -1;
+	private SystemMessage? _promptOverheadSource;
+	private string _promptOverheadDynamic = string.Empty;
+	private string _promptOverheadExtension = string.Empty;
 	// 逐条估算的增量缓存：上下文估算在长会话里要 100+ 毫秒，而投影几乎只是往后追加。
 	private IReadOnlyList<Message>? _estimateSource;
 	private long[] _estimateValues = [];
@@ -1909,8 +1919,45 @@ public sealed partial class CodingAgentSession : IDisposable
 				_contextMessages = messages;
 				_contextAnchorValid = anchorValid;
 			}
-			return _contextTokens;
+
+			// 开头提示词不进会话文件，投影里没有：不计入就会系统性低估，
+			// 开了 context-fold 时光章节就四五 K token。已落盘的中段章节在投影里，不重复算。
+			RefreshPromptOverhead(messages);
+			return (_contextTokens.Tokens + _promptOverheadTokens, _contextTokens.LastUsageIndex);
 		}
+	}
+
+	/// 重新计算提示词开销：开头那一份，加上还没落盘的中段差量。
+	/// 提示词实例、章节签名与 revision 都没变就沿用上一次的值。
+	/// 签名分开比，不拼成一整串：拼接每次都要把几十 KB 的章节复制一遍。
+	private void RefreshPromptOverhead(IReadOnlyList<Message> projected)
+	{
+		var prompt = CurrentPromptMessage;
+		var revision = Session.Revision;
+		if (ReferenceEquals(prompt, _promptOverheadSource) &&
+			_promptOverheadRevision == revision &&
+			string.Equals(_dynamicSignature, _promptOverheadDynamic, StringComparison.Ordinal) &&
+			string.Equals(_extensionSignature, _promptOverheadExtension, StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		var tokens = Compaction.ContextTokens.EstimateTokens(prompt);
+		// 工具差量不计：它已经在 wire 的工具表里（另一份账），这里只补还没落盘的章节。
+		if (SectionDelta(projected) is { Count: > 0 } sections)
+		{
+			tokens += Compaction.ContextTokens.EstimateTokens(new SystemMessage
+			{
+				Content = MessageContent.Empty,
+				Sections = sections,
+			});
+		}
+
+		_promptOverheadTokens = tokens;
+		_promptOverheadSource = prompt;
+		_promptOverheadRevision = revision;
+		_promptOverheadDynamic = _dynamicSignature;
+		_promptOverheadExtension = _extensionSignature;
 	}
 
 	/// <summary>
@@ -2496,9 +2543,13 @@ public sealed partial class CodingAgentSession : IDisposable
 		_callableByName = callableByName.ToFrozenDictionary(StringComparer.Ordinal);
 		_promptTools = declared;
 		_promptDeclarations = [.. declared.Select(static tool => tool.Tool.ToDeclaration())];
-		_promptDeclarationNames = new HashSet<string>(
-			_promptDeclarations.Select(static tool => tool.Name),
+		_promptDeclarationsByName = new Dictionary<string, PiWeft.Ai.Tool>(
+			_promptDeclarations.Count,
 			StringComparer.Ordinal);
+		foreach (var declaration in _promptDeclarations)
+		{
+			_promptDeclarationsByName[declaration.Name] = declaration;
+		}
 		// 首个真正发给模型的声明是冻结基线：之后工具增删只发差量，前缀不重写。
 		_initialTools ??= _promptDeclarations;
 		_refreshedSystemPrompt = SystemPrompt.Build(SectionsFor(declared, out _dynamicSections));
@@ -2540,6 +2591,29 @@ public sealed partial class CodingAgentSession : IDisposable
 	private SystemPromptOptions SectionsFor(IReadOnlyList<BuiltinTool> tools, out Dictionary<string, string?>? dynamic)
 	{
 		IReadOnlyDictionary<string, string?>? overrides = _systemPromptSections.SectionOverrides;
+		// context_fold 在创建会话时就定下（_contextFold 不随设置重建），所以它是静态章节：
+		// 它是全篇最长的一节（十几 KB），留在中段等于每个请求重发一遍。
+		if (_contextFold is not null)
+		{
+			var staticSections = new Dictionary<string, string?>(StringComparer.Ordinal)
+			{
+				["context_fold"] = FoldPrompts.SystemPrompt(
+					Settings.ContextFold.BlockOpsEnabled,
+					Settings.ContextFold.LeanPrompts,
+					Settings.ContextFold.CcrEnabled),
+			};
+			// 用户覆盖优先：显式覆盖能改文案，置 null 能整段去掉。
+			if (overrides is not null)
+			{
+				foreach (var pair in overrides)
+				{
+					staticSections[pair.Key] = pair.Value;
+				}
+			}
+
+			overrides = staticSections;
+		}
+
 		Dictionary<string, string?>? changed = null;
 		Dictionary<string, string?> Merge()
 		{
@@ -2553,7 +2627,6 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 任务板打开就把规则挂到父会话提示词里：只靠工具描述，模型容易把板子当第二套待办而不去建任务。
 		if (Subagents?.Team is not null) Merge()["agent_team"] = TeamBoard.Policy;
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
-		if (_contextFold is not null) Merge()["context_fold"] = FoldPrompts.SystemPrompt(Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled);
 
 		dynamic = changed;
 		return _systemPromptSections with
@@ -5113,6 +5186,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		IReadOnlyList<Message> messages,
 		CancellationToken cancellationToken)
 	{
+		// 先落盘再投影：投影里就含刚提交的中段 system，请求与历史保持一致，下一轮不再重发。
+		CommitDynamicSystemMessage();
 		var projection = ProjectWithIds();
 		IReadOnlyList<Message> request = projection.Messages;
 		if (_contextFold is { } fold)
@@ -5279,24 +5354,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		var projected = Session.BuildProjectedMessages();
 		var projectedIds = Session.BuildProjectedMessageIds();
 
-		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
-		// 它依赖自 revision、提示词实例与声明；走到这里时这几项都已确认变化，所以放在命中判断之后算。
-		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, prompt);
-
-		// 只有未命中时才合并章节：命中路径不该为签名再遍历一遍几十 KB 的提示词。
-		var dynamicSections = CurrentDynamicSections();
-
-		// 中段 system 跟着本轮请求走：位置固定在末尾，前面的历史（含开头 system）逐字节不变。
-		var dynamicMessage = dynamicSections is { Count: > 0 } || toolsAdded is not null || toolsRemoved is not null
-			? new SystemMessage
-			{
-				Content = MessageContent.Empty,
-				Sections = dynamicSections,
-				ToolsAdded = toolsAdded,
-				ToolsRemoved = toolsRemoved,
-				Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-			}
-			: null;
+		// 中段 system 落盘后就成为历史的一部分：命中时这里返回 null，前缀缓存从它之后继续命中。
+		var dynamicMessage = BuildDynamicSystemMessage(projected, prompt);
 
 		IReadOnlyList<Message> result;
 		IReadOnlyList<string?> ids;
@@ -5342,6 +5401,120 @@ public sealed partial class CodingAgentSession : IDisposable
 		return (result, ids);
 	}
 
+	/// 本轮要发的中段 system：只带与已落盘状态不同的章节与工具增删。
+	/// 内容没变就不发，投影里也就没有这一条。
+	private SystemMessage? BuildDynamicSystemMessage(IReadOnlyList<Message> projected, SystemMessage prompt)
+	{
+		// 工具差量按「回放已有声明 vs 当前声明」算：会话活着的轮次靠它，冷恢复时首条已重发全量。
+		// 它依赖自 revision、提示词实例与声明；走到这里时这几项都已确认变化。
+		var (toolsAdded, toolsRemoved) = CurrentToolDelta(projected, prompt);
+		var sections = SectionDelta(projected);
+		if (sections is null && toolsAdded is null && toolsRemoved is null)
+		{
+			return null;
+		}
+
+		return new SystemMessage
+		{
+			Content = MessageContent.Empty,
+			Sections = sections,
+			ToolsAdded = toolsAdded,
+			ToolsRemoved = toolsRemoved,
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		};
+	}
+
+	/// 章节的中段差量。已落盘的章节只看中段 system：开头提示词的章节是静态基线，不参与比较。
+	/// 正文带在 <see cref="SystemMessage.Content"/> 里的条目是完整提示词快照（压缩检查点），跳过。
+	private Dictionary<string, string?>? SectionDelta(IReadOnlyList<Message> projected)
+	{
+		Dictionary<string, string?>? committed = null;
+		foreach (var message in projected)
+		{
+			if (message is not SystemMessage system || system.Content.Text is { Length: > 0 })
+			{
+				continue;
+			}
+
+			if (system.Sections is not { Count: > 0 } patch)
+			{
+				continue;
+			}
+
+			committed ??= new Dictionary<string, string?>(StringComparer.Ordinal);
+			foreach (var (name, value) in patch)
+			{
+				if (value is null)
+				{
+					committed.Remove(name);
+				}
+				else
+				{
+					committed[name] = value;
+				}
+			}
+		}
+
+		var current = CurrentDynamicSections();
+		Dictionary<string, string?>? delta = null;
+		if (current is { Count: > 0 })
+		{
+			foreach (var (name, text) in current)
+			{
+				if (committed is null || !committed.TryGetValue(name, out var previous) ||
+					!string.Equals(previous, text, StringComparison.Ordinal))
+				{
+					(delta ??= new Dictionary<string, string?>(StringComparer.Ordinal))[name] = text;
+				}
+			}
+		}
+
+		if (committed is { Count: > 0 })
+		{
+			foreach (var name in committed.Keys)
+			{
+				if (current is null || !current.ContainsKey(name))
+				{
+					// null 是章节撤回的写法，provider 侧会把这一节整段去掉。
+					(delta ??= new Dictionary<string, string?>(StringComparer.Ordinal))[name] = null;
+				}
+			}
+		}
+
+		return delta;
+	}
+
+	/// 中段 system 发出去就落盘：内容没变就不再发，前缀缓存从它之后继续命中。
+	/// 只真变化时写，会话文件的生长与「章节/工具真的改了」一致。
+	/// <para>
+	/// 压缩检查点的 system 是完整提示词（正文非空），<see cref="SectionDelta"/> 会跳过它，
+	/// 所以中段 system 必须保持正文为空，否则压缩后会多出一批错误的「章节撤回」。
+	/// </para>
+	private void CommitDynamicSystemMessage()
+	{
+		if (_committingDynamicSystem)
+		{
+			return;
+		}
+
+		var prompt = CurrentPromptMessage;
+		if (BuildDynamicSystemMessage(Session.BuildProjectedMessages(), prompt) is not { } message)
+		{
+			return;
+		}
+
+		// 会话变更事件会把界面拉回投影；递归提交不需要，也要避免重入。
+		_committingDynamicSystem = true;
+		try
+		{
+			Session.AppendMessage(message);
+		}
+		finally
+		{
+			_committingDynamicSystem = false;
+		}
+	}
+
 	/// 本轮要发的中段 system 章节：会话级变化章节与扩展改写的章节，后者覆盖前者。
 	private Dictionary<string, string?>? CurrentDynamicSections()
 	{
@@ -5377,24 +5550,26 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		var declared = _promptDeclarations;
-		var declaredNames = _promptDeclarationNames;
+		var declaredByName = _promptDeclarationsByName;
 		// 投影本身不含开头 system（宿主每次注入），回放要把当前提示词的初始声明一起算。
-		var replayedNames = ReplayedToolNames(projected, prompt);
+		var replayed = ReplayedTools(projected, prompt);
 
 		List<PiWeft.Ai.Tool>? added = null;
 		for (var index = 0; index < declared.Count; index++)
 		{
 			var tool = declared[index];
-			if (!replayedNames.Contains(tool.Name))
+			if (!replayed.TryGetValue(tool.Name, out var previous) || !previous.DeclaresSameInterface(tool))
 			{
 				(added ??= []).Add(tool);
 			}
 		}
 
 		List<PiWeft.Ai.ToolReference>? removed = null;
-		foreach (var name in _replayedToolOrder)
+		foreach (var (name, previous) in replayed)
 		{
-			if (!declaredNames.Contains(name))
+			// 改定义算删除再加：wire 上同名的新声明会取代旧的，但只有报了删除，
+			// additions 模式才会把这条声明抬到请求级工具列表里。
+			if (!declaredByName.TryGetValue(name, out var current) || !previous.DeclaresSameInterface(current))
 			{
 				(removed ??= []).Add(new PiWeft.Ai.ToolReference { Name = name });
 			}
@@ -5403,16 +5578,16 @@ public sealed partial class CodingAgentSession : IDisposable
 		return (added, removed);
 	}
 
-	/// 回放过的工具名。只记名字与顺序：差量需要的值都在当前声明里。
-	private HashSet<string> ReplayedToolNames(IReadOnlyList<Message> projected, SystemMessage prompt)
+	/// 回放过的声明。比对需要完整定义，不能只记名字：同名改 schema 的工具得重新声明。
+	private Dictionary<string, PiWeft.Ai.Tool> ReplayedTools(IReadOnlyList<Message> projected, SystemMessage prompt)
 	{
 		var revision = Session.Revision;
 		if (_replayedToolsRevision == revision && ReferenceEquals(_replayedToolsPrompt, prompt))
 		{
-			return _replayedToolNames;
+			return _replayedTools;
 		}
 
-		var order = new Dictionary<string, byte>(StringComparer.Ordinal);
+		var order = new Dictionary<string, PiWeft.Ai.Tool>(StringComparer.Ordinal);
 		ApplyToolDeclaration(prompt, order);
 		foreach (var message in projected)
 		{
@@ -5422,15 +5597,14 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 		}
 
-		_replayedToolOrder = [.. order.Keys];
-		_replayedToolNames = new HashSet<string>(order.Keys, StringComparer.Ordinal);
+		_replayedTools = order;
 		_replayedToolsRevision = revision;
 		_replayedToolsPrompt = prompt;
-		return _replayedToolNames;
+		return _replayedTools;
 	}
 
 	/// 按 Transcript.GetTools 的语义合并一条 system 的工具声明：先删后加，重加的名字排到末尾。
-	private static void ApplyToolDeclaration(SystemMessage system, Dictionary<string, byte> order)
+	private static void ApplyToolDeclaration(SystemMessage system, Dictionary<string, PiWeft.Ai.Tool> order)
 	{
 		if (system.ToolsRemoved is { Count: > 0 } removed)
 		{
@@ -5444,7 +5618,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			foreach (var tool in added)
 			{
-				order[tool.Name] = 0;
+				order[tool.Name] = tool;
 			}
 		}
 	}
@@ -5728,7 +5902,8 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		switch (messageEnd.Message)
 		{
-			// 系统提示词永不入库：它是运行时构造的，写进去会让真实 pi 把它当成历史消息。
+			// 提示词不进库：它是运行时构造的。中段 system 是例外，由 CommitDynamicSystemMessage 在请求前写，
+			// 而且只在章节/工具真的变化时写；这里拦住的是代理自己产出的 system。
 			case AssistantMessage or UserMessage or ToolResultMessage:
 				if (!string.Equals(PersistedThinkingLevel(), _agent.ThinkingLevel, StringComparison.Ordinal))
 				{

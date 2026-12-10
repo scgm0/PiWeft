@@ -12,6 +12,8 @@ public static class Transcript
 	/// 并把所有 system 消息合并成开头的一条。其余消息保持原有顺序。
 	/// 模型声明 <c>supportsMidConvoSystemMessages</c> 时，只有第一条 system 参与折叠，
 	/// 其后的 system 留在原位：会话层把每轮变化的章节放在那里，开头前缀因此逐字节不变。
+	/// 不支持中段 system 的模型（以及协议不能就地渲染的）把章节发成 <c>system-reminder</c>
+	/// 用户消息，工具增删合并进开头声明。拼进开头等于每轮重写整个前缀。
 	public static List<Message> Normalize(Context context, Model? model = null)
 	{
 		ArgumentNullException.ThrowIfNull(context);
@@ -33,6 +35,9 @@ public static class Transcript
 		var rest = new List<Message>(source.Count);
 		var leadingSeen = false;
 		IReadOnlyList<Tool>? leadingTools = null;
+		// 折叠路径上中段 system 去不了原位，它们的工具增删得叠进开头。按需建：多数请求只有一条 system。
+		// 容器与 Transcript.GetTools 一致，两处重放出的顺序才对得上。
+		Dictionary<string, Tool>? folded = null;
 		foreach (var message in source)
 		{
 			if (message is SystemMessage system)
@@ -44,11 +49,55 @@ public static class Transcript
 					continue;
 				}
 
-				leadingSeen = true;
-				if (system.ToolsAdded is { Count: > 0 } declared)
+				if (!midConvo && leadingSeen)
 				{
-					// 首条的声明是冻结的初始集合；合并后的首条要保留它，不能换成当前工具集。
-					leadingTools = declared;
+					if (system.ToolsRemoved is { Count: > 0 } removedTools)
+					{
+						folded ??= new Dictionary<string, Tool>(StringComparer.Ordinal);
+						foreach (var removed in removedTools)
+						{
+							folded.Remove(removed.Name);
+						}
+					}
+
+					if (system.ToolsAdded is { Count: > 0 } declared)
+					{
+						folded ??= new Dictionary<string, Tool>(StringComparer.Ordinal);
+						foreach (var tool in declared)
+						{
+							folded[tool.Name] = tool;
+						}
+					}
+
+					AppendFoldedSystem(rest, system, prompt, model);
+					continue;
+				}
+
+				leadingSeen = true;
+				if (system.ToolsRemoved is { Count: > 0 } removedOnHead)
+				{
+					folded ??= new Dictionary<string, Tool>(StringComparer.Ordinal);
+					foreach (var removed in removedOnHead)
+					{
+						folded.Remove(removed.Name);
+					}
+				}
+
+				if (system.ToolsAdded is { Count: > 0 } declaredOnHead)
+				{
+					if (midConvo)
+					{
+						// 首条的声明是冻结的初始集合；合并后的首条要保留它，不能换成当前工具集。
+						leadingTools = declaredOnHead;
+					}
+					else
+					{
+						folded ??= new Dictionary<string, Tool>(StringComparer.Ordinal);
+						foreach (var tool in declaredOnHead)
+						{
+							folded[tool.Name] = tool;
+						}
+					}
 				}
 
 				var text = GetText(system);
@@ -100,7 +149,10 @@ public static class Transcript
 				// 章节已经拼进 Content：这里再留 Sections，provider 取初始系统文本时会再追加一遍，
 				// 同一段提示词发两遍（占 token 也可能让模型看到重复规则）。
 				Content = MessageContent.FromText(prompt.ToString()),
-				ToolsAdded = leadingTools ?? (tools is { Count: > 0 } ? tools : null),
+				// folded 非空说明有声明可重放（可能全删完）；否则用调用方给的当前工具集或首条声明兜底。
+				ToolsAdded = folded is not null
+					? (folded.Count > 0 ? [.. folded.Values] : null)
+					: leadingTools ?? (tools is { Count: > 0 } ? tools : null),
 				Timestamp = rest.Count > 0 ? rest[0].Timestamp : 0,
 			});
 		}
@@ -108,6 +160,47 @@ public static class Transcript
 		normalized.AddRange(rest);
 		return normalized;
 	}
+
+	/// 折叠模型拿不到中段 system：能接受连续 user 的协议把章节发成 <c>system-reminder</c>，
+	/// 开头提示词因此保持不变。Bedrock Converse 要求 user/assistant 严格交替，只能拼进开头。
+	private static void AppendFoldedSystem(List<Message> rest, SystemMessage system, StringBuilder prompt, Model? model)
+	{
+		var text = GetText(system);
+		if (text.Length == 0)
+		{
+			return;
+		}
+
+		if (model is not null && SupportsSystemReminder(model.Api))
+		{
+			rest.Add(new UserMessage
+			{
+				Content = MessageContent.FromText(RenderSystemReminder(text)),
+				Timestamp = system.Timestamp,
+			});
+			return;
+		}
+
+		if (prompt.Length > 0)
+		{
+			prompt.Append("\n\n");
+		}
+
+		prompt.Append(text);
+	}
+
+	/// 中段章节在不能就地发 system 的协议上的形态，与 deepseek-harness 的 <c>system-reminder</c> 同形。
+	/// 内容里的结束标签要转义，否则章节文本能提前闭合标记。
+	internal static string RenderSystemReminder(string text) =>
+		"<system-reminder>\n" +
+		text.Replace("</system-reminder>", "<\\/system-reminder>", StringComparison.Ordinal) +
+		"\n</system-reminder>";
+
+	/// 能接受隔一条 user 消息里夹一段提醒的协议。Bedrock Converse 不在名单里：它要求严格交替。
+	private static bool SupportsSystemReminder(string api) => api is
+		"anthropic-messages" or "openai-completions" or "openai-responses" or
+		"openai-codex-responses" or "azure-openai-responses" or
+		"google-generative-ai" or "google-vertex" or "mistral-conversations";
 
 	/// 中段 system 的渲染文本：章节变化带上名字，模型才能与开头提示词里的章节对上。
 	/// 与 pi 的 <c>renderSystemMessageUpdate</c> 同形。
@@ -134,8 +227,11 @@ public static class Transcript
 
 	/// 能就地渲染中段 system 的线上协议。其余（Bedrock、Gemini、Mistral）只能折叠，
 	/// 数据里的标记再真也发不出去，所以判定还要看 api。
+	/// <para>新增 provider 时必须在这里表态：漏掉一行不会报错，只会静默折叠，
+	/// 章节与工具差量全进开头，每轮重写前缀。</para>
 	private static bool SupportsMidConvoSystem(string api) => api is
-		"anthropic-messages" or "openai-completions" or "openai-responses" or "openai-codex-responses";
+		"anthropic-messages" or "openai-completions" or "openai-responses" or
+		"openai-codex-responses" or "azure-openai-responses";
 
 	public static string GetText(SystemMessage message)
 	{
@@ -221,6 +317,12 @@ public static class Transcript
 						: system.Content.IsText
 							? EstimateText(system.Content.Text)
 							: EstimateBlocks(system.Content.Blocks);
+					// 中段 system 的工具声明不在 tools 参数里（那里只装首条那份）。
+					if (system.ToolsAdded is { Count: > 0 } declaredTools)
+					{
+						total += declaredTools.Count * 2048L;
+					}
+
 					break;
 			}
 		}

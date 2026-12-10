@@ -88,10 +88,12 @@ internal static class OpenAiResponsesWire
 		var midConvo = ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false);
 		var additionalTools = midConvo && ModelCompat.FlagOr(model, "supportsAdditionalTools", false);
 		var toolSearchAdditions = midConvo && !additionalTools && ModelCompat.FlagOr(model, "supportsToolSearch", false);
+		// 折叠范围内的声明已经进了请求级 tools；只给之后的 system 写搜索项，否则同一份声明发两遍。
+		var foldedTools = toolSearchAdditions ? Transcript.ResolveFoldedTools(messages) : default;
 		var declaredTools = additionalTools
 			? []
 			: toolSearchAdditions
-				? Transcript.ResolveFoldedTools(messages).Tools
+				? foldedTools.Tools
 				: tools;
 
 		writer.WritePropertyName("input");
@@ -103,7 +105,8 @@ internal static class OpenAiResponsesWire
 			configurationUpdateEffort,
 			additionalTools,
 			toolSearchAdditions,
-			supportsStrictMode);
+			supportsStrictMode,
+			toolSearchAdditions ? foldedTools.FoldedSystemMessages : 0);
 
 		if (declaredTools.Count > 0)
 		{
@@ -143,7 +146,8 @@ internal static class OpenAiResponsesWire
 		string? configurationUpdateEffort,
 		bool additionalTools = false,
 		bool toolSearchAdditions = false,
-		bool supportsStrictMode = false)
+		bool supportsStrictMode = false,
+		int toolSearchFoldedSystems = 0)
 	{
 		writer.WriteStartArray();
 		// 系统提示词作为首条输入项：GPT-6.2 的后端把顶层 instructions 排在 input 之后，
@@ -163,6 +167,8 @@ internal static class OpenAiResponsesWire
 		// 输出顺序按宣告顺序：这段文本进请求前缀，顺序变一次缓存就失效。
 		var unavailableTools = new List<string>();
 		var messageIndex = -1;
+		// system 消息序号：折叠范围内的那几条已经进了请求级 tools，不再写搜索项。
+		var systemOrdinal = 0;
 		foreach (var message in messages)
 		{
 			messageIndex++;
@@ -170,6 +176,8 @@ internal static class OpenAiResponsesWire
 			{
 				case SystemMessage system:
 				{
+					var anchorsToolChanges = systemOrdinal++ >= toolSearchFoldedSystems;
+
 					// additional_tools：首条 system 的初始声明也走输入项，之后只追加新增的工具。
 					if (additionalTools)
 					{
@@ -197,7 +205,7 @@ internal static class OpenAiResponsesWire
 						}
 					}
 
-					if (toolSearchAdditions && system.ToolsAdded is { Count: > 0 } searchTools)
+					if (toolSearchAdditions && anchorsToolChanges && system.ToolsAdded is { Count: > 0 } searchTools)
 					{
 						// 合成的工具搜索项：把「这一段工具已加载」写成一次已完成的客户端搜索，
 						// 模型据此拿到新声明，而请求级 tools 列表保持折叠后的集合。

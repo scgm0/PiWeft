@@ -92,7 +92,8 @@ public class ResponsesToolSearchTests
 			.Where(static item => item.ValueKind == JsonValueKind.Object &&
 				item.TryGetProperty("type", out var type) && type.GetString() == "tool_search_call")
 			.ToList();
-		Assert.Equal(2, calls.Count);
+		// 首条 system 的 read 已经在请求级列表里，不再写搜索项：同一份声明发两遍只浪费前缀。
+		Assert.Single(calls);
 		Assert.All(calls, static item =>
 		{
 			Assert.Equal("client", item.GetProperty("execution").GetString());
@@ -100,22 +101,19 @@ public class ResponsesToolSearchTests
 			Assert.StartsWith("pi_tool_load_", item.GetProperty("call_id").GetString(), StringComparison.Ordinal);
 		});
 
-		// 第一对声明 read（limit 1），第二对声明 write；call_id 成对，声明里带 defer_loading。
+		// 唯一一对声明的是折叠范围之后的 write，声明里带 defer_loading。
 		var first = calls[0];
-		Assert.Equal("read", first.GetProperty("arguments").GetProperty("query").GetString());
+		Assert.Equal("write", first.GetProperty("arguments").GetProperty("query").GetString());
 		Assert.Equal(1, first.GetProperty("arguments").GetProperty("limit").GetInt32());
-		Assert.Equal("write", calls[1].GetProperty("arguments").GetProperty("query").GetString());
 
 		var outputs = root.GetProperty("input").EnumerateArray()
 			.Where(static item => item.ValueKind == JsonValueKind.Object &&
 				item.TryGetProperty("type", out var type) && type.GetString() == "tool_search_output")
 			.ToList();
-		Assert.Equal(2, outputs.Count);
+		Assert.Single(outputs);
 		Assert.Equal(first.GetProperty("call_id").GetString(), outputs[0].GetProperty("call_id").GetString());
-		Assert.Equal(calls[1].GetProperty("call_id").GetString(), outputs[1].GetProperty("call_id").GetString());
-		Assert.Equal("read", outputs[0].GetProperty("tools")[0].GetProperty("name").GetString());
+		Assert.Equal("write", outputs[0].GetProperty("tools")[0].GetProperty("name").GetString());
 		Assert.True(outputs[0].GetProperty("tools")[0].GetProperty("defer_loading").GetBoolean());
-		Assert.Equal("write", outputs[1].GetProperty("tools")[0].GetProperty("name").GetString());
 	}
 
 	[Fact]

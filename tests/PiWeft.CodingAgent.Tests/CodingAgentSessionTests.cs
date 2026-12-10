@@ -272,6 +272,38 @@ public class CodingAgentSessionTests : IDisposable
 	}
 
 	[Fact]
+	public void SetTools_TreatsAChangedDefinitionAsRemoveAndAdd()
+	{
+		static AgentTool Declared(string description) => new()
+		{
+			Name = "custom_tool",
+			Label = "custom_tool",
+			Description = description,
+			Parameters = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+			Execute = static _ => Task.FromResult(new AgentToolResult()),
+		};
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Session = SessionManager.Create(_root, SessionsDir),
+			Persist = false,
+			Skills = [],
+			Tools = [Declared("first wording")],
+		});
+
+		// MCP 服务器重连后会带着新描述回来：名字没变，声明变了。
+		session.SetTools([Declared("second wording")]);
+
+		// 只按名字比会什么都不发，模型就一直拿旧 schema。声明变了要同时报删除与新增。
+		var update = Assert.IsType<SystemMessage>(session.ProjectedMessages[^1]);
+		Assert.Contains(update.ToolsAdded!, static tool => tool.Name == "custom_tool");
+		Assert.Contains(update.ToolsRemoved!, static reference => reference.Name == "custom_tool");
+	}
+
+	[Fact]
 	public void SetTools_RebuildsThePromptTheModelSeesButKeepsTheSessionFile()
 	{
 		using var session = CreateSession(new ScriptedStreamFn());

@@ -70,7 +70,7 @@ public class PlanModeTests : IDisposable
 		Assert.DoesNotContain(session.Tools, static tool => tool.Name is "edit" or "write" or "powershell");
 		Assert.Contains(session.Tools, static tool => tool.Name == "read");
 		Assert.Contains("plan_mode", session.DynamicSections.Keys);
-		// 首条 system 的工具声明冻结成初始全集；退出写权限的差量随中段 system 发。
+		// 首条 system 的工具声明冻结成初始全集；收回写权限的差量随中段 system 发。
 		Assert.Contains(Prompt(session).ToolsAdded!, static tool => tool.Name == "write");
 		var update = Assert.IsType<PiWeft.Ai.SystemMessage>(session.ProjectedMessages[^1]);
 		Assert.Contains(update.ToolsRemoved!, static tool => tool.Name is "edit" or "write" or "powershell");
