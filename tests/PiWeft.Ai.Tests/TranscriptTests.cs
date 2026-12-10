@@ -160,6 +160,26 @@ public class TranscriptTests
 	}
 
 	[Fact]
+	public void NormalizeFoldedReminderExplainsRetractedSections()
+	{
+		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
+		var update = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["plan_mode"] = null },
+			Timestamp = 2,
+		};
+		var model = new Model { Id = "deepseek-chat", Provider = "deepseek", Api = "openai-completions" };
+
+		var normalized = Transcript.Normalize(new Context { Messages = [leading, update] }, model);
+
+		// 只发 null 的章节也必须让模型知道那一节撤了，否则它会继续按旧规则办事。
+		var reminder = Assert.IsType<UserMessage>(normalized[^1]);
+		Assert.Equal(
+			"<system-reminder>\nThe earlier instructions from \"plan_mode\" no longer apply.\n</system-reminder>",
+			reminder.Content.Text);
+	}
+
+	[Fact]
 	public void NormalizeFoldsIntoTheLeadingPromptWithoutAModel()
 	{
 		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };

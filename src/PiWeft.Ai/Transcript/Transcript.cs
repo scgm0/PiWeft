@@ -167,7 +167,7 @@ public static class Transcript
 	/// 开头提示词因此保持不变。只有不知道协议（<paramref name="model"/> 为空）时才拼进开头。
 	private static void AppendFoldedSystem(List<Message> rest, SystemMessage system, StringBuilder prompt, Model? model)
 	{
-		var text = GetText(system);
+		var text = RenderFoldedSystemText(system);
 		if (text.Length == 0)
 		{
 			return;
@@ -189,6 +189,36 @@ public static class Transcript
 		}
 
 		prompt.Append(text);
+	}
+
+	/// 折叠路径上的章节文本：正文之后按序补上撤回说明。
+	/// 撤回在 wire 上表现为 <c>sections[name] = null</c>，只取正文的话模型根本不知道那一节没了。
+	private static string RenderFoldedSystemText(SystemMessage system)
+	{
+		var text = GetText(system);
+		if (system.Sections is not { Count: > 0 } sections)
+		{
+			return text;
+		}
+
+		var builder = new StringBuilder(text);
+		foreach (var (name, value) in sections)
+		{
+			if (value is not null)
+			{
+				continue;
+			}
+
+			if (builder.Length > 0)
+			{
+				builder.Append("\n\n");
+			}
+
+			// 与 deepseek-harness 的 retirement 通知同一句，模型能看懂「早先那套不再适用」。
+			builder.Append("The earlier instructions from \"").Append(name).Append("\" no longer apply.");
+		}
+
+		return builder.ToString();
 	}
 
 	/// 中段章节在不能就地发 system 的协议上的形态，与 deepseek-harness 的 <c>system-reminder</c> 同形。

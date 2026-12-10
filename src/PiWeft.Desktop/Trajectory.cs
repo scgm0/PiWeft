@@ -1668,6 +1668,16 @@ internal static class TrajectoryText
 	public static string SystemPromptSummary(SystemMessage system, int limit = SummaryLimit)
 	{
 		var builder = new StringBuilder(limit * 3);
+		// 只带撤回的中段条目正文为空：补一句说明，时间线上才不会出现空行。
+		if (system.Text.Length == 0 && system.Sections is { Count: > 0 })
+		{
+			var retracted = system.Sections.Where(static pair => pair.Value is null).Select(static pair => pair.Key).ToList();
+			if (retracted.Count == system.Sections.Count && retracted.Count > 0)
+			{
+				return Summarize(string.Join("\n", retracted.Select(static name => $"retracted {name}")), limit);
+			}
+		}
+
 		AppendPrefix(builder, system.Text, limit * 3);
 		if (builder.Length < limit * 3 && system.Sections is { Count: > 0 } sections)
 		{

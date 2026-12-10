@@ -157,10 +157,19 @@ public static class SessionHtml
 				break;
 
 			case SystemMessage system:
+			{
+				// 只带撤回的中段条目正文为空，带上说明才看得出那一节是在这里撤掉的。
+				var text = Transcript.RenderSystemMessageUpdate(system);
+				if (text.Length == 0)
+				{
+					break;
+				}
+
 				builder.Append("<details class=\"system\"><summary>system</summary><pre>")
-					.Append(Escape(Transcript.GetText(system)))
+					.Append(Escape(text))
 					.Append("</pre></details>\n");
 				break;
+			}
 
 			case CustomMessage custom:
 				// 压缩与分支摘要以自己的角色作为自定义消息出现。
