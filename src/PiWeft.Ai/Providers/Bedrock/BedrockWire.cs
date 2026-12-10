@@ -124,9 +124,41 @@ internal static class BedrockWire
 		bool longTtl)
 	{
 		var last = messages.Count - 1;
+		// Converse 要求 user/assistant 严格交替：工具结果后面紧跟的用户文本（steer、注入的提醒、
+		// 折叠模型的 system-reminder）必须并进同一条 user 消息，否则请求被拒。
+		var open = false;
+		var openCachePoint = false;
+		void OpenUser()
+		{
+			writer.WriteStartObject();
+			writer.WriteString("role", "user");
+			writer.WritePropertyName("content");
+			writer.WriteStartArray();
+			open = true;
+		}
+
+		void CloseUser()
+		{
+			if (!open)
+			{
+				return;
+			}
+
+			if (openCachePoint)
+			{
+				WriteCachePoint(writer, longTtl);
+			}
+
+			writer.WriteEndArray();
+			writer.WriteEndObject();
+			open = false;
+			openCachePoint = false;
+		}
+
 		writer.WriteStartArray();
 		for (var i = 0; i < messages.Count; i++)
 		{
+			var atEnd = cachePoint && i == last;
 			switch (messages[i])
 			{
 				case SystemMessage:
@@ -134,21 +166,33 @@ internal static class BedrockWire
 					break;
 
 				case UserMessage user:
-					WriteUser(writer, user, cachePoint && i == last, longTtl);
+					if (!HasVisibleContent(user))
+					{
+						break;
+					}
+
+					if (!open)
+					{
+						OpenUser();
+					}
+
+					WriteUserBlocks(writer, user);
+					openCachePoint |= atEnd;
 					break;
 
 				case AssistantMessage assistant:
+					CloseUser();
 					WriteAssistant(writer, assistant);
 					break;
 
 				case ToolResultMessage:
 				{
-					// Bedrock 要求同一轮次的所有 toolResult 块放在一条 user 消息内，且一个 toolUseId
+					// 同一轮次的所有 toolResult 块放在一条 user 消息内，且一个 toolUseId
 					// 只能出现一次：文本与图片写在同一个 toolResult 的 content 数组里。
-					writer.WriteStartObject();
-					writer.WriteString("role", "user");
-					writer.WritePropertyName("content");
-					writer.WriteStartArray();
+					if (!open)
+					{
+						OpenUser();
+					}
 
 					// Claude 拒绝错误工具结果里的非文本内容，图片挪到本轮所有结果之后。
 					var moveErrorImages = IsAnthropicClaude(model);
@@ -165,6 +209,7 @@ internal static class BedrockWire
 							trailing.Add((result, moved));
 						}
 
+						openCachePoint |= cachePoint && i == last;
 						i++;
 					}
 
@@ -183,57 +228,34 @@ internal static class BedrockWire
 						}
 					}
 
-					if (cachePoint && i == last)
-					{
-						WriteCachePoint(writer, longTtl);
-					}
-
-					writer.WriteEndArray();
-					writer.WriteEndObject();
 					break;
 				}
 			}
 		}
 
+		CloseUser();
 		writer.WriteEndArray();
 	}
 
-	private static void WriteUser(Utf8JsonWriter writer, UserMessage message, bool cachePoint, bool longTtl)
+	/// 这条用户消息在 Converse 里是否有可写的内容。纯空白文本写出来会是一条空内容数组，请求被拒。
+	private static bool HasVisibleContent(UserMessage message) =>
+		message.Content.IsText
+			? !string.IsNullOrWhiteSpace(message.Content.Text)
+			: (message.Content.Blocks ?? []).Any(static b =>
+				b is ImageContent || (b is TextContent t && !string.IsNullOrWhiteSpace(t.Text)));
+
+	/// 写用户消息的内容块。调用方负责开合那条 user 消息：工具结果与用户文本共处一条。
+	private static void WriteUserBlocks(Utf8JsonWriter writer, UserMessage message)
 	{
 		if (message.Content.IsText)
 		{
-			if (string.IsNullOrWhiteSpace(message.Content.Text))
-			{
-				return;
-			}
-
 			writer.WriteStartObject();
-			writer.WriteString("role", "user");
-			writer.WritePropertyName("content");
-			writer.WriteStartArray();
-			writer.WriteStartObject();
-			writer.WriteString("text", TextSanitizer.SanitizeSurrogates(message.Content.Text));
-			writer.WriteEndObject();
-			if (cachePoint)
-			{
-				WriteCachePoint(writer, longTtl);
-			}
-
-			writer.WriteEndArray();
+			writer.WriteString("text", TextSanitizer.SanitizeSurrogates(message.Content.Text ?? string.Empty));
 			writer.WriteEndObject();
 			return;
 		}
 
 		var blocks = message.Content.Blocks ?? [];
-		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && !string.IsNullOrWhiteSpace(t.Text))))
-		{
-			return;
-		}
-
-		writer.WriteStartObject();
-		writer.WriteString("role", "user");
-		writer.WritePropertyName("content");
-		writer.WriteStartArray();
 		foreach (var block in blocks)
 		{
 			switch (block)
@@ -248,14 +270,6 @@ internal static class BedrockWire
 					break;
 			}
 		}
-
-		if (cachePoint)
-		{
-			WriteCachePoint(writer, longTtl);
-		}
-
-		writer.WriteEndArray();
-		writer.WriteEndObject();
 	}
 
 	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message)

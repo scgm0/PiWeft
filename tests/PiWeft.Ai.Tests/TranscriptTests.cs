@@ -160,7 +160,7 @@ public class TranscriptTests
 	}
 
 	[Fact]
-	public void NormalizeFoldsIntoTheLeadingPromptWhenRemindersAreUnsupported()
+	public void NormalizeFoldsIntoTheLeadingPromptWithoutAModel()
 	{
 		var leading = new SystemMessage { Content = MessageContent.FromText("BASE"), Timestamp = 1 };
 		var update = new SystemMessage
@@ -168,10 +168,9 @@ public class TranscriptTests
 			Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
 			Timestamp = 2,
 		};
-		// Bedrock Converse 要求 user/assistant 严格交替，夹不进额外的 user 提醒。
-		var model = new Model { Id = "bedrock-claude", Provider = "amazon-bedrock", Api = "bedrock-converse-stream" };
 
-		var normalized = Transcript.Normalize(new Context { Messages = [leading, update] }, model);
+		// 没有协议信息时按最保守的方式折进开头：不知道对方能不能收提醒消息。
+		var normalized = Transcript.Normalize(new Context { Messages = [leading, update] });
 
 		Assert.Single(normalized.OfType<SystemMessage>());
 		Assert.Contains("PLAN", Transcript.GetInitialSystemText(normalized), StringComparison.Ordinal);

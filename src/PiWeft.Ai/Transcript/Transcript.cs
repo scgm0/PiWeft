@@ -33,7 +33,9 @@ public static class Transcript
 		}
 
 		var rest = new List<Message>(source.Count);
-		var leadingSeen = false;
+		// Context.SystemPrompt 就是开头那一份：它非空时，消息里第一条 system 已经算中段，
+		// 否则中段章节会被当成首条折进开头，工具差量也会顶掉冻结的初始全集。
+		var leadingSeen = prompt.Length > 0;
 		IReadOnlyList<Tool>? leadingTools = null;
 		// 折叠路径上中段 system 去不了原位，它们的工具增删得叠进开头。按需建：多数请求只有一条 system。
 		// 容器与 Transcript.GetTools 一致，两处重放出的顺序才对得上。
@@ -162,7 +164,7 @@ public static class Transcript
 	}
 
 	/// 折叠模型拿不到中段 system：能接受连续 user 的协议把章节发成 <c>system-reminder</c>，
-	/// 开头提示词因此保持不变。Bedrock Converse 要求 user/assistant 严格交替，只能拼进开头。
+	/// 开头提示词因此保持不变。只有不知道协议（<paramref name="model"/> 为空）时才拼进开头。
 	private static void AppendFoldedSystem(List<Message> rest, SystemMessage system, StringBuilder prompt, Model? model)
 	{
 		var text = GetText(system);
@@ -196,11 +198,13 @@ public static class Transcript
 		text.Replace("</system-reminder>", "<\\/system-reminder>", StringComparison.Ordinal) +
 		"\n</system-reminder>";
 
-	/// 能接受隔一条 user 消息里夹一段提醒的协议。Bedrock Converse 不在名单里：它要求严格交替。
+	/// 能保住开头提示词不变的协议：章节作为提醒消息夹在历史里发。
+	/// Bedrock Converse 要求 user/assistant 严格交替，wire 会把提醒并进相邻的 user 消息。
 	private static bool SupportsSystemReminder(string api) => api is
 		"anthropic-messages" or "openai-completions" or "openai-responses" or
 		"openai-codex-responses" or "azure-openai-responses" or
-		"google-generative-ai" or "google-vertex" or "mistral-conversations";
+		"google-generative-ai" or "google-vertex" or "mistral-conversations" or
+		"bedrock-converse-stream";
 
 	/// 中段 system 的渲染文本：章节变化带上名字，模型才能与开头提示词里的章节对上。
 	/// 与 pi 的 <c>renderSystemMessageUpdate</c> 同形。

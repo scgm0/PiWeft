@@ -148,6 +148,64 @@ public class BedrockConverseProviderTests
 	}
 
 	[Fact]
+	public async Task MergesAReminderIntoThePrecedingToolResultMessage()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => BinaryStream(StreamFrame) };
+		var provider = new BedrockConverseProvider(new HttpClient(handler));
+
+		await WithCredentialsAsync(async () =>
+		{
+			var context = new Context
+			{
+				SystemPrompt = "be terse",
+				Messages =
+				[
+					new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+					new AssistantMessage
+					{
+						Content = [new ToolCall { Id = "toolu_9", Name = "read", Arguments = new() { ["path"] = "x" } }],
+						Timestamp = 2,
+					},
+					new ToolResultMessage
+					{
+						ToolCallId = "toolu_9",
+						ToolName = "read",
+						Content = [new TextContent { Text = "contents" }],
+						Timestamp = 3,
+					},
+					// 不支持中段 system 的模型把章节折成提醒消息，Converse 里它必须并进同一条 user。
+					new SystemMessage
+					{
+						Sections = new Dictionary<string, string?> { ["plan_mode"] = "PLAN" },
+						Timestamp = 4,
+					},
+				],
+			};
+
+			var stream = provider.Stream(Model(), context, new StreamOptions { MaxTokens = 512 });
+			await foreach (var _ in stream)
+			{
+			}
+
+			using var document = JsonDocument.Parse(handler.LastBody!);
+			var messages = document.RootElement.GetProperty("messages");
+			// user/assistant 严格交替：提醒没有新开一条 user。
+			Assert.Equal(3, messages.GetArrayLength());
+			Assert.Equal("user", messages[0].GetProperty("role").GetString());
+			Assert.Equal("assistant", messages[1].GetProperty("role").GetString());
+			Assert.Equal("user", messages[2].GetProperty("role").GetString());
+			var blocks = messages[2].GetProperty("content");
+			Assert.Equal("toolu_9", blocks[0].GetProperty("toolResult").GetProperty("toolUseId").GetString());
+			// 提醒跟在工具结果后面，与它共处一条 user 消息。
+			var reminder = Assert.Single(
+				blocks.EnumerateArray(),
+				static block => block.TryGetProperty("text", out _));
+			Assert.StartsWith("<system-reminder>", reminder.GetProperty("text").GetString(), StringComparison.Ordinal);
+			Assert.Contains("PLAN", reminder.GetProperty("text").GetString(), StringComparison.Ordinal);
+		});
+	}
+
+	[Fact]
 	public async Task SignsTheRequestWithSigV4()
 	{
 		var handler = new FakeHttpHandler { Responder = _ => BinaryStream(StreamFrame) };
