@@ -197,7 +197,9 @@ API Key 目录在 `ProviderAuthCatalog`，与 `pi login <provider> [oauth|api-ke
 
 Sub2API 模板除网关 apiKey 的 `/v1/usage` 外，还用 `panelJwt` 查面板钱包余额（`GET {origin}/api/v1/auth/me`，取 `data.balance`）。JWT 的 `exp` 提前 60 秒视作过期，或 `/auth/me` 返回 401 时，用 `panelRefreshToken` 调 `POST /api/v1/auth/refresh` 续期一次并重试；上游轮转后的 token 对立刻回写 `usage-probes.json`（单次轮转，不落盘下次就废）。这两个字段不在弹窗里编辑，保存其它字段时原样保留。
 
-内置候选：OpenCode Go、DeepSeek、OpenRouter、Kimi、Moonshot、SiliconFlow、智谱 GLM、Codex、xAI、Command Code、TokenDance、MiniMax、通用 `/usage`。OpenCode Go 走 origin 下的 `/zen/go/v1/usage`；OpenCode Zen 的用量在 Console 预算接口，需要 workspace 凭据，暂不内置。结果统一为 `periods` / `balance` / `credits`。展示为进度条（≥90% 红、≥70% 橙）与剩余量；失败显示尝试过的 URL、HTTP 状态/超时与脱敏摘要。安全边界：不跟 3xx；仅 HTTPS 或本机 HTTP；内置候选按 host（可带路径前缀）匹配，用户 probes 仍按 `baseUrlContains` 子串匹配；跨域只允许内置官方地址；模型自定义头只回发供应商域；响应 ≤1 MiB；明细抹掉 Key 并截断 240 字符。
+内置候选：OpenCode Go、DeepSeek、OpenRouter、Kimi、Moonshot、SiliconFlow、智谱 GLM、Codex、xAI、Command Code、TokenDance、MiniMax、OpenDesign、通用 `/usage`。OpenCode Go 走 origin 下的 `/zen/go/v1/usage`；OpenCode Zen 的用量在 Console 预算接口，需要 workspace 凭据，暂不内置。结果统一为 `periods` / `balance` / `credits`。展示为进度条（≥90% 红、≥70% 橙）与剩余量；失败显示尝试过的 URL、HTTP 状态/超时与脱敏摘要。安全边界：不跟 3xx；仅 HTTPS 或本机 HTTP；内置候选按 host（可带路径前缀）匹配，用户 probes 仍按 `baseUrlContains` 子串匹配；跨域只允许内置官方地址；模型自定义头只回发供应商域；响应 ≤1 MiB；明细抹掉 Key 并截断 240 字符。
+
+OpenDesign（Vela / AMR）的推理网关 `amr-link.open-design.ai` 没有额度端点，余额在控制面 `https://amr-api.open-design.ai/api/v1/wallet/balance`（`balanceUsd` 美元字符串）。那里只认 `vela login` 写进 `~/.amr/config.json` 的 `ck-` 控制键，推理用的 `sk-amr-` key 返回 401。因此 provider 条目 `apiKey` 填 `ck-…` 时直接用；填其它值或留空时读 `$AMR_HOME/config.json`（默认 `~/.amr`）里 profile（`AMR_PROFILE` / `VELA_PROFILE`，默认 `prod`）的 `controlKey`，`pendingLogin` 为真时视为未登录不借。借不到就退回原 key，让 401 出现在失败明细里。
 
 ### 工具调用安全门
 

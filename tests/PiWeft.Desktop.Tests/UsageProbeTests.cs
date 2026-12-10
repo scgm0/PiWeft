@@ -195,6 +195,118 @@ public sealed class UsageProbeTests
 		Assert.Equal(0, result.IntervalMinutes);
 	}
 
+	[Fact]
+	public void OpenDesignWalletResponseParsesUsdBalance()
+	{
+		var body = JsonNode.Parse("""
+			{ "balanceUsd": "0.1000", "updatedAt": "2026-06-23T06:05:18.782Z" }
+			""");
+		var candidate = UsageProbes.Candidates.Single(item => item.TemplateId == VelaControlKey.TemplateId);
+
+		var parsed = UsageProbes.Parse(body, candidate.Parse);
+
+		Assert.True(parsed.Matched);
+		Assert.Equal(ProviderUsageKind.Balance, parsed.Kind);
+		Assert.Equal(0.1, parsed.Balance);
+		Assert.Equal("USD", parsed.Currency);
+	}
+
+	[Fact]
+	public async Task OpenDesignPlanTargetsControlApiWallet()
+	{
+		var model = new Model
+		{
+			Id = "deepseek-v4.1-flash",
+			Provider = "OpenDesign",
+			Api = "openai-responses",
+			BaseUrl = "https://amr-link.open-design.ai/v1",
+		};
+
+		var plan = await ProviderUsageService.BuildPlanAsync(model,
+			new UsageProbeProviderConfig(Enabled: true, ApiKey: "ck-test"),
+			new UsageProbeDocument(new Dictionary<string, UsageProbeProviderConfig>(), [], [], "usage-probes.json"),
+			null, "/tmp", CancellationToken.None);
+
+		Assert.Null(plan.Error);
+		Assert.Equal("ck-test", plan.Token);
+		var candidate = Assert.Single(plan.Candidates, item => item.TemplateId == VelaControlKey.TemplateId);
+		Assert.Equal(["https://amr-api.open-design.ai/api/v1/wallet/balance"], UsageProbes.Urls(candidate, plan.BaseUrl));
+	}
+
+	[Fact]
+	public async Task OpenDesignPlanBorrowsControlKeyFromVelaLoginState()
+	{
+		var home = Path.Combine(Path.GetTempPath(), "piweft-amr-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(home);
+		File.WriteAllText(Path.Combine(home, "config.json"), """
+			{ "profiles": { "prod": { "controlKey": "ck-borrowed", "runtimeKey": "rt-x" } } }
+			""");
+		var previous = Environment.GetEnvironmentVariable("AMR_HOME");
+		Environment.SetEnvironmentVariable("AMR_HOME", home);
+		try
+		{
+			var model = new Model
+			{
+				Id = "deepseek-v4.1-flash",
+				Provider = "OpenDesign",
+				Api = "openai-responses",
+				BaseUrl = "https://amr-link.open-design.ai/v1",
+			};
+
+			var plan = await ProviderUsageService.BuildPlanAsync(model,
+				new UsageProbeProviderConfig(Enabled: true, ApiKey: "sk-amr-inference"),
+				new UsageProbeDocument(new Dictionary<string, UsageProbeProviderConfig>(), [], [], "usage-probes.json"),
+				null, "/tmp", CancellationToken.None);
+
+			Assert.Equal("ck-borrowed", plan.Token);
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("AMR_HOME", previous);
+			Directory.Delete(home, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void VelaControlKeyRejectsIncompleteOrForeignValues()
+	{
+		var directory = Path.Combine(Path.GetTempPath(), "piweft-amr-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(directory);
+		try
+		{
+			var pending = Path.Combine(directory, "pending.json");
+			File.WriteAllText(pending, """
+				{ "profiles": { "prod": { "controlKey": "ck-stale", "pendingLogin": true } } }
+				""");
+			Assert.Null(VelaControlKey.TryRead(pending));
+
+			// 登录态写成 false 表示登录已完成，不能因为字段存在就跳过。
+			var notPending = Path.Combine(directory, "not-pending.json");
+			File.WriteAllText(notPending, """
+				{ "profiles": { "prod": { "controlKey": "ck-live", "pendingLogin": false } } }
+				""");
+			Assert.Equal("ck-live", VelaControlKey.TryRead(notPending));
+
+			var wrongPrefix = Path.Combine(directory, "sk.json");
+			File.WriteAllText(wrongPrefix, """
+				{ "profiles": { "prod": { "controlKey": "sk-amr-key" } } }
+				""");
+			Assert.Null(VelaControlKey.TryRead(wrongPrefix));
+
+			var profile = Path.Combine(directory, "profile.json");
+			File.WriteAllText(profile, """
+				{ "profiles": { "prod": { "controlKey": "ck-prod" }, "test": { "controlKey": "ck-test" } } }
+				""");
+			Assert.Equal("ck-prod", VelaControlKey.TryRead(profile));
+			Assert.Equal("ck-test", VelaControlKey.TryRead(profile, "test"));
+			Assert.Null(VelaControlKey.TryRead(Path.Combine(directory, "missing.json")));
+		}
+		finally
+		{
+			Directory.Delete(directory, recursive: true);
+		}
+	}
+
 	private sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
 	{
 		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

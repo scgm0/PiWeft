@@ -88,7 +88,7 @@ internal sealed class ProviderUsageService(HttpClient client)
 			var builtin = matching.Where(candidate => UsageProbes.Applies(candidate, effectiveBase, apiType)).ToArray();
 			if (builtin.Length == 0) builtin = matching;
 			if (builtin.Length == 0) return new(effectiveBase, token, [], Strings.UsageUnsupported);
-			return new(effectiveBase, token, builtin);
+			return new(effectiveBase, ResolveControlKey(token, builtin), builtin);
 		}
 
 		var api = UsageProbeStore.NormalizeApi(model.Api);
@@ -101,7 +101,17 @@ internal sealed class ProviderUsageService(HttpClient client)
 		if (legacy is not null && config.Template.Length == 0) candidates.Insert(0, legacy);
 		return candidates.Count == 0
 			? new(baseUrl, token, [], Strings.UsageUnsupported)
-			: new(config.BaseUrl.Length > 0 ? config.BaseUrl : baseUrl, token, candidates);
+			: new(config.BaseUrl.Length > 0 ? config.BaseUrl : baseUrl, ResolveControlKey(token, candidates), candidates);
+	}
+
+	/// OpenDesign 的额度在控制面，只认 vela 登录态里的 ck- 控制键；provider 的 sk-amr key
+	/// 发过去是 401。用户显式填了 ck- 就用填的，否则借本机 vela 登录态，借不到再退回
+	/// 原 key（让 401 出现在探测明细里，而不是悄悄显示「无数据」）。
+	private static string ResolveControlKey(string token, IReadOnlyList<UsageProbeCandidate> candidates)
+	{
+		if (!candidates.Any(candidate => candidate.TemplateId == VelaControlKey.TemplateId)) return token;
+		if (token.StartsWith(VelaControlKey.ControlKeyPrefix, StringComparison.Ordinal)) return token;
+		return VelaControlKey.TryRead() ?? token;
 	}
 
 	private static UsageProbePlan Declarative(Model model, UsageProbeProviderConfig config, string token)

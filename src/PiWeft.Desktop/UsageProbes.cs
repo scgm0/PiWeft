@@ -174,6 +174,14 @@ internal static class UsageProbes
 		new("/v1/api/openplatform/coding_plan/remains", RootPath: true, BaseUrlContains: ["minimaxi.com", "minimax.io"],
 			TemplateId: "minimax-plan", Parse: new(UsageParseKind.Custom, Resolver: "minimax-plan")),
 
+		// OpenDesign（Vela / AMR）：推理网关 amr-link 不提供额度端点（/v1/usage 等一律 404），
+		// 余额在控制面 amr-api 的 /api/v1/wallet/balance，balanceUsd 是美元字符串。
+		// 凭据必须是 vela 登录拿到的 ck- 控制键，provider 自带的 sk-amr key 会被 401；
+		// 键的来源见 VelaControlKey。
+		new("/api/v1/wallet/balance", AbsoluteUrl: "https://amr-api.open-design.ai/api/v1/wallet/balance",
+			BaseUrlContains: ["open-design.ai"], TemplateId: "opendesign-wallet",
+			Parse: new(UsageParseKind.Balance, ValuePath: "balanceUsd", Currency: "USD")),
+
 		// 通用 OpenAI 兼容网关：多数中转站实现官方 /v1/usage（{ balance, unit }）。
 		// 不限定 baseUrl，只靠 apiTypes 收窄到 OpenAI 协议，放在末尾；前面带域名的专有候选优先。
 		new("/usage", ApiTypes: ["openai-completions", "openai-responses", "openai-codex-responses"],
@@ -194,6 +202,7 @@ internal static class UsageProbes
 		["commandcode-credits"] = Strings.UsageCategoryPlan,
 		["tokendance-balance"] = Strings.UsageCategoryBalance,
 		["minimax-plan"] = Strings.UsageCategoryPlan,
+		["opendesign-wallet"] = Strings.UsageCategoryBalance,
 	};
 
 	public static bool Applies(UsageProbeCandidate candidate, string baseUrl, string apiType)
