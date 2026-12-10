@@ -106,6 +106,8 @@ public class RemoteModelCatalogTests
 			["https://proxy.test/v1/models?limit=1000", "https://proxy.test/models"],
 			handler.Requests.Select(static request => request.RequestUri!.ToString()));
 		Assert.Equal("Bearer sk-ant-oat-token", handler.Requests[0].Headers.GetValues("authorization").Single());
+		Assert.Equal("cli", handler.Requests[0].Headers.GetValues("x-app").Single());
+		Assert.Contains("oauth-2025-04-20", handler.Requests[0].Headers.GetValues("anthropic-beta").Single());
 	}
 
 	[Fact]
@@ -252,6 +254,61 @@ public class RemoteModelCatalogTests
 
 		Assert.Equal(4096, Assert.Single(models).ContextWindow);
 		Assert.Null(models[0].MaxTokens);
+	}
+
+	[Fact]
+	public void ParseReadsAnthropicCapabilitiesAndLimits()
+	{
+		var models = RemoteModelCatalog.Parse("""
+			{"data":[{"id":"claude-x","display_name":"Claude X","type":"model",
+			"max_input_tokens":1000000,"max_tokens":128000,
+			"capabilities":{"image_input":{"supported":true},"thinking":{"supported":true}}}]}
+			""", "anthropic-messages");
+
+		var model = Assert.Single(models);
+		Assert.Equal(1_000_000, model.ContextWindow);
+		Assert.Equal(128_000, model.MaxTokens);
+		Assert.Equal(["text", "image"], model.Input);
+		Assert.True(model.Reasoning);
+	}
+
+	[Fact]
+	public void ParseReadsMistralCapabilitiesAndSkipsNonChatModels()
+	{
+		var models = RemoteModelCatalog.Parse("""
+			{"data":[
+			{"id":"pixtral-large-latest","capabilities":{"completion_chat":true,"vision":true,"reasoning":true},"max_context_length":128000},
+			{"id":"mistral-embed","capabilities":{"completion_chat":false,"embedding":true}},
+			{"id":"mistral-moderation-latest","capabilities":{"completion_chat":false,"classification":true}}
+			]}
+			""", "mistral-conversations");
+
+		Assert.Equal(2, models.Count);
+		var chat = Assert.Single(models, model => model.Id == "pixtral-large-latest");
+		Assert.Equal(128_000, chat.ContextWindow);
+		Assert.Equal(["text", "image"], chat.Input);
+		Assert.True(chat.Reasoning);
+		var classifier = Assert.Single(models, model => model.Id == "mistral-moderation-latest");
+		Assert.Equal(ModelType.Classifier, classifier.Type);
+	}
+
+	[Fact]
+	public void ParseKeepsGoogleImageModelsAndDropsEmbeddings()
+	{
+		var models = RemoteModelCatalog.Parse("""
+			{"models":[
+			{"name":"models/imagen-4.0-generate-001","displayName":"Imagen 4","supportedGenerationMethods":["predict"],"inputTokenLimit":8192,"outputTokenLimit":8192},
+			{"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]},
+			{"name":"models/gemini-3-pro-image-preview","displayName":"Gemini 3 Pro Image","supportedGenerationMethods":["generateContent"],"inputTokenLimit":1048576,"outputTokenLimit":65536}
+			]}
+			""", "google-generative-ai");
+
+		Assert.Equal(2, models.Count);
+		var image = Assert.Single(models, model => model.Id == "imagen-4.0-generate-001");
+		Assert.Equal(ModelType.Image, image.Type);
+		Assert.Equal(8192, image.ContextWindow);
+		Assert.Equal(8192, image.MaxTokens);
+		Assert.Single(models, model => model.Id == "gemini-3-pro-image-preview");
 	}
 
 	[Fact]

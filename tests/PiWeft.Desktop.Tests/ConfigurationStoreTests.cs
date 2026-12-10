@@ -205,6 +205,54 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void EnrichRemoteModelsFillsOnlyMissingEndpointFields()
+	{
+		var known = new[]
+		{
+			new Model
+			{
+				Provider = "openai",
+				Id = "gpt-5",
+				Input = ["text", "image"],
+				Reasoning = true,
+				ContextWindow = 400000,
+				MaxTokens = 128000,
+				ThinkingLevelMap = new Dictionary<string, string?> { ["xhigh"] = "xhigh" },
+			},
+			new Model { Provider = "openrouter", Id = "openai/gpt-image-2", Type = ModelType.Image, Input = ["text", "image"] },
+		};
+
+		var enriched = ConfigurationModels.EnrichRemoteModels(known, "custom",
+		[
+			new RemoteModelInfo { Id = "gpt-5", Name = "GPT-5" },
+			new RemoteModelInfo { Id = "openai/gpt-image-2" },
+			new RemoteModelInfo { Id = "mystery" },
+			new RemoteModelInfo { Id = "gpt-5", Type = ModelType.Chat, Input = ["text"], Reasoning = false, ContextWindow = 1000 },
+		]);
+
+		var gpt = enriched[0];
+		Assert.Equal(["text", "image"], gpt.Input);
+		Assert.True(gpt.Reasoning);
+		Assert.Equal(400000, gpt.ContextWindow);
+		Assert.Equal(128000, gpt.MaxTokens);
+		Assert.Equal("xhigh", gpt.ThinkingLevelMap!["xhigh"]);
+
+		// 不同 provider 下 id 完全一致时也能补图像类型。
+		Assert.Equal(ModelType.Image, enriched[1].Type);
+		Assert.Equal(["text", "image"], enriched[1].Input);
+
+		Assert.Null(enriched[2].Type);
+		Assert.Null(enriched[2].ContextWindow);
+
+		// 端点实报值优先，目录只补空。
+		Assert.Equal(ModelType.Chat, enriched[3].Type);
+		Assert.Equal(["text"], enriched[3].Input);
+		Assert.False(enriched[3].Reasoning);
+		Assert.Equal(1000, enriched[3].ContextWindow);
+		Assert.Equal(1000, enriched[3].MaxTokens);
+	}
+
+	[Fact]
 	public void ProviderHeadersResolveTemplatesAndSkipInvalidValues()
 	{
 		var name = "PIWEFT_TEST_HEADER_" + Guid.NewGuid().ToString("N");

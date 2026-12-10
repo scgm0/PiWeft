@@ -313,10 +313,12 @@ internal sealed partial class ConfigurationView
 				return;
 			}
 
+			// 端点没声明的能力用内置目录补；只填空字段，实报值优先。
+			var fetchedModels = ConfigurationModels.EnrichRemoteModels(_models?.Invoke() ?? [], provider, result.Models);
 			_remoteModelFetches[provider] = new RemoteModelFetch(
-				result.Models, baseUrl, api, projectAtStart, result.SuggestedBaseUrl?.TrimEnd('/'));
+				fetchedModels, baseUrl, api, projectAtStart, result.SuggestedBaseUrl?.TrimEnd('/'));
 			// 旧版本把输出图像模型写成了聊天模型；端点现在有 architecture 声明，顺手补回 type。
-			var (repairedRoot, repaired) = ConfigurationModels.RepairFetchedImageModels(_root, provider, result.Models);
+			var (repairedRoot, repaired) = ConfigurationModels.RepairFetchedImageModels(_root, provider, fetchedModels);
 			if (repaired > 0)
 			{
 				_root = repairedRoot;
@@ -324,7 +326,7 @@ internal sealed partial class ConfigurationView
 			}
 			// 表单打开时不要顶掉用户正在编辑的内容；结果先存着，回到列表再显示。
 			if (!_source && !_formOpen) BuildProviders();
-			Toasts.Show(View, Strings.ConfigFetchFetched(result.Models.Count));
+			Toasts.Show(View, Strings.ConfigFetchFetched(fetchedModels.Count));
 			if (repaired > 0) Toasts.Show(View, Strings.ConfigFetchRepaired(repaired));
 		}
 		catch (Exception ex)

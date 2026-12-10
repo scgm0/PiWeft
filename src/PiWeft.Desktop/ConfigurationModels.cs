@@ -144,6 +144,89 @@ public static class ConfigurationModels
 		return (root, added);
 	}
 
+	/// 用内置目录补端点没声明的能力。OpenAI 官方 <c>/models</c> 只有 id，Anthropic/Mistral
+	/// 的兼容网关也可能不返回 capabilities；不补的话，已知的视觉/图像/推理模型会被写成
+	/// text-only。只填端点缺的字段，端点实报值优先。
+	public static IReadOnlyList<RemoteModelInfo> EnrichRemoteModels(
+		IReadOnlyList<Model> known,
+		string provider,
+		IReadOnlyList<RemoteModelInfo> fetched)
+	{
+		if (known.Count == 0 || fetched.Count == 0)
+		{
+			return fetched;
+		}
+
+		var enriched = new List<RemoteModelInfo>(fetched.Count);
+		foreach (var model in fetched)
+		{
+			var match = FindKnownModel(known, provider, model.Id);
+			if (match is null)
+			{
+				enriched.Add(model);
+				continue;
+			}
+
+			var input = model.Input;
+			if (input is null && match.SupportsImages)
+			{
+				input = ["text", "image"];
+			}
+
+			var type = model.Type;
+			if (type is null && match.Type is ModelType.Image or ModelType.Classifier)
+			{
+				type = match.Type;
+			}
+
+			var thinking = model.ThinkingLevelMap;
+			if (thinking is null && match.ThinkingLevelMap is { Count: > 0 } map)
+			{
+				thinking = new Dictionary<string, string?>(map, StringComparer.Ordinal);
+			}
+
+			var context = model.ContextWindow ?? (match.ContextWindow > 0 ? match.ContextWindow : null);
+			var max = model.MaxTokens ?? (match.MaxTokens > 0 ? match.MaxTokens : null);
+			if (max is { } output && context is { } window && output > window)
+			{
+				max = window;
+			}
+
+			enriched.Add(model with
+			{
+				Input = input,
+				Type = type,
+				Reasoning = model.Reasoning ?? (match.Reasoning ? true : null),
+				ThinkingLevelMap = thinking,
+				ContextWindow = context,
+				MaxTokens = max,
+			});
+		}
+
+		return enriched;
+	}
+
+	private static Model? FindKnownModel(IReadOnlyList<Model> known, string provider, string id)
+	{
+		Model? fallback = null;
+		foreach (var model in known)
+		{
+			if (!string.Equals(model.Id, id, StringComparison.OrdinalIgnoreCase))
+			{
+				continue;
+			}
+
+			if (string.Equals(model.Provider, provider, StringComparison.Ordinal))
+			{
+				return model;
+			}
+
+			fallback ??= model;
+		}
+
+		return fallback;
+	}
+
 	/// 修正旧版本拉取留下的缺省类型：端点已声明为图像模型、配置里没有 type 的条目补上 image。
 	/// 只动没有 type 的旧条目；用户显式写成 chat/classifier 的不覆盖。
 	public static (JsonObject Root, int Repaired) RepairFetchedImageModels(

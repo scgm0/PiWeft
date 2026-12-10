@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
+using PiWeft.Ai.Providers.Anthropic;
 
 namespace PiWeft.CodingAgent;
 
@@ -291,6 +292,12 @@ public static class RemoteModelCatalog
 					if (apiKey.StartsWith("sk-ant-oat", StringComparison.Ordinal))
 					{
 						values["authorization"] = $"Bearer {apiKey}";
+						// OAuth 订阅凭据要和真实会话一样带上 Claude Code 元数据；少了
+						// beta 头，/models 可能直接 401/403，看起来像 key 失效。
+						values["user-agent"] = AnthropicProvider.ClaudeCliUserAgent;
+						values["x-app"] = "cli";
+						values["anthropic-dangerous-direct-browser-access"] = "true";
+						values["anthropic-beta"] = AnthropicProvider.OAuthBeta;
 					}
 					else
 					{
@@ -372,12 +379,28 @@ public static class RemoteModelCatalog
 				continue;
 			}
 
-			// Google 的目录混着 embedding/AQA 等非对话模型；没有 generateContent 的条目写进配置只会报错。
+			// Google 的目录混着 embedding/AQA 等非对话模型；只有 generateContent 与
+			// Imagen 的 predict 能写进配置，其余条目写进去只会报错。
 			if (api == "google-generative-ai" &&
 				item["supportedGenerationMethods"] is JsonArray methods &&
-				!methods.Any(static method => Text(method) == "generateContent"))
+				!methods.Any(static method => Text(method) is "generateContent" or "predict"))
 			{
 				continue;
+			}
+
+			// Mistral 的 /v1/models 同时返回 embedding、音频、OCR 等条目；只保留
+			// 真正能走对话或分类的模型。没有 capabilities 的兼容网关保持原样。
+			if (api == "mistral-conversations" && item["capabilities"] is JsonObject mistral)
+			{
+				var chat = Bool(mistral["completion_chat"]);
+				var classify = Bool(mistral["classification"]);
+				var other = Bool(mistral["embedding"]) == true || Bool(mistral["audio"]) == true ||
+					Bool(mistral["audio_transcription"]) == true || Bool(mistral["audio_speech"]) == true ||
+					Bool(mistral["ocr"]) == true || Bool(mistral["moderation"]) == true;
+				if (chat != true && classify != true && other)
+				{
+					continue;
+				}
 			}
 
 			var id = api == "google-generative-ai" && rawId.StartsWith("models/", StringComparison.Ordinal)
@@ -389,7 +412,8 @@ public static class RemoteModelCatalog
 			}
 
 			var name = Text(item["displayName"]) ?? Text(item["display_name"]) ?? StripModelsPrefix(Text(item["name"]), api);
-			var context = Capacity(item["context_window"], item["context_length"], item["inputTokenLimit"], item["contextWindow"]);
+			var context = Capacity(item["context_window"], item["context_length"], item["inputTokenLimit"],
+				item["max_input_tokens"], item["max_context_length"], item["contextWindow"]);
 			var max = Capacity(item["max_output_tokens"], item["max_tokens"], item["outputTokenLimit"], item["maxTokens"]);
 			if (max is { } limit && context is { } window && limit > window)
 			{
@@ -397,15 +421,38 @@ public static class RemoteModelCatalog
 			}
 
 			var architecture = item["architecture"] as JsonObject;
+			var capabilities = item["capabilities"] as JsonObject;
+			var input = Inputs(item["input"]) ?? Inputs(architecture?["input_modalities"]) ?? Inputs(architecture?["input"]);
+			if (input is null)
+			{
+				// Anthropic / Mistral 把视觉能力放在 capabilities 里，不在顶层 input。
+				if (api == "anthropic-messages" && Capability(capabilities, "image_input") == true ||
+					api == "mistral-conversations" && Capability(capabilities, "vision") == true)
+				{
+					input = ["text", "image"];
+				}
+			}
+
+			var reasoning = Bool(item["reasoning"]);
+			if (reasoning is null)
+			{
+				reasoning = api switch
+				{
+					"anthropic-messages" => Capability(capabilities, "thinking"),
+					"mistral-conversations" => Capability(capabilities, "reasoning"),
+					_ => null,
+				};
+			}
+
 			byId[id] = new RemoteModelInfo
 			{
 				Id = id,
 				Name = string.IsNullOrWhiteSpace(name) ? null : name.Trim(),
 				ContextWindow = context,
 				MaxTokens = max,
-				Reasoning = item["reasoning"] is JsonValue reasoning && reasoning.TryGetValue<bool>(out var flag) ? flag : null,
-				Input = Inputs(item["input"]) ?? Inputs(architecture?["input_modalities"]) ?? Inputs(architecture?["input"]),
-				Type = ModelTypeOf(item, architecture),
+				Reasoning = reasoning,
+				Input = input,
+				Type = ModelTypeOf(item, architecture, api, capabilities),
 				ThinkingLevelMap = ThinkingMap(item["thinkingLevelMap"]),
 			};
 		}
@@ -420,7 +467,7 @@ public static class RemoteModelCatalog
 		return models;
 	}
 
-	private static ModelType? ModelTypeOf(JsonObject item, JsonObject? architecture)
+	private static ModelType? ModelTypeOf(JsonObject item, JsonObject? architecture, string api, JsonObject? capabilities)
 	{
 		var declared = Text(item["type"]);
 		if (declared == "image") return ModelType.Image;
@@ -429,8 +476,39 @@ public static class RemoteModelCatalog
 
 		// OpenAI 兼容网关（OpenDesign、OpenRouter）在 architecture.output_modalities 里声明输出，
 		// 不在顶层 input/type。图像生成模型必须保留成 image，否则会被当成聊天模型。
-		return DeclaresImageOutput(architecture) || DeclaresImageOutput(item) ? ModelType.Image : null;
+		if (DeclaresImageOutput(architecture) || DeclaresImageOutput(item))
+		{
+			return ModelType.Image;
+		}
+
+		// Google 的 Imagen 只声明 predict，没有 output_modalities；按图像生成模型保留。
+		if (api == "google-generative-ai" && HasMethod(item, "predict") && !HasMethod(item, "generateContent"))
+		{
+			return ModelType.Image;
+		}
+
+		// Mistral 的 classification 模型没有 completion_chat，走分类而不是对话。
+		if (api == "mistral-conversations" && Capability(capabilities, "classification") == true &&
+			Capability(capabilities, "completion_chat") != true)
+		{
+			return ModelType.Classifier;
+		}
+
+		return null;
 	}
+
+	private static bool HasMethod(JsonObject item, string method) =>
+		item["supportedGenerationMethods"] is JsonArray methods &&
+		methods.Any(node => Text(node) == method);
+
+	/// 读取 <c>capabilities.&lt;name&gt;.supported</c>；兼容直接给布尔值的网关。
+	private static bool? Capability(JsonObject? capabilities, string name) =>
+		capabilities?[name] switch
+		{
+			JsonObject detail => Bool(detail["supported"]),
+			JsonValue => Bool(capabilities[name]),
+			_ => null,
+		};
 
 	private static bool DeclaresImageOutput(JsonObject? node) =>
 		node is not null &&
@@ -457,6 +535,9 @@ public static class RemoteModelCatalog
 
 	private static string? Text(JsonNode? node) =>
 		node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+
+	private static bool? Bool(JsonNode? node) =>
+		node is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : null;
 
 	private static int? Capacity(params ReadOnlySpan<JsonNode?> candidates)
 	{
