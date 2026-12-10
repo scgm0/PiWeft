@@ -336,7 +336,7 @@ internal sealed partial class ConfigurationView
 			.Height(AppTheme.ControlHeightSm).FontSize(AppTheme.FontSizeCaption)
 			.Placeholder(Strings.ConfigFetchSearch).MinWidth(220).Text(fetch.Filter);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(search, Strings.ConfigFetchSearch);
-		var chipHost = new ScrollViewer().AutoVerticalScroll().NoHorizontalScroll().MaxHeight(190).Content(chips);
+		var chipHost = new ScrollViewer().SmoothScrolling().AutoVerticalScroll().NoHorizontalScroll().MaxHeight(190).Content(chips);
 		search.OnTextChanged(_ =>
 		{
 			fetch.Filter = search.Text;
