@@ -324,7 +324,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 | PI-06 | MCP 高级运行时 | OAuth/PKCE/客户端凭据、`callbackUrl`、`clientRegistration` 的 `auto`/`dcr`/`cimd`、与 pi 共享 `mcp-auth.json`、401 重放、HTTP 通知、瞬时故障重试、`mcp.log`、后台并行连接与首轮 direct 等待已覆盖；缺跨进程刷新锁 |
 | PI-07 | 认证 | OAuth + API Key 全覆盖；桌面与 `pi login` 共用供应商目录，支持 Cloudflare/Vertex/Bedrock 多字段与凭据 env；缺 AWS 配置文件/实例元数据链、OIDC/SSO、多账号 |
 | PI-08 | 动态模型目录 | 远程刷新、离线缓存、账号目录、条件请求、6 小时节流已实现；缺账号能力同步与增量合并 |
-| PI-09 | 高级模型运行时 | 虚拟模型、cache warming、samplingParams、Codex WebSocket、生图/分类已实现；缺扩展注册 route、连接复用、生图入口 |
+| PI-09 | 高级模型运行时 | 虚拟模型、cache warming、samplingParams、Codex WebSocket、生图/分类已实现（图像含 Radius 的 `pi-image` 与 OpenDesign 的 `opendesign-images`（任务式轮询，含参考图 uploads/commit））；缺 `pi-decision` 分类方言、扩展注册 route、连接复用、生图入口 |
 | PI-10 | 资源/主题 | 发现、解析、热重载已实现；缺资源编辑界面与包筛选可视化 |
 | PI-11 | 项目信任 | 已实现 |
 | PI-12 | 行内 shell 与环境变量 | 已实现 |

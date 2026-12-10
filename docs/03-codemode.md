@@ -16,7 +16,7 @@ async 函数体，支持顶层 `await`/`return`；首行可写：
 
 - `await searchTools(query, { limit?, namespace? })`：与 pi 相同的 Okapi BM25（k1=1.2、b=0.75、名称权重 3、命名空间权重 0.5、覆盖度与精确名优先），在全部嵌套工具上排序。检索文本会沿输入 schema 的 `$ref` 读进 `$defs` 的属性名与描述。分词与 pi 一致处理 camelCase、停用词与复数词干；CJK 没有 `Intl.Segmenter`，改用「单字 + 二元组」，中文描述与中文查询至少能共享二元组。
 - `await describeTool(name)` 返回 TypeScript 声明；`await describeNamespace(name)` 返回 `{ name, aliases, description, instructions, tools }`。命名空间为 `mcp__<server>`，服务器原名作别名。
-- `models.*`：`getModelsOfType`/`getAvailableOfType`/`getModelOfType`（剔除凭据 headers，available 按凭据过滤）；`classify`/`generateImages` 走会话网关（并发 4，宿主校验 context，凭据由会话解析），调用进详情并汇入 `usage`。
+- `models.*`：`getModelsOfType`/`getAvailableOfType`/`getModelOfType`（剔除凭据 headers，available 按凭据过滤）；`classify`/`generateImages` 走会话网关（并发 4，宿主校验 context，凭据由会话解析），调用进详情并汇入 `usage`。任务式供应商（如 `opendesign-images` 的 202 + `task_id`）由图片网关在内部轮询，`generateImages` 仍返回最终图；总等待默认 10 分钟，可在 `models.json` 里把模型写成 `"type": "image", "api": "opendesign-images"`。带 `ImageContent` 参考图时，provider 会先 uploads/commit 再提交 `/images/edits`；模型条目要含 `"input": ["text", "image"]`。
 - `store()`/`load()`：成功才写 `codemode-store` 条目，`load()` 按分支从根重建；值有大小限制。
 
 ## exposure 与加载

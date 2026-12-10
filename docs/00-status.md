@@ -127,7 +127,7 @@ PiWeft 把 [pi](https://github.com/earendil-works/pi) 的核心移植为 C# / .N
 - 与 pi 1.6.0 的剩余差距：Codex `websocket-cached` 不复用连接（60 分钟上限已按 close 原因重试）；`openai-responses` / Azure 的系统提示词仍发顶层 `instructions`，pi 发首条 `developer` 输入项（本端口只有一条合并后的 system，差异落在缓存前缀与工具变更通知）。
 - CLI 仍是按行 REPL：无完整 TUI、多行编辑、`$EDITOR`、键位绑定与终端图片。
 - 并行工具里同一文件的 `edit`/`write` 已串行化；跨会话、`bash`、编辑器造成的改动靠 `read` 记下的长度与修改时间拦住（元数据级：同一时间刻度内等长的改动漏报）。`nestedCalls` / `parentToolCallId` 尚未产出，只按未知字段保留。
-- 生图/分类网关已接入 codemode（含 `openai-decisions`、`typesafe-system-one`、`cloudflare-workers-ai-system-one`），但没有一级入口；虚拟模型路由已实现，扩展宿主动态注册未接；Codex `websocket-cached` 未复用连接。虚拟模型的图片限制按外层模型条目的 `inputLimits` 取，未使用路由目标模型的限制。
+- 生图/分类网关已接入 codemode：图像支持 `openrouter-images`、`openrouter-chat-images`、`pi-image`、`opendesign-images`（任务式：202 + task_id，网关轮询后从签名 URL 下载；参考图先 uploads/commit，再走 `/images/edits`）；分类含 `openai-decisions`、`typesafe-system-one`、`cloudflare-workers-ai-system-one`。没有一级入口；虚拟模型路由已实现，扩展宿主动态注册未接；Codex `websocket-cached` 未复用连接。虚拟模型的图片限制按外层模型条目的 `inputLimits` 取，未使用路由目标模型的限制。
 - 桌面历史仍全量在内存（分支/fork/搜索/todo/`context_edit` 依赖全量）；完整 VT100 边界、终端多标签、快照回放未覆盖。
 - `read`/`grep` 流式扫描：只按 `\n` 切行（`read` 保留 CR，`grep` 剥行尾 CR），`read` 只保留会显示的行、`grep` 只保留能进字节预算的行；取消在解码块之间生效。`grep` 识别 UTF-16 BOM，并像 rg 一样搜索二进制文件里的文本行。
 - `grep`/`find` 仍是进程内实现，不依赖外部二进制：glob 已覆盖 `{a,b}` 分支、`[!a]` 取反、`**` 与 fd 的 smart-case、路径型 pattern 任意深度匹配。ignore 按工具分开：`grep` 用 `.ignore`/`.rgignore`，`find` 用 `.ignore`/`.fdignore` 与 `~/.config/fd/ignore`；`.gitignore` 只在仓库内生效（`find` 的 `--no-require-git` 语义除外），进入嵌套仓库时丢掉祖先仓库的本地 VCS 规则，非 VCS 规则与全局 git 忽略保留。剩余差异是正则方言（.NET `NonBacktracking` 而非 Rust regex）、遍历顺序（进程内为确定性排序，fd/rg 未定义），以及超长单行的内存（按行缓冲，不按整文件）。

@@ -7,6 +7,8 @@ using PiWeft.Ai.Providers.Bedrock;
 using PiWeft.Ai.Providers.Classifiers;
 using PiWeft.Ai.Providers.Google;
 using PiWeft.Ai.Providers.Mistral;
+using PiWeft.Ai.Providers.PiImage;
+using PiWeft.Ai.Providers.OpenDesign;
 using PiWeft.Ai.Providers.PiMessages;
 using PiWeft.Ai.Providers.OpenAi;
 using PiWeft.CodingAgent;
@@ -65,6 +67,8 @@ public sealed class CliEnvironment
 		var images = new ImagesGateway();
 		images.Register(new OpenRouterChatImagesProvider());
 		images.Register(new OpenRouterImagesProvider());
+		images.Register(new PiImageProvider());
+		images.Register(new OpenDesignImagesProvider());
 		var classifiers = new ClassifiersGateway();
 		classifiers.Register(new OpenAiDecisionsProvider());
 		classifiers.Register(new SystemOneClassifierProvider(cloudflare: false));
@@ -172,6 +176,8 @@ public sealed class CliEnvironment
 		var images = new ImagesGateway();
 		images.Register(new OpenRouterChatImagesProvider(httpClient));
 		images.Register(new OpenRouterImagesProvider(httpClient));
+		images.Register(new PiImageProvider(httpClient));
+		images.Register(new OpenDesignImagesProvider(httpClient));
 		var classifiers = new ClassifiersGateway();
 		classifiers.Register(new OpenAiDecisionsProvider(httpClient));
 		classifiers.Register(new SystemOneClassifierProvider(cloudflare: false, httpClient));

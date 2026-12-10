@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
+using PiWeft.Ai.Auth;
 using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Tools;
@@ -26,7 +27,8 @@ public sealed class CodeModeToolTests : IDisposable
 		IReadOnlyList<AgentTool>? extraTools = null,
 		SessionManager? session = null,
 		ImagesGateway? images = null,
-		ClassifiersGateway? classifiers = null)
+		ClassifiersGateway? classifiers = null,
+		Func<string, string?>? apiKeyForProvider = null)
 	{
 		var tools = extraTools is null
 			? BuiltinTools.CatalogTools(_root)
@@ -41,6 +43,7 @@ public sealed class CodeModeToolTests : IDisposable
 			Settings = settings ?? new CodingAgentSettings(),
 			Tools = tools,
 			Registry = registry,
+			ApiKeyForProvider = apiKeyForProvider,
 			Images = images,
 			Classifiers = classifiers,
 		});
@@ -416,6 +419,56 @@ public sealed class CodeModeToolTests : IDisposable
 				],
 				Usage = new Usage { Input = 5, TotalTokens = 5, Cost = new UsageCost { Total = 0.02 } },
 			});
+	}
+
+	[Fact]
+	public async Task AvailableImageModelsUseExplicitStoredAndEnvironmentCredentials()
+	{
+		const string explicitProvider = "test-explicit-image";
+		const string storedProvider = "test-stored-image";
+		const string envProvider = "test-env-image";
+		const string oauthProvider = "test-oauth-image";
+		const string envName = "TEST_ENV_IMAGE_API_KEY";
+		Environment.SetEnvironmentVariable(envName, "env-key");
+		AuthStore.SaveApiKey(storedProvider, "stored-key");
+		OAuthStore.Save(oauthProvider, new OAuthCredential { Access = "access", Refresh = "refresh" });
+		try
+		{
+			var registry = new ModelRegistry();
+			foreach (var provider in new[] { explicitProvider, storedProvider, envProvider, oauthProvider, "test-no-cred" })
+			{
+				registry.Add(new Model
+				{
+					Id = "img-" + provider,
+					Provider = provider,
+					Type = ModelType.Image,
+					Api = FakeImagesProvider.ApiId,
+				});
+			}
+
+			using var session = CreateSession(
+				registry,
+				apiKeyForProvider: provider => provider == explicitProvider ? "explicit-key" : null);
+			var codemode = session.Tools.Single(static tool => tool.Name == CodeModeTool.Name);
+
+			var result = await codemode.Execute(Invoke(CodeModeTool.Name, """
+				return models.getAvailableOfType("image").map(m => m.provider).sort().join(",");
+				"""));
+
+			var text = Text(result);
+			Assert.False(result.IsError, text);
+			Assert.Contains(explicitProvider, text);
+			Assert.Contains(storedProvider, text);
+			Assert.Contains(envProvider, text);
+			Assert.Contains(oauthProvider, text);
+			Assert.DoesNotContain("test-no-cred", text);
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable(envName, null);
+			AuthStore.RemoveCredential(storedProvider);
+			OAuthStore.RemoveProvider(oauthProvider);
+		}
 	}
 
 	[Fact]
