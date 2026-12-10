@@ -30,6 +30,9 @@ public sealed record SystemPromptOptions
 
 	public string? Skills { get; init; }
 
+	/// 当前模型。pi 的 <c>model</c> 章节：有些模型（Qwen4）不点名就很少调用工具。
+	public Model? Model { get; init; }
+
 	public IReadOnlyDictionary<string, string?>? SectionOverrides { get; init; }
 }
 
@@ -91,6 +94,11 @@ public static class SystemPrompt
 			sections["skills"] = skills;
 		}
 
+		if (options.Model is { } model)
+		{
+			sections["model"] = RenderModel(model);
+		}
+
 		sections["cwd"] = $"<cwd>\n{options.Cwd}\n</cwd>";
 
 		if (options.SectionOverrides is { } overrides)
@@ -117,6 +125,16 @@ public static class SystemPrompt
 				: options.Tools.Count > 0 ? [.. options.Tools.Select(static tool => tool.Tool.ToDeclaration())] : null,
 			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 		};
+	}
+
+	/// 与 pi 的 <c>renderModel</c> 同形：名字与 id 相同时不再重复报 id。
+	public static string RenderModel(Model model)
+	{
+		var name = string.IsNullOrEmpty(model.Name) ? model.Id : model.Name;
+		var details = string.Equals(name, model.Id, StringComparison.Ordinal)
+			? $"provider: {model.Provider}"
+			: $"id: {model.Id}, provider: {model.Provider}";
+		return $"You are powered by the model {name} ({details}).";
 	}
 
 	/// 没有 promptSnippet 的工具（pi 自定义工具的默认形态）不出现在 Available tools 章节。

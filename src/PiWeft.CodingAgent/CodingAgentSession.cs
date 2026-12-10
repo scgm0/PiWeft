@@ -20,6 +20,7 @@ using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Subagents;
 using PiWeft.CodingAgent.Tools;
+using PiWeft.CodingAgent.Workspaces;
 using PiWeft.JavaScript;
 
 // 本类型上也有 `Tools` 属性，因此给 shell 运行器起别名。
@@ -114,6 +115,9 @@ public sealed record CodingAgentSessionOptions
 
 	/// 宿主提供的子代理能力；为 null 时不注册 delegate 系列工具。
 	public ISubagentHost? SubagentHost { get; init; }
+
+	/// 宿主提供的会话级隔离副本能力；为 null 时不注册 enter_worktree / exit_worktree。
+	public ISessionWorktreeHost? WorktreeHost { get; init; }
 
 	/// 本会话的委派深度。顶层为 0，子代理会话为 1。
 	public int SubagentDepth { get; init; }
@@ -429,6 +433,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		_classifiers = options.Classifiers;
 		Session = options.Session
 			?? (options.Persist ? SessionManager.Create(Cwd) : SessionManager.InMemory(Cwd));
+		WorktreeHost = options.WorktreeHost;
+		// 先恢复副本记录：后面的资源、工具与提示词都按恢复后的当前目录构建。
+		RestoreWorktreeState();
 		Linked = options.LinkedSessionHost is { } linkedHost
 			? new LinkedSessionHub(this, linkedHost, options.LinkedParent, options.LinkedParentTitle)
 			: null;
@@ -441,7 +448,7 @@ public sealed partial class CodingAgentSession : IDisposable
 					this,
 					subagentHost,
 					options.Agents ?? SubagentCatalog.Discover(
-						Cwd,
+						WorkingDirectory,
 						agentDir: null,
 						includeProject: options.ProjectTrusted),
 					options.SubagentDepth,
@@ -450,7 +457,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_explicitSkills = options.Skills;
 		_explicitTemplates = options.PromptTemplates;
-		Resources = options.Resources ?? ResourceResolver.Resolve(Cwd, agentDir: null, includeProject: options.ProjectTrusted, settings: options.Settings);
+		Resources = options.Resources ?? ResourceResolver.Resolve(WorkingDirectory, agentDir: null, includeProject: options.ProjectTrusted, settings: options.Settings);
 		if (options.Skills is not null || options.PromptTemplates is not null)
 		{
 			// CLI 的 --no-skills / --no-prompt-templates 以显式空列表表达，优先于自动发现。
@@ -483,7 +490,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		// 内置工具的提示词元数据以名称索引：命令行/桌面会传入已经过滤的 AgentTool 列表，
 		// 这里按名称把短 snippet 与 guidelines 重新挂回去，保证提示词与 pi/PiDeck 一致。
-		var defaults = BuiltinTools.Create(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize);
+		var defaults = BuiltinTools.Create(WorkingDirectory, () => _agent?.Model, () => Settings.Images.AutoResize);
 		var defaultsByName = new Dictionary<string, BuiltinTool>(defaults.Count, StringComparer.Ordinal);
 		foreach (var tool in defaults)
 		{
@@ -569,7 +576,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");
 			}
 
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled))
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled))
 			{
 				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
 				{
@@ -609,25 +616,37 @@ public sealed partial class CodingAgentSession : IDisposable
 			else if (builtins[index].Tool.Name == "bash")
 			{
 				// bash 需要会话上下文来注入 PI_* 环境变量与 settings 的 shell 配置。
-				builtins[index] = builtins[index] with { Tool = PiWeft.CodingAgent.Tools.BashTool.Create(Cwd, BashEnvironment) };
+				builtins[index] = builtins[index] with { Tool = PiWeft.CodingAgent.Tools.BashTool.Create(WorkingDirectory, BashEnvironment) };
 			}
 			else if (builtins[index].Tool.Name == "powershell")
 			{
 				// PowerShell 与 bash 一样要注入会话上下文（PI_*）与 shell 配置。
-				builtins[index] = builtins[index] with { Tool = PowerShellTool.Create(Cwd, BashEnvironment) };
+				builtins[index] = builtins[index] with { Tool = PowerShellTool.Create(WorkingDirectory, BashEnvironment) };
 			}
 			else if (builtins[index].Tool.Name == "read")
 			{
 				// read 需要模型能力来判断是否给出非 vision 提示；图片识别本身按 magic bytes。
-				builtins[index] = builtins[index] with { Tool = FileTools.Read(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize, _fileReadState) };
+				builtins[index] = builtins[index] with { Tool = FileTools.Read(WorkingDirectory, () => _agent?.Model, () => Settings.Images.AutoResize, _fileReadState) };
 			}
 			else if (builtins[index].Tool.Name == "edit")
 			{
-				builtins[index] = builtins[index] with { Tool = FileTools.Edit(Cwd, _fileReadState) };
+				builtins[index] = builtins[index] with { Tool = FileTools.Edit(WorkingDirectory, _fileReadState) };
 			}
 			else if (builtins[index].Tool.Name == "write")
 			{
-				builtins[index] = builtins[index] with { Tool = FileTools.Write(Cwd, _fileReadState) };
+				builtins[index] = builtins[index] with { Tool = FileTools.Write(WorkingDirectory, _fileReadState) };
+			}
+			else if (builtins[index].Tool.Name == "grep")
+			{
+				builtins[index] = builtins[index] with { Tool = SearchTools.Grep(WorkingDirectory) };
+			}
+			else if (builtins[index].Tool.Name == "find")
+			{
+				builtins[index] = builtins[index] with { Tool = SearchTools.Find(WorkingDirectory) };
+			}
+			else if (builtins[index].Tool.Name == "ls")
+			{
+				builtins[index] = builtins[index] with { Tool = SearchTools.Ls(WorkingDirectory) };
 			}
 		}
 
@@ -690,17 +709,34 @@ public sealed partial class CodingAgentSession : IDisposable
 			builtins.RemoveAll(static tool => SubagentTools.IsName(tool.Tool.Name));
 		}
 
+		// 会话级副本工具跟宿主能力走：子代理没有自己的副本入口，只继承父会话的当前目录。
+		if (WorktreeHost is not null && options.SubagentParent is null)
+		{
+			foreach (var tool in WorktreeTools.Create(this))
+			{
+				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
+				{
+					builtins.Add(tool);
+				}
+			}
+		}
+		else
+		{
+			builtins.RemoveAll(static tool => WorktreeTools.IsName(tool.Tool.Name));
+		}
+
 		// 系统提示词只在运行时构造，不写进会话文件：真实 pi 读回时会把 role:system 当成历史，污染上下文。
 		_systemPromptSections = new SystemPromptOptions
 		{
-			Cwd = Cwd,
+			Cwd = WorkingDirectory,
 			ExtraGuidelines = options.ExtraGuidelines ?? SystemPrompt.BaselineGuidelines,
-			CustomPrompt = options.CustomSystemPrompt ?? SystemPromptFiles.LoadSystem(Cwd, options.ProjectTrusted),
+			CustomPrompt = options.CustomSystemPrompt ?? SystemPromptFiles.LoadSystem(WorkingDirectory, options.ProjectTrusted),
 			Addendum = CombineAddendum(
-				SystemPromptFiles.LoadAppend(Cwd, options.ProjectTrusted),
+				SystemPromptFiles.LoadAppend(WorkingDirectory, options.ProjectTrusted),
 				options.AppendSystemPrompt),
 			Skills = Skills.Skills.FormatForPrompt(DiscoveredSkills),
-			ProjectContext = options.NoContextFiles ? null : ContextFiles.Load(Cwd),
+			ProjectContext = options.NoContextFiles ? null : ContextFiles.Load(WorkingDirectory),
+			Model = options.Model,
 		};
 
 		// 有 exposure: codemode 的工具时自动启用 codemode（pi 的 autoEnableCodemode 行为）。
@@ -986,7 +1022,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		ThrowIfDisposed();
 
-		var resolved = ResourceResolver.Resolve(Cwd, agentDir: null, includeProject: ProjectTrusted, settings: Settings);
+		var resolved = ResourceResolver.Resolve(WorkingDirectory, agentDir: null, includeProject: ProjectTrusted, settings: Settings);
 		Resources = resolved with
 		{
 			// 显式传入的列表（--no-skills 等）在重载后继续生效。
@@ -1750,6 +1786,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var previousFile = Session.SessionFile;
 		Session = session;
+		ReloadWorktreeState();
 		// 投影缓存按修订号去重，两个会话的修订号可能相同；换会话必须清掉，
 		// 否则下一次请求会把旧分支的消息发出去。
 		_projectedCache = null;
@@ -1836,6 +1873,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_agent.SetMessages(Session.BuildProjectedMessages());
+		ReloadWorktreeState();
 		PublishTodoWidget(CurrentTodo());
 		NotifySessionReplaced("fork", sourceFile);
 		return selectedText;
@@ -1855,6 +1893,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		var truncated = Session.TruncateForResend(entryId);
+		ReloadWorktreeState();
 		_agent.SetMessages(Session.BuildProjectedMessages());
 		PublishTodoWidget(CurrentTodo());
 		return truncated;
@@ -2820,7 +2859,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			context.Arguments["command"]?.GetValue<string>() is { Length: > 0 } deleteCommand)
 		{
 			// 删除照常发生，但字面量目标先复制进回收站；失败不阻断调用。
-			await TrashGuard.BackupAsync(context.ToolCall.Name, deleteCommand, Cwd, cancellationToken).ConfigureAwait(false);
+			await TrashGuard.BackupAsync(context.ToolCall.Name, deleteCommand, WorkingDirectory, cancellationToken).ConfigureAwait(false);
 		}
 
 		return _userBeforeToolCall is null
@@ -2912,7 +2951,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		CancellationToken cancellationToken)
 	{
 		var level = PiDeckSecuritySnapshot.Resolve(Security, Session.SessionFile);
-		var decision = level.Evaluate(context.ToolCall.Name, context.Arguments, Cwd);
+		var decision = level.Evaluate(context.ToolCall.Name, context.Arguments, WorkingDirectory);
 		if (decision.Effect == SecurityEffect.Allow)
 		{
 			return null;
@@ -4927,6 +4966,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_agent.SetModel(model);
+		// 提示词里的 model 章节跟着换：留着旧名字会让模型以为还是上一个。
+		_systemPromptSections = _systemPromptSections with { Model = model };
+		RefreshSystemPrompt();
 		DispatchExtension("model_select", new JsonObject
 		{
 			["model"] = PiJson.SerializeModelNode(model),
@@ -4977,7 +5019,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		var result = await ShellRunner
 			.RunAsync(
 				command,
-				Cwd,
+				WorkingDirectory,
 				timeoutSeconds: null,
 				onOutput,
 				cancellationToken,
@@ -5733,6 +5775,18 @@ public sealed partial class CodingAgentSession : IDisposable
 				.Select(name => LinkedSessionsTool.Bind(name, () => this).Tool)];
 		}
 
+		// 副本工具跟宿主能力走；子代理会话没有这个入口。
+		if (WorktreeHost is not null && _subagentParent is null)
+		{
+			tools = [.. tools, .. WorktreeTools.Create(this)
+				.Select(static tool => tool.Tool)
+				.Where(tool => tools.All(existing => !string.Equals(existing.Name, tool.Name, StringComparison.Ordinal)))];
+		}
+		else
+		{
+			tools = [.. tools.Where(static tool => !WorktreeTools.IsName(tool.Name))];
+		}
+
 		// 有 exposure: codemode 的工具时自动补上 codemode（pi 的 autoEnableCodemode 行为）。
 		if (Settings.IsBuiltinExtensionEnabled(ExtensionRules.CodemodeBuiltin)
 			&& Settings.Codemode.AutoEnable
@@ -5753,7 +5807,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
 		if (_contextFold is not null)
 		{
-			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => Cwd, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled)
+			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled)
 				.Select(static tool => tool.Tool)];
 		}
 
@@ -5805,28 +5859,43 @@ public sealed partial class CodingAgentSession : IDisposable
 				case "bash":
 					// 工具集被 MCP 刷新重建时，bash 也要重新绑定会话上下文（PI_* 注入）。
 					rebuilt.Add(known.TryGetValue(tool.Name, out var bashDescribed)
-						? bashDescribed with { Tool = PiWeft.CodingAgent.Tools.BashTool.Create(Cwd, BashEnvironment) }
+						? bashDescribed with { Tool = PiWeft.CodingAgent.Tools.BashTool.Create(WorkingDirectory, BashEnvironment) }
 						: new BuiltinTool(tool, tool.Description, []));
 					continue;
 				case "powershell":
 					rebuilt.Add(known.TryGetValue(tool.Name, out var powershellDescribed)
-						? powershellDescribed with { Tool = PowerShellTool.Create(Cwd, BashEnvironment) }
+						? powershellDescribed with { Tool = PowerShellTool.Create(WorkingDirectory, BashEnvironment) }
 						: new BuiltinTool(tool, tool.Description, []));
 					continue;
 				case "read":
 					rebuilt.Add(known.TryGetValue(tool.Name, out var readDescribed)
-						? readDescribed with { Tool = FileTools.Read(Cwd, () => _agent?.Model, () => Settings.Images.AutoResize, _fileReadState) }
+						? readDescribed with { Tool = FileTools.Read(WorkingDirectory, () => _agent?.Model, () => Settings.Images.AutoResize, _fileReadState) }
 						: new BuiltinTool(tool, tool.Description, []));
 					continue;
 				// edit/write 与 read 共用会话的读记录：MCP 刷新重建工具集时也要重新绑定。
 				case "edit":
 					rebuilt.Add(known.TryGetValue(tool.Name, out var editDescribed)
-						? editDescribed with { Tool = FileTools.Edit(Cwd, _fileReadState) }
+						? editDescribed with { Tool = FileTools.Edit(WorkingDirectory, _fileReadState) }
 						: new BuiltinTool(tool, tool.Description, []));
 					continue;
 				case "write":
 					rebuilt.Add(known.TryGetValue(tool.Name, out var writeDescribed)
-						? writeDescribed with { Tool = FileTools.Write(Cwd, _fileReadState) }
+						? writeDescribed with { Tool = FileTools.Write(WorkingDirectory, _fileReadState) }
+						: new BuiltinTool(tool, tool.Description, []));
+					continue;
+				case "grep":
+					rebuilt.Add(known.TryGetValue(tool.Name, out var grepDescribed)
+						? grepDescribed with { Tool = SearchTools.Grep(WorkingDirectory) }
+						: new BuiltinTool(tool, tool.Description, []));
+					continue;
+				case "find":
+					rebuilt.Add(known.TryGetValue(tool.Name, out var findDescribed)
+						? findDescribed with { Tool = SearchTools.Find(WorkingDirectory) }
+						: new BuiltinTool(tool, tool.Description, []));
+					continue;
+				case "ls":
+					rebuilt.Add(known.TryGetValue(tool.Name, out var lsDescribed)
+						? lsDescribed with { Tool = SearchTools.Ls(WorkingDirectory) }
 						: new BuiltinTool(tool, tool.Description, []));
 					continue;
 			}

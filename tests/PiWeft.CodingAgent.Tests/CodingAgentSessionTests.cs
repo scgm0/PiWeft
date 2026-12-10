@@ -356,8 +356,12 @@ public class CodingAgentSessionTests : IDisposable
 		var system = Assert.IsType<SystemMessage>(session.ProjectedMessages[0]);
 
 		Assert.Equal(
-			["preamble", "tools", "rules", "cwd"],
+			["preamble", "tools", "rules", "model", "cwd"],
 			system.Sections!.Keys.ToList());
+		// pi 的 model 章节：不点名模型时有些模型很少调用工具。
+		Assert.Equal(
+			"You are powered by the model test-model (provider: test).",
+			system.Sections["model"]);
 		Assert.NotNull(system.ToolsAdded);
 		// 默认集是 read/bash/edit/write，另加 PiDeck 依赖的原生 todo/ask_question 与 tool_search。
 		// grep/find/ls/powershell/codemode 进目录但不默认启用。
