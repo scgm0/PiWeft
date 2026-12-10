@@ -2004,7 +2004,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		EnsureScan(projected);
+		EnsureScan(projected, Session.BuildProjectedMessageIds());
 		var head = PromptHead();
 		// head 不在投影里时（普通会话）要自己算上；压缩检查点已经在投影里，不重复计。
 		// 估算按 head 实例缓存：加消息、改章节时 head 往往没变，不必每轮再扫几十 KB。
@@ -5494,7 +5494,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var projected = Session.BuildProjectedMessages();
 		var projectedIds = Session.BuildProjectedMessageIds();
-		EnsureScan(projected);
+		EnsureScan(projected, projectedIds);
 		head = PromptHead();
 
 		// 中段 system 落盘后就成为历史的一部分：命中时这里返回 null，前缀缓存从它之后继续命中。
@@ -5553,7 +5553,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 投影里 system 消息的一次扫描：head、已落盘章节、工具回放三处共用同一趟遍历。
 	/// 一万八千条消息上每轮省掉两次全扫（约 1 ms），界面每帧读投影时也走这条路。
-	private void EnsureScan(IReadOnlyList<Message> projected)
+	private void EnsureScan(IReadOnlyList<Message> projected, IReadOnlyList<string?> projectedIds)
 	{
 		if (ReferenceEquals(_scanProjected, projected))
 		{
@@ -5565,13 +5565,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		SystemMessage? snapshot = null;
 		for (var index = 0; index < projected.Count; index++)
 		{
-			// 正文非空的是完整提示词快照（压缩检查点）：它定义新的 head，也不参与章节补丁。
+			// 完整提示词快照（压缩检查点）定义新的 head，也不参与章节补丁。
+			// 只按内容判断不够：章节式提示词正文为空，而 cwd 这类单节补丁也可能带着全套的样子。
+			// 条目类型是唯一确定的判据。
 			if (projected[index] is not SystemMessage system)
 			{
 				continue;
 			}
 
-			if (system.Content.Text is { Length: > 0 })
+			if (projectedIds[index] is { } entryId && Session.IsCompactionEntry(entryId))
 			{
 				snapshot ??= system;
 				continue;
@@ -5703,7 +5705,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		EnsureScan(Session.BuildProjectedMessages());
+		EnsureScan(Session.BuildProjectedMessages(), Session.BuildProjectedMessageIds());
 		if (BuildDynamicSystemMessage(PromptHead(), CurrentPromptMessage) is not { } message)
 		{
 			return;
@@ -5746,9 +5748,9 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// 章节的稳定签名，只用于缓存失效判断；长度前缀避免内容里的分隔符钞车。
 	/// 当前声明与回放声明的差量。同名工具按重定义处理：只报新增，不报删除。
 	private (IReadOnlyList<PiWeft.Ai.Tool>? Added, IReadOnlyList<PiWeft.Ai.ToolReference>? Removed) CurrentToolDelta(
-		SystemMessage prompt)
+		SystemMessage head)
 	{
-		if (_initialTools is null)
+		if (head.ToolsAdded is not { Count: > 0 })
 		{
 			// 还没发出过请求：首条 system 自带全量声明，没有差量可发。
 			return (null, null);
@@ -5756,8 +5758,9 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var declared = _promptDeclarations;
 		var declaredByName = _promptDeclarationsByName;
-		// 投影本身不含开头 system（宿主每次注入），回放要把当前提示词的初始声明一起算。
-		var replayed = ReplayedTools(prompt);
+		// 回放基线是 head 自己声明的那份，不取当前工具集：恢复会话时 head 来自历史，
+		// 两份在两次运行的配置不同时并不相等，拿当前集回放会算错增删。
+		var replayed = ReplayedTools(head);
 
 		List<PiWeft.Ai.Tool>? added = null;
 		for (var index = 0; index < declared.Count; index++)
@@ -5784,16 +5787,16 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	/// 回放过的声明。比对需要完整定义，不能只记名字：同名改 schema 的工具得重新声明。
-	private Dictionary<string, PiWeft.Ai.Tool> ReplayedTools(SystemMessage prompt)
+	private Dictionary<string, PiWeft.Ai.Tool> ReplayedTools(SystemMessage head)
 	{
 		var revision = Session.Revision;
-		if (_replayedToolsRevision == revision && ReferenceEquals(_replayedToolsPrompt, prompt))
+		if (_replayedToolsRevision == revision && ReferenceEquals(_replayedToolsPrompt, head))
 		{
 			return _replayedTools;
 		}
 
 		var order = new Dictionary<string, PiWeft.Ai.Tool>(StringComparer.Ordinal);
-		ApplyToolDeclaration(prompt, order);
+		ApplyToolDeclaration(head, order);
 		foreach (var system in _scanSystems)
 		{
 			ApplyToolDeclaration(system, order);
@@ -5801,7 +5804,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_replayedTools = order;
 		_replayedToolsRevision = revision;
-		_replayedToolsPrompt = prompt;
+		_replayedToolsPrompt = head;
 		return _replayedTools;
 	}
 

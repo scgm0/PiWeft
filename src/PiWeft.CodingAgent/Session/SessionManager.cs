@@ -40,7 +40,9 @@ public sealed partial class SessionManager
 	private List<string?> _incrementalTailIds = [];
 	private IReadOnlyList<SessionEntry>? _incrementalBranch;
 
-	public long Revision { get { lock (_stateGate) return _revision; } }
+	/// 会话修订号，只增不减。UI 每帧读投影都要问一次，这里用无锁读：
+	/// 写仍在内闸里，读看到的是旧值或新值，不会看到撕裂值（x64 上 8 字节对齐读写本身就原子）。
+	public long Revision => Volatile.Read(ref _revision);
 
 	private void Invalidate(bool keepIncrementalProjection = false, bool keepBranch = false)
 	{
@@ -1393,6 +1395,13 @@ public sealed partial class SessionManager
 		}
 
 		return path;
+	}
+
+	/// <summary>该条目是不是压缩检查点。调用方据此认出投影里的完整提示词那一份。</summary>
+	internal bool IsCompactionEntry(string id)
+	{
+		using var scope = _stateGate.EnterScope();
+		return _byId.TryGetValue(id, out var entry) && entry is CompactionEntry;
 	}
 
 	/// <summary>从当前叶子向根找第一条满足条件的条目；不构建分支快照。谓词在会话锁内执行，不能回调本管理器。</summary>

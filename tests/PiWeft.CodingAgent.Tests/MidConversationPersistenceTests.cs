@@ -170,6 +170,72 @@ public class MidConversationPersistenceTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ResumedSession_DeclaresToolsTheCheckpointNeverDid()
+	{
+		// 会话一：压缩时把当时的提示词写进检查点，里面的工具声明就是 wire 上的基线。
+		var dir = Path.Combine(_root, "sessions");
+		string file;
+		string keptId;
+		SystemMessage checkpoint;
+		{
+			var manager = SessionManager.Create(_root, dir);
+			using var session = new CodingAgentSession(new CodingAgentSessionOptions
+			{
+				Cwd = _root,
+				Model = ScriptedSessions.Model(),
+				StreamFn = new ScriptedStreamFn().Invoke,
+				Session = manager,
+				Skills = [],
+				PromptTemplates = [],
+			});
+
+			manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 });
+			keptId = manager.Entries[^1].Id;
+			checkpoint = Assert.IsType<SystemMessage>(session.ProjectedMessages[0]);
+			manager.AppendCompaction("earlier turns", keptId, 100, checkpoint);
+			file = manager.SessionFile!;
+		}
+
+		// 会话二：同一份历史，工具集比上次多一个。检查点里的声明才是基线，
+		// 拿当前全集回放会让新工具一声不响地漏声明。
+		var reopened = SessionManager.Open(file);
+		var stream = new ScriptedStreamFn { };
+		using var resumed = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = stream.Invoke,
+			Session = reopened,
+			Skills = [],
+			PromptTemplates = [],
+			ExtraTools = [LateTool()],
+		});
+
+		// head 就是那份检查点：章节式提示词正文为空，仍然要认出来。
+		var head = Assert.IsType<SystemMessage>(resumed.ProjectedMessages[0]);
+		Assert.Contains("cwd", head.Sections!.Keys);
+		Assert.DoesNotContain(head.ToolsAdded ?? [], static tool => tool.Name == "late_tool");
+
+		stream.EnqueueText("ok");
+		await resumed.PromptAsync("next");
+
+		var delta = Assert.Single(
+			stream.Requests[^1].Skip(1).OfType<SystemMessage>(),
+			static system => system.ToolsAdded is { Count: > 0 });
+		var added = Assert.Single(delta.ToolsAdded!);
+		Assert.Equal("late_tool", added.Name);
+	}
+
+	private static PiWeft.Agent.AgentTool LateTool() => new()
+	{
+		Name = "late_tool",
+		Label = "late_tool",
+		Description = "Added after the checkpoint was written",
+		Parameters = new System.Text.Json.Nodes.JsonObject { ["type"] = "object", ["properties"] = new System.Text.Json.Nodes.JsonObject() },
+		Execute = static _ => Task.FromResult(new PiWeft.Agent.AgentToolResult { Content = [new TextContent { Text = "ok" }] }),
+	};
+
+	[Fact]
 	public async Task Prompt_SendsNoMidConversationSystemWhenNothingChanged()
 	{
 		var (session, manager, stream) = Create();
