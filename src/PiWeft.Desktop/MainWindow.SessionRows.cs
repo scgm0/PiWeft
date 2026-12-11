@@ -49,7 +49,8 @@ public sealed partial class MainWindow
 		{
 			var view = new SidebarRowView(
 				(button, data) => ShowRowMenu(button, data),
-				(element, data) => ShowRowMenu(element, data));
+				(element, data) => ShowRowMenu(element, data),
+				ToggleProjectRow);
 			context.Register("row", view.View);
 			return view.View;
 		}, (row, node, _, context) =>
@@ -311,6 +312,28 @@ public sealed partial class MainWindow
 			}
 
 			index += 1 + (_sessionTree.IsExpanded(candidate) ? candidate.Children.Count : 0);
+		}
+	}
+
+	/// 点项目行本身展开 / 收起：会话行点一下是开会话，项目行没有可打开的东西，
+	/// 选中它只会留下一块灰底。找到同 cwd 的节点走 TreeView 的展开路径，偏好照常记住。
+	private void ToggleProjectRow(SidebarProjectRow project)
+	{
+		foreach (var node in _sessionNodes)
+		{
+			if (node.Tag is SidebarProjectRow { Cwd: var cwd } && SessionGroups.SamePath(cwd, project.Cwd))
+			{
+				if (_sessionTree.IsExpanded(node))
+				{
+					_sessionTree.Collapse(node);
+				}
+				else
+				{
+					_sessionTree.Expand(node);
+				}
+
+				return;
+			}
 		}
 	}
 

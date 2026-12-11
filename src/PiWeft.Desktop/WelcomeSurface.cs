@@ -176,6 +176,7 @@ internal sealed partial class WelcomeSurface : IDisposable
 					card,
 					starters,
 					body));
+		RefreshStartEnabled();
 		View = root;
 	}
 
@@ -291,7 +292,15 @@ internal sealed partial class WelcomeSurface : IDisposable
 		_ => Strings.WelcomePlaceholder,
 	};
 
-	private void SyncHint() => SetHint(_input.Text.Length == 0 && !IsComposingNow());
+	private void SyncHint()
+	{
+		SetHint(_input.Text.Length == 0 && !IsComposingNow());
+		RefreshStartEnabled();
+	}
+
+	/// 空草稿没有可提交的内容：开始键置灰，别让人对着一个按了没反应的白色按钮。
+	private void RefreshStartEnabled() =>
+		_startButton.IsEnabled(!string.IsNullOrWhiteSpace(_input.Text) || _pendingImages.Count > 0);
 
 	/// 显隐占位提示。复用同一节点时首次录制的光栅可能留在节点上（与会话 composer 同一个坑），
 	/// 因此每次重新显示都换一枚新实例；换文字时也换新实例。

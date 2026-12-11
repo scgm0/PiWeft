@@ -144,7 +144,11 @@ public sealed partial class MainWindow
 
 		// 原生能力要等后端挂载后才可查询，因此统一在加载、尺寸与状态变化时刷新一次。
 		this.Loaded += UpdateChrome;
-		this.ClientSizeChanged += _ => UpdateChrome();
+		this.ClientSizeChanged += _ =>
+		{
+			UpdateChrome();
+			EnsureRightPanelFits();
+		};
 		this.WindowStateChanged += _ => UpdateChrome();
 		// 回到前台时刷新可见面板：在终端里提交、切分支或拉取之后，不必先手动点刷新。
 		// 只刷当前分段一次，代价是一次 git status。

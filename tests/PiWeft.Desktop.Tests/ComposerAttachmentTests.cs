@@ -31,6 +31,19 @@ public sealed class ComposerAttachmentTests : IDisposable
 	}
 
 	[Fact]
+	public void SendButtonIsDisabledUntilTheDraftHasContent()
+	{
+		using var tab = Tab();
+		Assert.False(tab.SendButtonForTests.IsEnabled);
+
+		tab.SetComposerTextForTests("hello");
+		Assert.True(tab.SendButtonForTests.IsEnabled);
+
+		tab.SetComposerTextForTests("   ");
+		Assert.False(tab.SendButtonForTests.IsEnabled);
+	}
+
+	[Fact]
 	public async Task AttachmentPreviewIsSeparateFromRemovalAndClosesWhenTheTabIsDisposed()
 	{
 		using var tab = Tab();

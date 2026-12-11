@@ -54,6 +54,19 @@ public sealed class WelcomeSurfaceTests
 	}
 
 	[Fact]
+	public void StartButtonIsDisabledUntilThereIsText()
+	{
+		var surface = new WelcomeSurface();
+		Assert.False(surface.StartButton.IsEnabled);
+
+		surface.Input.Text = "补一组测试";
+		Assert.True(surface.StartButton.IsEnabled);
+
+		surface.Input.Text = "   ";
+		Assert.False(surface.StartButton.IsEnabled);
+	}
+
+	[Fact]
 	public void StartButtonSendsWhatEnterWould()
 	{
 		var surface = new WelcomeSurface();

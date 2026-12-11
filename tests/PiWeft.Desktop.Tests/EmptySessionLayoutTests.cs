@@ -116,6 +116,22 @@ public sealed class EmptySessionLayoutTests
 	}
 
 	[Fact]
+	public void NarrowComposerTrimsTheModelInsteadOfOverlappingTheSendButton()
+	{
+		using var session = ConversationPerformanceTests.CreateSession(0);
+		using var tab = new SessionTab(session, [session.Model], "narrow");
+		ConversationPerformanceTests.Layout(tab.View, 480, 720);
+
+		var model = tab.ModelButtonForTests;
+		var send = tab.SendButtonForTests;
+		Assert.True(send.Bounds.Width > 0);
+		// 模型铭牌只许省略，不许盖到发送键上；两条边界可以相接但不能交叉。
+		Assert.True(model.Bounds.Right <= send.Bounds.Left,
+			$"model.Right={model.Bounds.Right}, send.Left={send.Bounds.Left}");
+		Assert.True(send.Bounds.Right <= tab.View.Bounds.Width);
+	}
+
+	[Fact]
 	public void ComposerNeverShowsTheWorkspacePath()
 	{
 		using var session = ConversationPerformanceTests.CreateSession(0);

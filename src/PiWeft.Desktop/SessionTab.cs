@@ -194,6 +194,8 @@ public sealed partial class SessionTab : IDisposable
 	private readonly Button _searchToggle;
 	private readonly Button _modelButton;
 	private readonly TextBlock _modelLabel = new();
+	private Border _sendGroup = null!;
+	private bool _sendEnabled = true;
 	private readonly Button _addButton;
 	private readonly Button _quickMessagesButton;
 	private readonly Button _modeChip;
@@ -509,11 +511,11 @@ public sealed partial class SessionTab : IDisposable
 			.CornerRadius(0).Padding(new Thickness(5, 0, 7, 0))
 			.VerticalAlignment(VerticalAlignment.Center).IsVisible(false)
 			.HoverTip(Strings.SendOptions);
-		var sendGroup = new Border().CornerRadius(AppTheme.RadiusMd).ClipToBounds(true)
+		_sendGroup = new Border().CornerRadius(AppTheme.RadiusMd).ClipToBounds(true)
 			.HorizontalAlignment(HorizontalAlignment.Right).VerticalAlignment(VerticalAlignment.Center)
-			.WithTheme((theme, border) => border.Background = AppTheme.For(theme).Accent)
 			.Child(new StackPanel().Orientation(Orientation.Horizontal)
 				.VerticalAlignment(VerticalAlignment.Center).Children(_sendButton, _sendDivider, _sendMenuButton));
+		ApplySendGroup();
 
 		_addButton = AppIcons.Button("layout-grid", Strings.ComposerAddTitle, ShowComposerAddMenu);
 		_quickMessagesButton = AppIcons.Button("message-square",
@@ -567,6 +569,7 @@ public sealed partial class SessionTab : IDisposable
 		_modelPicker.Closed += FocusComposer;
 		_composerPicker.Closed += FocusComposer;
 		_modelButton = new Button().Ghost().MaxWidth(248).MinHeight(AppTheme.ControlHeightMd)
+			.Padding(new Thickness(6, 0, 6, 0))
 			.Content(_modelLabel.FontSize(AppTheme.FontSizeCaption).PrimaryText())
 			.OnClick(ShowModelPicker);
 
@@ -600,11 +603,15 @@ public sealed partial class SessionTab : IDisposable
 			.Spacing(2)
 			.VerticalAlignment(VerticalAlignment.Center)
 			.HorizontalAlignment(HorizontalAlignment.Right)
-			.Children(_testButton, sendGroup);
+			.Children(_testButton, _sendGroup);
 		// 左右两群按内容取宽、中间吃剩余：三列都按 1*/Auto/1* 分时，左群只拿到
 		// (总宽 − 中群)/2，400 DIP 的对话列里比它自己的自然宽还窄，最后一个图标会被挤到第二行。
 		var toolbar = new Grid().Columns("Auto,1*,Auto")
 			.Children(leftActions.Column(0), centerActions.Column(1), rightActions.Column(2));
+		// 模型铭牌的上限按工具条实际宽度算：左群与右群是固定宽度，思考强度也在中群，
+		// 铭牌只能拿剩下的。按聊天列宽估算会多算两侧留白，窄列里仍会把测试键挤掉一半。
+		toolbar.SizeChanged += args =>
+			_modelButton.MaxWidth(Math.Clamp(args.NewSize.Width - ToolbarModelReserve, 64, 248));
 
 		// 上下文占用条：接近窗口上限时一眼可见。
 		_contextBar.Maximum(100).Height(3).Margin(new Thickness(0, 2, 0, 2));
@@ -1389,6 +1396,21 @@ public sealed partial class SessionTab : IDisposable
 		var action = busy
 			? PrimaryAction.Abort
 			: CanContinueGeneration() ? PrimaryAction.Continue : PrimaryAction.Send;
+		// 空草稿的「发送」按了也不发：把按钮置灰，别让人对着一个没反应的白色按钮点。
+		// 继续生成与中断仍然可用；附件也算内容，图片还没写完时保持可用，点了会提示正在读取。
+		var canSend = action != PrimaryAction.Send || _loadingAttachments > 0 ||
+			_attachments.Count > 0 || !string.IsNullOrWhiteSpace(_composer.Text);
+		if (_sendButton.IsEnabled != canSend)
+		{
+			_sendButton.IsEnabled = canSend;
+		}
+
+		if (_sendEnabled != canSend)
+		{
+			_sendEnabled = canSend;
+			ApplySendGroup();
+		}
+
 		if (action == _primaryAction) return;
 		_primaryAction = action;
 		_sendLabel.Text(action switch
@@ -1400,6 +1422,9 @@ public sealed partial class SessionTab : IDisposable
 		_sendIcon.Source(AppIcons.Get(IconOf(action), AppTheme.TextOnAccent));
 		_sendMenuButton.IsVisible(busy);
 		_sendDivider.IsVisible(busy);
+		// 空闲时没有右段菜单，主按钮自己就是整枚圆角；运行中才削平右缘，让分隔线与
+		// 展开键接成一条。不切圆角的话，禁用态的深灰底会在强调色组底的圆角处漏一圈白边。
+		_sendButton.CornerRadius(busy ? 0 : AppTheme.RadiusMd);
 	}
 
 	private static string IconOf(PrimaryAction action) => action switch
@@ -1450,8 +1475,15 @@ public sealed partial class SessionTab : IDisposable
 		// 进行态条的图标是直接取色的（没进 AppIcons 的角色跟踪表），换肤后要重新取一次；
 		// 清掉 kind 就是让它下一帧按新主题重新上色，而文字那几段已经由角色重上色。
 		_busyKind = null;
+		ApplySendGroup();
 		_terminal?.ApplyTheme();
 	}
+
+	/// 发送组在空草稿时换成安静的中性底：强调色组底会在禁用键四角留一圈亮边，
+	/// 看着仍像一个可点的强调按钮。禁用态不描边，只靠底色和灰字区分。
+	/// 换肤时由 <see cref="ApplyTheme"/> 重新取色。
+	private void ApplySendGroup() =>
+		_sendGroup.Background = _sendEnabled ? AppTheme.Accent : AppTheme.CardBackgroundAlt;
 
 	private void Notify(string message) => Toasts.Show(View, message);
 
@@ -2563,6 +2595,9 @@ public sealed partial class SessionTab : IDisposable
 	/// 低于它时 Grid 的 1* 列分不到左群需要的宽度，WrapPanel 会把尾部的图标单独折到下一行。
 	private const double CompactComposerWidth = 560;
 
+	/// 工具条里除模型铭牌之外的固定宽度：左群四键、右群测试与发送、思考强度与间距。
+	private const double ToolbarModelReserve = 300;
+
 	private void UpdateComposerDensity(double width)
 	{
 		if (_disposed)
@@ -2577,6 +2612,8 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		_compactComposer = compact;
+		// 压缩态把铭牌的内边距收窄，窄工具条里多出几个字的空间；宽列恢复原样。
+		_modelButton.Padding(compact ? new Thickness(2, 0, 2, 0) : new Thickness(6, 0, 6, 0));
 		RefreshPickers();
 	}
 

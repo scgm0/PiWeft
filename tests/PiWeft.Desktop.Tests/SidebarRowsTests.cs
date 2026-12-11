@@ -1,3 +1,5 @@
+using System.Reflection;
+using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using PiWeft.Desktop;
 using Xunit;
@@ -77,6 +79,54 @@ public sealed class SidebarRowsTests
 	}
 
 	[Fact]
+	public void LeftClickOnAProjectRowTogglesThroughTheCallback()
+	{
+		SidebarProjectRow? clicked = null;
+		var view = NewView(project => clicked = project);
+		var row = new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false);
+		view.Bind(row);
+
+		var args = new MouseEventArgs(default, default, MouseButton.Left);
+		InvokeMouseDown(view, args);
+
+		Assert.True(args.Handled);
+		Assert.Same(row, clicked);
+	}
+
+	[Fact]
+	public void RightClickOnAProjectRowOpensTheMenuWithoutToggling()
+	{
+		var menu = 0;
+		var toggles = 0;
+		var view = new SidebarRowView((_, _) => { }, (_, _) => menu++, _ => toggles++);
+		view.Bind(new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false));
+
+		var args = new MouseEventArgs(default, default, MouseButton.Right);
+		InvokeMouseDown(view, args);
+
+		Assert.True(args.Handled);
+		Assert.Equal(1, menu);
+		Assert.Equal(0, toggles);
+	}
+
+	[Fact]
+	public void LeftClickOnASessionRowStillReachesTheTree()
+	{
+		var toggles = 0;
+		var view = NewView(_ => toggles++);
+		view.Bind(Session("会话", status: string.Empty, role: null));
+
+		var args = new MouseEventArgs(default, default, MouseButton.Left);
+		InvokeMouseDown(view, args);
+
+		// 会话行不能拦左键：TreeView 还要靠这次按下选中并打开会话。
+		Assert.False(args.Handled);
+		Assert.Equal(0, toggles);
+	}
+
+	[Fact]
 	public void RelativeTimeStaysCompactForTheMetaColumn()
 	{
 		var now = DateTimeOffset.UtcNow;
@@ -101,7 +151,12 @@ public sealed class SidebarRowsTests
 		Assert.Contains("2 分钟", tooltip, StringComparison.Ordinal);
 	}
 
-	private static SidebarRowView NewView() => new((_, _) => { }, (_, _) => { });
+	private static SidebarRowView NewView(Action<SidebarProjectRow>? projectClick = null) =>
+		new((_, _) => { }, (_, _) => { }, projectClick);
+
+	private static void InvokeMouseDown(SidebarRowView view, MouseEventArgs args) =>
+		typeof(UIElement).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(view.View, [args]);
 
 	private static SidebarSessionRow Session(
 		string title,

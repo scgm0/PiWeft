@@ -118,9 +118,14 @@ internal sealed class SidebarRowView
 	private readonly TextBlock _title;
 	private readonly TextBlock _meta;
 	private bool _hasMeta;
+	private readonly Action<SidebarProjectRow>? _projectClick;
 
-	public SidebarRowView(Action<Button, SidebarRowData> moreClick, Action<FrameworkElement, SidebarRowData> contextMenu)
+	public SidebarRowView(
+		Action<Button, SidebarRowData> moreClick,
+		Action<FrameworkElement, SidebarRowData> contextMenu,
+		Action<SidebarProjectRow>? projectClick = null)
 	{
+		_projectClick = projectClick;
 		_folder = AppIcons.Icon("folder-open", AppStyles.RoleSubtle, 14)
 			.Margin(new Thickness(0, 0, 6, 0))
 			.IsVisible(false);
@@ -185,6 +190,13 @@ internal sealed class SidebarRowView
 			{
 				args.Handled = true;
 				contextMenu(root, data);
+			}
+			else if (args.Button == MouseButton.Left && Data is SidebarProjectRow project && _projectClick is not null)
+			{
+				// 项目行没有「打开」这一步：整行点一下就是展开 / 收起，和左侧的箭头一致。
+				// 不拦下来会落到 TreeView 的选中逻辑，行变灰但什么都不发生。
+				args.Handled = true;
+				_projectClick(project);
 			}
 		});
 		root.MouseEnter += _ => ApplyHover(true);

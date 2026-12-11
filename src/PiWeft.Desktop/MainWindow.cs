@@ -24,6 +24,11 @@ namespace PiWeft.Desktop;
 /// 会话文件与 CLI、pi 完全互通。
 public sealed partial class MainWindow : Window
 {
+	private const double SplitterWidth = 4;
+	private const double SidebarMinMainWidth = 520;
+	private const double MinWindowWidth = 880;
+	private const double MinWindowHeight = 560;
+
 	private readonly string _cwd;
 	private readonly SessionCatalog _catalog = new();
 	private CliArguments _arguments;
@@ -156,7 +161,13 @@ public sealed partial class MainWindow : Window
 		MouseWheel += _ => Diagnostics.NoteInput();
 		foreach (var expandedProject in preference.ExpandedProjects) _expandedProjects.Add(expandedProject);
 		_chatWorkspace = preference.ResolveChatWorkspace();
-		this.Resizable(preference.WindowWidth ?? 1280, preference.WindowHeight ?? 820);
+		// 880 宽是「右侧面板最小 360 + 主区最小 480」的下限；再窄，工具条会叠到发送键上。
+		// 旧偏好里的窗口可能更小，启动时一并抬到下限，别只在尺寸提示里拦住用户拖动。
+		this.Resizable(
+			Math.Max(preference.WindowWidth ?? 1280, MinWindowWidth),
+			Math.Max(preference.WindowHeight ?? 820, MinWindowHeight),
+			minWidth: MinWindowWidth,
+			minHeight: MinWindowHeight);
 		this.Padding(Thickness.Zero);
 		this.AllowDrop();
 		// 窗口本身显式使用内嵌 Regular：默认样式、继承文本与框架对话框都从这里拿到同一张脸。
@@ -431,35 +442,39 @@ public sealed partial class MainWindow : Window
 			_nameBox,
 			_banner.View);
 
-		var git = AppIcons.Button("git-branch", Strings.Git, ShowGitPanel, size: AppIcons.ToolbarSize);
-		var palette = AppIcons.Button("terminal", Strings.PaletteButton, () => _palette?.Toggle(this), size: AppIcons.ToolbarSize);
-		var theme = AppIcons.Button("contrast", Strings.ToggleTheme, ToggleTheme, size: AppIcons.ToolbarSize);
-		var settings = AppIcons.Button("settings", Strings.Settings, OpenSettingsDialog, size: AppIcons.ToolbarSize);
-
 		// 底部工具行：图标 + 小字标签（命令面板/Git/设置/主题），参照 Codex 桌面端的安静页脚。
-		static StackPanel FooterItem(string label, Button button)
+		// 整块是一个按钮：图标与标签都能点，悬停高亮也覆盖整格；以前只有 20 DIP 的图标可点，
+		// 标签看得见却不响应，是页脚最容易踩空的地方。
+		static Button FooterItem(string label, string icon, string tip, Action onClick)
 		{
-			// 按钮收窄一档（图标本身不变）：内容窄了，格间才有余量留给间距。
-			button.Padding(new Thickness(6, 4, 6, 4));
-			return new StackPanel()
-				.Spacing(2)
-				.HorizontalAlignment(HorizontalAlignment.Center)
-				.Children(button.HorizontalAlignment(HorizontalAlignment.Center),
-					new TextBlock().Text(label).FontSize(11).SubtleText()
-						.HorizontalAlignment(HorizontalAlignment.Center));
+			var image = AppIcons.Icon(icon, AppStyles.RoleSubtle, AppIcons.ToolbarSize)
+				.HorizontalAlignment(HorizontalAlignment.Center);
+			return new Button().Ghost()
+				.HorizontalAlignment(HorizontalAlignment.Stretch)
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Padding(new Thickness(5, 3, 5, 3))
+				.MinWidth(38)
+				.Content(new StackPanel()
+					.Spacing(2)
+					.HorizontalAlignment(HorizontalAlignment.Center)
+					.Children(image,
+						new TextBlock().Text(label).FontSize(AppTheme.FontSizeMicro).SubtleText()
+							.HorizontalAlignment(HorizontalAlignment.Center)))
+				.HoverTip(tip)
+				.OnClick(onClick);
 		}
 
-		// 页脚入口：四个内容列按各自宽度排（文字不被裁），剩余宽度由三个弹性列平分；
-		// 侧栏越宽间距越大，越窄越小，入口本身始终完整。侧栏折叠入口移到标题栏。
+		// 页脚入口四等分：侧栏 200 DIP 时每格仍有 44 DIP，两字标签不裁；
+		// 整格都能点，悬停底色也落在同一块上。侧栏折叠入口移到标题栏。
 		var sidebarFooter = new Border()
 			.BorderBrush(AppTheme.BorderSubtle).BorderThickness(new Thickness(0, 1, 0, 0))
 			.Margin(new Thickness(0, AppTheme.Space2, 0, 0))
 			.Padding(new Thickness(0, AppTheme.Space2, 0, 0))
-			.Child(new Grid().Columns("auto,*,auto,*,auto,*,auto").Children(
-				FooterItem(Strings.PaletteButton, palette).Column(0),
-				FooterItem(Strings.SidebarGit, git).Column(2),
-				FooterItem(Strings.ToggleTheme, theme).Column(4),
-				FooterItem(Strings.Settings, settings).Column(6)));
+			.Child(new UniformGrid { Columns = 4 }.Children(
+				FooterItem(Strings.PaletteButton, "terminal", Strings.PaletteButton, () => _palette?.Toggle(this)),
+				FooterItem(Strings.SidebarGit, "git-branch", Strings.Git, ShowGitPanel),
+				FooterItem(Strings.ToggleTheme, "contrast", Strings.ToggleTheme, ToggleTheme),
+				FooterItem(Strings.Settings, "settings", Strings.Settings, OpenSettingsDialog)));
 
 		// 列表要吃掉剩余高度，所以这里用 DockPanel；StackPanel 会把 ListBox 压成内容高度。
 		var sidebar = _sidebar = new Border()
@@ -531,7 +546,7 @@ public sealed partial class MainWindow : Window
 		var mainColumn = new DockPanel().LastChildFill()
 			.Children(BuildMainTitleBar().DockTop(), main);
 
-		_panelSplit = new SplitPanel().Horizontal().SplitterThickness(4)
+		_panelSplit = new SplitPanel().Horizontal().SplitterThickness(SplitterWidth)
 			.MinFirst(AppTheme.MinChatWidth)
 			.MinSecond(AppTheme.RightPanelMinWidth)
 			.MaxSecond(AppTheme.RightPanelMaxWidth)
@@ -544,8 +559,8 @@ public sealed partial class MainWindow : Window
 		_sidebarPreferred = !preference.SidebarCollapsed;
 		_sidebarColumn.IsVisible(_sidebarPreferred);
 		UpdateSidebarChrome();
-		_workspace = new SplitPanel().Horizontal().SplitterThickness(4)
-			.MinFirst(200).MinSecond(520)
+		_workspace = new SplitPanel().Horizontal().SplitterThickness(SplitterWidth)
+			.MinFirst(200).MinSecond(SidebarMinMainWidth)
 			.FirstLength(GridLength.Pixels(preference.SidebarWidth))
 			.SecondLength(GridLength.Stars(1)).First(sidebarColumn).Second(_panelSplit)
 			.FlatSplitter();
@@ -3189,6 +3204,33 @@ public sealed partial class MainWindow : Window
 
 	private void ToggleRightPanel() => SetRightPanel(_panelHost?.IsVisible != true);
 
+	/// 右侧面板打开时至少给主区留 <see cref="AppTheme.MinChatWidth"/>：
+	/// 三列并排塞不下时，面板会被压成窄条、输入区只剩几个图标。窗口宽度不够就先不开，
+	/// 让用户收起侧栏或加宽窗口，比开出一块挤坏的界面好。
+	internal static bool FitsRightPanel(double clientWidth, double sidebarWidth) =>
+		clientWidth > 0 && clientWidth - sidebarWidth - SplitterWidth >= AppTheme.MinChatWidth + AppTheme.RightPanelMinWidth;
+
+	private bool RightPanelFits()
+	{
+		var sidebar = _sidebarColumn.IsVisible
+			? (_workspace.FirstLength.IsAbsolute ? _workspace.FirstLength.Value : AppTheme.SidebarWidth)
+			: 0;
+		return FitsRightPanel(ClientSize.Width, sidebar);
+	}
+
+	private void EnsureRightPanelFits()
+	{
+		// 最小化/隐藏时客户区会变成 0：那不是「窗口变窄」，别顺手把面板关掉。
+		if (WindowState == WindowState.Minimized || ClientSize.Width <= 0 ||
+			_panelHost?.IsVisible != true || RightPanelFits())
+		{
+			return;
+		}
+
+		SetRightPanel(open: false);
+		Toasts.Show(this, Strings.RightPanelAutoClosed);
+	}
+
 	private void SetRightPanel(bool open, RightPanelSection? section = null)
 	{
 		if (CurrentTab() is not { } tab || !_sessionPanels.TryGetValue(tab, out var panel))
@@ -3198,6 +3240,12 @@ public sealed partial class MainWindow : Window
 
 		if (open)
 		{
+			if (!RightPanelFits())
+			{
+				Toasts.Show(this, Strings.RightPanelTooNarrow);
+				return;
+			}
+
 			// 首次展开时才创建视图：默认收起，文件与 Git 都只在需要时读盘。
 			panel.Show(section ?? panel.Section);
 		}
@@ -3244,6 +3292,12 @@ public sealed partial class MainWindow : Window
 			// 面板里的 diff 是窗口级浮层，不随面板隐藏：切会话或收起面板时一并收掉。
 			if (!visible) panel.HideOverlays();
 		}
+
+		// 面板开着时抬高侧栏列的最小剩余宽度：把侧栏往右拖到放不下之前就停住，
+		// 不靠窗口尺寸事件补救一次已经挤坏的布局。
+		_workspace.MinSecond(open
+			? AppTheme.MinChatWidth + AppTheme.RightPanelMinWidth + SplitterWidth
+			: SidebarMinMainWidth);
 
 		if (_panelHost.IsVisible != open)
 		{
@@ -3294,6 +3348,7 @@ public sealed partial class MainWindow : Window
 		var sidebarAllowed = entry is null or SessionTab;
 		_sidebarColumn.IsVisible(_sidebarPreferred && sidebarAllowed);
 		UpdateSidebarChrome();
+		EnsureRightPanelFits();
 	}
 
 	private void UpdateSidebarChrome()

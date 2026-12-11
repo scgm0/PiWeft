@@ -7,6 +7,10 @@ public sealed record PaletteCommand(string Title, string Detail, Action Run);
 
 public sealed class CommandPalette
 {
+	private const double ScrollMaxHeight = 360;
+	// 顶/底外边距、内边距、标题与搜索行占掉的高度；小窗里从结果区扣，保住脚注。
+	private const double ChromeHeight = 240;
+
 	private const double RowHeight = 54;
 	private readonly Func<IReadOnlyList<PaletteCommand>> _commands;
 	private readonly TextBox _query;
@@ -77,20 +81,28 @@ public sealed class CommandPalette
 		var queryHost = new Grid().Children(_query, _hint);
 
 		_results.Spacing(2);
-		_scroll = new ScrollViewer().SmoothScrolling().Content(_results).AutoVerticalScroll().NoHorizontalScroll().MaxHeight(360);
-		var content = new StackPanel().Spacing(AppTheme.Space2);
+		_scroll = new ScrollViewer().SmoothScrolling().Content(_results).AutoVerticalScroll().NoHorizontalScroll()
+			.AutoHideScrollBars(true).MaxHeight(ScrollMaxHeight);
+		// DockPanel 让结果区吃掉剩余高度，矮窗口里脚注与计数行不会被顶出卡片。
+		var content = new DockPanel().LastChildFill();
 		if (title is not null)
 		{
 			content.Children(new DockPanel().LastChildFill().Children(
 				AppIcons.Button("x", Strings.Cancel, Hide).DockRight(),
-				new TextBlock().Text(title).FontSize(AppTheme.FontSizeControl).FontWeight(FontWeight.Bold).PrimaryText()));
+				new TextBlock().Text(title).FontSize(AppTheme.FontSizeControl).FontWeight(FontWeight.Bold).PrimaryText())
+				.DockTop().Margin(new Thickness(0, 0, 0, AppTheme.Space2)));
 		}
 
-		content.Children(queryHost, _scroll);
+		var footer = new StackPanel().Spacing(2).Children(
+			new TextBlock().Text(Strings.PaletteHelp).FontSize(AppTheme.FontSizeMicro).SubtleText());
 		if (countText is not null)
 		{
-			content.Children(_count.FontSize(AppTheme.FontSizeMicro).SubtleText());
+			footer.Children(_count.FontSize(AppTheme.FontSizeMicro).SubtleText());
 		}
+
+		content.Children(queryHost.DockTop().Margin(new Thickness(0, 0, 0, AppTheme.Space2)),
+			footer.DockBottom().Margin(new Thickness(0, AppTheme.Space2, 0, 0)),
+			_scroll);
 
 		var panel = new Border()
 			.StyleName(AppStyles.Card)
@@ -131,6 +143,8 @@ public sealed class CommandPalette
 			return;
 		}
 
+		// 结果区跟着窗口高度收缩：小窗里别把脚注和计数行顶出屏幕。
+		_scroll.MaxHeight(Math.Clamp(window.ClientSize.Height - ChromeHeight, RowHeight, ScrollMaxHeight));
 		// 一次打开只取一次快照，输入每个字符无需重新发现技能或构造命令闭包。
 		_all = _commands();
 		_query.Text = string.Empty;

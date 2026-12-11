@@ -55,6 +55,7 @@ public static partial class Strings
 	public const string SessionsScanning = "正在读取会话列表…";
 	public const string DismissNotice = "关闭提示";
 	public const string SessionSearch = "搜索会话";
+	public const string SessionSearchHelp = "↑↓ 选择 · Enter 打开 · Esc 收起";
 	public static string EnvironmentFallback(string cwd, string reason) => $"目录 {cwd} 的环境不可用（{reason}），已回退到启动环境。";
 	public const string NoMatches = "没有匹配的会话。";
 	public const string ContentHit = "内容命中";
@@ -128,6 +129,7 @@ public static partial class Strings
 	public const string ToggleTheme = "主题";
 	public const string PalettePlaceholder = "输入命令名或关键字…";
 	public const string PaletteNoMatch = "没有匹配的命令。";
+	public const string PaletteHelp = "↑↓ 选择 · Enter 运行 · Esc 收起";
 	public const string ThemeLight = "浅色";
 	public const string ThemeDark = "深色";
 	public const string ThemeSystem = "跟随系统";

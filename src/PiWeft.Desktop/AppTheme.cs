@@ -142,7 +142,7 @@ public static class AppTheme
 	public const double RightPanelMinWidth = 360;
 	public const double RightPanelMaxWidth = 720;
 
-	public const double MinChatWidth = 400;
+	public const double MinChatWidth = 480;
 
 	public const double TerminalDockHeight = 260;
 	public const double TerminalDockMinHeight = 140;

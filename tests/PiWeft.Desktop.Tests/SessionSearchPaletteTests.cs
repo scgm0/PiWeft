@@ -101,7 +101,7 @@ public sealed class SessionSearchPaletteTests
 		Assert.Equal(["json-i-18n"], palette.Matches.Select(static item => item.Name));
 		var titles = Find<TextBlock>(palette.View).Select(static text => text.Text)
 			.Where(static text => text.Length > 0).ToArray();
-		Assert.Equal(["Esc", Strings.SessionSearch, "json-i-18n", "/work/godot"], titles);
+		Assert.Equal(["Esc", Strings.SessionSearch, Strings.SessionSearchHelp, "json-i-18n", "/work/godot"], titles);
 
 		Press(query, Key.Enter);
 		Assert.Same(Catalog[1], opened);

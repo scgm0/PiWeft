@@ -41,6 +41,10 @@ public sealed partial class SessionTab
 
 	internal Button ModelButtonForTests => _modelButton;
 
+	internal Button SendButtonForTests => _sendButton;
+
+	internal void SetComposerTextForTests(string text) => _composer.Text = text;
+
 	internal ComposerPicker ComposerPickerForTests => _composerPicker;
 
 	/// 模式 chip 的可见文案；隐藏时返回 null。

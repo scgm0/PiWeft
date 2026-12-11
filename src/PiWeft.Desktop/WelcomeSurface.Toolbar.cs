@@ -561,6 +561,7 @@ internal sealed partial class WelcomeSurface
 		if (_pendingImages.Count == 0)
 		{
 			_attachmentBar.IsVisible(false);
+			RefreshStartEnabled();
 			return;
 		}
 
@@ -589,6 +590,7 @@ internal sealed partial class WelcomeSurface
 		}
 
 		_attachmentBar.IsVisible(true);
+		RefreshStartEnabled();
 	}
 
 	private void DisposeComposerPopups()

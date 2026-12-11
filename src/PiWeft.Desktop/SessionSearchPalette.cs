@@ -10,6 +10,9 @@ public sealed class SessionSearchPalette
 {
 	private const double RowHeight = 50;
 	private const double PanelWidth = 640;
+	private const double ScrollMaxHeight = 420;
+	// 顶/底外边距、内边距、搜索行与脚注大致占掉的高度；小窗里从结果区里扣，别把脚注顶出屏幕。
+	private const double ChromeHeight = 216;
 	// 结果列表不是虚拟化控件（每行都是带 hover 提示的按钮）：会话很多时只铺有界的一段，
 	// 剩下的靠继续输入缩小范围。这与 PiDeck 的有界结果列表一致，避免一次搜索构造上千行。
 	private const int MaxRows = 200;
@@ -106,15 +109,24 @@ public sealed class SessionSearchPalette
 
 		_results.Spacing(2);
 		_scroll = new ScrollViewer().SmoothScrolling().Content(_results).AutoVerticalScroll().NoHorizontalScroll()
-			.MaxHeight(420);
+			.AutoHideScrollBars(true).MaxHeight(ScrollMaxHeight);
 		_status.FontSize(AppTheme.FontSizeCaption).MutedText().IsVisible(false);
+		var help = new TextBlock().Text(Strings.SessionSearchHelp)
+			.FontSize(AppTheme.FontSizeMicro).SubtleText();
 
+		var footer = new StackPanel().Spacing(2).Children(_status, help)
+			.DockBottom().Margin(new Thickness(0, AppTheme.Space3, 0, 0));
 		var panel = new Border()
 			.StyleName(AppStyles.Card)
 			.CornerRadius(AppTheme.RadiusMd)
 			.WithTheme((theme, border) => border.BorderBrush = AppTheme.For(theme).Border)
 			.Padding(new Thickness(AppTheme.Space3))
-			.Child(new StackPanel().Spacing(AppTheme.Space3).Children(searchRow, _scroll, _status));
+			// 用 DockPanel 而不是 StackPanel：窗口矮时结果区收缩、脚注留在卡片里，
+			// StackPanel 不会压缩子项，脚注会溢出到卡片外面。
+			.Child(new DockPanel().LastChildFill().Children(
+				searchRow.DockTop().Margin(new Thickness(0, 0, 0, AppTheme.Space3)),
+				footer,
+				_scroll));
 
 		// 空白处的透明捕获层只负责收起；卡片在其上，不受影响。
 		View = new Grid().IsVisible(false).Children(
@@ -149,6 +161,8 @@ public sealed class SessionSearchPalette
 
 		_query.Text = string.Empty;
 		_hint.IsVisible(true);
+		// 结果区跟着窗口高度收缩：固定 420 时，560 高的窗口会把脚注和最后一行裁掉。
+		_scroll.MaxHeight(Math.Clamp(window.ClientSize.Height - ChromeHeight, RowHeight, ScrollMaxHeight));
 		// 每次打开重新装全量列表：侧栏刷新后旧列表里的预览与修改时间已经不对了。
 		_everySessionRows = null;
 		_window = window;

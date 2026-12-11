@@ -21,6 +21,8 @@ public static partial class Strings
 
 	public const string OpenRightPanel = "打开右侧边栏";
 	public const string CloseRightPanel = "关闭右侧边栏";
+	public const string RightPanelTooNarrow = "窗口太窄，右侧面板会把对话区挤得没法读。先收起侧栏或加宽窗口。";
+	public const string RightPanelAutoClosed = "窗口太窄，已收起右侧面板。收起侧栏或加宽窗口后可再次打开。";
 	public const string RightPanel = "右侧边栏";
 	public const string SessionList = "项目";
 	public const string SettingsHint = "管理外观、快捷键和运行环境；模型与认证在配置管理中。";
@@ -81,7 +83,7 @@ public static partial class Strings
 	public const string SessionMenuUnpin = "取消置顶";
 	public const string SessionMenuReveal = "打开所在文件夹";
 	public const string ProjectMenuRemove = "移除";
-	public const string ProjectMenuReveal = "查看文件";
+	public const string ProjectMenuReveal = "在文件管理器中打开";
 	public const string ProjectMenuNewTask = "新建任务";
 	public const string ProjectMenuPin = "置顶项目";
 	public const string ProjectMenuUnpin = "取消置顶";
