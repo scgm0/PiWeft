@@ -308,7 +308,7 @@ public sealed record ImageContent : ContentBlock
 		}
 		catch (FormatException)
 		{
-			// 外部写进来的 non-canonical base64（空白、缺填充）不认；保留原字符串，
+			// 解不开的 base64（缺填充、非法字符）不认；保留原字符串，
 			// 写回会话时仍按原文输出，不替用户改写历史。
 			bytes = [];
 			return false;

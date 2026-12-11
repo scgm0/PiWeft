@@ -470,23 +470,34 @@ public sealed partial class SessionManager
 		}
 	}
 
+	/// 把一条条目里的图片读回常驻字节。返回 false 表示有图读不到。
+	private static bool MaterializeImages(SessionEntry entry)
+	{
+		if (FindImages(entry) is not { } images)
+		{
+			return true;
+		}
+
+		foreach (var image in images)
+		{
+			if (image.IsLazy && !image.MaterializeBytes())
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	/// 把 source 里带 loader 的图片读回常驻字节。重写会改变偏移，旧 loader 失效前
 	/// 必须先拿到数据；任何一张读不到都抛出，让调用方保留原文件。
 	private void MaterializeImages(IReadOnlyList<SessionLine> source)
 	{
 		foreach (var item in source)
 		{
-			if (item is not SessionEntry entry || FindImages(entry) is not { } images)
+			if (item is SessionEntry entry && !MaterializeImages(entry))
 			{
-				continue;
-			}
-
-			foreach (var image in images)
-			{
-				if (image.IsLazy && !image.MaterializeBytes())
-				{
-					throw new IOException($"Cannot rewrite session: image data is unreadable: {SessionFile}");
-				}
+				throw new IOException($"Cannot rewrite session: image data is unreadable: {SessionFile}");
 			}
 		}
 	}

@@ -134,6 +134,57 @@ public class SessionTruncateForResendTests : IDisposable
 	}
 
 	[Fact]
+	public void CarriedImageStaysReadableAfterTruncateForResend()
+	{
+		var manager = SessionManager.Create(_root, SessionDir);
+		var payload = new byte[64 * 1024];
+		var abandoned = new byte[64 * 1024];
+		Random.Shared.NextBytes(payload);
+		Random.Shared.NextBytes(abandoned);
+		manager.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([
+				new TextContent { Text = "看图" },
+				ImageContent.FromBytes(payload, "image/png"),
+			]),
+		});
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "fixture",
+			Provider = "fixture",
+			Model = "fixture-model",
+			Content = [new TextContent { Text = "answer" }, ImageContent.FromBytes(abandoned, "image/png")],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+		});
+
+		// 桌面端「编辑重发」：图片块从投影里带回来（按需读文件），随后这条提问被改成墓碑。
+		var reopened = SessionManager.Open(manager.SessionFile!, SessionDir);
+		var images = reopened.BuildProjectedMessages()
+			.Select(static message => message switch
+			{
+				UserMessage user => user.Content,
+				AssistantMessage assistant => MessageContent.FromBlocks(assistant.Content),
+				_ => MessageContent.Empty,
+			})
+			.SelectMany(static content => content.Blocks ?? [])
+			.OfType<ImageContent>()
+			.ToArray();
+		var carried = images[0];
+		var dropped = images[1];
+		Assert.True(carried.IsLazy);
+		Assert.True(dropped.IsLazy);
+
+		reopened.TruncateForResend(reopened.Entries.OfType<SessionMessageEntry>().First().Id);
+
+		// 重发时这张图还要再发一次：截断不能让调用方手里的图片失效。
+		Assert.True(carried.TryGetByteArray(out var bytes));
+		Assert.Equal(payload, bytes);
+		// 死分支里的图没有人再持有，不跟着读进内存：截断的代价不随被放弃的图像数量增长。
+		Assert.True(dropped.IsLazy);
+	}
+
+	[Fact]
 	public void TruncatingAnEntryOutsideTheActiveBranchIsRejected()
 	{
 		var (manager, _, _, second) = BuildSession(SessionDir);

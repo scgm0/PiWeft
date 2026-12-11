@@ -384,6 +384,11 @@ public sealed partial class SessionManager
 			return 0;
 		}
 
+		// 被截断的提问会变成墓碑，图块的按需 loader 随即失效。「编辑重发」要把这条提问的图
+		// 再发一次，所以先把它的字节读回内存；死分支里其余图片没有人再持有，不读。
+		// 读不到不拦截断：这张图本就要跟着旧分支从会话里消失。
+		MaterializeImages(target);
+
 		// 先落盘再换内存视图：写失败时抛出去，会话保持原样，避免「内存已截断、文件没变」。
 		RewriteFile(rewritten);
 		_fileEntries.Clear();

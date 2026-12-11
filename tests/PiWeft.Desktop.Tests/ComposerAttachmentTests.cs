@@ -96,6 +96,43 @@ public sealed class ComposerAttachmentTests : IDisposable
 	}
 
 	[Fact]
+	public async Task EditAndResendSendsTheOriginalImageAgain()
+	{
+		// 持久化会话：图片落盘后按需读取，编辑重发截断时行偏移会变。
+		var model = FakeStreams.Model() with { Input = ["text", "image"] };
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root, Model = model, StreamFn = (streamModel, _, _) => FakeStreams.Text(streamModel, "seen"),
+			Session = manager, Skills = [],
+		});
+		using var tab = new SessionTab(session, [model], "test");
+
+		var image = Path.Combine(_root, "photo.png");
+		File.WriteAllBytes(image, OnePixelPng());
+		await tab.AddFilesAsync([image]);
+		tab.SetExtensionText("look");
+		tab.SendFromShortcut();
+		await tab.PendingSend.WaitAsync(TimeSpan.FromSeconds(5));
+		tab.RenderForTests();
+		ConversationPerformanceTests.Layout(tab);
+
+		ImagePreviewTests.Click(Find<Button>(tab.View).Single(button => HoverHints.Text(button) == Strings.EditAndResend));
+		Assert.Equal("look", tab.ComposerText);
+
+		tab.SetExtensionText("look again");
+		tab.SendFromShortcut();
+		await tab.PendingSend.WaitAsync(TimeSpan.FromSeconds(5));
+
+		var resent = session.Session.BuildProjectedMessages().OfType<UserMessage>().Last();
+		var blocks = resent.Content.Blocks!;
+		Assert.DoesNotContain(blocks.OfType<TextContent>(), text => text.Text.Contains("Image omitted", StringComparison.Ordinal));
+		var block = Assert.Single(blocks.OfType<ImageContent>());
+		Assert.True(block.TryGetByteArray(out var bytes));
+		Assert.Equal(OnePixelPng(), bytes);
+	}
+
+	[Fact]
 	public void ComposerNegotiatesCopyBeforeNativeDataIsAvailable()
 	{
 		using var tab = Tab();
