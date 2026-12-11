@@ -135,7 +135,7 @@ public sealed partial class MainWindow
 			Add(pinned ? Strings.ProjectMenuUnpin : Strings.ProjectMenuPin, () => ToggleProjectPin(cwd));
 		}
 
-		Add(Strings.ProjectMenuNewTask, () => NewSessionIn(cwd));
+		Add(Strings.ProjectMenuNewSession, () => NewSessionIn(cwd));
 		if (cwd.Length > 0)
 		{
 			Add(Strings.ProjectMenuReveal, () => OpenDirectory(cwd));

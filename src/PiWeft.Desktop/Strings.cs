@@ -36,7 +36,7 @@ public static partial class Strings
 
 	public static string ModelCapabilities(PiWeft.Ai.Model model) =>
 		$"{model.Provider} · {ModelMeta(model)}";
-	public const string NewSession = "新建";
+	public const string NewSession = "新建会话";
 
 	public const string NewSessionInWorktree = "在新隔离副本中新建会话";
 
@@ -51,7 +51,7 @@ public static partial class Strings
 	public const string SelectSessionFirst = "请先在左侧选择一个会话。";
 	public static string DeleteConfirm(string name) => $"把会话「{name}」移到 .trash 目录？文件会被保留，可手动恢复。";
 	public static string Deleted(string path) => $"已移动到 {path}";
-	public const string NoSessions = "此目录下暂无会话，点「新建」开始一个。";
+	public const string NoSessions = "此目录下暂无会话，点「新建会话」开始一个。";
 	public const string SessionsScanning = "正在读取会话列表…";
 	public const string DismissNotice = "关闭提示";
 	public const string SessionSearch = "搜索会话";
@@ -1247,7 +1247,7 @@ public static partial class Strings
 	public static string GitRemovedLines(int removed) => $"−{removed}";
 	public static string FilterMatches(int matched, int total) => $"{matched} / {total} 条匹配";
 	public const string CloseTab = "关闭";
-	public const string NoOpenSession = "从左侧选择一个会话，或点「新建」开始。";
+	public const string NoOpenSession = "从左侧选择一个会话，或点「新建会话」开始。";
 
 	// 聊天行
 	public const string RoleUser = "你";

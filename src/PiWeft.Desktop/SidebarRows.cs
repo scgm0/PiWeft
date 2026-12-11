@@ -182,7 +182,7 @@ internal sealed class SidebarRowView
 		// 项目行右缘常显的「+」：项目是新会话的主要落点，藏在右键菜单里等于没有入口。
 		// 只对项目行出现；会话行的新建入口在顶部「新建」。
 		Button newSession = null!;
-		newSession = AppIcons.Button("plus", Strings.ProjectMenuNewTask,
+		newSession = AppIcons.Button("plus", Strings.ProjectMenuNewSession,
 				() =>
 				{
 					if (Data is SidebarProjectRow project) _newSessionClick?.Invoke(project);

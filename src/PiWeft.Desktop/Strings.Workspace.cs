@@ -69,11 +69,11 @@ public static partial class Strings
 
 	// 空态拆成标题与说明两行：整句在窄侧栏里会从逗号处折行，标点落到下一行行首。
 	public const string ChatsEmptyTitle = "还没有对话";
-	public const string ChatsEmptyHint = "不属于任何项目的聊天放这里。\n点「新建」开始一个。";
+	public const string ChatsEmptyHint = "不属于任何项目的聊天放这里。\n点「新建会话」开始一个。";
 	public static string ChatWorkspaceFailed(string reason) => $"无法使用聊天目录：{reason}";
 	public const string AddProject = "添加项目";
 	public const string ProjectsEmptyTitle = "还没有项目";
-	public const string ProjectsEmptyHint = "点上方「添加项目」选一个文件夹，\n之后可在它下面新建任务。";
+	public const string ProjectsEmptyHint = "点上方「添加项目」选一个文件夹，\n之后可在它下面新建会话。";
 	public static string ProjectAdded(string name) => $"项目已添加：{name}";
 	public const string ProjectChatWorkspace = "聊天目录属于「对话」分段，不能添加为项目。";
 	public static string ProjectRemoveFailed(string reason) => $"移除项目失败：{reason}";
@@ -84,7 +84,7 @@ public static partial class Strings
 	public const string SessionMenuReveal = "打开所在文件夹";
 	public const string ProjectMenuRemove = "移除";
 	public const string ProjectMenuReveal = "在文件管理器中打开";
-	public const string ProjectMenuNewTask = "新建任务";
+	public const string ProjectMenuNewSession = "新建会话";
 
 	/// 项目行右缘的常显「+」：悬停才出现会让用户在选加号时误点其他入口。
 	public static string ProjectNewSession(string name) => $"在「{name}」新建会话";
