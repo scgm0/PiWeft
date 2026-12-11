@@ -85,6 +85,9 @@ public static partial class Strings
 	public const string ProjectMenuRemove = "移除";
 	public const string ProjectMenuReveal = "在文件管理器中打开";
 	public const string ProjectMenuNewTask = "新建任务";
+
+	/// 项目行右缘的常显「+」：悬停才出现会让用户在选加号时误点其他入口。
+	public static string ProjectNewSession(string name) => $"在「{name}」新建会话";
 	public const string ProjectMenuPin = "置顶项目";
 	public const string ProjectMenuUnpin = "取消置顶";
 	public static string ProjectPinned(string name) => $"已置顶项目「{name}」。";

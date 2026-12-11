@@ -50,7 +50,8 @@ public sealed partial class MainWindow
 			var view = new SidebarRowView(
 				(button, data) => ShowRowMenu(button, data),
 				(element, data) => ShowRowMenu(element, data),
-				ToggleProjectRow);
+				ToggleProjectRow,
+				NewSessionInProject);
 			context.Register("row", view.View);
 			return view.View;
 		}, (row, node, _, context) =>
@@ -335,6 +336,26 @@ public sealed partial class MainWindow
 				return;
 			}
 		}
+	}
+
+	/// 项目行的「+」：直接在该项目里开一个草稿会话。
+	/// 新建前先记下展开状态：折叠的分组里建完仍收起，看起来像没建上。
+	private void NewSessionInProject(SidebarProjectRow project)
+	{
+		if (project.Cwd.Length == 0)
+		{
+			NewSessionIn(_cwd);
+			return;
+		}
+
+		var node = _sessionNodes.FirstOrDefault(item =>
+			item.Tag is SidebarProjectRow row && SessionGroups.SamePath(row.Cwd, project.Cwd));
+		if (node is not null)
+		{
+			RememberProjectExpanded(node, expanded: true);
+		}
+
+		NewSessionIn(project.Cwd);
 	}
 
 	private void NewChatSession()

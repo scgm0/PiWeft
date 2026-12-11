@@ -79,6 +79,100 @@ public sealed class SidebarRowsTests
 	}
 
 	[Fact]
+	public void ProjectRowOffersANewSessionButtonAndSessionsDoNot()
+	{
+		var view = new SidebarRowView((_, _) => { }, (_, _) => { }, _ => { }, _ => { });
+		view.Bind(new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false));
+		Assert.True(view.NewSessionVisible);
+
+		view.Bind(Session("会话", status: string.Empty, role: null));
+		Assert.False(view.NewSessionVisible);
+	}
+
+	[Fact]
+	public void NewSessionButtonIsTheHitTargetAtTheRowRightEdge()
+	{
+		var view = new SidebarRowView((_, _) => { }, (_, _) => { }, _ => { }, _ => { });
+		view.Bind(new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false));
+		ConversationPerformanceTests.Layout(view.View, 250, 36);
+		var button = view.NewSessionButton;
+		var bounds = (Rect)typeof(UIElement).GetMethod("GetBoundsInRoot", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(button, null)!;
+		Assert.True(bounds.Width > 0 && bounds.Height > 0, $"button bounds={bounds}");
+		var hit = view.View.HitTest(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
+		Assert.True(ReferenceEquals(hit, button) || ReferenceEquals(hit, button.Content), $"hit={hit?.GetType().Name}");
+	}
+
+	[Fact]
+	public void TreeViewRowKeepsTheNewSessionButtonHitTestable()
+	{
+		SidebarRowView? rowView = null;
+		var project = new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false);
+		var tree = new TreeView();
+		tree.ItemsLayout = new RowsLayout { ItemHeight = 36 };
+		tree.ItemTemplate<TreeViewNode>(context =>
+		{
+			var view = new SidebarRowView((_, _) => { }, (_, _) => { }, _ => { }, _ => { });
+			rowView = view;
+			context.Register("row", view.View);
+			return view.View;
+		}, (_, node, _, context) =>
+		{
+			if (node.Tag is SidebarRowData data &&
+				context.Get<FrameworkElement>("row") is { Tag: SidebarRowView view })
+			{
+				view.Bind(data);
+			}
+		});
+		tree.ItemsSource([new TreeViewNode(project.Title, [], project)]);
+		ConversationPerformanceTests.Layout(tree, 250, 200);
+
+		Assert.NotNull(rowView);
+		var button = rowView.NewSessionButton;
+		var bounds = (Rect)typeof(UIElement).GetMethod("GetBoundsInRoot", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(button, null)!;
+		var hit = tree.HitTest(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
+		Assert.True(ReferenceEquals(hit, button) || ReferenceEquals(hit, button.Content),
+			$"bounds={bounds} hit={hit?.GetType().Name}");
+	}
+
+	[Fact]
+	public void NarrowProjectRowDropsTheCountButKeepsTheNewSessionButton()
+	{
+		var view = new SidebarRowView((_, _) => { }, (_, _) => { }, _ => { }, _ => { });
+		view.Bind(new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false));
+
+		view.ApplyCompactWidth(150);
+		Assert.True(view.MetaText.Length > 0);
+		Assert.False(view.MetaVisible);
+		Assert.True(view.NewSessionVisible);
+
+		view.ApplyCompactWidth(250);
+		Assert.True(view.MetaVisible);
+	}
+
+	[Fact]
+	public void NewSessionButtonUsesTheProjectAndDoesNotToggleTheRow()
+	{
+		SidebarProjectRow? created = null;
+		var toggles = 0;
+		var view = new SidebarRowView((_, _) => { }, (_, _) => { }, _ => toggles++, project => created = project);
+		var row = new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false);
+		view.Bind(row);
+
+		typeof(Button).GetMethod("RaiseClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(view.NewSessionButton, null);
+
+		Assert.Same(row, created);
+		Assert.Equal(0, toggles);
+	}
+
+	[Fact]
 	public void LeftClickOnAProjectRowTogglesThroughTheCallback()
 	{
 		SidebarProjectRow? clicked = null;

@@ -110,22 +110,31 @@ internal sealed class SidebarRowView
 
 	private const double DotSize = 6;
 
+	/// 行内容窄于这个宽度时，项目行让计数列先让位给标题与「+」；
+	/// 会话行的时间/状态仍保留，计数对项目名更不重要。
+	private const double CompactMetaBelow = 190;
+
 	private readonly DockPanel _root;
 	private readonly Button _more;
+	private readonly Button _newSession;
 	private readonly Image _folder;
 	private readonly Image _pin;
 	private readonly Border _dot;
 	private readonly TextBlock _title;
 	private readonly TextBlock _meta;
 	private bool _hasMeta;
+	private bool _compact;
 	private readonly Action<SidebarProjectRow>? _projectClick;
+	private readonly Action<SidebarProjectRow>? _newSessionClick;
 
 	public SidebarRowView(
 		Action<Button, SidebarRowData> moreClick,
 		Action<FrameworkElement, SidebarRowData> contextMenu,
-		Action<SidebarProjectRow>? projectClick = null)
+		Action<SidebarProjectRow>? projectClick = null,
+		Action<SidebarProjectRow>? newSessionClick = null)
 	{
 		_projectClick = projectClick;
+		_newSessionClick = newSessionClick;
 		_folder = AppIcons.Icon("folder-open", AppStyles.RoleSubtle, 14)
 			.Margin(new Thickness(0, 0, 6, 0))
 			.IsVisible(false);
@@ -170,6 +179,22 @@ internal sealed class SidebarRowView
 		more.Padding(Thickness.Zero);
 		_more = more;
 
+		// 项目行右缘常显的「+」：项目是新会话的主要落点，藏在右键菜单里等于没有入口。
+		// 只对项目行出现；会话行的新建入口在顶部「新建」。
+		Button newSession = null!;
+		newSession = AppIcons.Button("plus", Strings.ProjectMenuNewTask,
+				() =>
+				{
+					if (Data is SidebarProjectRow project) _newSessionClick?.Invoke(project);
+				}, size: 14)
+			.Ghost()
+			.IsVisible(false);
+		newSession.MinHeight = 0;
+		newSession.Width(22);
+		newSession.Height(22);
+		newSession.Padding(Thickness.Zero);
+		_newSession = newSession;
+
 		// 图标与标题放进 Grid：最后一列是 Star，标题才会按剩余宽度截断；
 		// 横向 StackPanel 会给 TextBlock 自己想要的整宽，长标题会顶出侧栏。
 		var leading = new Grid()
@@ -180,8 +205,10 @@ internal sealed class SidebarRowView
 				_dot.Column(2),
 				_title.Column(3));
 
+		// 「+」固定在行尾，悬停时「⋯」出现在它左侧：两个入口都稳定在各自位置，
+		// 不随悬停左右跳。静止时右侧仍显示计数/时间，标题宽度只让出 22 DIP。
 		var root = new DockPanel().LastChildFill()
-			.Children(_more.DockRight(), _meta.DockRight(), leading);
+			.Children(_newSession.DockRight(), _more.DockRight(), _meta.DockRight(), leading);
 		root.OnMouseDown(args =>
 		{
 			Diagnostics.NoteInput();
@@ -199,6 +226,7 @@ internal sealed class SidebarRowView
 				_projectClick(project);
 			}
 		});
+		root.SizeChanged += args => ApplyCompactWidth(args.NewSize.Width);
 		root.MouseEnter += _ => ApplyHover(true);
 		root.MouseLeave += _ => ApplyHover(false);
 		// 模板上下文只能注册 UIElement，行视图挂在 Tag 上供绑定时取回。
@@ -211,6 +239,10 @@ internal sealed class SidebarRowView
 	public SidebarRowData? Data { get; private set; }
 
 	internal bool MoreVisible => _more.IsVisible;
+
+	internal bool NewSessionVisible => _newSession.IsVisible;
+
+	internal Button NewSessionButton => _newSession;
 
 	internal bool MetaVisible => _meta.IsVisible;
 
@@ -232,6 +264,7 @@ internal sealed class SidebarRowView
 			case SidebarSessionRow session:
 				var time = SidebarTime.Ago(session.Item.Modified);
 				_folder.IsVisible(false);
+				_newSession.IsVisible(false);
 				_title.Text(session.Title).FontWeight(FontWeight.Normal);
 				_pin.IsVisible(session.Pinned);
 				ApplyStatus(session.StatusRole);
@@ -242,6 +275,8 @@ internal sealed class SidebarRowView
 
 			case SidebarProjectRow project:
 				_folder.IsVisible(true);
+				_newSession.IsVisible(_newSessionClick is not null && project.Cwd.Length > 0);
+				_newSession.HoverTip(Strings.ProjectNewSession(project.Title));
 				_title.Text(project.Title).FontWeight(FontWeight.Medium);
 				_pin.IsVisible(project.Pinned);
 				ApplyStatus(project.StatusRole);
@@ -269,7 +304,22 @@ internal sealed class SidebarRowView
 	internal void ApplyHover(bool hot)
 	{
 		_more.IsVisible(hot);
-		_meta.IsVisible(!hot && _hasMeta);
+		// 项目行在窄列里放弃计数，把宽度留给项目名和常显的「+」；
+		// 计数仍完整写在悬停提示里。
+		_meta.IsVisible(!hot && _hasMeta && !(_compact && _newSession.IsVisible));
+	}
+
+	/// 行宽变化时重算紧凑态；宽度为 0 时按宽态处理，避免尚未布局的单测误判。
+	internal void ApplyCompactWidth(double width)
+	{
+		var compact = width > 0 && width < CompactMetaBelow;
+		if (compact == _compact)
+		{
+			return;
+		}
+
+		_compact = compact;
+		ApplyHover(_root.IsMouseOver);
 	}
 
 	private static Color StatusColor(Theme theme, string? role)
