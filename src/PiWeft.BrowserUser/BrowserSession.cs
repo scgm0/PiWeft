@@ -4,18 +4,21 @@ using System.Text.Json.Nodes;
 namespace PiWeft.BrowserUser;
 
 /// <summary>
-/// 一个会话的浏览器。首次使用时启动 Chrome 并连上 CDP，之后所有操作串行执行：
-/// 同一页面上的动作不能并发，事件等待也没法多路复用。
-/// 生命周期跟着 CodingAgentSession 走，它的 Dispose 会杀掉浏览器进程。
+/// 一个会话的浏览器标签页。多个会话共享同一个宿主（一个 profile 一个 Chrome），
+/// 各自持有标签页、ref 表与快照状态；动作在本会话内串行，跨会话可并行。
+/// 生命周期跟着 CodingAgentSession 走，最后一个让出宿主的会话关掉浏览器。
 /// </summary>
 public sealed partial class BrowserSession : IAsyncDisposable
 {
 	private readonly BrowserOptions _options;
+	private readonly BrowserHost _host;
 	private readonly SemaphoreSlim _gate = new(1, 1);
-	private ChromeProcess? _chrome;
-	private CdpConnection? _cdp;
 	private string _targetId = string.Empty;
 	private string _targetSessionId = string.Empty;
+	// 附加时浏览器的 generation。宿主重连后标签页已经没了，ref 也必须重算。
+	private int _hostGeneration;
+	// 上一次确认标签页还在的时刻（TickCount64）。每次调用都验证要多付一个往返。
+	private long _targetCheckedAt;
 	private int _snapshotId;
 	private int _disposed;
 	private IReadOnlyDictionary<string, int> _refs = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -27,12 +30,17 @@ public sealed partial class BrowserSession : IAsyncDisposable
 	// （那条响应带整段历史，最多五十项）。null 表示还没查过，冷启动那一次仍然真去问。
 	private Uri? _url;
 
-	public BrowserSession(BrowserOptions? options = null) => _options = options ?? BrowserOptions.FromEnvironment();
+	public BrowserSession(BrowserOptions? options = null)
+	{
+		_options = options ?? BrowserOptions.FromEnvironment();
+		_host = BrowserHost.Acquire(_options);
+	}
 
 	public BrowserOptions Options => _options;
 
-	/// <summary>浏览器是否已经起来（第一次调用工具前为 false）。</summary>
-	public bool IsRunning => _cdp is not null;
+	/// <summary>本会话的标签页还活着（第一次调用工具前为 false）。</summary>
+	public bool IsRunning =>
+		_targetSessionId.Length > 0 && _hostGeneration == _host.Generation && _host.IsConnected;
 
 	/// <summary>当前快照的 ref 到 backendNodeId 映射；下一次快照或导航会换掉整张表。</summary>
 	public IReadOnlyDictionary<string, int> Refs => _refs;
@@ -147,7 +155,10 @@ public sealed partial class BrowserSession : IAsyncDisposable
 
 				var payload = await cdp.SendRawAsync("Page.captureScreenshot", parameters, sessionId, cancellationToken)
 					.ConfigureAwait(false);
-				return ScreenshotPayload.Decode(payload);
+				using (payload)
+				{
+					return ScreenshotPayload.Decode(payload.Span);
+				}
 			}
 		}
 		finally
@@ -180,6 +191,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 						Url = ToUri(ReadString(item["url"]) ?? string.Empty),
 						Title = ReadString(item["title"]) ?? string.Empty,
 						Active = id == _targetId,
+						Owned = id == _targetId,
 					});
 				}
 			}
@@ -192,6 +204,10 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		}
 	}
 
+	/// <summary>
+	/// 让出本会话的标签页并释放宿主引用。浏览器由最后一个会话关掉：
+	/// 关一个会话不该把另一个会话正在看的页面一起带走。
+	/// </summary>
 	public async ValueTask DisposeAsync()
 	{
 		if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -201,12 +217,12 @@ public sealed partial class BrowserSession : IAsyncDisposable
 
 		try
 		{
-			await CloseAsync().ConfigureAwait(false);
+			await CloseTabAsync().ConfigureAwait(false);
 		}
 		finally
 		{
-			// CloseAsync 已经放开闸门：之后再 WaitAsync 会拿到 ObjectDisposedException，
-			// 与「会话已关闭」同义。
+			await _host.ReleaseAsync().ConfigureAwait(false);
+			// 之后再 WaitAsync 会拿到 ObjectDisposedException，与「会话已关闭」同义。
 			_gate.Dispose();
 		}
 	}
@@ -223,29 +239,15 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		Uri.TryCreate(text, UriKind.Absolute, out var uri) ? uri : new Uri("about:blank");
 
 	/// <summary>
-	/// 关掉浏览器但保留会话对象：下一次调用会重新启动 Chrome。
-	/// 与 <see cref="DisposeAsync"/> 的区别是这里不置 disposed，所以 <c>browser_read close</c> 后还能用。
+	/// 关掉本会话的标签页，保留对象与宿主引用：下一次调用会新开一个标签页。
+	/// 不是关浏览器：别的会话可能还在用同一个 Chrome。
 	/// </summary>
 	public async Task CloseAsync()
 	{
 		await _gate.WaitAsync().ConfigureAwait(false);
 		try
 		{
-			if (_cdp is { } cdp)
-			{
-				_cdp = null;
-				await cdp.DisposeAsync().ConfigureAwait(false);
-			}
-
-			if (_chrome is { } chrome)
-			{
-				_chrome = null;
-				await chrome.DisposeAsync().ConfigureAwait(false);
-			}
-
-			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
-			_axState = null;
-			_url = null;
+			await CloseTabAsync().ConfigureAwait(false);
 		}
 		finally
 		{
@@ -253,7 +255,25 @@ public sealed partial class BrowserSession : IAsyncDisposable
 		}
 	}
 
-	/// <summary>同步收尾：会话 Dispose 路径不 await，只要进程被杀掉、连接被中断。</summary>
+	// 不拿 _gate：Dispose 路径上不该和正在跑的动作抢锁，那个动作已经可以失败了。
+	private async Task CloseTabAsync()
+	{
+		var targetId = _targetId;
+		_targetId = string.Empty;
+		_targetSessionId = string.Empty;
+		_hostGeneration = 0;
+		_targetCheckedAt = 0;
+		_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+		_axState = null;
+		_url = null;
+
+		if (targetId.Length > 0)
+		{
+			await _host.CloseTabAsync(targetId, CancellationToken.None).ConfigureAwait(false);
+		}
+	}
+
+	/// <summary>同步让出本会话的标签页与宿主引用；应用退出路径不 await。</summary>
 	public void Kill()
 	{
 		if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -261,10 +281,18 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			return;
 		}
 
-		_chrome?.Kill();
-		_chrome = null;
-		_cdp?.Abort();
-		_cdp = null;
+		// 别的会话可能还在用同一个浏览器：退出前把自己这个标签页关掉，别留一个无人认领的页面。
+		// 退出路径不 await，给 200ms 就够发一条本地命令。
+		if (_targetId.Length > 0)
+		{
+			_host.TryCloseTab(_targetId, TimeSpan.FromMilliseconds(200));
+		}
+
+		_host.Release();
+		_targetId = string.Empty;
+		_targetSessionId = string.Empty;
+		_hostGeneration = 0;
+		_targetCheckedAt = 0;
 		_refs = new Dictionary<string, int>(StringComparer.Ordinal);
 		_axState = null;
 		_url = null;
@@ -272,45 +300,39 @@ public sealed partial class BrowserSession : IAsyncDisposable
 
 	private async Task<(CdpConnection Cdp, string SessionId)> EnsureAsync(CancellationToken cancellationToken)
 	{
-		if (_cdp is { } existing && _chrome is not null)
+		var cdp = await _host.EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
+		if (_targetSessionId.Length > 0 && _hostGeneration == _host.Generation)
 		{
-			if (!existing.IsBroken)
+			// 用户可能自己关掉了这个标签页。每秒最多验证一次：每次调用都多问一个往返不划算。
+			if (Environment.TickCount64 - _targetCheckedAt < 1_000 ||
+				await _host.IsSessionAliveAsync(_targetSessionId, cancellationToken).ConfigureAwait(false))
 			{
-				return (existing, _targetSessionId);
+				_targetCheckedAt = Environment.TickCount64;
+				return (cdp, _targetSessionId);
 			}
-
-			// Chrome 崩了之后连接不会自己恢复。不重建的话，这个长驻会话的浏览器就永久报废：
-			// 之后每次调用都报「连接已关闭」。
-			_cdp = null;
-			await existing.DisposeAsync().ConfigureAwait(false);
-			if (_chrome is { } dead)
-			{
-				_chrome = null;
-				await dead.DisposeAsync().ConfigureAwait(false);
-			}
-
-			_refs = new Dictionary<string, int>(StringComparer.Ordinal);
-			_axState = null;
-			_url = null;
 		}
 
-		var chrome = await ChromeProcess.StartAsync(_options, cancellationToken).ConfigureAwait(false);
-		var cdp = await CdpConnection.ConnectAsync(chrome.BrowserWebSocketUri, cancellationToken).ConfigureAwait(false);
+		// 浏览器重连过，或者本会话的标签页被关掉：旧文档的 ref 与 diff 状态全部作废。
+		// 标签页可能还在（只是 session 失效）：先关掉，别在共享浏览器里留一个孤儿页。
+		if (_targetId.Length > 0 && _hostGeneration == _host.Generation)
+		{
+			await _host.CloseTabAsync(_targetId, CancellationToken.None).ConfigureAwait(false);
+		}
+
+		_targetId = string.Empty;
+		_targetSessionId = string.Empty;
+		_hostGeneration = 0;
+		_refs = new Dictionary<string, int>(StringComparer.Ordinal);
+		_axState = null;
+		_url = null;
+
+		var (targetId, sessionId) = await _host.OpenTabAsync(cancellationToken).ConfigureAwait(false);
 		try
 		{
-			_targetId = await FindOrCreatePageAsync(cdp, cancellationToken).ConfigureAwait(false);
-			var attach = await cdp.SendAsync(
-				"Target.attachToTarget",
-				new JsonObject { ["targetId"] = _targetId, ["flatten"] = true },
-				null,
-				cancellationToken).ConfigureAwait(false);
-			_targetSessionId = ReadString(attach["sessionId"])
-				?? throw new BrowserException("附加到标签页失败：没有返回 sessionId。");
-			_url = null;
-
-			await cdp.SendAsync("Page.enable", null, _targetSessionId, cancellationToken).ConfigureAwait(false);
-			await cdp.SendAsync("Accessibility.enable", null, _targetSessionId, cancellationToken).ConfigureAwait(false);
+			await cdp.SendAsync("Page.enable", null, sessionId, cancellationToken).ConfigureAwait(false);
+			await cdp.SendAsync("Accessibility.enable", null, sessionId, cancellationToken).ConfigureAwait(false);
 			// headless 的默认视口是 800x600：按配置固定成截图与快照共用的那一份。
+			// 视口是每标签页的设置，共享浏览器时不能被别的会话改掉。
 			await cdp.SendAsync(
 				"Emulation.setDeviceMetricsOverride",
 				new JsonObject
@@ -320,52 +342,38 @@ public sealed partial class BrowserSession : IAsyncDisposable
 					["deviceScaleFactor"] = 1,
 					["mobile"] = false,
 				},
-				_targetSessionId,
+				sessionId,
 				cancellationToken).ConfigureAwait(false);
 		}
 		catch
 		{
-			await cdp.DisposeAsync().ConfigureAwait(false);
-			await chrome.DisposeAsync().ConfigureAwait(false);
+			await _host.CloseTabAsync(targetId, CancellationToken.None).ConfigureAwait(false);
 			throw;
 		}
 
-		_chrome = chrome;
-		_cdp = cdp;
-		return (cdp, _targetSessionId);
-	}
-
-	private static async Task<string> FindOrCreatePageAsync(CdpConnection cdp, CancellationToken cancellationToken)
-	{
-		var targets = await cdp.SendAsync("Target.getTargets", null, null, cancellationToken).ConfigureAwait(false);
-		if (targets["targetInfos"] is JsonArray infos)
-		{
-			foreach (var info in infos)
-			{
-				if (info is JsonObject item && ReadString(item["type"]) == "page")
-				{
-					return ReadString(item["targetId"]) ?? string.Empty;
-				}
-			}
-		}
-
-		var created = await cdp.SendAsync(
-			"Target.createTarget",
-			new JsonObject { ["url"] = "about:blank" },
-			null,
-			cancellationToken).ConfigureAwait(false);
-		return ReadString(created["targetId"]) ?? throw new BrowserException("新建标签页失败：没有返回 targetId。");
+		_targetId = targetId;
+		_targetSessionId = sessionId;
+		_hostGeneration = _host.Generation;
+		_targetCheckedAt = Environment.TickCount64;
+		return (cdp, sessionId);
 	}
 
 	private async Task<BrowserSnapshot> CaptureSnapshotAsync(CdpConnection cdp, string sessionId, CancellationToken cancellationToken)
 	{
-		var metrics = await cdp.SendAsync("Page.getLayoutMetrics", null, sessionId, cancellationToken).ConfigureAwait(false);
+		// 视口、地址与跨源帧互不依赖：并发发出去，只等一个往返。
+		// AX 树仍然等地址读完再发：页面可能在两次请求之间跳走，先快照会把旧树配到新地址上。
+		var metricsTask = cdp.SendAsync("Page.getLayoutMetrics", null, sessionId, cancellationToken);
+		var locationTask = ReadLocationAsync(cdp, sessionId, cancellationToken);
+		var framesTask = ReadCrossOriginFramesAsync(cdp, cancellationToken);
+		await Task.WhenAll(metricsTask, locationTask, framesTask).ConfigureAwait(false);
+
+		var metrics = await metricsTask.ConfigureAwait(false);
 		var viewport = metrics["cssLayoutViewport"] as JsonObject;
 		var width = ReadInt(viewport?["clientWidth"]) ?? _options.ViewportWidth;
 		var height = ReadInt(viewport?["clientHeight"]) ?? _options.ViewportHeight;
 
 		// 位置先读再渲染：页面可能自己跳走（meta refresh、JS 重定向），那时上一份状态属于别的文档。
-		var (url, title) = await ReadLocationAsync(cdp, sessionId, cancellationToken).ConfigureAwait(false);
+		var (url, title) = await locationTask.ConfigureAwait(false);
 		var location = ToUri(url);
 		if (_url != location)
 		{
@@ -374,11 +382,11 @@ public sealed partial class BrowserSession : IAsyncDisposable
 
 		_url = location;
 
-		// 走原始字节：这条响应动辄几 MB，建 JsonNode 会把内存吃掉十倍。
-		var tree = await cdp.SendRawAsync("Accessibility.getFullAXTree", null, sessionId, cancellationToken)
+		// 走原始字节：这条响应动辄几 MB，建 JsonNode 会把内存吃掉十倍。缓冲从池里租，读完就还。
+		using var tree = await cdp.SendRawAsync("Accessibility.getFullAXTree", null, sessionId, cancellationToken)
 			.ConfigureAwait(false);
-		var render = AxTree.Render(tree, _options, _axState ??= new AxTreeState());
-		var frames = await ReadCrossOriginFramesAsync(cdp, cancellationToken).ConfigureAwait(false);
+		var render = AxTree.Render(tree.Span, _options, _axState ??= new AxTreeState());
+		var frames = await framesTask.ConfigureAwait(false);
 		_snapshotId++;
 		_refs = render.Refs;
 		return new BrowserSnapshot

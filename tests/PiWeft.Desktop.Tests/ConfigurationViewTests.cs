@@ -280,6 +280,9 @@ public sealed class ConfigurationViewTests : IDisposable
 		var headless = Find<ToggleSwitch>(view.View)
 			.Single(toggle => AutomationProperties.GetName(toggle) == Strings.SettingsBrowserHeadless);
 		headless.IsChecked = false;
+		var isolated = Find<ToggleSwitch>(view.View)
+			.Single(toggle => AutomationProperties.GetName(toggle) == Strings.SettingsBrowserIsolated);
+		isolated.IsChecked = true;
 		Assert.True(view.IsDirty);
 		view.SaveDraft();
 
@@ -298,6 +301,8 @@ public sealed class ConfigurationViewTests : IDisposable
 		Assert.Equal(25_000, browser["actionTimeoutMs"]!.GetValue<int>());
 		Assert.Equal(30_000, browser["launchTimeoutMs"]!.GetValue<int>());
 		Assert.False(browser["headless"]!.GetValue<bool>());
+		// 新开关默认关，打开时只多写这一个键。
+		Assert.True(browser["isolatedSessions"]!.GetValue<bool>());
 	}
 
 	[Fact]

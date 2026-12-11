@@ -155,6 +155,22 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void BrowserIsolatedSessionsIsReadWrittenAndMerged()
+	{
+		WriteGlobal("""{"browser":{"isolatedSessions":true}}""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.True(settings.Browser.IsolatedSessions);
+		Assert.True(CodingAgentSettings.ToFile(settings).Browser!.IsolatedSessions);
+
+		// 默认是共享：false 不落键，整个 browser 块也不写。
+		WriteGlobal("""{"browser":{"isolatedSessions":false}}""");
+		var shared = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.False(shared.Browser.IsolatedSessions);
+		Assert.Null(CodingAgentSettings.ToFile(shared).Browser);
+	}
+
+	[Fact]
 	public void BrowserOptionDefaultsMatchTheSettingsDefaults()
 	{
 		// 两边的默认值各写一份（BrowserOptions 是运行时兜底，BrowserSettings 是设置文件读侧）。

@@ -129,6 +129,154 @@ internal sealed class ChromeProcess : IAsyncDisposable
 		}
 	}
 
+	/// <summary>
+	/// 先复用 profile 里已经开着的浏览器，再启动新的。两个 PiWeft 进程（桌面与 CLI）共用
+	/// agent 目录时，第二个连第一个的调试端口、开自己的标签页；直接启动只会撞上 profile 锁。
+	/// 返回的 Chrome 为 null 表示连的是别人的浏览器，关闭时不能杀它。
+	/// </summary>
+	public static async Task<(CdpConnection Cdp, ChromeProcess? Chrome)> ConnectOrStartAsync(
+		BrowserOptions options,
+		CancellationToken cancellationToken)
+	{
+		// 临时目录只能生成一次：交给 StartAsync 再生成就会和这里尝试连接的不是同一个。
+		var userDataDir = options.UserDataDir
+			?? Path.Combine(Path.GetTempPath(), "piweft-browser-" + Guid.NewGuid().ToString("N")[..8]);
+		Directory.CreateDirectory(userDataDir);
+		options = options with { UserDataDir = userDataDir };
+
+		if (await TryAttachAsync(userDataDir, options.LaunchTimeoutMs, cancellationToken).ConfigureAwait(false) is { } attached)
+		{
+			return (attached, null);
+		}
+
+		ChromeProcess chrome;
+		try
+		{
+			chrome = await StartAsync(options, cancellationToken).ConfigureAwait(false);
+		}
+		catch (BrowserException exception) when (ProfileInUse(userDataDir))
+		{
+			// 两个进程同时启动时会有一个抢锁失败、另一个刚好把端口写好：再连一次再下结论。
+			if (await TryAttachAsync(userDataDir, 2_000, cancellationToken).ConfigureAwait(false) is { } late)
+			{
+				return (late, null);
+			}
+
+			// 端口连不上、启动也失败，profile 锁却还在：别报一段看不出因果的 stderr。
+			throw new BrowserException(
+				$"浏览器 profile 正被另一个进程使用（{userDataDir}）。关掉那个 PiWeft/浏览器，或换一个 settings.browser.userDataDir。",
+				exception);
+		}
+
+		var cdp = await CdpConnection.ConnectAsync(chrome.BrowserWebSocketUri, cancellationToken).ConfigureAwait(false);
+		return (cdp, chrome);
+	}
+
+	// 读 profile 里的端口文件连一次。文件可能是上一个进程留下的死端口，所以要用一条命令
+	// 验证它真的应声；只有 profile 锁还在时才继续等，否则直接让调用方去启动。
+	private static async Task<CdpConnection?> TryAttachAsync(
+		string userDataDir,
+		int launchTimeoutMs,
+		CancellationToken cancellationToken)
+	{
+		var portFile = Path.Combine(userDataDir, "DevToolsActivePort");
+		var deadline = Environment.TickCount64 + Math.Min(launchTimeoutMs, 3_000);
+		while (Environment.TickCount64 < deadline)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (await ReadEndpointAsync(portFile, cancellationToken).ConfigureAwait(false) is { } endpoint)
+			{
+				try
+				{
+					var cdp = await CdpConnection.ConnectAsync(endpoint, cancellationToken).ConfigureAwait(false);
+					try
+					{
+						await cdp.SendAsync("Target.getTargets", null, null, cancellationToken).ConfigureAwait(false);
+						return cdp;
+					}
+					catch
+					{
+						await cdp.DisposeAsync().ConfigureAwait(false);
+						throw;
+					}
+				}
+				catch (BrowserException)
+				{
+					// 端口应声不了：按下面的规则决定还要不要等。
+				}
+			}
+
+			if (!ProfileInUse(userDataDir))
+			{
+				return null;
+			}
+
+			await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+		}
+
+		return null;
+	}
+
+	private static async Task<Uri?> ReadEndpointAsync(string portFile, CancellationToken cancellationToken)
+	{
+		string[] lines;
+		try
+		{
+			lines = await File.ReadAllLinesAsync(portFile, cancellationToken).ConfigureAwait(false);
+		}
+		catch (IOException)
+		{
+			return null;
+		}
+
+		if (lines.Length < 2 ||
+			!int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) ||
+			port <= 0)
+		{
+			return null;
+		}
+
+		var discovered = await ReadWebSocketUrlAsync(port, cancellationToken).ConfigureAwait(false);
+		return discovered ?? new Uri("ws://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + lines[1].Trim());
+	}
+
+	// Linux/macOS 的 Chrome 用 SingletonLock 符号链接标记 profile 被占用，目标是 <hostname>-<pid>，
+	// 不是一个真实文件：File.Exists 会返回 false，必须看 LinkTarget。
+	// 进程已经不在了说明是上次崩溃留下的锁，Chrome 会自己清掉，不算占用。
+	private static bool ProfileInUse(string userDataDir)
+	{
+		var lockPath = Path.Combine(userDataDir, "SingletonLock");
+		try
+		{
+			var info = new FileInfo(lockPath);
+			if (info.LinkTarget is { } target)
+			{
+				var dash = target.LastIndexOf('-');
+				if (dash < 0 ||
+					!int.TryParse(target.AsSpan(dash + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid))
+				{
+					return true;
+				}
+
+				// 只看 pid 在不在：不用 GetProcessById 的异常来判存在。
+				if (Process.TryGetProcessById(pid, out var owner))
+				{
+					owner.Dispose();
+					return true;
+				}
+
+				return false;
+			}
+
+			return File.Exists(lockPath) || Directory.Exists(lockPath);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			// 读不到链接目标就当没锁；下面的启动失败本身会给出原因。
+			return false;
+		}
+	}
+
 	private static void TryKill(Process process)
 	{
 		try

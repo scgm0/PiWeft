@@ -1087,6 +1087,9 @@ internal sealed partial class ConfigurationView
 		var browserHeadless = SettingsUi.SwitchRow(Strings.SettingsBrowserHeadless, Strings.SettingsBrowserHeadlessHint,
 			ReadBool(_root, "browser", "headless", ReadBool(global, "browser", "headless", true)),
 			_ => { browserChanged.Add("headless"); SetDirty(true); }, out var browserHeadlessSwitch);
+		var browserIsolated = SettingsUi.SwitchRow(Strings.SettingsBrowserIsolated, Strings.SettingsBrowserIsolatedHint,
+			ReadBool(_root, "browser", "isolatedSessions", ReadBool(global, "browser", "isolatedSessions", false)),
+			_ => { browserChanged.Add("isolatedSessions"); SetDirty(true); }, out var browserIsolatedSwitch);
 
 		var browserViewportWidthInput = BrowserNumber("viewportWidth",
 			BrowserValue("viewportWidth", BrowserSettings.DefaultViewportWidth));
@@ -1217,6 +1220,7 @@ internal sealed partial class ConfigurationView
 			Hint(Strings.SettingsBrowserExecutableHint),
 			Field(Strings.SettingsBrowserProfile, browserProfileInput),
 			browserHeadless,
+			browserIsolated,
 			SubLabel(Strings.SettingsBrowserViewport),
 			Fields(
 				Field(Strings.SettingsBrowserViewportWidth, browserViewportWidthInput, 180),
@@ -1451,6 +1455,10 @@ internal sealed partial class ConfigurationView
 				if (browserChanged.Contains("headless"))
 				{
 					PatchFlag(section, "headless", browserHeadlessSwitch.IsChecked == true, fallback: true);
+				}
+				if (browserChanged.Contains("isolatedSessions"))
+				{
+					PatchFlag(section, "isolatedSessions", browserIsolatedSwitch.IsChecked == true, fallback: false);
 				}
 				if (browserChanged.Contains("viewportWidth"))
 				{

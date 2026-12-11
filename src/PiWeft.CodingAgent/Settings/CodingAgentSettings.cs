@@ -849,6 +849,7 @@ public sealed record CodingAgentSettings
 			ScreenshotQuality = Diff(settings.ScreenshotQuality, BrowserSettings.DefaultScreenshotQuality),
 			ScreenshotMaxPngBytes = Diff(settings.ScreenshotMaxPngBytes, BrowserSettings.DefaultScreenshotMaxPngBytes),
 			LaunchTimeoutMs = Diff(settings.LaunchTimeoutMs, BrowserSettings.DefaultLaunchTimeoutMs),
+			IsolatedSessions = settings.IsolatedSessions ? true : null,
 		};
 
 		return file == new BrowserFile() ? null : file;
@@ -1068,6 +1069,7 @@ public sealed record CodingAgentSettings
 			ScreenshotQuality = Clamp(project?.Browser?.ScreenshotQuality, global?.Browser?.ScreenshotQuality, BrowserSettings.DefaultScreenshotQuality, BrowserSettings.MinScreenshotQuality, BrowserSettings.MaxScreenshotQuality),
 			ScreenshotMaxPngBytes = Clamp(project?.Browser?.ScreenshotMaxPngBytes, global?.Browser?.ScreenshotMaxPngBytes, BrowserSettings.DefaultScreenshotMaxPngBytes, BrowserSettings.MinScreenshotMaxPngBytes, BrowserSettings.MaxScreenshotMaxPngBytes),
 			LaunchTimeoutMs = Clamp(project?.Browser?.LaunchTimeoutMs, global?.Browser?.LaunchTimeoutMs, BrowserSettings.DefaultLaunchTimeoutMs, BrowserSettings.MinLaunchTimeoutMs, BrowserSettings.MaxLaunchTimeoutMs),
+			IsolatedSessions = project?.Browser?.IsolatedSessions ?? global?.Browser?.IsolatedSessions ?? false,
 		},
 		Computer = new ComputerSettings
 		{
@@ -1839,6 +1841,12 @@ public sealed record BrowserSettings
 	public int ScreenshotMaxPngBytes { get; init; } = DefaultScreenshotMaxPngBytes;
 
 	public int LaunchTimeoutMs { get; init; } = DefaultLaunchTimeoutMs;
+
+	/// <summary>
+	/// 每个会话用独立的 profile 子目录。默认关：共享一个浏览器、各占一个标签页，
+	/// 登录态跨会话保留。打开后同一份配置也能同时跑两套登录态，代价是 profile 不复用、占磁盘。
+	/// </summary>
+	public bool IsolatedSessions { get; init; }
 }
 
 /// <summary><c>settings.browser</c> 的写侧形状：全部可空，null 表示没配、用默认或继承。</summary>
@@ -1869,6 +1877,8 @@ public sealed record BrowserFile
 	public int? ScreenshotMaxPngBytes { get; init; }
 
 	public int? LaunchTimeoutMs { get; init; }
+
+	public bool? IsolatedSessions { get; init; }
 }
 
 /// 桌面操作工具的参数，对应 <c>settings.computer</c>。默认值与 <c>ComputerOptions</c> 一致，改一处要同步另一边。

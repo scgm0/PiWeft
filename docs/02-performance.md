@@ -234,6 +234,23 @@
 - 已修（bug）：`Base64.DecodeFromUtf8` 的参数顺序是 `bytesConsumed` 在前、`bytesWritten` 在后；用错会把消耗长度当写入长度，截图直接抛 `ArgumentOutOfRangeException`。由新增的 `ScreenshotPayloadTests`（3 项，纯函数不联网）抓到。
 - 已核对未改：`ReadCrossOriginFramesAsync` 每次快照问一次 `Target.getTargets`，多标签页时带几十个 target 信息。改成事件缓存要引入 `Target.setDiscoverTargets` 的订阅状态，收益在快照量级下不明显，暂留。
 
+## 多会话共享浏览器（2026-12-11）
+
+口径同上一节：`dotnet build PiWeft.slnx` 零警告；浏览器用例真开 Chromium；AX 渲染用 5000 节点合成树（含基准自己的 `ToJsonString` + `GetBytes`，所以是上界）。
+
+- 已修（bug）：`browser_read close` 原先杀浏览器，多会话下会打断别人。现在只关本会话的标签页；会话 Dispose 只让出宿主引用，最后一个让出的关 Chrome。
+- 已修（bug）：用户手动关掉 agent 的标签页后，后续 CDP 命令全部报 `No session with given id`，会话永久报废。`EnsureAsync` 现在每秒最多验证一次 `Target.getTargetInfo`，失效就重建标签页并重算 ref，不在每次调用上多付一个往返。
+- 已修（bug）：没有配置 profile 的会话每次崩溃重连都生成新的临时目录，登录态随之丢失。`BrowserHost` 在构造时把临时目录固定下来。
+- 已修（性能）：`SendRawAsync` 的 result 从 `ToArray` 改为租用 8 MB 池（每桶 2 块）。3 MB 的 AX 树不再每次快照进 LOH；取消时已经交付的缓冲也会归还。第二次租同样大小实测分配 < 4 KB。
+- 已修（性能）：AX 节点字典按 payload 字节数预估容量（`/256`，夹在 16–8192），5000 节点页面不再反复扩容重哈希。合成树渲染 16–18 ms。
+- 已修（性能）：快照的 `Page.getLayoutMetrics`、`Page.getNavigationHistory` 与 `Target.getTargets`（跨源帧）并发发出，只等一个往返；AX 树仍等地址读完再发，避开「旧树配新地址」。
+- 已修（性能）：`BrowserHost.EnsureConnectedAsync` 命中活连接时直接返回，不再每次工具调用抢一次信号量。
+- 已修（性能）：`AxTree` 的节点身份从字符串改成 `AxKey`（int + 可选路径），有 `backendNodeId` 的节点不再为每次快照拼 `b123` 键；路径用共享 `StringBuilder` 维护，只在无 id 的节点上物化。热读未变化的行直接用 builder 的 chunk 比较，不先 `ToString`。
+- 已修（性能）：`AxTree` 的 `string.Concat` + `ToString` 拼接换成 `string.Create`；消失节点从 LINQ `Where().ToArray()` 改成先收集再删。
+- 实测：本地 10001 个按钮的页面，冷读（导航 + 全量快照）550–620 ms，热读（只回变化）390–410 ms；热读的 10001 行全部未变时不再物化行字符串。
+- 已用（语言）：C# 15 集合表达式参数（`with(capacity:, comparer:)`）用在 AX 角色集合、状态集合与工具列表上，去掉构造再扩容的几步。
+- 已用（运行时）：`Process.TryGetProcessById` 判断 `SingletonLock` 指向的 pid 是否还活着，崩溃残留的锁不再被当成「profile 被占用」。
+
 ## 诊断面板
 
 设置 → 维护 → 性能诊断，默认关闭；关闭时调用点只做一次布尔判断。打开后实时区每秒原地更新文本与帧条，不重建控件树；面板摘下或暂停刷新后脉冲停止。按钮提供暂停/继续、刷新、压堆、清空、打开目录与导出 Chrome Trace。

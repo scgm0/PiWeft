@@ -66,6 +66,8 @@ public static partial class Strings
 	public const string SettingsBrowserProfilePlaceholder = "默认放在 agent 目录下的 browser-profile";
 	public const string SettingsBrowserHeadless = "无头运行";
 	public const string SettingsBrowserHeadlessHint = "关掉会弹出浏览器窗口，方便看它到底在点什么。";
+	public const string SettingsBrowserIsolated = "每个会话独立浏览器";
+	public const string SettingsBrowserIsolatedHint = "关：会话共用一个浏览器、各占一个标签页，登录态通用。开：每个会话一份 profile，能同时维持两套登录态，但不再共享登录。";
 	public const string SettingsBrowserViewportWidth = "视口宽";
 	public const string SettingsBrowserViewportHeight = "视口高";
 	public const string SettingsBrowserViewport = "视口";

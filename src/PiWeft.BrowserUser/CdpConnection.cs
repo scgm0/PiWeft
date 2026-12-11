@@ -21,10 +21,11 @@ internal sealed class CdpConnection : IAsyncDisposable
 	private readonly CancellationTokenSource _closed = new();
 	private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _pending = new();
 	// result 原始字节的等待者，见 SendRawAsync。
-	private readonly ConcurrentDictionary<int, TaskCompletionSource<byte[]>> _rawPending = new();
+	private readonly ConcurrentDictionary<int, TaskCompletionSource<CdpPayload>> _rawPending = new();
 	private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonObject>> _events = new(StringComparer.Ordinal);
 	private readonly Task _pump;
-	// 复用发送缓冲。ClientWebSocket 本身不允许并发发送，调用方已串行，这里不用再加锁。
+	// 多会话共享一条连接后会并发发命令：ClientWebSocket 不允许并发发送，发送缓冲也只有一份。
+	private readonly SemaphoreSlim _sendGate = new(1, 1);
 	private readonly ArrayBufferWriter<byte> _sendBuffer = new(SendBufferSize);
 	private int _nextId;
 	private int _disposed;
@@ -73,10 +74,20 @@ internal sealed class CdpConnection : IAsyncDisposable
 
 		var completion = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
 		_pending[id] = completion;
-		var payload = Encode(message);
 		try
 		{
-			await _socket.SendAsync(payload, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+			// 锁只包住发送：Encode 复用 _sendBuffer，SendAsync 也要等它读完才能释放。
+			// 等响应在锁外，否则一条慢命令会把别的会话全堵住。
+			await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+			try
+			{
+				await _socket.SendAsync(Encode(message), WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+			}
+			finally
+			{
+				_sendGate.Release();
+			}
+
 			return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException)
@@ -183,8 +194,9 @@ internal sealed class CdpConnection : IAsyncDisposable
 	/// <summary>
 	/// 只要 result 的原始 UTF-8 字节，不建 JsonNode。
 	/// AX 树一次三 MB 左右，DOM 化的对象图会吃掉十倍内存，而这里只需要把它流式读成节点。
+	/// 缓冲从池里租，调用方用完要 Dispose。
 	/// </summary>
-	public async Task<byte[]> SendRawAsync(
+	public async Task<CdpPayload> SendRawAsync(
 		string method,
 		JsonObject? parameters = null,
 		string? sessionId = null,
@@ -202,28 +214,46 @@ internal sealed class CdpConnection : IAsyncDisposable
 			message["sessionId"] = sessionId;
 		}
 
-		var completion = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var completion = new TaskCompletionSource<CdpPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
 		_rawPending[id] = completion;
-		var payload = Encode(message);
 		try
 		{
-			await _socket.SendAsync(payload, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+			await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+			try
+			{
+				await _socket.SendAsync(Encode(message), WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+			}
+			finally
+			{
+				_sendGate.Release();
+			}
+
 			return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException)
 		{
-			_rawPending.TryRemove(id, out _);
+			DiscardPayload();
 			throw;
 		}
 		catch (BrowserException)
 		{
-			_rawPending.TryRemove(id, out _);
+			DiscardPayload();
 			throw;
 		}
 		catch (Exception exception) when (exception is WebSocketException or InvalidOperationException or ObjectDisposedException)
 		{
-			_rawPending.TryRemove(id, out _);
+			DiscardPayload();
 			throw new BrowserException($"发送 CDP 命令失败：{method}（{exception.Message}）", exception);
+		}
+
+		// 取消时响应可能已经回来了：已经交给这个调用的租用块必须还回去，否则池会一直漏。
+		void DiscardPayload()
+		{
+			_rawPending.TryRemove(id, out _);
+			if (completion.Task.Status == TaskStatus.RanToCompletion)
+			{
+				completion.Task.Result.Dispose();
+			}
 		}
 	}
 
@@ -372,7 +402,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 				return;
 			}
 
-			raw.TrySetResult(scannedResult.ToArray());
+			raw.TrySetResult(CdpPayload.Rent(scannedResult));
 			return;
 		}
 

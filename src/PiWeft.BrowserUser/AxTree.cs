@@ -13,12 +13,13 @@ namespace PiWeft.BrowserUser;
 internal static class AxTree
 {
 	/// 只有结构、没有信息的角色：名字为空时它们只是包装层，压掉能省一大截 token。
-	private static readonly HashSet<string> InteractiveRoles = new(StringComparer.Ordinal)
-	{
+	private static readonly HashSet<string> InteractiveRoles =
+	[
+		with(capacity: 24, comparer: StringComparer.Ordinal),
 		"button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox",
 		"option", "switch", "slider", "spinbutton", "menuitem", "menuitemcheckbox", "menuitemradio",
 		"tab", "treeitem", "gridcell", "cell", "columnheader", "rowheader", "text", "image", "img",
-	};
+	];
 
 	/// 名字为空也要保留的角色：它们本身是被看的对象或需要提示的状态。
 	/// 不带名字的 main/navigation/region 这类地标不在此列：它们只贡献缩进，不贡献信息。
@@ -26,22 +27,27 @@ internal static class AxTree
 	/// 大小写照 CDP 的实际值：iframe 的 role 是 <c>Iframe</c>（浏览器内部角色，不是 ARIA 名），
 	/// 写成小写会让整个 iframe 从快照里消失；其余走 ARIA 的小写名。
 	/// </remarks>
-	private static readonly HashSet<string> StructuralRoles = new(StringComparer.Ordinal)
-	{
+	private static readonly HashSet<string> StructuralRoles =
+	[
+		with(capacity: 16, comparer: StringComparer.Ordinal),
 		"dialog", "alert", "alertdialog", "status", "canvas", "Iframe", "frame", "video", "audio",
 		"img", "image", "separator", "progressbar",
-	};
+	];
 
-	private static readonly HashSet<string> StateFlags = new(StringComparer.Ordinal)
-	{
+	private static readonly HashSet<string> StateFlags =
+	[
+		with(capacity: 8, comparer: StringComparer.Ordinal),
 		"disabled", "checked", "expanded", "selected", "required", "readonly", "pressed", "invalid",
-	};
+	];
 
 	/// <summary>从 <c>Accessibility.getFullAXTree</c> 的原始 UTF-8 字节渲染。</summary>
 	public static AxRender Render(ReadOnlySpan<byte> payload, BrowserOptions options, AxTreeState? state = null)
 	{
-		var nodes = new Dictionary<string, AxNode>(StringComparer.Ordinal);
-		var order = new List<string>();
+		// 节点数只能按字节估：一条 AX 节点 JSON 大致 150–400 字节。不预分配的话，
+		// 5000 节点的页面要撑开字典五次，每次都重哈希一遍已有键。
+		var estimate = Math.Clamp(payload.Length / 256, 16, 8_192);
+		var nodes = new Dictionary<string, AxNode>(estimate, StringComparer.Ordinal);
+		var order = new List<string>(estimate);
 		if (payload.IsEmpty)
 		{
 			// 空树说明这个 target 上没有文档：上一份状态留着，下一次读会把整页判成未变。
@@ -90,10 +96,7 @@ internal static class AxTree
 		{
 			if (nodes[id].ParentId is not { } parentId || !nodes.ContainsKey(parentId))
 			{
-				renderer.Walk(
-					id,
-					0,
-					string.Concat("/r", (root++).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+				renderer.WalkRoot(id, root++);
 			}
 		}
 
@@ -505,16 +508,20 @@ internal static class AxTree
 		private readonly bool _diff = state is { Lines.Count: > 0 };
 		private readonly AxTreeState? _state = state;
 		// diff 模式下的行缓冲：一行先拼成字符串比较，确认变了才写进正文。
-		// 没有状态时（测试、直接调 Render）这两样都不建。
+		// 没有状态时（测试、直接调 Render）这三样都不建。
 		private readonly StringBuilder? _line = state is null ? null : new StringBuilder(200);
-		private readonly HashSet<string>? _seen = state is null ? null : new HashSet<string>(nodes.Count, StringComparer.Ordinal);
+		private readonly HashSet<AxKey>? _seen = state is null ? null : new HashSet<AxKey>(nodes.Count);
+		// 结构路径只在节点没有 backendNodeId 时才要用：用一条共享 builder 维护，
+		// 避免每个节点拼一次路径字符串。
+		private readonly StringBuilder _path = new(64);
 		private int _changed;
 		private int _unchanged;
 
 		// 按节点数估正文：一行几十个字符。上下都夹住，小页面不白占一大块，大页面少扩容几次。
 		// 下限跟着配置走：maxSnapshotChars 可以低到 1000，Math.Clamp 在 min > max 时会抛。
+		// 热读时正文通常接近空：按节点数预分配整页大小会白占一块。冷读才按节点数估。
 		private readonly StringBuilder _text = new(
-			Math.Min(Math.Max(nodes.Count * 24, 1024), options.MaxSnapshotChars));
+			state is { Lines.Count: > 0 } ? 1024 : Math.Min(Math.Max(nodes.Count * 24, 1024), options.MaxSnapshotChars));
 		private readonly Dictionary<string, int> _refs = new(nodes.Count, StringComparer.Ordinal);
 		// StaticText 判定要拿父节点的名字做比较，同一个父节点会被几十个子节点问一遍。
 		private readonly Dictionary<string, string> _names = new(nodes.Count, StringComparer.Ordinal);
@@ -536,11 +543,24 @@ internal static class AxTree
 			{
 				// 截断的这次读只看到前半棵树，清状态会把后半截的活元素当成消失。
 				// 消失的节点连编号一起丢掉：它回来时应拿新号，旧 ref 不再指向任何东西。
-				foreach (var stale in _state.Lines.Keys.Where(key => !_seen.Contains(key)).ToArray())
+				// 先收集再删：字典键集合不能在遍历中改。
+				List<AxKey>? stale = null;
+				foreach (var key in _state.Lines.Keys)
 				{
-					_state.Lines.Remove(stale);
-					_state.Refs.Remove(stale);
-					removed++;
+					if (!_seen.Contains(key))
+					{
+						(stale ??= []).Add(key);
+					}
+				}
+
+				if (stale is not null)
+				{
+					removed = stale.Count;
+					foreach (var key in stale)
+					{
+						_state.Lines.Remove(key);
+						_state.Refs.Remove(key);
+					}
 				}
 			}
 
@@ -555,7 +575,15 @@ internal static class AxTree
 				removed);
 		}
 
-		public void Walk(string id, int depth, string path)
+		public void WalkRoot(string id, int root)
+		{
+			var start = _path.Length;
+			_path.Append("/r").Append(root);
+			Walk(id, 0);
+			_path.Length = start;
+		}
+
+		public void Walk(string id, int depth)
 		{
 			if (_truncated || !nodes.TryGetValue(id, out var node))
 			{
@@ -564,7 +592,7 @@ internal static class AxTree
 
 			if (node.Ignored)
 			{
-				WalkChildren(node, depth, path);
+				WalkChildren(node, depth);
 				return;
 			}
 
@@ -579,16 +607,16 @@ internal static class AxTree
 				}
 
 				_elements++;
-				AppendLine(node, role, name, depth, path);
-				WalkChildren(node, depth + 1, path);
+				AppendLine(node, role, name, depth);
+				WalkChildren(node, depth + 1);
 				return;
 			}
 
 			// 名字为空的包装层：子节点顶替它的层级，树保持扁平。
-			WalkChildren(node, depth, path);
+			WalkChildren(node, depth);
 		}
 
-		private void WalkChildren(AxNode node, int depth, string path)
+		private void WalkChildren(AxNode node, int depth)
 		{
 			if (node.Children is not { } children)
 			{
@@ -597,7 +625,10 @@ internal static class AxTree
 
 			for (var index = 0; index < children.Count; index++)
 			{
-				Walk(children[index], depth, string.Concat(path, "/", index.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+				var start = _path.Length;
+				_path.Append('/').Append(index);
+				Walk(children[index], depth);
+				_path.Length = start;
 				if (_truncated)
 				{
 					return;
@@ -637,7 +668,7 @@ internal static class AxTree
 			return InteractiveRoles.Contains(role) || StructuralRoles.Contains(role);
 		}
 
-		private void AppendLine(AxNode node, string role, string name, int depth, string path)
+		private void AppendLine(AxNode node, string role, string name, int depth)
 		{
 			// 有状态时整行先拼到缓冲里比较；没有状态（直接调 Render）时直接写正文。
 			var target = _state is null ? _text : _line!;
@@ -672,10 +703,10 @@ internal static class AxTree
 				target.Append(" {").Append(string.Join(' ', states)).Append('}');
 			}
 
-			var key = string.Empty;
+			var key = default(AxKey);
 			if (_state is not null)
 			{
-				key = Key(node, path);
+				key = Key(node);
 				_seen?.Add(key);
 			}
 
@@ -697,29 +728,53 @@ internal static class AxTree
 				return;
 			}
 
-			var content = target.ToString();
-			_renderedChars += content.Length + 1;
-			if (_diff && _state.Lines.TryGetValue(key, out var known) && known == content)
+			// 先用 builder 与上次那行比，未变就不物化：连读大页面时每行省一个字符串。
+			if (_diff && _state.Lines.TryGetValue(key, out var known) && ContentEquals(target, known))
 			{
+				_renderedChars += target.Length + 1;
 				_unchanged++;
 				return;
 			}
 
+			var content = target.ToString();
+			_renderedChars += content.Length + 1;
 			// 首次读取也要记下来，下一次才知道哪些行没变。
 			_state.Lines[key] = content;
 			_changed++;
 			_text.Append(content).Append('\n');
 		}
 
+		// StringBuilder 与上次的整行比较：GetChunks 逐段比，不先 ToString。
+		private static bool ContentEquals(StringBuilder builder, string text)
+		{
+			if (builder.Length != text.Length)
+			{
+				return false;
+			}
+
+			var offset = 0;
+			foreach (var chunk in builder.GetChunks())
+			{
+				if (!chunk.Span.SequenceEqual(text.AsSpan(offset, chunk.Length)))
+				{
+					return false;
+				}
+
+				offset += chunk.Length;
+			}
+
+			return true;
+		}
+
 		/// <summary>
 		/// 节点身份：<c>backendNodeId</c> 跨快照稳定，优先用它；没有的（AX 树自己生成的容器）
 		/// 退回树里的结构路径——AX 自己的 <c>nodeId</c> 每次 <c>getFullAXTree</c> 都会重新编号，不能当键。
 		/// </summary>
-		private static string Key(AxNode node, string path) => node.BackendNodeId is { } backendNodeId
-			? string.Concat("b", backendNodeId.ToString(System.Globalization.CultureInfo.InvariantCulture))
-			: string.Concat("p", path);
+		private AxKey Key(AxNode node) => node.BackendNodeId is { } backendNodeId
+			? new AxKey(backendNodeId, null)
+			: new AxKey(0, _path.ToString());
 
-		private string Reference(string key)
+		private string Reference(AxKey key)
 		{
 			if (!_state!.Refs.TryGetValue(key, out var number))
 			{
@@ -750,12 +805,18 @@ internal sealed record AxRender(
 /// <remarks>页面导航后整棵树换了身份，调用方应丢弃这个状态。</remarks>
 internal sealed class AxTreeState
 {
-	/// <summary>节点身份（backendNodeId 或 AX id）到上次那一行的内容。</summary>
-	public Dictionary<string, string> Lines { get; } = new(StringComparer.Ordinal);
+	/// <summary>节点身份到上次那一行的内容。</summary>
+	public Dictionary<AxKey, string> Lines { get; } = new();
 
 	/// <summary>节点身份到 ref 编号。</summary>
-	public Dictionary<string, int> Refs { get; } = new(StringComparer.Ordinal);
+	public Dictionary<AxKey, int> Refs { get; } = new();
 
 	/// <summary>下一个待分配的编号。</summary>
 	public int Next { get; set; } = 1;
 }
+
+/// <summary>
+/// 节点身份：<c>backendNodeId</c> 跨快照稳定，优先用它；没有的（AX 树自己生成的容器）
+/// 退回树里的结构路径。用值类型当键，有 id 的节点就不必为每次快照拼一个字符串。
+/// </summary>
+internal readonly record struct AxKey(int BackendNodeId, string? Path);

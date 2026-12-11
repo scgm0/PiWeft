@@ -90,6 +90,9 @@ public sealed record BrowserTab
 	public required string Title { get; init; }
 
 	public bool Active { get; init; }
+
+	/// <summary>属于当前会话的标签页。共享浏览器里其它标签页是别的会话或用户手动开的。</summary>
+	public bool Owned { get; init; }
 }
 
 /// <summary><c>browser_act</c> 支持的动作。分成读与写两套是为了计划模式只放行读。</summary>

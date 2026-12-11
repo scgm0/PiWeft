@@ -225,6 +225,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	private FoldEngine? _contextFold;
 
 	private PiWeft.BrowserUser.BrowserSession? _browser;
+	// 子代理继承父会话的浏览器，释放时不能把父会话还在用的标签页一起带走。
+	private bool _ownsBrowser;
 
 	private PiWeft.ComputerUse.ComputerSession? _computer;
 	private readonly IDisposable _persistence;
@@ -520,6 +522,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			var presets = new HashSet<string>(PiWeft.CodingAgent.Settings.CodingAgentSettings.DefaultToolNames, StringComparer.Ordinal);
 			builtins =
 			[
+				with(capacity: options.ExtraTools.Count + 16),
 				.. defaults.Where(tool => presets.Contains(tool.Tool.Name)),
 				.. options.ExtraTools.Select(static tool => new BuiltinTool(tool, tool.Description, [])),
 			];
@@ -553,7 +556,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			? new Lazy<AgentTool>(CreateToolSearchTool)
 			: null;
 
-		// builtin:browser-user：一个会话一个浏览器实例，首次调用工具时才启动 Chrome。
+		// builtin:browser-user：所有会话共享一个浏览器进程，各占一个标签页；首次调用工具时才启动 Chrome。
 		// 默认关：它会起外部浏览器进程、走网络，页面内容也是不可信输入。
 		builtins.RemoveAll(static tool =>
 			string.Equals(tool.Tool.Name, BrowserTools.ReadName, StringComparison.Ordinal) ||
@@ -5230,7 +5233,12 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_disposed = true;
 		// 浏览器收尾走同步路径：退出时不等异步关闭，杀掉进程树就够。
-		_browser?.Kill();
+		// 子代理继承的浏览器属于父会话，不在这里释放。
+		if (_ownsBrowser)
+		{
+			_browser?.Kill();
+		}
+
 		_browser = null;
 		_computer?.Dispose();
 		_computer = null;
@@ -5263,8 +5271,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	/// <summary>
-	/// 会话级的浏览器。首次调用工具才启动 Chrome；配置目录放在 agent 目录下，
-	/// 这样跨会话能复用登录态（与 pi-browser-use / pi-agent-browser-native 同一取舍）。
+	/// 会话的浏览器标签页。首次调用工具才启动 Chrome；默认所有会话共享一个浏览器进程，
+	/// 各占一个标签页，登录态跨会话保留（与 pi-browser-use / pi-agent-browser-native 同一取舍）。
 	/// </summary>
 	private PiWeft.BrowserUser.BrowserSession EnsureBrowser()
 	{
@@ -5273,12 +5281,27 @@ public sealed partial class CodingAgentSession : IDisposable
 			return existing;
 		}
 
+		// 子代理共用开出它的会话的标签页：再开一个浏览器只会多一份登录态与上下文，
+		// 而父会话正在看的页面通常就是子代理要用的。
+		if (_subagentParent is { } parentReference &&
+			parentReference.TryGetTarget(out var parent) &&
+			parent.Settings.IsBuiltinExtensionEnabled(ExtensionRules.BrowserBuiltin))
+		{
+			_browser = parent.EnsureBrowser();
+			_ownsBrowser = false;
+			return _browser;
+		}
+
 		// 每个限制都来自 settings.browser；可执行文件没配就交给环境变量与自动探测。
 		var settings = Settings.Browser;
+		var profileRoot = settings.UserDataDir ?? Path.Combine(SessionPaths.GetAgentDir(), "browser-profile");
 		var options = new PiWeft.BrowserUser.BrowserOptions
 		{
 			ExecutablePath = settings.ExecutablePath,
-			UserDataDir = settings.UserDataDir ?? Path.Combine(SessionPaths.GetAgentDir(), "browser-profile"),
+			// 共享模式下所有会话用同一个 Chrome（各占一个标签页）；独立模式下按会话拆子目录。
+			UserDataDir = settings.IsolatedSessions
+				? Path.Combine(profileRoot, IsolatedProfileName())
+				: profileRoot,
 			Headless = settings.Headless,
 			ViewportWidth = settings.ViewportWidth,
 			ViewportHeight = settings.ViewportHeight,
@@ -5293,7 +5316,24 @@ public sealed partial class CodingAgentSession : IDisposable
 		};
 
 		_browser = new PiWeft.BrowserUser.BrowserSession(options.WithEnvironmentOverrides());
+		_ownsBrowser = true;
 		return _browser;
+	}
+
+	// 会话 id 里可能有冒号、斜杠之类的路径非法字符，统一换成下划线再当目录名。
+	private string IsolatedProfileName()
+	{
+		var id = Session.SessionId;
+		var chars = id.ToCharArray();
+		for (var index = 0; index < chars.Length; index++)
+		{
+			if (!char.IsLetterOrDigit(chars[index]) && chars[index] is not ('-' or '_'))
+			{
+				chars[index] = '_';
+			}
+		}
+
+		return chars.Length == 0 ? "session" : new string(chars, 0, Math.Min(chars.Length, 40));
 	}
 
 	/// <summary>

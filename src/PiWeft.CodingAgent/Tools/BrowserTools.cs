@@ -26,7 +26,8 @@ public static class BrowserTools
 		"Drives a real Chrome over the DevTools Protocol and returns the page as a text tree with element refs. " +
 		"`snapshot` gives every visible element as `role \"name\" [ref=e12]`; those refs are what `browser_act` clicks and types into. " +
 		"`screenshot` is for looking, not for computing coordinates: refs survive layout shifts, pixels do not. " +
-		"The browser starts on first use with its own profile; it is not your personal browser session.";
+		"One Chrome is shared by every session: each session gets its own tab and refs, and `close` closes that tab, not the browser. " +
+		"It is not your personal browser session.";
 
 	public const string ActSnippet = "Click, type, press keys and scroll a page through Chrome, by snapshot ref";
 
@@ -127,7 +128,7 @@ public static class BrowserTools
 			{
 				["type"] = "string",
 				["enum"] = new JsonArray("snapshot", "navigate", "screenshot", "tabs", "close"),
-				["description"] = "snapshot (default) reads the page tree; navigate loads a URL and snapshots it; screenshot returns a PNG (JPEG for photo-heavy pages); tabs lists open pages; close shuts the browser down.",
+				["description"] = "snapshot (default) reads the page tree; navigate loads a URL and snapshots it; screenshot returns a PNG (JPEG for photo-heavy pages); tabs lists open pages; close closes this session's tab, not the browser.",
 			},
 			["url"] = new JsonObject
 			{
@@ -260,6 +261,11 @@ public static class BrowserTools
 		catch (BrowserException exception)
 		{
 			return AgentToolResult.Error(exception.Message);
+		}
+		catch (ObjectDisposedException)
+		{
+			// 会话可能已经被父会话或者宿主关掉（子代理继承的标签页）。
+			return AgentToolResult.Error("浏览器会话已关闭。");
 		}
 	}
 
@@ -484,11 +490,16 @@ public static class BrowserTools
 		text.Append(tabs.Count.ToString(CultureInfo.InvariantCulture)).Append(" page(s)\n");
 		foreach (var tab in tabs)
 		{
-			text.Append(tab.Active ? "* " : "  ")
+			text.Append(tab.Owned ? "* " : "  ")
 				.Append(string.IsNullOrEmpty(tab.Title) ? "(untitled)" : tab.Title)
 				.Append(" — ")
 				.Append(tab.Url.OriginalString)
 				.Append('\n');
+		}
+
+		if (tabs.Any(static tab => tab.Owned))
+		{
+			text.Append("(* marks this session's tab; the other tabs belong to other sessions)");
 		}
 
 		return new AgentToolResult
@@ -504,10 +515,9 @@ public static class BrowserTools
 
 	private static async Task<AgentToolResult> CloseAsync(BrowserSession browser)
 	{
-		// 关的是浏览器不是会话：DisposeAsync 会把 SemaphoreSlim 一起释放，下一次调用直接抛
-		// ObjectDisposedException，而工具刚刚承诺过「下次调用会重新启动」。
+		// 关的是标签页不是浏览器：别的会话可能还在用同一个 Chrome。
 		await browser.CloseAsync().ConfigureAwait(false);
-		return AgentToolResult.Text("浏览器已关闭。下次调用会重新启动。");
+		return AgentToolResult.Text("已关闭本会话的标签页。浏览器仍在运行，下次调用会新开一个标签页。");
 	}
 
 	private static string FormatSnapshot(BrowserSnapshot snapshot)
