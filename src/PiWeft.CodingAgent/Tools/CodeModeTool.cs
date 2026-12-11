@@ -589,13 +589,26 @@ public static class CodeModeTool
 	private static List<ContentBlock> Truncate(List<ContentBlock> items, int maxChars, out string? fullOutputPath)
 	{
 		fullOutputPath = null;
+
+		// 先量长度：输出没超预算时不拼字符串。超限是少数情况，每次拼一份等于把全部输出再复制一遍。
+		var textCount = 0;
+		var length = 0;
+		foreach (var item in items)
+		{
+			if (item is TextContent text)
+			{
+				textCount++;
+				length += text.Text.Length;
+			}
+		}
+
+		if (textCount == 0) return items;
+		length += textCount - 1; // string.Join 的分隔符
+		if (length <= maxChars) return items;
+
 		var texts = items.OfType<TextContent>().Select(static text => text.Text).ToList();
 		var images = items.OfType<ImageContent>().ToList();
 		var combined = string.Join("\n", texts);
-		if (combined.Length <= maxChars)
-		{
-			return items;
-		}
 
 		var budget = Math.Max(0, maxChars);
 		var headChars = budget / 2;

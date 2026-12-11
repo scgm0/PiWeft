@@ -92,7 +92,7 @@ public sealed record CodeModeModelCall
 
 	public JsonNode? Context { get; init; }
 
-	/// 生图的第三参数：<c>{ aspectRatio?, size? }</c>。
+	/// 生图的第三参数：<c>{ aspectRatio?, size?, background?, outputFormat? }</c>。
 	public JsonNode? Options { get; init; }
 }
 

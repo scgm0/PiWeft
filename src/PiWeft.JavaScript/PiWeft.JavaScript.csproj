@@ -11,6 +11,8 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="PiWeft.JavaScript.Tests" />
+		<InternalsVisibleTo Include="PiWeft.CodingAgent" />
+		<InternalsVisibleTo Include="PiWeft.CodingAgent.Tests" />
 	</ItemGroup>
 
 	<ItemGroup>

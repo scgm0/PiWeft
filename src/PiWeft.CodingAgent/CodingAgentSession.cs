@@ -3736,6 +3736,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		};
 	}
 
+	private static readonly string ImageOptionsShape =
+		"{ " + string.Join(", ", PiWeft.JavaScript.CodeModePrelude.ImageOptionKeys.Select(static key => key + "?")) + " }";
+
 	private static (string? AspectRatio, string? Size, string? Background, string? OutputFormat) ParseImagesOptions(JsonNode? node)
 	{
 		if (node is null)
@@ -3746,15 +3749,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (node is not JsonObject options)
 		{
 			throw new InvalidOperationException(
-				"models.generateImages() expects an options object as its third argument: { aspectRatio?, size?, background?, outputFormat? }");
+				$"models.generateImages() expects an options object as its third argument: {ImageOptionsShape}");
 		}
 
 		foreach (var (key, _) in options)
 		{
-			if (key is not ("aspectRatio" or "size" or "background" or "outputFormat"))
+			if (!PiWeft.JavaScript.CodeModePrelude.ImageOptionKeys.Contains(key, StringComparer.Ordinal))
 			{
 				throw new InvalidOperationException(
-					$"models.generateImages() does not accept options.{key}. Expected options: {{ aspectRatio?, size?, background?, outputFormat? }}");
+					$"models.generateImages() does not accept options.{key}. Expected options: {ImageOptionsShape}");
 			}
 		}
 

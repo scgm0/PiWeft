@@ -11,6 +11,10 @@ internal static class CodeModePrelude
 
 	public const int MaxStoreTotalChars = 1024 * 1024;
 
+	/// 生图第三参数允许的键。脚本侧 <c>imagesOptions</c> 与宿主 <c>ParseImagesOptions</c> 都读这一份，
+	/// 任何一边另写列表都会让参数卡在其中一层（宿主支持、脚本却报 unknown option）。
+	public static readonly string[] ImageOptionKeys = ["aspectRatio", "size", "background", "outputFormat"];
+
 	/// 求值结果为 <c>{ run }</c>：接受一个 async 函数，返回
 	/// <c>{"ok":true,"valueJson":...,"writesJson":"[[key, json], ...]"}</c>
 	/// 或 <c>{"ok":false,"errorJson":"{name,message,stack}"}</c>。
@@ -278,15 +282,19 @@ internal static class CodeModePrelude
 					optionsJson === undefined ? null : optionsJson).then(parse);
 			}
 
-			// pi 1.8：生图只收 aspectRatio 与 size，其余字段当场报错，不悄悄忽略。
+			// 生图第三参数的白名单、文案里的形状都从 __IMAGE_OPTION_KEYS__ 生成，与宿主读同一份常量。
+			// 不认识的键当场报错，不悄悄忽略。
+			const IMAGE_OPTION_KEYS = __IMAGE_OPTION_KEYS__;
+			const IMAGE_OPTION_SHAPE = "{ " + IMAGE_OPTION_KEYS.map(function (name) { return name + "?"; }).join(", ") + " }";
+
 			function imagesOptions(label, options) {
 				if (typeof options !== "object" || Array.isArray(options)) {
-					throw new TypeErrorCtor(label + "() expects an options object as its third argument: { aspectRatio?, size? }");
+					throw new TypeErrorCtor(label + "() expects an options object as its third argument: " + IMAGE_OPTION_SHAPE);
 				}
 				const checked = {};
 				for (const key of Object.keys(options)) {
-					if (key !== "aspectRatio" && key !== "size") {
-						throw new TypeErrorCtor(label + "() does not accept options." + key + ". Expected options: { aspectRatio?, size? }");
+					if (IMAGE_OPTION_KEYS.indexOf(key) === -1) {
+						throw new TypeErrorCtor(label + "() does not accept options." + key + ". Expected options: " + IMAGE_OPTION_SHAPE);
 					}
 					const value = options[key];
 					if (typeof value !== "string" || value.trim().length === 0) {

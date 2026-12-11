@@ -19,7 +19,21 @@ public sealed class CodeModeSandbox
 
 	private static readonly string PreludeSource = CodeModePrelude.Source
 		.Replace("__MAX_STORE_VALUE_CHARS__", CodeModePrelude.MaxStoreValueChars.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-		.Replace("__MAX_STORE_TOTAL_CHARS__", CodeModePrelude.MaxStoreTotalChars.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+		.Replace("__MAX_STORE_TOTAL_CHARS__", CodeModePrelude.MaxStoreTotalChars.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+		.Replace("__IMAGE_OPTION_KEYS__", ImageOptionKeysJson(), StringComparison.Ordinal);
+
+	private static string ImageOptionKeysJson()
+	{
+		// 键名都是简单标识符，手拼 JSON 数组即可：走 JsonSerializer 会触发 trim/AOT 警告。
+		var builder = new System.Text.StringBuilder("[");
+		for (var index = 0; index < CodeModePrelude.ImageOptionKeys.Length; index++)
+		{
+			if (index > 0) builder.Append(',');
+			builder.Append('"').Append(CodeModePrelude.ImageOptionKeys[index]).Append('"');
+		}
+
+		return builder.Append(']').ToString();
+	}
 
 	private static readonly ResultLimits ConvertLimits = new()
 	{
@@ -426,13 +440,15 @@ public sealed class CodeModeSandbox
 					" ",
 					new[] { tool.Namespace, tool.NamespaceDescription, tool.NamespaceInstructions }
 						.Where(static part => !string.IsNullOrWhiteSpace(part)));
+				var document = CodeModeSearch.CreateToolSearchDocument(
+					tool.Name,
+					tool.SearchDescription ?? tool.Description,
+					tool.InputSchema,
+					namespaceText: namespaceText);
 				searchDocuments.Add(new SearchDocument(
 					tool.Name,
-					CodeModeSearch.CreateToolSearchDocument(
-						tool.Name,
-						tool.SearchDescription ?? tool.Description,
-						tool.InputSchema,
-						namespaceText: namespaceText),
+					document,
+					CodeModeSearch.Index(document),
 					tool.Namespace,
 					tool.NamespaceAliases));
 			}
@@ -458,14 +474,21 @@ public sealed class CodeModeSandbox
 				}
 			}
 
+			var limit = ClampSearchLimit(args.At(1).AsNumber());
 			var ranked = CodeModeSearch.Rank(
 				args.At(0).AsString(),
-				[.. filtered.Select(static document => document.Document)],
-				(int)args.At(1).AsNumber());
+				[.. filtered.Select(static document => document.Indexed)],
+				limit);
 			var matches = new JsonArray();
+			if (ranked.Count == 0) return matches.ToJsonString();
+
+			// 排名只返回名字，这里按名字取回描述；重名取先出现的那个，与逐步 First 的行为一致。
+			var byName = new Dictionary<string, SearchDocument>(filtered.Count, StringComparer.Ordinal);
+			foreach (var candidate in filtered) byName.TryAdd(candidate.RawName, candidate);
+
 			foreach (var name in ranked)
 			{
-				var document = filtered.First(candidate => candidate.RawName == name);
+				var document = byName[name];
 				matches.Add((JsonNode)new JsonObject
 				{
 					["name"] = CodeModeIdentifier.ToIdentifier(document.RawName),
@@ -683,9 +706,17 @@ public sealed class CodeModeSandbox
 	private static string? OptionalString(JsValue value) =>
 		value.IsUndefined() || value.IsNull() ? null : value.AsString();
 
+	/// Jint 的数字是 double，超大值直接强转 int 会溢出成负数，排名器会当成「无结果」。
+	private static int ClampSearchLimit(double value)
+	{
+		if (double.IsNaN(value) || value <= 0) return 0;
+		return value >= int.MaxValue ? int.MaxValue : (int)value;
+	}
+
 	private sealed record SearchDocument(
 		string RawName,
 		CodeModeSearch.ToolSearchDocument Document,
+		CodeModeSearch.IndexedDocument Indexed,
 		string? Namespace,
 		IReadOnlyList<string>? NamespaceAliases);
 

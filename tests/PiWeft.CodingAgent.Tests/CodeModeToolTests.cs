@@ -552,7 +552,7 @@ public sealed class CodeModeToolTests : IDisposable
 	}
 
 	[Fact]
-	public async Task Execute_GenerateImagesForwardsAspectRatioAndSize()
+	public async Task Execute_GenerateImagesForwardsEveryImageOption()
 	{
 		var captured = new List<ImageGenerationRequest>();
 		var images = new ImagesGateway();
@@ -560,18 +560,21 @@ public sealed class CodeModeToolTests : IDisposable
 		using var session = CreateSession(ModelCallRegistry(), images: images);
 		var codemode = session.Tools.Single(static tool => tool.Name == CodeModeTool.Name);
 
+		// prelude 的白名单与宿主的 ParseImagesOptions 是两份，任何一边少写一个都会把参数拦在脚本层。
 		var result = await codemode.Execute(Invoke(CodeModeTool.Name, """
 			const imageModel = models.getModelOfType("image", "test", "fake-image");
 			await models.generateImages(
 			  imageModel,
 			  { input: [{ type: "text", text: "a cat" }] },
-			  { aspectRatio: "16:9", size: "2K" });
+			  { aspectRatio: "16:9", size: "2K", background: "transparent", outputFormat: "png" });
 			"""));
 
 		Assert.False(result.IsError, Text(result));
 		var request = Assert.Single(captured);
 		Assert.Equal("16:9", request.AspectRatio);
 		Assert.Equal("2K", request.Size);
+		Assert.Equal("transparent", request.Background);
+		Assert.Equal("png", request.OutputFormat);
 	}
 
 	[Fact]

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -62,7 +63,19 @@ public static partial class CodeModeSearch
 		IReadOnlyList<ToolSearchDocument> documents,
 		int limit)
 	{
-		if (limit <= 0 || documents.Count == 0 || string.IsNullOrWhiteSpace(query))
+		// 目标类型必须具体到 List<T> 才能用 with(capacity:)；只读接口下只允许空集合表达式。
+		List<IndexedDocument> indexed = [with(capacity: documents.Count), .. documents.Select(Index)];
+		return Rank(query, indexed, limit);
+	}
+
+	/// 已索引文档的排名。索引只随文档内容变化，所以调用方可以在构建语料时算一次，
+	/// 多次排名不重新分词（旧入口每调一次都要对整份语料重新 Tokenize 三到四遍）。
+	public static IReadOnlyList<string> Rank(
+		string query,
+		IReadOnlyList<IndexedDocument> indexed,
+		int limit)
+	{
+		if (limit <= 0 || indexed.Count == 0 || string.IsNullOrWhiteSpace(query))
 		{
 			return [];
 		}
@@ -73,22 +86,26 @@ public static partial class CodeModeSearch
 			return [];
 		}
 
-		var indexed = new List<IndexedDocument>(documents.Count);
-		foreach (var document in documents)
-		{
-			indexed.Add(Index(document));
-		}
+		var totalLength = 0L;
+		foreach (var document in indexed) totalLength += document.TextLength;
 
-		var averageLength = indexed.Sum(static document => document.TextLength) / (double)indexed.Count;
+		var averageLength = totalLength / (double)indexed.Count;
 		if (averageLength <= 0) averageLength = 1;
 
 		var idf = new Dictionary<string, double>(StringComparer.Ordinal);
 		foreach (var term in queryTerms)
 		{
-			var frequency = indexed.Count(document =>
-				document.NameTerms.Contains(term) ||
-				document.TextCounts.ContainsKey(term) ||
-				document.NamespaceTerms.Contains(term));
+			var frequency = 0;
+			foreach (var document in indexed)
+			{
+				if (document.NameTerms.Contains(term) ||
+					document.TextCounts.ContainsKey(term) ||
+					document.NamespaceTerms.Contains(term))
+				{
+					frequency++;
+				}
+			}
+
 			idf[term] = Math.Log(1 + (indexed.Count - frequency + 0.5) / (frequency + 0.5));
 		}
 
@@ -139,11 +156,12 @@ public static partial class CodeModeSearch
 	public static IReadOnlyList<string> Rank(
 		string query,
 		IReadOnlyList<(string Name, string Text)> documents,
-		int limit) =>
-		Rank(
-			query,
-			[.. documents.Select(static document => new ToolSearchDocument(document.Name, document.Text))],
-			limit);
+		int limit)
+	{
+		List<ToolSearchDocument> mapped =
+			[with(capacity: documents.Count), .. documents.Select(static document => new ToolSearchDocument(document.Name, document.Text))];
+		return Rank(query, mapped, limit);
+	}
 
 	/// 已分词的旧调用；重新走同一套排名器，保证语义不分叉。
 	public static IReadOnlyList<string> RankTerms(
@@ -223,9 +241,18 @@ public static partial class CodeModeSearch
 		c is >= '\uF900' and <= '\uFAFF' ||
 		c is >= '\uAC00' and <= '\uD7AF';
 
-	private static IndexedDocument Index(ToolSearchDocument document)
+	/// 分词结果。建一次就可反复排名，所以集合用 Frozen：构造略慢，查询更快且不可变。
+	public sealed record IndexedDocument(
+		string Name,
+		FrozenSet<string> NameTerms,
+		IReadOnlyList<string> LocalNameTerms,
+		FrozenDictionary<string, int> TextCounts,
+		int TextLength,
+		FrozenSet<string> NamespaceTerms);
+
+	public static IndexedDocument Index(ToolSearchDocument document)
 	{
-		var nameTerms = Tokenize(document.Name).ToHashSet(StringComparer.Ordinal);
+		var nameTerms = Tokenize(document.Name).ToFrozenSet(StringComparer.Ordinal);
 		var localName = document.Name.Split("__").LastOrDefault() ?? document.Name;
 		var localNameTerms = Tokenize(localName).Distinct(StringComparer.Ordinal).ToList();
 		var textCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -238,11 +265,11 @@ public static partial class CodeModeSearch
 			document.Name,
 			nameTerms,
 			localNameTerms,
-			textCounts,
+			textCounts.ToFrozenDictionary(StringComparer.Ordinal),
 			textCounts.Values.Sum(),
 			document.NamespaceText is { Length: > 0 }
-				? Tokenize(document.NamespaceText).ToHashSet(StringComparer.Ordinal)
-				: []);
+				? Tokenize(document.NamespaceText).ToFrozenSet(StringComparer.Ordinal)
+				: FrozenSet<string>.Empty);
 	}
 
 	private static string NormalizeName(string name) =>
@@ -274,6 +301,11 @@ public static partial class CodeModeSearch
 		return term;
 	}
 
+	/// <c>items</c>/<c>prefixItems</c> 与 <c>anyOf</c>/<c>oneOf</c>/<c>allOf</c> 的键名固定，不用每个节点新分配一个数组。
+	private static readonly string[] ItemKeys = ["items", "prefixItems"];
+
+	private static readonly string[] VariantKeys = ["anyOf", "oneOf", "allOf"];
+
 	private static void SchemaText(JsonNode? schema, List<string> parts, JsonNode? root, HashSet<JsonNode> seen)
 	{
 		if (schema is not JsonObject node) return;
@@ -301,7 +333,7 @@ public static partial class CodeModeSearch
 			}
 		}
 
-		foreach (var key in new[] { "items", "prefixItems" })
+		foreach (var key in ItemKeys)
 		{
 			switch (node[key])
 			{
@@ -314,7 +346,7 @@ public static partial class CodeModeSearch
 			}
 		}
 
-		foreach (var key in new[] { "anyOf", "oneOf", "allOf" })
+		foreach (var key in VariantKeys)
 		{
 			if (node[key] is not JsonArray variants) continue;
 			foreach (var variant in variants) SchemaText(variant, parts, root, seen);
@@ -367,14 +399,6 @@ public static partial class CodeModeSearch
 
 		return current;
 	}
-
-	private sealed record IndexedDocument(
-		string Name,
-		HashSet<string> NameTerms,
-		IReadOnlyList<string> LocalNameTerms,
-		IReadOnlyDictionary<string, int> TextCounts,
-		int TextLength,
-		HashSet<string> NamespaceTerms);
 
 	private sealed record Match(string Name, double Score, int Covered, bool Exact);
 
