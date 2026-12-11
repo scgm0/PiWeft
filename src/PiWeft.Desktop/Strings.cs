@@ -503,6 +503,8 @@ public static partial class Strings
 	public static string OpenFailed(string path) => $"打开失败（未配置 $EDITOR，也没有默认程序）：{path}";
 	public static string OpenLinkFailed(string url) => $"打开链接失败（没有可用的浏览器）：{url}";
 	public static string FileMissing(string path) => $"文件不存在：{path}";
+	public static string DirectoryMissing(string path) => $"文件夹不存在：{path}";
+	public static string OpenDirectoryFailed(string path) => $"打不开文件夹（没有默认文件管理器）：{path}";
 	public const string ReviewChanges = "审查当前改动";
 
 	public const string ShortcutReviewChanges = "把审查提示词放进输入框，按 P0-P3 给结论";

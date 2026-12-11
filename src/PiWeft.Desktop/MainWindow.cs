@@ -105,7 +105,7 @@ public sealed partial class MainWindow : Window
 	private bool _systemShutdownRequested;
 	// 在途的后台打开数量；自检与无人值守演练用它等标签页就位，不猜固定延时。
 	private int _pendingSessionOpens;
-	private IReadOnlyList<SessionListItem> _allSessions = [];
+	private List<SessionListItem> _allSessions = [];
 	// 在飞的那次侧栏扫描：后来的刷新排它后面，保证落地顺序与请求顺序一致。
 	private Task<bool>? _refreshInFlight;
 	// 搜索弹窗的全量列表：侧栏只留最新 200 条，搜索要能翻到更旧的会话。
@@ -872,8 +872,11 @@ public sealed partial class MainWindow : Window
 		{
 			_linkedLinks = links;
 		}
+		// 清单长度已知：用 collection expression 的容量参数一次分配，
+		// 不再让 List 反复扩容，也不必先物化成数组。
 		_allSessions =
 		[
+			with(capacity: listed.Count),
 			.. listed.Where(item => preference.IsPinned(item.Id)),
 			.. listed.Where(item => !preference.IsPinned(item.Id)),
 		];
@@ -887,6 +890,18 @@ public sealed partial class MainWindow : Window
 			var aliveRows = _allSessions.Select(static item => item.Path).ToHashSet(StringComparer.Ordinal);
 			_expandedSessionRows.RemoveWhere(path => !aliveRows.Contains(path));
 		}
+	}
+
+	/// 只重排现有清单：置顶开关不动磁盘，也不该让全量搜索缓存失效。
+	private void ReorderSessions(DesktopPreference preference)
+	{
+		_allSessions =
+		[
+			with(capacity: _allSessions.Count),
+			.. _allSessions.Where(item => preference.IsPinned(item.Id)),
+			.. _allSessions.Where(item => !preference.IsPinned(item.Id)),
+		];
+		FilterSessions(preference);
 	}
 
 	private void FilterSessions(DesktopPreference? preference = null)
@@ -924,11 +939,10 @@ public sealed partial class MainWindow : Window
 					.Select(entry => SessionNode(entry, preference))
 					.ToArray();
 				var row = BuildProjectRow(group.Cwd, children, preference);
-				return new TreeViewNode(row.AccessibleText, children, row);
+				return new TreeViewNode(row.Title, children, row);
 			})
 			.ToList();
 
-		_pinnedSessionIds = preference.Pinned.ToHashSet(StringComparer.Ordinal);
 		_sessionNodes = nodes;
 		_sessionTree.ItemsSource(nodes);
 
@@ -1075,7 +1089,6 @@ public sealed partial class MainWindow : Window
 			status.Label,
 			status.Detail,
 			status.Role,
-			TimeAgoShort(item.Modified),
 			childCounts,
 			preference.IsPinned(item.Id));
 	}
@@ -1083,7 +1096,7 @@ public sealed partial class MainWindow : Window
 	private readonly record struct SidebarStatus(string Label, string Detail, string? Role)
 	{
 		/// default 的 string 字段是 null：状态没命中时必须给一份空串，
-		/// 否则 AccessibleText 里一次 Length 就把整棵树建到一半。
+		/// 否则行绑定里一次 Length 就把可见行建到一半。
 		public static SidebarStatus None { get; } = new(string.Empty, string.Empty, null);
 	}
 
@@ -1205,7 +1218,7 @@ public sealed partial class MainWindow : Window
 	{
 		var children = entry.Children.Select(child => SessionNode(child, preference)).ToArray();
 		var row = BuildSessionRow(entry.Item, ChildCounts(entry), preference);
-		return new TreeViewNode(row.AccessibleText, children, row);
+		return new TreeViewNode(row.Title, children, row);
 	}
 
 	private void OnSessionSelected(object? item)
@@ -4395,16 +4408,4 @@ public sealed partial class MainWindow : Window
 		dispatcher.BeginInvoke(action);
 	}
 
-	internal static string TimeAgoShort(DateTimeOffset time)
-	{
-		var delta = DateTimeOffset.UtcNow - time;
-		return delta switch
-		{
-			{ TotalMinutes: < 1 } => Strings.TimeJustNow,
-			{ TotalHours: < 1 } => Strings.SidebarTimeMinutes((int)delta.TotalMinutes),
-			{ TotalDays: < 1 } => Strings.SidebarTimeHours((int)delta.TotalHours),
-			{ TotalDays: < 30 } => Strings.SidebarTimeDays((int)delta.TotalDays),
-			_ => Strings.SidebarTimeMonths(Math.Max(1, (int)(delta.TotalDays / 30))),
-		};
-	}
 }

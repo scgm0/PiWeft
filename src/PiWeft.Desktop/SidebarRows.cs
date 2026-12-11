@@ -5,14 +5,9 @@ namespace PiWeft.Desktop;
 
 /// 侧栏一行的展示数据。标题与状态分开存：模板按「标题 + 右侧状态 / 时间」排，
 /// 不再从一段拼接文本里拆。换主题或子代理状态变化时只换数据、重绑同一行。
-internal abstract record SidebarRowData
-{
-	/// 无障碍文本：TreeView 的节点文本与悬停提示都用它，保证读屏器能读到完整一行。
-	public abstract string AccessibleText { get; }
-
-	/// 悬停提示：标题之外补状态、时间与完整路径。
-	public abstract string Tooltip { get; }
-}
+/// 时间与悬停提示不进数据：它们只在行真正绑定时算一次，折叠项目里的几百条会话
+/// 不必为看不到的文字付格式化和分配。
+internal closed record SidebarRowData;
 
 /// 会话行：标题、右侧状态 / 时间、置顶标记与左侧状态点。
 /// <paramref name="Status"/> 为空表示没有要报的状态，右侧让位给时间。
@@ -22,49 +17,26 @@ internal sealed record SidebarSessionRow(
 	string Status,
 	string StatusDetail,
 	string? StatusRole,
-	string Time,
 	string ChildCounts,
 	bool Pinned) : SidebarRowData
 {
 	/// 右侧单列只放一样东西：有状态时报状态，没有时报时间。
-	public string Meta => !string.IsNullOrEmpty(Status) ? Status : Time;
+	public string Meta(string time) => Status.Length > 0 ? Status : time;
 
-	public override string AccessibleText
+	public string Tooltip(string time)
 	{
-		get
+		var text = Title;
+		if (StatusDetail.Length > 0)
 		{
-			var text = (Pinned ? $"{Strings.PinnedMark} " : string.Empty) + Title;
-			if (!string.IsNullOrEmpty(Status))
-			{
-				text += $" · {Status}";
-			}
-
-			if (!string.IsNullOrEmpty(ChildCounts))
-			{
-				text += $" · {ChildCounts}";
-			}
-
-			return text;
+			text += $"\n{StatusDetail}";
 		}
-	}
 
-	public override string Tooltip
-	{
-		get
+		if (ChildCounts.Length > 0)
 		{
-			var text = Title;
-			if (!string.IsNullOrEmpty(StatusDetail))
-			{
-				text += $"\n{StatusDetail}";
-			}
-
-			if (!string.IsNullOrEmpty(ChildCounts))
-			{
-				text += $"\n{ChildCounts}";
-			}
-
-			return $"{text}\n{Time}";
+			text += $"\n{ChildCounts}";
 		}
+
+		return $"{text}\n{time}";
 	}
 }
 
@@ -94,15 +66,7 @@ internal sealed record SidebarProjectRow(
 		}
 	}
 
-	public override string AccessibleText => (Count > 1, Writers > 0) switch
-	{
-		(true, true) => $"{Title} ({Count} · {Strings.ProjectWriting(Writers)})",
-		(true, false) => $"{Title} ({Count})",
-		(false, true) => $"{Title} ({Strings.ProjectWriting(Writers)})",
-		_ => Title,
-	};
-
-	public override string Tooltip
+	public string Tooltip
 	{
 		get
 		{
@@ -114,6 +78,25 @@ internal sealed record SidebarProjectRow(
 
 			return Writers > 0 ? $"{text} · {Strings.ProjectWriting(Writers)}" : text;
 		}
+	}
+}
+
+/// 侧栏相对时间的口径。只被可见行调用；数据层不再为折叠行预生成时间字符串。
+internal static class SidebarTime
+{
+	/// 只到「刚刚 / 几分钟 / 几小时 / 几天 / 几个月」：固定宽度的右侧单列里，
+	/// 完整日期会把标题挤掉一截。
+	public static string Ago(DateTimeOffset time)
+	{
+		var delta = DateTimeOffset.UtcNow - time;
+		return delta switch
+		{
+			{ TotalMinutes: < 1 } => Strings.TimeJustNow,
+			{ TotalHours: < 1 } => Strings.SidebarTimeMinutes((int)delta.TotalMinutes),
+			{ TotalDays: < 1 } => Strings.SidebarTimeHours((int)delta.TotalHours),
+			{ TotalDays: < 30 } => Strings.SidebarTimeDays((int)delta.TotalDays),
+			_ => Strings.SidebarTimeMonths(Math.Max(1, (int)(delta.TotalDays / 30))),
+		};
 	}
 }
 
@@ -141,7 +124,7 @@ internal sealed class SidebarRowView
 		_folder = AppIcons.Icon("folder-open", AppStyles.RoleSubtle, 14)
 			.Margin(new Thickness(0, 0, 6, 0))
 			.IsVisible(false);
-		_pin = AppIcons.Icon("star", AppStyles.RoleSubtle, 12)
+		_pin = AppIcons.Icon("star", AppStyles.RoleAccent, 12)
 			.Margin(new Thickness(0, 0, 5, 0))
 			.IsVisible(false);
 		// 活动点是状态语义，不是装饰：颜色只在运行 / 等待 / 失败三态出现，
@@ -235,13 +218,14 @@ internal sealed class SidebarRowView
 		switch (data)
 		{
 			case SidebarSessionRow session:
+				var time = SidebarTime.Ago(session.Item.Modified);
 				_folder.IsVisible(false);
 				_title.Text(session.Title).FontWeight(FontWeight.Normal);
 				_pin.IsVisible(session.Pinned);
 				ApplyStatus(session.StatusRole);
-				_hasMeta = session.Meta.Length > 0;
-				_meta.Text(session.Meta);
-				_root.HoverTip(session.Tooltip);
+				_hasMeta = true;
+				_meta.Text(session.Meta(time));
+				_root.HoverTip(session.Tooltip(time));
 				break;
 
 			case SidebarProjectRow project:

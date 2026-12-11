@@ -682,7 +682,8 @@ public sealed record DesktopPreference
 	{
 		var pinned = Pinned.Contains(sessionId, StringComparer.Ordinal)
 			? Pinned.Where(id => !string.Equals(id, sessionId, StringComparison.Ordinal)).ToList()
-			: [sessionId, .. Pinned];
+			// 容量已知：一次分配到位，少一次扩容拷贝。
+			: [with(capacity: Pinned.Count + 1), sessionId, .. Pinned];
 
 		return this with { Pinned = pinned };
 	}
@@ -695,7 +696,7 @@ public sealed record DesktopPreference
 		var path = SessionGroups.SafeProjectPath(cwd);
 		var pinned = PinnedProjects.Any(item => SessionGroups.SameKey(item, path))
 			? PinnedProjects.Where(item => !SessionGroups.SameKey(item, path)).ToList()
-			: [path, .. PinnedProjects];
+			: [with(capacity: PinnedProjects.Count + 1), path, .. PinnedProjects];
 
 		return this with { PinnedProjects = pinned };
 	}

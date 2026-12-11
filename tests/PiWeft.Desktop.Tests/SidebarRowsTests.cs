@@ -12,7 +12,7 @@ public sealed class SidebarRowsTests
 	public void SessionRowKeepsTheTitleCleanAndShowsStatusInTheMetaColumn()
 	{
 		var view = NewView();
-		view.Bind(Session("长标题会话", status: "运行中", role: AppStyles.RoleInfo, time: "3 分钟", pinned: true));
+		view.Bind(Session("长标题会话", status: "运行中", role: AppStyles.RoleInfo, pinned: true));
 
 		Assert.Equal("长标题会话", view.TitleText);
 		Assert.Equal("运行中", view.MetaText);
@@ -27,10 +27,10 @@ public sealed class SidebarRowsTests
 	public void StatusTakesTheColumnAndTimeIsTheFallback()
 	{
 		var view = NewView();
-		view.Bind(Session("有状态", status: "待答", role: AppStyles.RoleWarning, time: "5 分钟"));
+		view.Bind(Session("有状态", status: "待答", role: AppStyles.RoleWarning));
 		Assert.Equal("待答", view.MetaText);
 
-		view.Bind(Session("没状态", status: string.Empty, role: null, time: "5 分钟"));
+		view.Bind(Session("没状态", status: string.Empty, role: null, modifiedMinutesAgo: 5));
 		Assert.Equal("5 分钟", view.MetaText);
 		Assert.False(view.DotVisible);
 	}
@@ -39,7 +39,7 @@ public sealed class SidebarRowsTests
 	public void HoverReplacesTheMetaColumnWithTheMoreButton()
 	{
 		var view = NewView();
-		view.Bind(Session("会话", status: "运行中", role: AppStyles.RoleInfo, time: "刚刚"));
+		view.Bind(Session("会话", status: "运行中", role: AppStyles.RoleInfo));
 
 		view.ApplyHover(true);
 		Assert.True(view.MoreVisible);
@@ -81,26 +81,24 @@ public sealed class SidebarRowsTests
 	{
 		var now = DateTimeOffset.UtcNow;
 
-		Assert.Equal(Strings.TimeJustNow, MainWindow.TimeAgoShort(now));
-		Assert.Equal(Strings.SidebarTimeMinutes(5), MainWindow.TimeAgoShort(now.AddMinutes(-5)));
-		Assert.Equal(Strings.SidebarTimeHours(2), MainWindow.TimeAgoShort(now.AddHours(-2)));
-		Assert.Equal(Strings.SidebarTimeDays(3), MainWindow.TimeAgoShort(now.AddDays(-3)));
+		Assert.Equal(Strings.TimeJustNow, SidebarTime.Ago(now));
+		Assert.Equal(Strings.SidebarTimeMinutes(5), SidebarTime.Ago(now.AddMinutes(-5)));
+		Assert.Equal(Strings.SidebarTimeHours(2), SidebarTime.Ago(now.AddHours(-2)));
+		Assert.Equal(Strings.SidebarTimeDays(3), SidebarTime.Ago(now.AddDays(-3)));
 		// 30 天以上折成月数：右侧单列放不下日期。
-		Assert.Equal(Strings.SidebarTimeMonths(2), MainWindow.TimeAgoShort(now.AddDays(-61)));
+		Assert.Equal(Strings.SidebarTimeMonths(2), SidebarTime.Ago(now.AddDays(-61)));
 	}
 
 	[Fact]
 	public void SessionTooltipCarriesStatusTimeAndChildCounts()
 	{
-		var row = Session("父会话", status: "运行中", role: AppStyles.RoleInfo, time: "2 分钟", childCounts: "2 子代理");
+		var row = Session("父会话", status: "运行中", role: AppStyles.RoleInfo, childCounts: "2 子代理");
+		var tooltip = row.Tooltip("2 分钟");
 
-		Assert.Contains("父会话", row.Tooltip, StringComparison.Ordinal);
-		Assert.Contains("运行中", row.Tooltip, StringComparison.Ordinal);
-		Assert.Contains("2 子代理", row.Tooltip, StringComparison.Ordinal);
-		Assert.Contains("2 分钟", row.Tooltip, StringComparison.Ordinal);
-		// 无障碍文本与可见标题分开：置顶标记只在读屏一侧追加。
-		Assert.Contains(Strings.PinnedMark, (row with { Pinned = true }).AccessibleText, StringComparison.Ordinal);
-		Assert.DoesNotContain(Strings.PinnedMark, row.AccessibleText, StringComparison.Ordinal);
+		Assert.Contains("父会话", tooltip, StringComparison.Ordinal);
+		Assert.Contains("运行中", tooltip, StringComparison.Ordinal);
+		Assert.Contains("2 子代理", tooltip, StringComparison.Ordinal);
+		Assert.Contains("2 分钟", tooltip, StringComparison.Ordinal);
 	}
 
 	private static SidebarRowView NewView() => new((_, _) => { }, (_, _) => { });
@@ -109,7 +107,7 @@ public sealed class SidebarRowsTests
 		string title,
 		string status,
 		string? role,
-		string time,
+		int modifiedMinutesAgo = 0,
 		string childCounts = "",
 		bool pinned = false) =>
 		new(
@@ -119,12 +117,12 @@ public sealed class SidebarRowsTests
 				Id = "01session",
 				Name = title,
 				Cwd = "/work/piweft",
+				Modified = DateTimeOffset.UtcNow.AddMinutes(-modifiedMinutesAgo),
 			},
 			title,
 			status,
 			status,
 			role,
-			time,
 			childCounts,
 			pinned);
 }

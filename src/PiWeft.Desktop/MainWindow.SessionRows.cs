@@ -7,16 +7,15 @@ namespace PiWeft.Desktop;
 
 public sealed partial class MainWindow
 {
-	private IReadOnlySet<string> _pinnedSessionIds = new HashSet<string>();
-
 	/// 侧栏相对时间的走字拍。只在有会话后建一次；窗口隐藏或侧栏收起时拍子里直接返回。
 	private DispatcherTimer? _sidebarClock;
 
 	private void EnsureSidebarClock()
 	{
-		if (_sidebarClock is { } running)
+		// 已经开始走就别重开：每次刷新都 Start 会把 30 秒重新计时，
+		// 频繁的目录刷新下时间列永远等不到下一拍。
+		if (_sidebarClock is { IsEnabled: true })
 		{
-			running.Start();
 			return;
 		}
 
@@ -137,7 +136,7 @@ public sealed partial class MainWindow
 		Add(Strings.ProjectMenuNewTask, () => NewSessionIn(cwd));
 		if (cwd.Length > 0)
 		{
-			Add(Strings.ProjectMenuReveal, () => Shell.Open(cwd));
+			Add(Strings.ProjectMenuReveal, () => OpenDirectory(cwd));
 			menu.AddSeparator();
 			Add(Strings.ProjectMenuRemove, () => RemoveProject(cwd));
 		}
@@ -151,8 +150,9 @@ public sealed partial class MainWindow
 		{
 			var preference = DesktopPreference.Load().TogglePinned(item.Id);
 			preference.Save();
-			RefreshSessions(force: true);
-			RestoreSelection(item.Id);
+			// 置顶只改本地顺序：重排已有清单，不再扫一遍会话目录。
+			// 不恢复选中项：从行菜单置顶未选中的行不该把当前会话换掉。
+			ReorderSessions(preference);
 			_banner.Text(preference.IsPinned(item.Id) ? Strings.Pinned(item.Display) : Strings.Unpinned(item.Display));
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -168,7 +168,7 @@ public sealed partial class MainWindow
 		{
 			var preference = DesktopPreference.Load().TogglePinnedProject(cwd);
 			preference.Save();
-			RefreshSessions(force: true);
+			ReorderSessions(preference);
 			_banner.Text(preference.IsProjectPinned(cwd)
 				? Strings.ProjectPinned(ShortCwd(cwd))
 				: Strings.ProjectUnpinned(ShortCwd(cwd)));
@@ -187,15 +187,30 @@ public sealed partial class MainWindow
 		_banner.Text(clipboard?.TrySetText(text) == true ? Strings.Copied : Strings.ClipboardUnavailable);
 	}
 
+	/// 打开会话文件所在目录。会话文件可能已被外部删除，目录也可能不存在；
+	/// 没有可打开的目标就明说，别让点击静默失败。
 	private void RevealSessionFile(SessionListItem item)
 	{
-		try
+		var directory = item.Path.Length > 0 ? Path.GetDirectoryName(item.Path) : null;
+		if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
 		{
-			Shell.Open(Path.GetDirectoryName(item.Path) ?? item.Cwd);
+			directory = item.Cwd;
 		}
-		catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
+
+		OpenDirectory(string.IsNullOrEmpty(directory) ? item.Path : directory);
+	}
+
+	private void OpenDirectory(string path)
+	{
+		if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
 		{
-			_banner.Text(Strings.OpenSessionFailed(ex.Message));
+			_banner.Text(Strings.DirectoryMissing(path));
+			return;
+		}
+
+		if (!Shell.Open(path))
+		{
+			_banner.Text(Strings.OpenDirectoryFailed(path));
 		}
 	}
 
@@ -644,7 +659,6 @@ public sealed partial class MainWindow
 				if (fresh != row)
 				{
 					node.Tag = fresh;
-					node.Text = fresh.AccessibleText;
 					changed = true;
 				}
 			}
@@ -676,7 +690,6 @@ public sealed partial class MainWindow
 			}
 
 			node.Tag = fresh;
-			node.Text = fresh.AccessibleText;
 			changed = true;
 		}
 
@@ -732,18 +745,16 @@ public sealed partial class MainWindow
 	}
 
 	/// 相对时间要自己走：侧栏静止时没有别的渲染源，「刚刚」不会自己变成「1 分钟」。
-	/// 30 秒一拍；只换确实变了的行，再让两棵树重绑可见行。窗口最小化或侧栏收起时不跑。
+	/// 30 秒一拍，只让两棵树重绑可见行；时间在绑定时才算，折叠行不参与。
 	private void RefreshSidebarClock()
 	{
 		if (_sessionHostClosed || !_sessionsLoaded || !_sidebarPreferred ||
-			WindowState == WindowState.Minimized || _sidebar?.IsVisible != true)
+			WindowState == WindowState.Minimized || !IsVisible || _sidebar?.IsVisible != true)
 		{
 			return;
 		}
 
-		var changed = RefreshSessionTimes(_sessionNodes);
-		changed |= RefreshSessionTimes(_chatNodes);
-		if (!changed)
+		if (_sessionNodes.Count == 0 && _chatNodes.Count == 0)
 		{
 			return;
 		}
@@ -757,30 +768,6 @@ public sealed partial class MainWindow
 		{
 			chats.Invalidate();
 		}
-	}
-
-	private static bool RefreshSessionTimes(IReadOnlyList<TreeViewNode> nodes)
-	{
-		var changed = false;
-		foreach (var node in nodes)
-		{
-			if (node.Tag is SidebarSessionRow row)
-			{
-				var time = TimeAgoShort(row.Item.Modified);
-				if (!string.Equals(time, row.Time, StringComparison.Ordinal))
-				{
-					node.Tag = row with { Time = time };
-					changed = true;
-				}
-			}
-
-			if (node.Children.Count > 0)
-			{
-				changed |= RefreshSessionTimes(node.Children);
-			}
-		}
-
-		return changed;
 	}
 
 	/// 父会话自己的活动：流式中，或最后一条有改动的助手行。
