@@ -110,6 +110,8 @@ public class OpenDesignImagesTests
 				Input = [new TextContent { Text = "a red circle" }],
 				AspectRatio = "1:1",
 				Size = "1K",
+				Background = "transparent",
+				OutputFormat = "png",
 				TaskPollIntervalMs = 1,
 			},
 			new ProviderRequestOptions { ApiKey = "key" });
@@ -126,6 +128,8 @@ public class OpenDesignImagesTests
 		Assert.Equal("a red circle", submitted["prompt"]!.GetValue<string>());
 		Assert.Equal("1:1", submitted["output"]!["aspect_ratio"]!.GetValue<string>());
 		Assert.Equal("1K", submitted["output"]!["resolution"]!.GetValue<string>());
+		Assert.Equal("transparent", submitted["background"]!.GetValue<string>());
+		Assert.Equal("png", submitted["output_format"]!.GetValue<string>());
 		Assert.True(submitRequest!.Headers.Contains("idempotency-key"));
 
 		// 签名 URL 自带鉴权，下载请求不能带 Bearer。

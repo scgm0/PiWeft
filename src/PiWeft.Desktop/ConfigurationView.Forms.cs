@@ -192,7 +192,13 @@ internal sealed partial class ConfigurationView
 		var model = index is { } at ? _root["providers"]?[providerName]?["models"]?[at] : null;
 		var id = Input(ConfigurationModels.Text(model, "id")).Width(360).Placeholder(Strings.ConfigModelIdPlaceholder);
 		var name = Input(ConfigurationModels.Text(model, "name")).Width(360).Placeholder(Strings.ConfigModelNamePlaceholder);
-		var api = Input(ConfigurationModels.Text(model, "api")).Width(360).Placeholder(Strings.ConfigModelApiPlaceholder);
+		var currentApi = ConfigurationModels.Text(model, "api");
+		string[] apiOptions = currentApi is { Length: > 0 } && !CliEnvironment.ModelApis.Contains(currentApi, StringComparer.Ordinal)
+			? [Strings.ConfigModelApiInherit, .. CliEnvironment.ModelApis, currentApi]
+			: [Strings.ConfigModelApiInherit, .. CliEnvironment.ModelApis];
+		var api = new ComboBox().ItemsSource(ItemsView.Create(apiOptions)).Width(360);
+		api.SelectedIndex = currentApi is { Length: > 0 } ? Math.Max(0, Array.IndexOf(apiOptions, currentApi)) : 0;
+		api.SelectionChanged += _ => SetDirty(true);
 		var context = Input(ConfigurationModels.Number(model, "contextWindow", 128000).ToString(CultureInfo.InvariantCulture)).Width(180);
 		var max = Input(ConfigurationModels.Number(model, "maxTokens", 8192).ToString(CultureInfo.InvariantCulture)).Width(180);
 		var reasoning = SettingsUi.SwitchRow(Strings.ConfigReasoning, Strings.ConfigReasoningHint,
@@ -240,7 +246,8 @@ internal sealed partial class ConfigurationView
 				!TryCost(costRead.Text, out var costCacheRead) || !TryCost(costWrite.Text, out var costCacheWrite)) throw new ArgumentException(Strings.ConfigCostInvalid);
 			var next = ConfigurationModels.UpsertModel(_root, providerName, index, id.Text, name.Text, contextNumber, maxNumber,
 				reasoningToggle.IsChecked == true, visionToggle.IsChecked == true,
-				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite), api.Text);
+				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite),
+				api.SelectedIndex <= 0 ? null : apiOptions[api.SelectedIndex]);
 			Save(next);
 		};
 	}

@@ -12,6 +12,12 @@ public sealed record ImageGenerationRequest
 	/// 分辨率档位，如 <c>1K</c> / <c>2K</c>；供应商原样收下。
 	public string? Size { get; init; }
 
+	/// 背景模式，如 <c>transparent</c>；由供应商原样收下，不支持的模型会拒绝。
+	public string? Background { get; init; }
+
+	/// 输出格式，如 <c>png</c> / <c>jpeg</c> / <c>svg</c>；由供应商原样收下。
+	public string? OutputFormat { get; init; }
+
 	/// 任务式供应商的总等待上限（毫秒）；<=0 用 <see cref="ImagesGateway.DefaultTaskTimeoutMs"/>。
 	public int TaskTimeoutMs { get; init; }
 

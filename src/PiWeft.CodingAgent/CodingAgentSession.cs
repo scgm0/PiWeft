@@ -3512,11 +3512,17 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 
 			var gateway = _images ?? throw new InvalidOperationException("image generation is not available in this session");
-			var (aspectRatio, size) = ParseImagesOptions(call.Options);
+			var (aspectRatio, size, background, outputFormat) = ParseImagesOptions(call.Options);
 			var result = await gateway
 				.GenerateAsync(
 					model,
-					ParseImagesContext(call.Context) with { AspectRatio = aspectRatio, Size = size },
+					ParseImagesContext(call.Context) with
+					{
+						AspectRatio = aspectRatio,
+						Size = size,
+						Background = background,
+						OutputFormat = outputFormat,
+					},
 					options,
 					cancellationToken)
 				.ConfigureAwait(false);
@@ -3727,29 +3733,33 @@ public sealed partial class CodingAgentSession : IDisposable
 		};
 	}
 
-	private static (string? AspectRatio, string? Size) ParseImagesOptions(JsonNode? node)
+	private static (string? AspectRatio, string? Size, string? Background, string? OutputFormat) ParseImagesOptions(JsonNode? node)
 	{
 		if (node is null)
 		{
-			return (null, null);
+			return (null, null, null, null);
 		}
 
 		if (node is not JsonObject options)
 		{
 			throw new InvalidOperationException(
-				"models.generateImages() expects an options object as its third argument: { aspectRatio?, size? }");
+				"models.generateImages() expects an options object as its third argument: { aspectRatio?, size?, background?, outputFormat? }");
 		}
 
 		foreach (var (key, _) in options)
 		{
-			if (key is not ("aspectRatio" or "size"))
+			if (key is not ("aspectRatio" or "size" or "background" or "outputFormat"))
 			{
 				throw new InvalidOperationException(
-					$"models.generateImages() does not accept options.{key}. Expected options: {{ aspectRatio?, size? }}");
+					$"models.generateImages() does not accept options.{key}. Expected options: {{ aspectRatio?, size?, background?, outputFormat? }}");
 			}
 		}
 
-		return (ReadNonEmpty(options["aspectRatio"], "aspectRatio"), ReadNonEmpty(options["size"], "size"));
+		return (
+			ReadNonEmpty(options["aspectRatio"], "aspectRatio"),
+			ReadNonEmpty(options["size"], "size"),
+			ReadNonEmpty(options["background"], "background"),
+			ReadNonEmpty(options["outputFormat"], "outputFormat"));
 	}
 
 	private static string? ReadNonEmpty(JsonNode? node, string name)

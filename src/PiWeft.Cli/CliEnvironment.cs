@@ -122,6 +122,16 @@ public sealed class CliEnvironment
 		OpenDesignImagesProvider.ApiId,
 	];
 
+	/// 模型级可选的协议：聊天协议加图像网关协议，不含只在内部分流用的 virtual。
+	public static readonly string[] ModelApis =
+	[
+		.. SupportedApis.Where(static api => api != VirtualModels.Api),
+		OpenDesignImagesProvider.ApiId,
+		PiImageProvider.ApiId,
+		OpenRouterImagesProvider.ApiId,
+		OpenRouterChatImagesProvider.ApiId,
+	];
+
 	private static readonly FrozenSet<string> SupportedApiSet = SupportedApis.ToFrozenSet(StringComparer.Ordinal);
 	private static readonly FrozenSet<string> ProviderApiSet = ProviderApis.ToFrozenSet(StringComparer.Ordinal);
 

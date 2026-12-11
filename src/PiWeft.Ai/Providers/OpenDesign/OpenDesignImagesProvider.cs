@@ -77,6 +77,17 @@ public sealed class OpenDesignImagesProvider : IImageTaskApiProvider
 				return new ImageTaskSubmission { ErrorMessage = "OpenDesign image tasks require a text prompt" };
 			}
 
+			if (string.Equals(request.Background, "transparent", StringComparison.OrdinalIgnoreCase) &&
+				request.OutputFormat is { } format &&
+				(string.Equals(format, "jpeg", StringComparison.OrdinalIgnoreCase) ||
+				 string.Equals(format, "gif", StringComparison.OrdinalIgnoreCase)))
+			{
+				return new ImageTaskSubmission
+				{
+					ErrorMessage = "Transparent background needs an alpha-capable output_format (png, webp, or svg), not jpeg or gif",
+				};
+			}
+
 			var apiKey = await ProviderEnvironment.ResolveApiKeyAsync(model.Provider, new StreamOptions
 			{
 				ApiKey = options.ApiKey,
@@ -489,6 +500,16 @@ public sealed class OpenDesignImagesProvider : IImageTaskApiProvider
 		if (output.Count > 0)
 		{
 			body["output"] = output;
+		}
+
+		if (request.Background is { Length: > 0 } background)
+		{
+			body["background"] = background;
+		}
+
+		if (request.OutputFormat is { Length: > 0 } outputFormat)
+		{
+			body["output_format"] = outputFormat;
 		}
 
 		return body;

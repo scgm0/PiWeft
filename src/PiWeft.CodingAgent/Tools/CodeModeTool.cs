@@ -72,7 +72,7 @@ public static class CodeModeTool
 		"- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)`, and `models.getModelOfType(type, provider, id)` read the model catalog; type is `chat`, `image`, or `classifier`.";
 
 	private const string DescriptionGlobalsModelCalls =
-		"- `await models.classify(model, context)` and `await models.generateImages(model, context, options?)` run a classifier or image model; `context` is the `state`/`images`/`questions` or `input` shape, `options` is `{ aspectRatio?, size? }`. Show generated images with `image(block)`.";
+		"- `await models.classify(model, context)` and `await models.generateImages(model, context, options?)` run a classifier or image model; `context` is the `state`/`images`/`questions` or `input` shape, `options` is `{ aspectRatio?, size?, background?, outputFormat? }`. Show generated images with `image(block)`.";
 
 	private const string ModelCallIdSuffix = "/models/";
 

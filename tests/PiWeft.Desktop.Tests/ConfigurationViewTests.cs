@@ -37,14 +37,16 @@ public sealed class ConfigurationViewTests : IDisposable
 		fields = Find<TextBox>(view.View).ToArray();
 		fields[0].Text = "model";
 		fields[1].Text = "Local Model";
-		fields[2].Text = "custom-image-api";
-		fields[3].Text = "32768";
-		fields[4].Text = "4096";
+		fields[2].Text = "32768";
+		fields[3].Text = "4096";
+		Find<ComboBox>(view.View)
+			.First(combo => AutomationProperties.GetName(combo) == Strings.ConfigModelApi)
+			.SelectedIndex = 3;
 		view.SaveDraft();
 		var root = Store.Read(ConfigFile.Models).Parse();
 		Assert.Equal("test-key", root["providers"]!["local"]!["apiKey"]!.GetValue<string>());
 		Assert.Equal("model", root["providers"]!["local"]!["models"]![0]!["id"]!.GetValue<string>());
-		Assert.Equal("custom-image-api", root["providers"]!["local"]!["models"]![0]!["api"]!.GetValue<string>());
+		Assert.Equal("openai-responses", root["providers"]!["local"]!["models"]![0]!["api"]!.GetValue<string>());
 		Assert.Equal(new[] { ConfigFile.Models, ConfigFile.Models }, changes);
 	}
 
