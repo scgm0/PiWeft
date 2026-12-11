@@ -910,33 +910,26 @@ public sealed partial class MainWindow : Window
 		// 清单由「会话分组」与设置里「添加项目」的记录合并而成：空目录也能占一行，
 		// 否则添加一个还没有会话的文件夹时侧栏毫无变化；移除过的目录不再由会话扫描加回来。
 		// 聊天目录里的会话只属于「对话」，不再作为项目出现在这里。
-		var nodes = SessionGroups.ProjectGroups(rows, _chatWorkspace, preference.Projects, preference.DismissedProjects)
-			.Select(group => new TreeViewNode(
-				ProjectLabel(group.Cwd, group.Sessions.Count, ProjectWriters(group)),
-				[.. SessionGroups.Nest([.. group.Sessions
+		var nodes = SessionGroups.ProjectGroups(
+				rows,
+				_chatWorkspace,
+				preference.Projects,
+				preference.DismissedProjects,
+				preference.PinnedProjects)
+			.Select(group =>
+			{
+				var children = SessionGroups.Nest([.. group.Sessions
 					.OrderByDescending(item => preference.IsPinned(item.Id))
 					.ThenByDescending(static item => item.Modified)], _linkedLinks)
-					.Select(entry => SessionNode(entry, preference))],
-				tag: group.Cwd))
+					.Select(entry => SessionNode(entry, preference))
+					.ToArray();
+				var row = BuildProjectRow(group.Cwd, children, preference);
+				return new TreeViewNode(row.AccessibleText, children, row);
+			})
 			.ToList();
 
 		_pinnedSessionIds = preference.Pinned.ToHashSet(StringComparer.Ordinal);
 		_sessionNodes = nodes;
-		// 预先记录项目行的计数，子代理状态边沿只比较数字，不重复拼项目标签。
-		_projectRowStats.Clear();
-		foreach (var node in nodes)
-		{
-			if (node.Tag is not string cwd)
-			{
-				continue;
-			}
-
-			var count = 0;
-			var writers = 0;
-			CountProjectSessions(node, ref count, ref writers);
-			_projectRowStats[cwd] = (count, writers);
-		}
-
 		_sessionTree.ItemsSource(nodes);
 
 		// 默认折叠：只展开「上次展开过」的项目，以及当前选中会话所在的项目
@@ -945,7 +938,7 @@ public sealed partial class MainWindow : Window
 		foreach (var node in nodes)
 		{
 			var expand = ShouldExpandProject(
-				node.Tag as string,
+				(node.Tag as SidebarProjectRow)?.Cwd,
 				ContainsSession(node, CurrentTab()?.Session.Session.SessionFile),
 				expandedProjects);
 			if (expand)
@@ -988,6 +981,8 @@ public sealed partial class MainWindow : Window
 		{
 			RestoreSelection(selectedId);
 		}
+
+		EnsureSidebarClock();
 	}
 
 	/// 子代理的 cwd 可能是隔离副本。侧栏仍按父会话的项目分组，否则它会被拆到另一个项目行。
@@ -1029,49 +1024,155 @@ public sealed partial class MainWindow : Window
 		return byKey;
 	}
 
-	private static string ProjectLabel(string cwd, int count, int writers)
+	private SidebarProjectRow BuildProjectRow(
+		string cwd,
+		IReadOnlyList<TreeViewNode> children,
+		DesktopPreference preference)
 	{
-		var label = count > 1 ? $"{ShortCwd(cwd)} ({count})" : ShortCwd(cwd);
-		return writers > 0 ? $"{label} · {Strings.ProjectWriting(writers)}" : label;
-	}
-
-	/// 项目行上的「几个会话改了文件」：只数确定改动，`bash` 的可能写入留在会话行。
-	private int ProjectWriters(ProjectGroup group)
-	{
+		// 计数走整棵子树：子会话改了文件也该让项目行显示「N 在写」。
+		var count = 0;
 		var writers = 0;
-		foreach (var session in group.Sessions)
-		{
-			if (_subagentSummaries.TryGetValue(session.Id, out var summary) && summary.Changed > 0)
-			{
-				writers++;
-			}
-			else if (_sessionActivity.Get(session.Id) is { ChangedFiles: > 0 })
-			{
-				writers++;
-			}
-		}
-
-		return writers;
+		CountProjectSessions(children, ref count, ref writers);
+		return new(cwd, ShortCwd(cwd), count, writers, ProjectStatusRole(children),
+			cwd.Length > 0 && preference.IsProjectPinned(cwd));
 	}
 
-	private string SessionLine(SessionTreeEntry entry, DesktopPreference preference) =>
-		SessionLine(entry.Item, preference, ChildCounts(entry));
-
-	private string SessionLine(SessionListItem item, DesktopPreference preference, string childCounts)
+	/// 项目行左侧活动点：整棵树里有没有在等回答、失败或在跑的会话。
+	/// 项目折叠时，这是唯一能看出「里面有事」的入口；没有活动时整点不占位。
+	private static string? ProjectStatusRole(IReadOnlyList<TreeViewNode> children)
 	{
-		var pin = preference.IsPinned(item.Id) ? $"{Strings.PinnedMark} " : string.Empty;
-		// 有子代理在跑或等回答时优先报活动：它比「名下有几个子会话」更急。
-		// 没有子代理时才轮到父会话自己的「运行中 / 3 文件」。
-		var status = SubagentLineSuffix(item);
-		if (status.Length == 0)
+		var awaiting = false;
+		var failed = false;
+		var running = false;
+		Scan(children);
+		return awaiting ? AppStyles.RoleWarning : failed ? AppStyles.RoleError : running ? AppStyles.RoleInfo : null;
+
+		void Scan(IReadOnlyList<TreeViewNode> nodes)
 		{
-			status = SessionActivitySuffix(item);
+			foreach (var node in nodes)
+			{
+				if (node.Tag is SidebarSessionRow row)
+				{
+					awaiting |= row.StatusRole == AppStyles.RoleWarning;
+					failed |= row.StatusRole == AppStyles.RoleError;
+					running |= row.StatusRole == AppStyles.RoleInfo;
+				}
+
+				if (node.Children.Count > 0)
+				{
+					Scan(node.Children);
+				}
+			}
+		}
+	}
+
+	private SidebarSessionRow BuildSessionRow(SessionListItem item, string childCounts, DesktopPreference preference)
+	{
+		var status = RowStatus(item);
+		return new SidebarSessionRow(
+			item,
+			item.Display,
+			status.Label,
+			status.Detail,
+			status.Role,
+			TimeAgoShort(item.Modified),
+			childCounts,
+			preference.IsPinned(item.Id));
+	}
+
+	private readonly record struct SidebarStatus(string Label, string Detail, string? Role)
+	{
+		/// default 的 string 字段是 null：状态没命中时必须给一份空串，
+		/// 否则 AccessibleText 里一次 Length 就把整棵树建到一半。
+		public static SidebarStatus None { get; } = new(string.Empty, string.Empty, null);
+	}
+
+	/// 状态优先级：等回答 → 失败 → 运行 → 待送达 / 未投递 → 改动。
+	/// 右侧单列只放一条：有人在等用户，比「刚才改了几个文件」更急。
+	private SidebarStatus RowStatus(SessionListItem item)
+	{
+		if (_subagentStatus.TryGet(item.Id, out var entry))
+		{
+			var suffix = entry.Suppressed
+				? Strings.SidebarSubagentNotDelivered
+				: entry.SteerPending ? Strings.SidebarSubagentSteerPending : string.Empty;
+			if (entry.Awaiting)
+			{
+				return new(Strings.SidebarWaiting, Strings.SidebarSubagentAwaiting, AppStyles.RoleWarning);
+			}
+
+			if (entry.Question)
+			{
+				return new(Strings.SidebarWaiting, Strings.SidebarSubagentQuestion, AppStyles.RoleWarning);
+			}
+
+			if (entry.State == SubagentState.Failed)
+			{
+				// 失败原因首行跟着状态走：侧栏不用打开卡片就能判断要不要处理。
+				var detail = entry.Failure is { Length: > 0 } reason
+					? $"{Strings.SidebarSubagentFailed}：{reason}"
+					: Strings.SidebarSubagentFailed;
+				return new(Strings.SidebarSubagentFailed, suffix.Length > 0 ? $"{detail} · {suffix}" : detail, AppStyles.RoleError);
+			}
+
+			if (entry.IsActive)
+			{
+				var state = entry.State == SubagentState.Starting ? Strings.SidebarSubagentStarting : Strings.SidebarSubagentRunning;
+				return new(Strings.SidebarSessionRunning, suffix.Length > 0 ? $"{state} · {suffix}" : state, AppStyles.RoleInfo);
+			}
+
+			if (entry.Suppressed || entry.SteerPending)
+			{
+				return new(suffix, suffix, AppStyles.RoleWarning);
+			}
+
+			if (entry.ChangedFiles > 0)
+			{
+				return new(Strings.SidebarSubagentFiles(entry.ChangedFiles), Strings.SidebarSubagentChanged(entry.ChangedFiles), null);
+			}
+
+			return entry.MayWrite ? new(string.Empty, Strings.SidebarSubagentMayWrite, null) : SidebarStatus.None;
 		}
 
-		var counts = status.Length > 0 ? string.Empty : childCounts;
+		var streaming = _sessionActivity.Get(item.Id) is { Streaming: true };
+		if (_subagentSummaries.TryGetValue(item.Id, out var summary))
+		{
+			if (summary.Awaiting > 0)
+			{
+				return new(Strings.SidebarWaiting, Strings.SidebarSubagentChildrenAwaiting(summary.Awaiting), AppStyles.RoleWarning);
+			}
 
-		// 时间由侧栏行的 time 列单独显示；这里只拼标题与状态，避免模板再拼一遍时重复。
-		return $"{pin}{item.Display}{status}{counts}";
+			if (summary.Active > 0)
+			{
+				return new(Strings.SidebarSessionRunning, Strings.SidebarSubagentChildrenRunning(summary.Active), AppStyles.RoleInfo);
+			}
+
+			// 运行优先于改动：子代理改了文件、父会话还在写下一轮时，最急的是「它没停」。
+			if (streaming)
+			{
+				return new(Strings.SidebarSessionRunning, Strings.SidebarSessionRunning, AppStyles.RoleInfo);
+			}
+
+			if (summary.Changed > 0)
+			{
+				return new(Strings.SidebarSubagentFiles(summary.Changed), Strings.SidebarSubagentChanged(summary.Changed), null);
+			}
+		}
+
+		if (_sessionActivity.Get(item.Id) is { } activity)
+		{
+			if (activity.Streaming)
+			{
+				return new(Strings.SidebarSessionRunning, Strings.SidebarSessionRunning, AppStyles.RoleInfo);
+			}
+
+			if (activity.ChangedFiles > 0)
+			{
+				return new(Strings.SidebarSubagentFiles(activity.ChangedFiles), Strings.SidebarSubagentChanged(activity.ChangedFiles), null);
+			}
+		}
+
+		return SidebarStatus.None;
 	}
 
 	/// 父行的子项计数：子代理与关联会话分开，用户在侧栏就知道这一行下面有什么。
@@ -1096,100 +1197,16 @@ public sealed partial class MainWindow : Window
 			}
 		}
 
-		return $" · {Strings.SidebarChildCounts(subagents, linked)}";
-	}
-
-	/// 父会话自己的状态：正在跑，或者最后一轮改过几个文件。
-	private string SessionActivitySuffix(SessionListItem item)
-	{
-		if (_sessionActivity.Get(item.Id) is not { } activity)
-		{
-			return string.Empty;
-		}
-
-		if (activity.Streaming)
-		{
-			return $" · {Strings.SidebarSessionRunning}";
-		}
-
-		return activity.ChangedFiles > 0 ? $" · {Strings.SidebarSubagentFiles(activity.ChangedFiles)}" : string.Empty;
-	}
-
-	/// 侧栏行尾的子代理状态：子行写自己的状态，父行写名下有几个在跑或等回答。
-	/// 只在需要被看见的状态下写，已完成与历史项不占位置。
-	private string SubagentLineSuffix(SessionListItem item)
-	{
-		if (_subagentStatus.TryGet(item.Id, out var entry))
-		{
-			if (entry.Awaiting)
-			{
-				return $" · {Strings.SidebarSubagentAwaiting}";
-			}
-
-			if (entry.Question)
-			{
-				return $" · {Strings.SidebarSubagentQuestion}";
-			}
-
-			var state = entry.State switch
-			{
-				SubagentState.Starting => Strings.SidebarSubagentStarting,
-				SubagentState.Running => Strings.SidebarSubagentRunning,
-				// 失败原因首行跟着状态走：侧栏不用打开卡片就能判断要不要处理。
-				SubagentState.Failed => entry.Failure is { Length: > 0 } reason
-					? $"{Strings.SidebarSubagentFailed}：{reason}"
-					: Strings.SidebarSubagentFailed,
-				_ => string.Empty,
-			};
-			if (state.Length > 0)
-			{
-				var suffix = entry.Suppressed
-					? $" · {Strings.SidebarSubagentNotDelivered}"
-					: entry.SteerPending ? $" · {Strings.SidebarSubagentSteerPending}" : string.Empty;
-				return $" · {state}{suffix}";
-			}
-
-			if (entry.Suppressed)
-			{
-				return $" · {Strings.SidebarSubagentNotDelivered}";
-			}
-
-			if (entry.SteerPending)
-			{
-				return $" · {Strings.SidebarSubagentSteerPending}";
-			}
-
-			if (entry.ChangedFiles > 0)
-			{
-				return $" · {Strings.SidebarSubagentFiles(entry.ChangedFiles)}";
-			}
-
-			return entry.MayWrite ? $" · {Strings.SidebarSubagentMayWrite}" : string.Empty;
-		}
-
-		if (!_subagentSummaries.TryGetValue(item.Id, out var summary))
-		{
-			return string.Empty;
-		}
-
-		if (summary.Awaiting > 0)
-		{
-			return $" · {Strings.SidebarSubagentChildrenAwaiting(summary.Awaiting)}";
-		}
-
-		if (summary.Active > 0)
-		{
-			return $" · {Strings.SidebarSubagentChildrenRunning(summary.Active)}";
-		}
-
-		return summary.Changed > 0 ? $" · {Strings.SidebarSubagentChanged(summary.Changed)}" : string.Empty;
+		return Strings.SidebarChildCounts(subagents, linked);
 	}
 
 	/// 递归建侧栏会话行：子代理/关联子会话挂在父会话下面。
-	private TreeViewNode SessionNode(SessionTreeEntry entry, DesktopPreference preference) =>
-		new(SessionLine(entry, preference),
-			[.. entry.Children.Select(child => SessionNode(child, preference))],
-			tag: entry.Item);
+	private TreeViewNode SessionNode(SessionTreeEntry entry, DesktopPreference preference)
+	{
+		var children = entry.Children.Select(child => SessionNode(child, preference)).ToArray();
+		var row = BuildSessionRow(entry.Item, ChildCounts(entry), preference);
+		return new TreeViewNode(row.AccessibleText, children, row);
+	}
 
 	private void OnSessionSelected(object? item)
 	{
@@ -1200,7 +1217,7 @@ public sealed partial class MainWindow : Window
 
 		// 事件带的是刚选中的节点；不能去读另一个（可能隐藏的）树的选中项，
 		// 否则在「对话」里点一行会被忽略。
-		if (item is not TreeViewNode { Tag: SessionListItem selected })
+		if (item is not TreeViewNode { Tag: SidebarSessionRow { Item: var selected } })
 		{
 			return;
 		}
@@ -1253,7 +1270,7 @@ public sealed partial class MainWindow : Window
 	private SessionListItem? SelectedSession()
 	{
 		var tree = _projectsTab ? _sessionTree : _chatsTree;
-		if (tree.SelectedNode?.Tag is not SessionListItem selected)
+		if (tree.SelectedNode?.Tag is not SidebarSessionRow { Item: var selected })
 		{
 			return null;
 		}
@@ -3817,7 +3834,7 @@ public sealed partial class MainWindow : Window
 
 	private static bool ExpandToNode(TreeViewNode node, string path, Action<TreeViewNode> expand)
 	{
-		if (node.Tag is SessionListItem item && string.Equals(item.Path, path, StringComparison.Ordinal))
+		if (node.Tag is SidebarSessionRow { Item: var item } && string.Equals(item.Path, path, StringComparison.Ordinal))
 		{
 			return true;
 		}
@@ -3850,7 +3867,7 @@ public sealed partial class MainWindow : Window
 
 	private static TreeViewNode? FindSessionNode(TreeViewNode node, string sessionIdOrPath)
 	{
-		if (node.Tag is SessionListItem item &&
+		if (node.Tag is SidebarSessionRow { Item: var item } &&
 			(string.Equals(item.Path, sessionIdOrPath, StringComparison.Ordinal) ||
 			 string.Equals(item.Id, sessionIdOrPath, StringComparison.Ordinal)))
 		{
@@ -3870,7 +3887,7 @@ public sealed partial class MainWindow : Window
 
 	private void RememberProjectExpanded(object? item, bool expanded)
 	{
-		if (item is not TreeViewNode { Tag: string cwd } || cwd.Length == 0)
+		if (item is not TreeViewNode { Tag: SidebarProjectRow { Cwd: var cwd } } || cwd.Length == 0)
 		{
 			return;
 		}
@@ -3893,7 +3910,7 @@ public sealed partial class MainWindow : Window
 	/// 记下用户展开的会话行。刷新会重建整棵树，不记就一折到底；只存内存，不写偏好。
 	private void RememberSessionRowExpanded(object? item, bool expanded)
 	{
-		if (item is not TreeViewNode { Tag: SessionListItem session } || session.Path.Length == 0)
+		if (item is not TreeViewNode { Tag: SidebarSessionRow { Item: var session } } || session.Path.Length == 0)
 		{
 			return;
 		}
@@ -3913,7 +3930,7 @@ public sealed partial class MainWindow : Window
 	{
 		foreach (var child in node.Children)
 		{
-			if (child.Tag is SessionListItem { Path.Length: > 0 } session && _expandedSessionRows.Contains(session.Path))
+			if (child.Tag is SidebarSessionRow { Item: { Path.Length: > 0 } session } && _expandedSessionRows.Contains(session.Path))
 			{
 				tree.Expand(child);
 			}
@@ -4378,16 +4395,16 @@ public sealed partial class MainWindow : Window
 		dispatcher.BeginInvoke(action);
 	}
 
-	private static string TimeAgo(DateTimeOffset time)
+	internal static string TimeAgoShort(DateTimeOffset time)
 	{
 		var delta = DateTimeOffset.UtcNow - time;
 		return delta switch
 		{
 			{ TotalMinutes: < 1 } => Strings.TimeJustNow,
-			{ TotalHours: < 1 } => Strings.TimeMinutes((int)delta.TotalMinutes),
-			{ TotalDays: < 1 } => Strings.TimeHours((int)delta.TotalHours),
-			{ TotalDays: < 30 } => Strings.TimeDays((int)delta.TotalDays),
-			_ => time.ToLocalTime().ToString("yyyy-MM-dd"),
+			{ TotalHours: < 1 } => Strings.SidebarTimeMinutes((int)delta.TotalMinutes),
+			{ TotalDays: < 1 } => Strings.SidebarTimeHours((int)delta.TotalHours),
+			{ TotalDays: < 30 } => Strings.SidebarTimeDays((int)delta.TotalDays),
+			_ => Strings.SidebarTimeMonths(Math.Max(1, (int)(delta.TotalDays / 30))),
 		};
 	}
 }

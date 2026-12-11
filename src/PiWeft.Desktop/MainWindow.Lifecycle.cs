@@ -36,6 +36,9 @@ public sealed partial class MainWindow
 			_detachedSweep?.Stop();
 			_detachedSweep?.Dispose();
 			_detachedSweep = null;
+			_sidebarClock?.Stop();
+			_sidebarClock?.Dispose();
+			_sidebarClock = null;
 			foreach (var id in _detachedChildren.Keys.ToArray()) DisposeDetachedChild(id);
 			foreach (var tab in _tabEntries.OfType<SessionTab>()) tab.Dispose();
 			// 侧栏摘要平时在后台线程写，关窗时同步落一次：最后一轮的会话状态不能随进程退出丢掉。

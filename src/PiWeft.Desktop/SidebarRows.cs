@@ -1,0 +1,290 @@
+using Aprillz.MewUI;
+using Aprillz.MewUI.Controls;
+
+namespace PiWeft.Desktop;
+
+/// 侧栏一行的展示数据。标题与状态分开存：模板按「标题 + 右侧状态 / 时间」排，
+/// 不再从一段拼接文本里拆。换主题或子代理状态变化时只换数据、重绑同一行。
+internal abstract record SidebarRowData
+{
+	/// 无障碍文本：TreeView 的节点文本与悬停提示都用它，保证读屏器能读到完整一行。
+	public abstract string AccessibleText { get; }
+
+	/// 悬停提示：标题之外补状态、时间与完整路径。
+	public abstract string Tooltip { get; }
+}
+
+/// 会话行：标题、右侧状态 / 时间、置顶标记与左侧状态点。
+/// <paramref name="Status"/> 为空表示没有要报的状态，右侧让位给时间。
+internal sealed record SidebarSessionRow(
+	SessionListItem Item,
+	string Title,
+	string Status,
+	string StatusDetail,
+	string? StatusRole,
+	string Time,
+	string ChildCounts,
+	bool Pinned) : SidebarRowData
+{
+	/// 右侧单列只放一样东西：有状态时报状态，没有时报时间。
+	public string Meta => !string.IsNullOrEmpty(Status) ? Status : Time;
+
+	public override string AccessibleText
+	{
+		get
+		{
+			var text = (Pinned ? $"{Strings.PinnedMark} " : string.Empty) + Title;
+			if (!string.IsNullOrEmpty(Status))
+			{
+				text += $" · {Status}";
+			}
+
+			if (!string.IsNullOrEmpty(ChildCounts))
+			{
+				text += $" · {ChildCounts}";
+			}
+
+			return text;
+		}
+	}
+
+	public override string Tooltip
+	{
+		get
+		{
+			var text = Title;
+			if (!string.IsNullOrEmpty(StatusDetail))
+			{
+				text += $"\n{StatusDetail}";
+			}
+
+			if (!string.IsNullOrEmpty(ChildCounts))
+			{
+				text += $"\n{ChildCounts}";
+			}
+
+			return $"{text}\n{Time}";
+		}
+	}
+}
+
+/// 项目行：名称、右侧会话数与写入数、置顶标记与左侧活动点。
+internal sealed record SidebarProjectRow(
+	string Cwd,
+	string Title,
+	int Count,
+	int Writers,
+	string? StatusRole,
+	bool Pinned) : SidebarRowData
+{
+	/// 右侧单列：会话数与「N 在写」合并成一条，没有可写的项就留空。
+	public string Meta
+	{
+		get
+		{
+			var count = Count > 1 ? Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty;
+			var writing = Writers > 0 ? Strings.ProjectWritingShort(Writers) : string.Empty;
+			return (count, writing) switch
+			{
+				("", "") => string.Empty,
+				("", _) => writing,
+				(_, "") => count,
+				_ => $"{count} · {writing}",
+			};
+		}
+	}
+
+	public override string AccessibleText => (Count > 1, Writers > 0) switch
+	{
+		(true, true) => $"{Title} ({Count} · {Strings.ProjectWriting(Writers)})",
+		(true, false) => $"{Title} ({Count})",
+		(false, true) => $"{Title} ({Strings.ProjectWriting(Writers)})",
+		_ => Title,
+	};
+
+	public override string Tooltip
+	{
+		get
+		{
+			var text = Cwd.Length > 0 ? $"{Title}\n{Cwd}" : Title;
+			if (Count > 0)
+			{
+				text += $"\n{Strings.ProjectSessions(Count)}";
+			}
+
+			return Writers > 0 ? $"{text} · {Strings.ProjectWriting(Writers)}" : text;
+		}
+	}
+}
+
+/// 侧栏行模板。两种行共用一套结构：
+/// 左侧图标 / 置顶标 / 活动点 + 标题，右侧是状态或时间；
+/// 「⋯」在行悬停时顶替右侧单列出现，静止时不占宽度，标题因此多出一截。
+internal sealed class SidebarRowView
+{
+	/// 右侧单列宽度：最长的「12 分钟」「2 子代理」都在这个宽度里。
+	internal const double MetaWidth = 58;
+
+	private const double DotSize = 6;
+
+	private readonly DockPanel _root;
+	private readonly Button _more;
+	private readonly Image _folder;
+	private readonly Image _pin;
+	private readonly Border _dot;
+	private readonly TextBlock _title;
+	private readonly TextBlock _meta;
+	private bool _hasMeta;
+
+	public SidebarRowView(Action<Button, SidebarRowData> moreClick, Action<FrameworkElement, SidebarRowData> contextMenu)
+	{
+		_folder = AppIcons.Icon("folder-open", AppStyles.RoleSubtle, 14)
+			.Margin(new Thickness(0, 0, 6, 0))
+			.IsVisible(false);
+		_pin = AppIcons.Icon("star", AppStyles.RoleSubtle, 12)
+			.Margin(new Thickness(0, 0, 5, 0))
+			.IsVisible(false);
+		// 活动点是状态语义，不是装饰：颜色只在运行 / 等待 / 失败三态出现，
+		// 其余行不占这 6 DIP，标题左侧也不会凭空多一截内边距。
+		_dot = new Border()
+			.Width(DotSize)
+			.Height(DotSize)
+			.CornerRadius(DotSize / 2)
+			.Margin(new Thickness(0, 0, 6, 0))
+			.VerticalAlignment(VerticalAlignment.Center)
+			.IsVisible(false)
+			.WithTheme((theme, dot) => dot.Background = StatusColor(theme, dot.Tag as string));
+
+		_title = new TextBlock()
+			.FontSize(AppTheme.FontSizeControl)
+			.PrimaryText()
+			.TextTrimming(TextTrimming.CharacterEllipsis)
+			.VerticalAlignment(VerticalAlignment.Center);
+
+		_meta = new TextBlock()
+			.Width(MetaWidth)
+			.FontSize(AppTheme.FontSizeMicro)
+			.FontFamily(AppTheme.MonoFont)
+			.SubtleText()
+			.TextAlignment(TextAlignment.Right)
+			.TextTrimming(TextTrimming.CharacterEllipsis)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.IsVisible(false);
+
+		Button more = null!;
+		more = AppIcons.Button("ellipsis", Strings.MoreActions,
+				() => moreClick(more, Data ?? throw new InvalidOperationException("row has no data")), size: 14)
+			.Ghost()
+			.IsVisible(false);
+		more.MinHeight = 0;
+		more.Width(22);
+		more.Height(22);
+		more.Padding(Thickness.Zero);
+		_more = more;
+
+		// 图标与标题放进 Grid：最后一列是 Star，标题才会按剩余宽度截断；
+		// 横向 StackPanel 会给 TextBlock 自己想要的整宽，长标题会顶出侧栏。
+		var leading = new Grid()
+			.Columns("auto,auto,auto,*")
+			.Children(
+				_folder.Column(0),
+				_pin.Column(1),
+				_dot.Column(2),
+				_title.Column(3));
+
+		var root = new DockPanel().LastChildFill()
+			.Children(_more.DockRight(), _meta.DockRight(), leading);
+		root.OnMouseDown(args =>
+		{
+			Diagnostics.NoteInput();
+			// 右键直接开同一份菜单：⋯ 只在悬停时出现，右键是第二入口。
+			if (args.Button == MouseButton.Right && Data is { } data)
+			{
+				args.Handled = true;
+				contextMenu(root, data);
+			}
+		});
+		root.MouseEnter += _ => ApplyHover(true);
+		root.MouseLeave += _ => ApplyHover(false);
+		// 模板上下文只能注册 UIElement，行视图挂在 Tag 上供绑定时取回。
+		root.Tag = this;
+		_root = root;
+	}
+
+	public FrameworkElement View => _root;
+
+	public SidebarRowData? Data { get; private set; }
+
+	internal bool MoreVisible => _more.IsVisible;
+
+	internal bool MetaVisible => _meta.IsVisible;
+
+	internal bool PinVisible => _pin.IsVisible;
+
+	internal bool FolderVisible => _folder.IsVisible;
+
+	internal bool DotVisible => _dot.IsVisible;
+
+	internal string TitleText => _title.Text ?? string.Empty;
+
+	internal string MetaText => _meta.Text ?? string.Empty;
+
+	public void Bind(SidebarRowData data)
+	{
+		Data = data;
+		switch (data)
+		{
+			case SidebarSessionRow session:
+				_folder.IsVisible(false);
+				_title.Text(session.Title).FontWeight(FontWeight.Normal);
+				_pin.IsVisible(session.Pinned);
+				ApplyStatus(session.StatusRole);
+				_hasMeta = session.Meta.Length > 0;
+				_meta.Text(session.Meta);
+				_root.HoverTip(session.Tooltip);
+				break;
+
+			case SidebarProjectRow project:
+				_folder.IsVisible(true);
+				_title.Text(project.Title).FontWeight(FontWeight.Medium);
+				_pin.IsVisible(project.Pinned);
+				ApplyStatus(project.StatusRole);
+				_hasMeta = project.Meta.Length > 0;
+				_meta.Text(project.Meta);
+				_root.HoverTip(project.Tooltip);
+				break;
+		}
+
+		ApplyHover(_root.IsMouseOver);
+	}
+
+	private void ApplyStatus(string? role)
+	{
+		_dot.Tag = role;
+		_dot.IsVisible(role is not null);
+		if (role is not null)
+		{
+			_dot.Background = AppStyles.ColorForRole(role);
+		}
+	}
+
+	/// 悬停时「⋯」顶替右侧单列：时间 / 状态先让位，按钮再出现，
+	/// 两样东西始终不并排，窄侧栏的标题也不会被按钮压住。
+	internal void ApplyHover(bool hot)
+	{
+		_more.IsVisible(hot);
+		_meta.IsVisible(!hot && _hasMeta);
+	}
+
+	private static Color StatusColor(Theme theme, string? role)
+	{
+		var palette = AppTheme.For(theme);
+		return role switch
+		{
+			AppStyles.RoleWarning => palette.Warning,
+			AppStyles.RoleError => palette.Error,
+			AppStyles.RoleInfo => palette.Info,
+			_ => palette.Info,
+		};
+	}
+}

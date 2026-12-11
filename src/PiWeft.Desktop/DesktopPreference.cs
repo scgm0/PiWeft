@@ -26,6 +26,10 @@ public sealed record DesktopPreference
 
 	public IReadOnlyList<string> Pinned { get; init; } = [];
 
+	/// 置顶的项目（工作目录）。项目行排在最前，与置顶会话各自独立：
+	/// 置顶一个项目等于把整棵会话树提上来，不再需要在每个项目里逐条置顶。
+	public IReadOnlyList<string> PinnedProjects { get; init; } = [];
+
 	/// 侧栏「项目」分段里展开过的项目（按工作目录记录）。默认全部折叠：
 	/// 会话多的机器上，全部展开等于每次都要把整份清单铺出来。
 	public IReadOnlyList<string> ExpandedProjects { get; init; } = [];
@@ -216,6 +220,7 @@ public sealed record DesktopPreference
 				SidebarWidth = Math.Clamp(Number(root, "sidebarWidth", positive: true) ?? AppTheme.SidebarWidth, 200, 480),
 				SidebarProjects = root?["sidebarProjects"] is JsonValue tab && tab.TryGetValue<bool>(out var projects) && projects,
 				ExpandedProjects = ReadProjectPaths(root?["expandedProjects"]),
+				PinnedProjects = ReadProjectPaths(root?["pinnedProjects"]),
 				Diagnostics = root?["diagnostics"] is JsonValue diagnostics && diagnostics.TryGetValue<bool>(out var on) && on,
 				MinimumLogLevel = root?["logLevel"] is JsonValue logLevel && logLevel.TryGetValue<string>(out var logLevelText) &&
 					!string.IsNullOrWhiteSpace(logLevelText)
@@ -337,6 +342,14 @@ public sealed record DesktopPreference
 		else
 		{
 			root["expandedProjects"] = new JsonArray([.. ExpandedProjects.Select(static cwd => (JsonNode)JsonValue.Create(cwd)!)]);
+		}
+		if (PinnedProjects.Count == 0)
+		{
+			root.Remove("pinnedProjects");
+		}
+		else
+		{
+			root["pinnedProjects"] = new JsonArray([.. PinnedProjects.Select(static cwd => (JsonNode)JsonValue.Create(cwd)!)]);
 		}
 		// 诊断默认关闭：只在打开时才落盘，避免每次启动都写一个 false。
 		if (Diagnostics)
@@ -676,6 +689,28 @@ public sealed record DesktopPreference
 
 	public bool IsPinned(string sessionId) => Pinned.Contains(sessionId, StringComparer.Ordinal);
 
+	/// 置顶 / 取消置顶项目。目录按统一写法比对，`/x` 与 `/x/` 不会各占一条。
+	public DesktopPreference TogglePinnedProject(string cwd)
+	{
+		var path = SessionGroups.SafeProjectPath(cwd);
+		var pinned = PinnedProjects.Any(item => SessionGroups.SameKey(item, path))
+			? PinnedProjects.Where(item => !SessionGroups.SameKey(item, path)).ToList()
+			: [path, .. PinnedProjects];
+
+		return this with { PinnedProjects = pinned };
+	}
+
+	public bool IsProjectPinned(string cwd)
+	{
+		if (cwd.Length == 0)
+		{
+			return false;
+		}
+
+		var path = SessionGroups.SafeProjectPath(cwd);
+		return PinnedProjects.Any(item => SessionGroups.SameKey(item, path));
+	}
+
 	public DesktopPreference WithWindow(double width, double height, double left, double top) =>
 		this with { WindowWidth = width, WindowHeight = height, WindowLeft = left, WindowTop = top };
 
@@ -702,6 +737,7 @@ public sealed record DesktopPreference
 		return this with
 		{
 			Projects = [.. Projects.Where(item => !SessionGroups.SamePath(item, path))],
+			PinnedProjects = [.. PinnedProjects.Where(item => !SessionGroups.SamePath(item, path))],
 			DismissedProjects = [path, .. DismissedProjects.Where(item => !SessionGroups.SamePath(item, path))],
 		};
 	}

@@ -221,6 +221,45 @@ public class SessionGroupsTests
 	}
 
 	[Fact]
+	public void PinnedProjectsSortBeforeNewerOnes()
+	{
+		var older = Path.Combine(Path.GetTempPath(), "piweft-pinned-older");
+		var newer = Path.Combine(Path.GetTempPath(), "piweft-unpinned-newer");
+
+		var groups = SessionGroups.ProjectGroups(
+			[
+				Item("older", older) with { Modified = DateTimeOffset.UtcNow.AddDays(-3) },
+				Item("newer", newer),
+			],
+			string.Empty,
+			[],
+			[],
+			[older]);
+
+		Assert.Equal(
+			[SessionGroups.ProjectPath(older), SessionGroups.ProjectPath(newer)],
+			groups.Select(static group => group.Cwd));
+	}
+
+	[Fact]
+	public void PinnedEmptyProjectAlsoSortsFirst()
+	{
+		var empty = Path.Combine(Path.GetTempPath(), "piweft-pinned-empty");
+		var active = Path.Combine(Path.GetTempPath(), "piweft-active");
+
+		var groups = SessionGroups.ProjectGroups(
+			[Item("s", active)],
+			string.Empty,
+			[empty],
+			[],
+			[empty]);
+
+		Assert.Equal(
+			[SessionGroups.ProjectPath(empty), SessionGroups.ProjectPath(active)],
+			groups.Select(static group => group.Cwd));
+	}
+
+	[Fact]
 	public void ProjectsWithSessionsSortBeforeAddedFoldersWithoutThem()
 	{
 		var empty = Path.Combine(Path.GetTempPath(), "piweft-empty");

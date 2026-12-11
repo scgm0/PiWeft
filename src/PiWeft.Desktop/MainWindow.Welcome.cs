@@ -77,7 +77,7 @@ public sealed partial class MainWindow
 		// 项目清单可能还没扫：会话分组里的目录也要能选，不能因为侧栏收起就少一项。
 		foreach (var node in _sessionNodes)
 		{
-			if (node.Tag is string cwd) Add(cwd);
+			if (node.Tag is SidebarProjectRow project) Add(project.Cwd);
 		}
 
 		return targets;

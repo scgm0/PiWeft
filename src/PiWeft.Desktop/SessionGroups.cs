@@ -154,11 +154,14 @@ internal static class SessionGroups
 	/// 空目录也要留下，否则添加一个还没有会话的文件夹时侧栏没有任何变化。
 	/// <paramref name="dismissedProjects"/> 里的目录连同会话一起隐藏：移除是显式动作，
 	/// 不能被会话扫描又加回来（对齐 PiDeck 的 dismissed-project-paths）。
+	/// <paramref name="pinnedProjects"/> 里的目录排在最前：置顶项目是用户的固定入口，
+	/// 不该被其他项目里新会话的修改时间挤下去。
 	public static IReadOnlyList<ProjectGroup> ProjectGroups(
 		IEnumerable<SessionListItem> sessions,
 		string chatWorkspace,
 		IReadOnlyList<string> addedProjects,
-		IReadOnlyList<string> dismissedProjects)
+		IReadOnlyList<string> dismissedProjects,
+		IReadOnlyList<string>? pinnedProjects = null)
 	{
 		var dismissed = ToKeys(dismissedProjects);
 		var groups = new Dictionary<string, List<SessionListItem>>(PathComparer);
@@ -205,11 +208,16 @@ internal static class SessionGroups
 		}
 
 		// 有会话的项目按最近修改排；刚添加、还没有会话的排在后面（OrderBy 稳定，保持添加顺序）。
+		// 置顶项目整组提到最前，组内仍按同一规则。
+		var pinned = pinnedProjects is { Count: > 0 }
+			? new HashSet<string>(pinnedProjects.Select(SafeProjectPath), PathComparer)
+			: null;
 		return
 		[
 			.. order
 				.Select(key => new ProjectGroup(key, groups[key]))
-				.OrderByDescending(static group => group.Sessions.Count > 0
+				.OrderByDescending(group => pinned is not null && pinned.Contains(group.Cwd))
+				.ThenByDescending(static group => group.Sessions.Count > 0
 					? group.Sessions.Max(static item => item.Modified)
 					: DateTimeOffset.MinValue),
 		];

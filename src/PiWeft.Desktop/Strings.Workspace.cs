@@ -77,9 +77,27 @@ public static partial class Strings
 	public static string ProjectRemoveFailed(string reason) => $"移除项目失败：{reason}";
 	public const string SessionMenuRename = "重命名会话";
 	public const string SessionMenuArchive = "归档会话";
+	public const string SessionMenuPin = "置顶会话";
+	public const string SessionMenuUnpin = "取消置顶";
+	public const string SessionMenuReveal = "打开所在文件夹";
 	public const string ProjectMenuRemove = "移除";
 	public const string ProjectMenuReveal = "查看文件";
 	public const string ProjectMenuNewTask = "新建任务";
+	public const string ProjectMenuPin = "置顶项目";
+	public const string ProjectMenuUnpin = "取消置顶";
+	public static string ProjectPinned(string name) => $"已置顶项目「{name}」。";
+	public static string ProjectUnpinned(string name) => $"已取消置顶项目「{name}」。";
+	public static string ProjectSessions(int count) => $"{count} 个会话";
+
+	/// 项目行右侧的写入数用短写法：右侧单列放不下「个」。
+	public static string ProjectWritingShort(int count) => $"{count} 在写";
+
+	// 侧栏行的时间：只到「刚发生 / 几分钟 / 几小时 / 几天 / 几个月」，
+	// 不带「前」也不带日期。固定宽度的右侧单列里，日期会把标题挤掉一截。
+	public static string SidebarTimeMinutes(int minutes) => $"{minutes} 分钟";
+	public static string SidebarTimeHours(int hours) => $"{hours} 小时";
+	public static string SidebarTimeDays(int days) => $"{days} 天";
+	public static string SidebarTimeMonths(int months) => $"{months} 个月";
 	public const string SidebarGit = "Git";
 	public const string MoreActions = "更多操作";
 	public const string SessionArchived = "会话已归档（可在会话目录的 .trash 里找回）";

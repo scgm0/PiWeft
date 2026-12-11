@@ -306,6 +306,38 @@ public class DesktopPreferenceTests : IDisposable
 	}
 
 	[Fact]
+	public void PinnedProjectsRoundTripAndCompareTheSameDirectory()
+	{
+		var project = Path.Combine(Path.GetTempPath(), "piweft-pinned-project");
+		var preference = new DesktopPreference().TogglePinnedProject(project);
+		preference.Save(_agentDir);
+
+		var loaded = DesktopPreference.Load(_agentDir);
+		Assert.True(loaded.IsProjectPinned(project));
+		Assert.True(loaded.IsProjectPinned(project + Path.DirectorySeparatorChar));
+
+		// 再点一次取消置顶：列表清空后连键一起删掉，文件里不留空数组。
+		loaded = loaded.TogglePinnedProject(project + Path.DirectorySeparatorChar);
+		loaded.Save(_agentDir);
+		Assert.False(DesktopPreference.Load(_agentDir).IsProjectPinned(project));
+		Assert.DoesNotContain("pinnedProjects", File.ReadAllText(DesktopPreference.Path(_agentDir)), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void RemovingAProjectAlsoDropsItsPin()
+	{
+		var project = Path.Combine(Path.GetTempPath(), "piweft-removed-pinned");
+
+		var preference = new DesktopPreference()
+			.WithProject(project)
+			.TogglePinnedProject(project)
+			.WithoutProject(project);
+
+		Assert.False(preference.IsProjectPinned(project));
+		Assert.DoesNotContain(project, preference.PinnedProjects);
+	}
+
+	[Fact]
 	public void RightPanelWidthRoundTripsAndClamps()
 	{
 		new DesktopPreference { RightPanelWidth = 520 }.Save(_agentDir);

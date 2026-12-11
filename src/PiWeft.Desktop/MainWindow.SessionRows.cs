@@ -9,105 +9,56 @@ public sealed partial class MainWindow
 {
 	private IReadOnlySet<string> _pinnedSessionIds = new HashSet<string>();
 
-	private void ConfigureSessionRows()
+	/// 侧栏相对时间的走字拍。只在有会话后建一次；窗口隐藏或侧栏收起时拍子里直接返回。
+	private DispatcherTimer? _sidebarClock;
+
+	private void EnsureSidebarClock()
 	{
-		HideScrollbarsWhenIdle(_sessionTree);
-		_sessionTree.SmoothScrolling().CornerRadius(AppTheme.RadiusMd);
+		if (_sidebarClock is { } running)
+		{
+			running.Start();
+			return;
+		}
+
+		var timer = new DispatcherTimer(TimeSpan.FromSeconds(30));
+		timer.Tick += RefreshSidebarClock;
+		_sidebarClock = timer;
+		timer.Start();
+	}
+
+	private void ConfigureSessionRows() => ConfigureSidebarTree(_sessionTree, indent: 14);
+
+	private void ConfigureChatsRows() => ConfigureSidebarTree(_chatsTree, indent: 0);
+
+	/// 两个分段共用一套行模板：差异只在缩进与展开状态。
+	/// 行的结构、悬停让位与菜单入口只在这里定义一次，避免「项目」和「对话」再走偏。
+	private void ConfigureSidebarTree(TreeView tree, int indent)
+	{
+		HideScrollbarsWhenIdle(tree);
+		tree.SmoothScrolling().CornerRadius(AppTheme.RadiusMd);
 		// 侧栏滚动由 TreeView 的滚动级联接住，不会冒泡到窗口根。
-		_sessionTree.MouseWheel += _ => Diagnostics.NoteInput();
-		_sessionTree.HorizontalScroll = ScrollMode.Disabled;
-		_sessionTree.ItemsLayout = new RowsLayout { ItemHeight = 36 };
-		_sessionTree.Indent = 14;
+		tree.MouseWheel += _ => Diagnostics.NoteInput();
+		tree.HorizontalScroll = ScrollMode.Disabled;
+		tree.ItemsLayout = new RowsLayout { ItemHeight = 36 };
+		tree.Indent = indent;
 		// TreeView 的行命中与 ScrollIntoView 按 TreeView.Padding 计算视口，内部 ScrollViewer
 		// 的 Padding 也绑定到它。只改 ScrollViewer 会让内容与命中区域错位；这里显式扩右侧槽位，
 		// 其它方向沿用主题默认的 4，滚动条、行背景与命中区域才会落在同一位置。
-		_sessionTree.Padding(new Thickness(4, 4, 10, 4));
-		_sessionTree.ItemPadding = new Thickness(8, 2, 8, 2);
-		_sessionTree.ItemTemplate<TreeViewNode>(context =>
+		tree.Padding(new Thickness(4, 4, 10, 4));
+		tree.ItemPadding = new Thickness(8, 2, 8, 2);
+		tree.ItemTemplate<TreeViewNode>(context =>
 		{
-			// 项目分组行带文件夹图标，会话行不带，层级一眼可辨。
-			var folder = AppIcons.Icon("folder-open", AppStyles.RoleSubtle, 14)
-				.Margin(new Thickness(0, 0, 6, 0));
-			var title = new TextBlock().FontSize(AppTheme.FontSizeControl).PrimaryText()
-				.TextTrimming(TextTrimming.CharacterEllipsis).VerticalAlignment(VerticalAlignment.Center);
-			var time = new TextBlock().Width(62).FontSize(AppTheme.FontSizeMicro).SubtleText()
-				.VerticalAlignment(VerticalAlignment.Center);
-			// 行尾「⋯」按钮：会话行弹 重命名/归档，项目行弹 移除/查看文件/新建任务。
-			Button more = null!;
-			more = AppIcons.Button("ellipsis", Strings.MoreActions, () => RowMenuClick(more), size: 14).Ghost();
-			context.Register("more", more);
-			context.Register("folder", folder);
-			context.Register("title", title);
-			context.Register("time", time);
-			return new DockPanel().LastChildFill()
-				.OnMouseDown(_ => Diagnostics.NoteInput())
-				.Children(more.DockRight(), time.DockRight(), new DockPanel().LastChildFill().Children(folder.DockLeft(), title));
+			var view = new SidebarRowView(
+				(button, data) => ShowRowMenu(button, data),
+				(element, data) => ShowRowMenu(element, data));
+			context.Register("row", view.View);
+			return view.View;
 		}, (row, node, _, context) =>
 		{
-			var more = context.Get<Button>("more")!;
-			var folder = context.Get<Image>("folder")!;
-			var title = context.Get<TextBlock>("title")!;
-			var time = context.Get<TextBlock>("time")!;
-			if (node.Tag is SessionListItem item)
+			if (node.Tag is SidebarRowData data &&
+				context.Get<FrameworkElement>("row") is { Tag: SidebarRowView view })
 			{
-				title.FontWeight(FontWeight.Normal).Text(node.Text);
-				time.Text(TimeAgo(item.Modified)).IsVisible(true);
-				folder.IsVisible(false);
-				more.Tag = item;
-				row.HoverTip(item.Display);
-			}
-			else
-			{
-				title.Text(node.Text).FontWeight(FontWeight.Medium);
-				time.IsVisible(false);
-				folder.IsVisible(true);
-				more.Tag = node.Tag is string cwd ? cwd : node.Text;
-				row.HoverTip(node.Text);
-			}
-		});
-	}
-
-	private void ConfigureChatsRows()
-	{
-		HideScrollbarsWhenIdle(_chatsTree);
-		_chatsTree.SmoothScrolling().CornerRadius(AppTheme.RadiusMd);
-		_chatsTree.HorizontalScroll = ScrollMode.Disabled;
-		_chatsTree.ItemsLayout = new RowsLayout { ItemHeight = 36 };
-		_chatsTree.Indent = 0;
-		// 与「项目」视图保持一致：命中区域与滚动视口共用 TreeView.Padding。
-		_chatsTree.Padding(new Thickness(4, 4, 10, 4));
-		_chatsTree.ItemPadding = new Thickness(8, 2, 8, 2);
-		_chatsTree.ItemTemplate<TreeViewNode>(context =>
-		{
-			var title = new TextBlock().FontSize(AppTheme.FontSizeControl).PrimaryText()
-				.TextTrimming(TextTrimming.CharacterEllipsis).VerticalAlignment(VerticalAlignment.Center);
-			var time = new TextBlock().Width(62).FontSize(AppTheme.FontSizeMicro).SubtleText()
-				.VerticalAlignment(VerticalAlignment.Center);
-			Button more = null!;
-			more = AppIcons.Button("ellipsis", Strings.MoreActions, () => RowMenuClick(more), size: 14).Ghost();
-			context.Register("more", more);
-			context.Register("title", title);
-			context.Register("time", time);
-			return new DockPanel().LastChildFill()
-				.Children(more.DockRight(), time.DockRight(), title);
-		}, (row, node, _, context) =>
-		{
-			var more = context.Get<Button>("more")!;
-			var title = context.Get<TextBlock>("title")!;
-			var time = context.Get<TextBlock>("time")!;
-			if (node.Tag is SessionListItem item)
-			{
-				title.FontWeight(FontWeight.Normal).Text(node.Text);
-				time.Text(TimeAgo(item.Modified)).IsVisible(true);
-				more.Tag = item;
-				row.HoverTip(item.Display);
-			}
-			else
-			{
-				title.Text(node.Text).FontWeight(FontWeight.Normal);
-				time.IsVisible(false);
-				more.Tag = null;
-				row.HoverTip(node.Text);
+				view.Bind(data);
 			}
 		});
 	}
@@ -131,19 +82,20 @@ public sealed partial class MainWindow
 		}
 	}
 
-	private void RowMenuClick(Button button)
+	private void ShowRowMenu(FrameworkElement owner, SidebarRowData data)
 	{
-		switch (button.Tag)
+		switch (data)
 		{
-			case SessionListItem item:
-				ShowSessionRowMenu(button, item);
+			case SidebarSessionRow session:
+				ShowSessionRowMenu(owner, session.Item);
 				break;
-			case string cwd:
-				ShowProjectRowMenu(button, cwd);
+			case SidebarProjectRow project:
+				ShowProjectRowMenu(owner, project.Cwd);
 				break;
 		}
 	}
 
+	/// 会话行菜单。置顶放最前：它是行内最常用的开关，原来只能从命令面板找到。
 	private void ShowSessionRowMenu(FrameworkElement owner, SessionListItem item)
 	{
 		var menu = new ContextMenu();
@@ -154,7 +106,13 @@ public sealed partial class MainWindow
 			menu.Items.Add(new MenuItem(command));
 		}
 
+		var pinned = DesktopPreference.Load().IsPinned(item.Id);
+		Add(pinned ? Strings.SessionMenuUnpin : Strings.SessionMenuPin, () => TogglePin(item));
 		Add(Strings.SessionMenuRename, () => StartRename(item));
+		menu.AddSeparator();
+		Add(Strings.CopySessionPath, () => CopySessionPath(item));
+		Add(Strings.SessionMenuReveal, () => RevealSessionFile(item));
+		menu.AddSeparator();
 		Add(Strings.SessionMenuArchive, () => ArchiveSession(item));
 		menu.Show(owner);
 	}
@@ -169,15 +127,76 @@ public sealed partial class MainWindow
 			menu.Items.Add(new MenuItem(command));
 		}
 
+		// 没有 cwd 的旧会话聚成「?」分组：它不是一个目录，没有可置顶、打开或移除的项目记录。
+		if (cwd.Length > 0)
+		{
+			var pinned = DesktopPreference.Load().IsProjectPinned(cwd);
+			Add(pinned ? Strings.ProjectMenuUnpin : Strings.ProjectMenuPin, () => ToggleProjectPin(cwd));
+		}
+
 		Add(Strings.ProjectMenuNewTask, () => NewSessionIn(cwd));
-		// 没有 cwd 的旧会话聚成「?」分组：它不是一个目录，没有可打开或移除的项目记录。
 		if (cwd.Length > 0)
 		{
 			Add(Strings.ProjectMenuReveal, () => Shell.Open(cwd));
+			menu.AddSeparator();
 			Add(Strings.ProjectMenuRemove, () => RemoveProject(cwd));
 		}
 
 		menu.Show(owner);
+	}
+
+	private void TogglePin(SessionListItem item)
+	{
+		try
+		{
+			var preference = DesktopPreference.Load().TogglePinned(item.Id);
+			preference.Save();
+			RefreshSessions(force: true);
+			RestoreSelection(item.Id);
+			_banner.Text(preference.IsPinned(item.Id) ? Strings.Pinned(item.Display) : Strings.Unpinned(item.Display));
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			AppLog.Failure(AppLog.For<MainWindow>(), "Toggle pinned session", ex);
+			_banner.Text(Strings.ThemeChangeFailed(ex.Message));
+		}
+	}
+
+	private void ToggleProjectPin(string cwd)
+	{
+		try
+		{
+			var preference = DesktopPreference.Load().TogglePinnedProject(cwd);
+			preference.Save();
+			RefreshSessions(force: true);
+			_banner.Text(preference.IsProjectPinned(cwd)
+				? Strings.ProjectPinned(ShortCwd(cwd))
+				: Strings.ProjectUnpinned(ShortCwd(cwd)));
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			AppLog.Failure(AppLog.For<MainWindow>(), "Toggle pinned project", ex);
+			_banner.Text(Strings.ThemeChangeFailed(ex.Message));
+		}
+	}
+
+	private void CopySessionPath(SessionListItem item)
+	{
+		var text = item.Path.Length > 0 ? item.Path : item.Id;
+		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
+		_banner.Text(clipboard?.TrySetText(text) == true ? Strings.Copied : Strings.ClipboardUnavailable);
+	}
+
+	private void RevealSessionFile(SessionListItem item)
+	{
+		try
+		{
+			Shell.Open(Path.GetDirectoryName(item.Path) ?? item.Cwd);
+		}
+		catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
+		{
+			_banner.Text(Strings.OpenSessionFailed(ex.Message));
+		}
 	}
 
 	private void ShowSidebarView(bool projects, bool persist = true)
@@ -258,7 +277,7 @@ public sealed partial class MainWindow
 	private void RevealProject(string path)
 	{
 		var node = _sessionNodes.FirstOrDefault(node =>
-			node.Tag is string project && project.Length > 0 && SessionGroups.SameKey(project, path));
+			node.Tag is SidebarProjectRow { Cwd: var project } && project.Length > 0 && SessionGroups.SameKey(project, path));
 		if (node is null)
 		{
 			return;
@@ -487,7 +506,6 @@ public sealed partial class MainWindow
 	// 每个标签每次刷新都传同一个跳转回调：缓存一份，不再为每个标签分配闭包。
 	private Action<string>? _workspaceOpen;
 	private readonly HashSet<string> _changedSubagentSessions = new(StringComparer.Ordinal);
-	private readonly Dictionary<string, (int Count, int Writers)> _projectRowStats = new(StringComparer.Ordinal);
 
 	private string ProjectKey(string path)
 	{
@@ -595,7 +613,7 @@ public sealed partial class MainWindow
 		var changed = RefreshNodeTexts(_sessionNodes, sessionIds, preference);
 		changed |= RefreshNodeTexts(_chatNodes, sessionIds, preference);
 		// 子代理的改动数也会进项目行的「N 个在写」，不能只刷会话行。
-		changed |= RefreshProjectTexts();
+		changed |= RefreshProjectTexts(preference);
 		if (!changed)
 		{
 			return;
@@ -620,12 +638,13 @@ public sealed partial class MainWindow
 		var changed = false;
 		foreach (var node in nodes)
 		{
-			if (node.Tag is SessionListItem item && sessionIds.Contains(item.Id))
+			if (node.Tag is SidebarSessionRow row && sessionIds.Contains(row.Item.Id))
 			{
-				var text = SessionLine(item, preference, ChildCounts(node));
-				if (!string.Equals(node.Text, text, StringComparison.Ordinal))
+				var fresh = BuildSessionRow(row.Item, ChildCounts(node), preference);
+				if (fresh != row)
 				{
-					node.Text = text;
+					node.Tag = fresh;
+					node.Text = fresh.AccessibleText;
 					changed = true;
 				}
 			}
@@ -639,44 +658,36 @@ public sealed partial class MainWindow
 		return changed;
 	}
 
-	private bool RefreshProjectTexts()
+	private bool RefreshProjectTexts(DesktopPreference preference)
 	{
 		var changed = false;
 		foreach (var node in _sessionNodes)
 		{
-			if (node.Tag is not string cwd)
+			if (node.Tag is not SidebarProjectRow project)
 			{
 				continue;
 			}
 
-			var count = 0;
-			var writers = 0;
-			CountProjectSessions(node, ref count, ref writers);
-			if (_projectRowStats.TryGetValue(cwd, out var previous) &&
-				previous.Count == count && previous.Writers == writers)
+			// 活动点也读会话行：子代理起止可能不改变计数，只改变状态。
+			var fresh = BuildProjectRow(project.Cwd, node.Children, preference);
+			if (fresh == project)
 			{
 				continue;
 			}
 
-			_projectRowStats[cwd] = (count, writers);
-			var text = ProjectLabel(cwd, count, writers);
-			if (string.Equals(node.Text, text, StringComparison.Ordinal))
-			{
-				continue;
-			}
-
-			node.Text = text;
+			node.Tag = fresh;
+			node.Text = fresh.AccessibleText;
 			changed = true;
 		}
 
 		return changed;
 	}
 
-	private void CountProjectSessions(TreeViewNode node, ref int count, ref int writers)
+	private void CountProjectSessions(IReadOnlyList<TreeViewNode> nodes, ref int count, ref int writers)
 	{
-		foreach (var child in node.Children)
+		foreach (var node in nodes)
 		{
-			if (child.Tag is SessionListItem item)
+			if (node.Tag is SidebarSessionRow { Item: var item })
 			{
 				count++;
 				if (_subagentSummaries.TryGetValue(item.Id, out var summary) && summary.Changed > 0)
@@ -689,9 +700,9 @@ public sealed partial class MainWindow
 				}
 			}
 
-			if (child.Children.Count > 0)
+			if (node.Children.Count > 0)
 			{
-				CountProjectSessions(child, ref count, ref writers);
+				CountProjectSessions(node.Children, ref count, ref writers);
 			}
 		}
 	}
@@ -707,7 +718,7 @@ public sealed partial class MainWindow
 		var linked = 0;
 		foreach (var child in node.Children)
 		{
-			if (child.Tag is SessionListItem { Origin: "subagent" })
+			if (child.Tag is SidebarSessionRow { Item: { Origin: "subagent" } })
 			{
 				subagents++;
 			}
@@ -717,7 +728,59 @@ public sealed partial class MainWindow
 			}
 		}
 
-		return $" · {Strings.SidebarChildCounts(subagents, linked)}";
+		return Strings.SidebarChildCounts(subagents, linked);
+	}
+
+	/// 相对时间要自己走：侧栏静止时没有别的渲染源，「刚刚」不会自己变成「1 分钟」。
+	/// 30 秒一拍；只换确实变了的行，再让两棵树重绑可见行。窗口最小化或侧栏收起时不跑。
+	private void RefreshSidebarClock()
+	{
+		if (_sessionHostClosed || !_sessionsLoaded || !_sidebarPreferred ||
+			WindowState == WindowState.Minimized || _sidebar?.IsVisible != true)
+		{
+			return;
+		}
+
+		var changed = RefreshSessionTimes(_sessionNodes);
+		changed |= RefreshSessionTimes(_chatNodes);
+		if (!changed)
+		{
+			return;
+		}
+
+		if (_sessionTree.ItemsSource is TreeItemsView<TreeViewNode> sessions)
+		{
+			sessions.Invalidate();
+		}
+
+		if (_chatsTree.ItemsSource is TreeItemsView<TreeViewNode> chats)
+		{
+			chats.Invalidate();
+		}
+	}
+
+	private static bool RefreshSessionTimes(IReadOnlyList<TreeViewNode> nodes)
+	{
+		var changed = false;
+		foreach (var node in nodes)
+		{
+			if (node.Tag is SidebarSessionRow row)
+			{
+				var time = TimeAgoShort(row.Item.Modified);
+				if (!string.Equals(time, row.Time, StringComparison.Ordinal))
+				{
+					node.Tag = row with { Time = time };
+					changed = true;
+				}
+			}
+
+			if (node.Children.Count > 0)
+			{
+				changed |= RefreshSessionTimes(node.Children);
+			}
+		}
+
+		return changed;
 	}
 
 	/// 父会话自己的活动：流式中，或最后一条有改动的助手行。
