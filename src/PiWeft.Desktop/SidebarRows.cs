@@ -169,9 +169,8 @@ internal sealed class SidebarRowView
 			.IsVisible(false);
 
 		Button more = null!;
-		more = AppIcons.Button("ellipsis", Strings.MoreActions,
-				() => moreClick(more, Data ?? throw new InvalidOperationException("row has no data")), size: 14)
-			.Ghost()
+		more = IconButton("ellipsis", Strings.MoreActions,
+				() => moreClick(more, Data ?? throw new InvalidOperationException("row has no data")))
 			.IsVisible(false);
 		more.MinHeight = 0;
 		more.Width(22);
@@ -184,12 +183,11 @@ internal sealed class SidebarRowView
 		// 项目行右缘常显的「+」：项目是新会话的主要落点，藏在右键菜单里等于没有入口。
 		// 只对项目行出现；会话行的新建入口在顶部「新建」。
 		Button newSession = null!;
-		newSession = AppIcons.Button("plus", Strings.ProjectMenuNewSession,
+		newSession = IconButton("plus", Strings.ProjectMenuNewSession,
 				() =>
 				{
 					if (Data is SidebarProjectRow project) _newSessionClick?.Invoke(project);
-				}, size: 14)
-			.Ghost()
+				})
 			.IsVisible(false);
 		newSession.MinHeight = 0;
 		newSession.Width(22);
@@ -236,6 +234,18 @@ internal sealed class SidebarRowView
 		root.Tag = this;
 		_root = root;
 	}
+
+	/// 行尾小按钮：图标放进一格 Grid 再交给 Button，图标在 22×22 的按钮里居中，
+	/// 不依赖 ContentControl 对单个 Image 的对齐处理。
+	private static Button IconButton(string icon, string tooltip, Action onClick) =>
+		new Button()
+			.Content(new Grid().Children(
+				AppIcons.Icon(icon, AppStyles.RoleSubtle, 14)
+					.HorizontalAlignment(HorizontalAlignment.Center)
+					.VerticalAlignment(VerticalAlignment.Center)))
+			.Ghost()
+			.OnClick(onClick)
+			.HoverTip(tooltip);
 
 	public FrameworkElement View => _root;
 

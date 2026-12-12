@@ -102,7 +102,8 @@ public sealed class SidebarRowsTests
 			.Invoke(button, null)!;
 		Assert.True(bounds.Width > 0 && bounds.Height > 0, $"button bounds={bounds}");
 		var hit = view.View.HitTest(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
-		Assert.True(ReferenceEquals(hit, button) || ReferenceEquals(hit, button.Content), $"hit={hit?.GetType().Name}");
+		Assert.True(ReferenceEquals(hit, button) || ReferenceEquals(hit, button.Content) ||
+			(button.Content is Grid grid && grid.Children.Contains(hit)), $"hit={hit?.GetType().Name}");
 	}
 
 	[Fact]
@@ -135,7 +136,8 @@ public sealed class SidebarRowsTests
 		var bounds = (Rect)typeof(UIElement).GetMethod("GetBoundsInRoot", BindingFlags.Instance | BindingFlags.NonPublic)!
 			.Invoke(button, null)!;
 		var hit = tree.HitTest(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2));
-		Assert.True(ReferenceEquals(hit, button) || ReferenceEquals(hit, button.Content),
+		Assert.True(ReferenceEquals(hit, button) || ReferenceEquals(hit, button.Content) ||
+			(button.Content is Grid grid && grid.Children.Contains(hit)),
 			$"bounds={bounds} hit={hit?.GetType().Name}");
 	}
 
@@ -165,6 +167,12 @@ public sealed class SidebarRowsTests
 
 		var bounds = BoundsInRoot(view.NewSessionButton);
 		Assert.Equal(18, bounds.Y + bounds.Height / 2, 1);
+
+		// 图标自身也得居中，不能只让 22×22 的按钮居中、图标贴在上沿。
+		var grid = Assert.IsType<Grid>(view.NewSessionButton.Content);
+		var icon = Assert.IsType<Image>(grid.Children[0]);
+		var iconBounds = BoundsInRoot(icon);
+		Assert.Equal(18, iconBounds.Y + iconBounds.Height / 2, 1);
 	}
 
 	[Fact]
