@@ -227,6 +227,33 @@ public class SessionManagerTests : IDisposable
 	}
 
 	[Fact]
+	public void ToSessionInfo_CarriesTheLastSessionNameAndTheFirstHumanMessage()
+	{
+		var manager = SessionManager.Create("/tmp/p", SessionDir);
+		// 机器派生的用户消息不该当标题：首条 authored 的才是 FirstMessage。
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("machine text"), Timestamp = 1, CustomType = "subagent" });
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("human text"), Timestamp = 2 });
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "anthropic-messages",
+			Provider = "anthropic",
+			Model = "m",
+			Content = [new TextContent { Text = "reply" }],
+			Timestamp = 3,
+		});
+		manager.AppendSessionInfo("First name");
+		manager.AppendSessionInfo("Second name");
+
+		var info = SessionManager.Open(manager.SessionFile!).ToSessionInfo();
+
+		Assert.Equal("Second name", info.Name);
+		Assert.Equal("human text", info.FirstMessage);
+		Assert.Equal(3, info.MessageCount);
+		Assert.Contains("machine text", info.AllMessagesText, StringComparison.Ordinal);
+		Assert.True(info.Modified > DateTimeOffset.UnixEpoch);
+	}
+
+	[Fact]
 	public void Open_RoundTripsEveryEntryType()
 	{
 		var manager = SessionManager.Create("/tmp/p", SessionDir);

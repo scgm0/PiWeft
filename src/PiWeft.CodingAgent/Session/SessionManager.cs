@@ -1835,6 +1835,8 @@ public sealed partial class SessionManager
 		var modified = created;
 		var messageCount = 0;
 		var allText = new System.Text.StringBuilder();
+		string? name = null;
+		var first = string.Empty;
 
 		foreach (var entry in EnumerateEntries())
 		{
@@ -1851,6 +1853,17 @@ public sealed partial class SessionManager
 			if (entry is SessionMessageEntry { Message: UserMessage user } && ContentText(user.Content) is { Length: > 0 } text)
 			{
 				allText.Append(text).Append('\n');
+				// 第一段用户正文就是标题候选：EnumerateEntries 一趟走到这里，
+				// 不必再为 FirstUserMessageText() 从头扫一遍。
+				if (first.Length == 0 && user.IsUserAuthored)
+				{
+					first = text;
+				}
+			}
+
+			if (entry is SessionInfoEntry info)
+			{
+				name = info.Name;
 			}
 		}
 
@@ -1859,12 +1872,12 @@ public sealed partial class SessionManager
 			Path = file,
 			Id = SessionId,
 			Cwd = Cwd,
-			Name = SessionName(),
+			Name = name,
 			ParentSessionPath = Header?.ParentSession,
 			Created = created,
 			Modified = modified,
 			MessageCount = messageCount,
-			FirstMessage = FirstUserMessageText(),
+			FirstMessage = first,
 			AllMessagesText = allText.ToString(),
 		};
 	}
@@ -1882,7 +1895,8 @@ public sealed partial class SessionManager
 		{
 			try
 			{
-				var info = Open(path).ToSessionInfo();
+				// 列表只读：不顺手给文件补尾部换行，否则每个会话文件都要以读写模式打开一次。
+				var info = Open(path, upgradeFile: false).ToSessionInfo();
 				if (cwdFilter is not null && !PathsEqual(info.Cwd, cwdFilter))
 				{
 					continue;
