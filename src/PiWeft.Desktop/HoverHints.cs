@@ -41,7 +41,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 	}
 
 	/// <summary>
-	/// 给元素挂悬停提示。锚点写元素布局坐标（与 <see cref="Element.Bounds"/> 同一套），
+	/// 给元素挂悬停提示。锚点写窗口客户区坐标（与 <see cref="Element.Bounds"/> 同一套），
 	/// 不给就落在指针旁边。
 	/// </summary>
 	public static T Set<T>(T element, string? text, Rect? anchor = null) where T : FrameworkElement
@@ -97,7 +97,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		service._anchor = AnchorOf(owner);
 		FillContent(popup, owner);
 		var anchor = service.AnchorInWindow(owner);
-		popup.MoveTo(anchor, service.SideFor(anchor));
+		Place(popup, owner, anchor, service.SideFor(owner, anchor));
 		return true;
 	}
 
@@ -129,8 +129,17 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		var popup = _popup ??= new Popup().IsHitTestVisible(false);
 		FillContent(popup, owner);
 		var anchor = AnchorInWindow(owner);
-		// 窗口下半部分向上弹，免得盖住输入框底部的工具条；Popup 自己还会按屏幕边界翻转。
-		popup.ShowAt(owner, anchor, SideFor(anchor));
+		Place(popup, owner, anchor, SideFor(owner, anchor));
+	}
+
+	// 新 Popup 用属性描述锚点：PlacementRect 与 Bounds 同一套窗口坐标，祖先的绘制变换由框架补；
+	// 已经打开时改锚点会重新排布，等价于旧的 MoveTo。
+	private static void Place(Popup popup, FrameworkElement owner, Rect anchor, PopupAnchorSide side)
+	{
+		popup.PlacementTarget = owner;
+		popup.PlacementRect = anchor;
+		popup.Placement = side;
+		popup.IsOpen = true;
 	}
 
 	// 浮层内容每次重造：文本可能一行变三行，旧 Border 留着只会带着旧尺寸。
@@ -143,34 +152,42 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 				.PrimaryText().TextWrapping(TextWrapping.Wrap));
 	}
 
-	private PopupAnchorSide SideFor(Rect anchor) =>
-		anchor.Y + (anchor.Height / 2) > _window.ClientSize.Height / 2 ? PopupAnchorSide.Above : PopupAnchorSide.Below;
+	// 窗口下半部分向上弹，免得盖住输入框底部的工具条；Popup 自己还会按屏幕边界翻转。
+	private PopupAnchorSide SideFor(FrameworkElement owner, Rect anchor)
+	{
+		var drawn = DrawnRect(owner, anchor);
+		return drawn.Y + (drawn.Height / 2) > _window.ClientSize.Height / 2 ? PopupAnchorSide.Above : PopupAnchorSide.Below;
+	}
 
-	/// 浮层的锚点。默认贴着指针：按元素整块摆放时，宽行宽列的中点离指针很远，浮层还会
-	/// 落到指针下面（见 <see cref="PointerGap"/>）；Viewbox 里的格子更是整块偏移。
+	/// 浮层的锚点，窗口客户区坐标（与 <see cref="Element.Bounds"/> 同一套）。默认贴着指针：
+	/// 按元素整块摆放时，宽行宽列的中点离指针很远，浮层还会落到指针下面（见 <see cref="PointerGap"/>）。
 	private Rect AnchorInWindow(FrameworkElement owner)
 	{
 		if (_anchor is { } anchor)
 		{
-			// 调用方给的锚点与 Bounds 同一套坐标，换成元素本地坐标再补窗口坐标；
 			// 上下各留 PointerGap，浮层不会压住 chip 上的指针。
-			var local = new Rect(anchor.X - owner.Bounds.X, anchor.Y - owner.Bounds.Y - PointerGap,
-				anchor.Width, anchor.Height + (PointerGap * 2));
-			return DrawnRect(owner, local);
+			return new Rect(anchor.X, anchor.Y - PointerGap, anchor.Width, anchor.Height + (PointerGap * 2));
 		}
 
 		var point = _pointer ?? new Point(owner.Bounds.X + (owner.Bounds.Width / 2), owner.Bounds.Y + (owner.Bounds.Height / 2));
 		return new Rect(point.X - PointerHalfWidth, point.Y - PointerGap, PointerHalfWidth * 2, PointerGap * 2);
 	}
 
-	/// 元素本地矩形换成窗口坐标。MewUI 按窗口坐标安排元素，Viewbox 这类祖先只在绘制与命中时
-	/// 套变换，Bounds 不带；少了这一段，锚点会落在变换前的位置上。
-	private static Rect DrawnRect(Element element, Rect localRect) =>
-		element.FindVisualRoot() is Window window ? element.TranslateRect(localRect, window) : localRect;
+	/// 窗口坐标换成绘制坐标。MewUI 按窗口坐标安排元素，Viewbox 这类祖先只在绘制与命中时套变换，
+	/// Bounds 不带；少了这一段，判定会落在变换前的位置上。
+	private static Rect DrawnRect(Element element, Rect windowRect) =>
+		element.FindVisualRoot() is Window window
+			? element.TranslateRect(new Rect(windowRect.X - element.Bounds.X, windowRect.Y - element.Bounds.Y,
+				windowRect.Width, windowRect.Height), window)
+			: windowRect;
 
 	/// 菜单类弹层贴着元素摆放时的锚点，上下各留 6px，交给 Popup 做边界翻转。
-	internal static Rect Anchor(Element owner) =>
-		DrawnRect(owner, new Rect(0, -6, owner.Bounds.Width, owner.Bounds.Height + 12));
+	/// 与 <see cref="Element.Bounds"/> 同一套窗口坐标，祖先的绘制变换由 Popup 自己补。
+	internal static Rect Anchor(Element owner)
+	{
+		var bounds = owner.Bounds;
+		return new Rect(bounds.X, bounds.Y - 6, bounds.Width, bounds.Height + 12);
+	}
 
 	private void Cancel()
 	{

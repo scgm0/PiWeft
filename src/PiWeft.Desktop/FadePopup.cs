@@ -10,6 +10,7 @@ namespace PiWeft.Desktop;
 /// 而另一块表面的首帧最早也要下一帧才上屏——实测中间空 2–3 帧（≈50ms），
 /// 菜单先整个消失、再以 81% 不透明度浮回来，比不做淡出更晃眼。框架自己关掉的路径
 /// （外点、切窗、标签页收起）没有窗口可淡，直接收。
+/// 淡的是内容，弹层的落影与材质由框架的 chrome 画，不跟淡。
 internal sealed class FadePopup : IDisposable
 {
 	internal const int FadeInMs = 200;
@@ -22,7 +23,7 @@ internal sealed class FadePopup : IDisposable
 
 	private readonly Popup _popup = new();
 	private readonly AnimationClock _clock;
-	// 淡入淡出的目标：原生弹层是 chrome（连落影一起淡），表面内宿主时是内容自己。
+	// 淡入淡出的目标：新 Popup 把内容交给框架的 chrome 宿主，应用只拿得到内容本身。
 	private UIElement? _surface;
 	private double _from;
 	private double _to;
@@ -41,7 +42,9 @@ internal sealed class FadePopup : IDisposable
 
 	/// 淡出期间算已关闭：调用方靠它决定「再按一次是收起还是重开」，
 	/// 收尾的 120ms 不该吃掉下一次打开。
-	public bool IsOpen => _popup.IsOpen && !_closing;
+	/// 锚点还不在窗口里时 Popup 只记下打开意图，这种情况也算没开。
+	public bool IsOpen =>
+		_popup.IsOpen && !_closing && _popup.Content?.FindVisualRoot() is Window;
 
 	/// 关闭时是否释放内容。菜单每次打开都重建，关掉即释放；常驻面板（会话统计）复用同一棵树，
 	/// 关闭只卸载，内容由调用方自己的 Dispose 释放。
@@ -63,24 +66,19 @@ internal sealed class FadePopup : IDisposable
 		// 复用内容（ReleaseContentOnClose = false）时，上一次淡出把命中关了，重开必须恢复。
 		content.IsHitTestVisible = true;
 		_popup.Content = content;
-		_popup.ShowAt(anchor, anchorInWindow, side);
-		if (!_popup.IsOpen)
+		// PlacementRect 与 anchor.Bounds 同一套窗口坐标；祖先的绘制变换由 Popup 补。
+		_popup.PlacementTarget = anchor;
+		_popup.PlacementRect = anchorInWindow;
+		_popup.Placement = side;
+		_popup.IsOpen = true;
+		if (_popup.Content?.FindVisualRoot() is not Window)
 		{
 			content.Opacity = 1;
 			return;
 		}
 
-		var surface = _popup.Parent as UIElement;
-		if (surface is not null and not Window && !ReferenceEquals(surface, content))
-		{
-			// chrome 的 opacity 连落影一起淡入；内容先恢复，避免两套透明度相乘。
-			content.Opacity = 1;
-			StartFade(surface, 0, 1, FadeInMs, FadeInEasing);
-		}
-		else
-		{
-			StartFade(content, 0, 1, FadeInMs, FadeInEasing);
-		}
+		// 弹层 chrome（落影与材质）不对应用暴露，淡入淡出只能做在内容上。
+		StartFade(content, 0, 1, FadeInMs, FadeInEasing);
 	}
 
 	public void Close()
@@ -177,7 +175,7 @@ internal sealed class FadePopup : IDisposable
 		}
 	}
 
-	/// 拆窗本身是同步的：内容由 <see cref="OnPopupClosed"/> 交还给生命周期管理，
+	/// 拆窗本身是同步的：已经开过的弹层由 <see cref="OnPopupClosed"/> 交还内容，
 	/// 不在这里释放，免得同一次关闭里放两遍。
 	private void CloseNow()
 	{
@@ -187,14 +185,14 @@ internal sealed class FadePopup : IDisposable
 		if (_popup.IsOpen)
 		{
 			_popup.Close();
-			// 正常关闭：内容由 Closed 回调交还，不在这里再放一遍。
-			if (!_popup.IsOpen)
+			// 正常关闭：内容由 Closed 回调交还并清掉 Content，不在这里再放一遍。
+			if (_popup.Content is null)
 			{
 				return;
 			}
 		}
 
-		// 窗口已经不在时 Close 什么都不做，也就没人来释放内容。
+		// 从来没过上屏（窗口不在、锚点不在树里）的弹层不会发 Closed，这里自己收。
 		ReleaseContent();
 	}
 

@@ -56,8 +56,9 @@
 | CLI NativeAOT 产物（linux-x64，Release） | 当前提交 31,671,672 B。runtime-async 的 A/B 在同一棵树上量：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
 | `SessionManager.Open` 46 MB / 26,984 行（只读+建索引，9 轮中位） | `List<object>` 管线 402 ms / 249.2 MiB → `List<SessionLine>` union 管线 403 ms / 249.2 MiB（各 5 次采样，无差异） |
 | SSE 事件解析 | 192 B/事件 → 72 B/事件，快 15–20% |
-| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 84.7 MiB（88,814,384 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。连量两次一致。旧记录 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
+| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 85.8 MiB（89,926,688 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
 | 桌面托盘驻留的产物体积代价 | 同一份代码只加托盘入口：86,539,488 B → 86,706,856 B，+167,368 B（+0.19%）。托盘后端此前已由 X11 宿主带进产物，增量是 `TrayIcon` 实例、菜单与设置项 |
+| MewUI 子模块更新（84dd74c8 → a53d98cd）的产物体积代价 | 上一轮记录 88,814,384 B → 本次 89,926,688 B，+1,112,304 B（+1.25%，同一条 `dotnet publish` 命令，含本轮几处项目改动）。40 个提交里进产物的是样式层重写（`FrameworkElement.Styling`、`TemplatePart`、内置控件模板与 `StyleDeclarationOrder`）、`Popup`/`PopupManager` 的 `IsOpen` 化重写、`ScrollViewer`/`ToolBar`/`GridView`/`ComboBox` 的模板化，以及 `OuterBoxShadow` 与 backdrop pass；`ShaderFilter`、`SystemBackdropElement`、`ColorEditor` 本项目不引用，GL/Direct2D/Metal 三份 shader 后端里只有 Linux 的 GL 那份在可达范围 |
 | MewUI 子模块更新（2f6943d → 84dd74c8）的产物体积代价 | 88,255,824 B → 88,814,384 B，+558,560 B（+0.63%）。两份都是增量发布的产物（先用旧子模块量一次，换新子模块后连量两次一致），差额里同时含本轮几十行项目改动。45 个提交里进产物的主要是 MewVG 按最终缩放栅格化文字（`TextRasterScale`、字形图集分线性/非线性格）与 `ItemsLayout`、`TreeView` 行容器重写；DirectWrite 的字形提取只有 Windows 后端可达 |
 | MewUI 子模块更新（c2cd7ef → 2f6943d）的产物体积代价 | 86,926,312 B → 86,926,248 B，-64 B。6 个提交落在窗口后端（X11 撤销后重新映射、macOS orderOut 的状态记录）与 Direct2D 的裁剪读取、DWrite 字族回退，Linux 的 MewVG 产物没有新增符号；同期删掉的 `X11WindowMapping` 也在这一份差额里 |
 | MewUI 子模块更新（45428e1 → c2cd7ef）的产物体积代价 | 同一份代码只换子模块：86,067,872 B → 86,539,488 B，+471,616 B（+0.55%）。11 个提交新增 Linux 托盘（StatusNotifierItem）与应用标识；托盘后端挂在 `X11PlatformHost` 上，产物里保留了 `Tmds.DBus.Protocol` 与 `TrayIcon` 符号，AT-SPI2 关闭已不足以把 DBus 栈裁掉 |
@@ -154,6 +155,15 @@
 - `Tag` 换强类型字段只能省一次属性查找与一次转型，与分配无关；行控件已改用 `LedgerRowView.Row`（`TrajectoryView.cs`）就是这个微清理，不再扩。
 - 真要零分配，前提是把 MewUI 的条目管道泛型化（`IItemsView<T>`、模板只走强类型），那是改上游子模块。而账本按 `turnWindow` 分窗、行数几百、每秒重建一次，单行 32 B，收益 ~10 KB/s，不值。
 - 这一块真正值得做的是**行视图复用与增量 diff**（重建行表时复用未变的行），不涉及 MewUI 也不涉及 union。
+
+## MewUI a53d98cd 升级记录
+
+- MewUI 子模块 84dd74c8 → a53d98cd（40 个提交）。要改代码才能构建：`Popup.ShowAt(...)` / `MoveTo(...)` 换成属性锚点（`PlacementTarget`、`PlacementRect`、`Placement`，再置 `IsOpen = true`），落在 `FadePopup`、`HoverHints`、`ConversationOutline` 三处。`PlacementRect` 与 `Element.Bounds` 同一套窗口坐标，Viewbox 这类祖先只在绘制时套的变换由框架补，`HoverHints` 里手工 `TranslateRect` 反算的那一层因此删掉。
+- `Popup` 的 chrome（落影与材质）不再对应用暴露（`PopupChrome` 是 internal）：`FadePopup` 只淡内容，落影随首帧出现、随末帧消失。`FadePopup.IsOpen` 也不再是 `Popup.IsOpen` 的别名——后者是打开意图，锚点还不在窗口里时同样为 true，现在按内容有没有视觉根判定。
+- 默认样式的状态触发器现在排在应用样式 setter 之上（`StyleDeclarationOrder` 的 `DefaultStateTriggers` 阶段）。`AccentSegmentButton` 的禁用触发器补回 `Background`，否则禁用时底色落回内置按钮的深灰。
+- `Expander` 的默认样式自带控件模板（`ExpanderTemplate`，带 `PART_HeaderToggle`），正文可见性由模板里绑到 `IsExpanded` 的 `IsVisible` 控制。`StickyExpander` 显式 `Template = null` 保持 Header/Content 直接可见，代价是模板承担的测量与标题点击要自己实现：`MeasureContent` 收起时不量正文（否则组体缩不回去），`OnMouseDown` 与吸顶分支共用「同一次事件对象」判定按下是否起于标题。
+- 不改代码就得到的：`SystemBackdropElement`、`ShaderFilter`、`ColorEditor`/`ColorWheel`、`GridView` 列头，以及模板部分（`TemplatePart`、`PART_*`）与 `IsOpen` 式弹层。`SegmentedBase`/`SegmentButton`/`SegmentStrip` 删除，换成 `SegmentedControl` + `SegmentedItem`（本项目只用样式名 `pi-segment-button`，不涉及）；`MewDock` 的 `Flex*` 类型整体改名 `Dock*`（不引用）。
+- 验证：`dotnet build PiWeft.slnx` 0 警告 0 错误；桌面 1631 项测试通过，全量其余项目通过。
 
 ## MewUI 84dd74c8 升级记录
 

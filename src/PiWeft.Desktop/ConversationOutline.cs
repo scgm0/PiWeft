@@ -208,9 +208,13 @@ internal sealed class ConversationOutline : IDisposable
 			window.Deactivated += HidePreview;
 		}
 		_popup ??= new Popup().IsHitTestVisible(false).Content(_card);
-		// Popup 接收窗口坐标，直接使用刻度的 Bounds；自动夹入屏幕并处理边界翻转。
+		// PlacementRect 与 <see cref="Element.Bounds"/> 同一套窗口坐标，祖先的绘制变换由 Popup 补；
+		// 已经打开时改它就会重新排布，所以悬停换刻度只需要重新赋值。
 		var bounds = _rows[railIndex].Bounds;
-		_popup.ShowAt(_rows[railIndex], new Rect(bounds.X - 8, bounds.Y, bounds.Width + 8, bounds.Height), PopupAnchorSide.Left);
+		_popup.PlacementTarget = _rows[railIndex];
+		_popup.PlacementRect = new Rect(bounds.X - 8, bounds.Y, bounds.Width + 8, bounds.Height);
+		_popup.Placement = PopupAnchorSide.Left;
+		_popup.IsOpen = true;
 	}
 
 	public void HidePreview()

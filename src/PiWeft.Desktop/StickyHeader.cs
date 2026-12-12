@@ -46,6 +46,14 @@ internal sealed class StickyExpander : Expander, IVisualTreeHost
 
 	internal bool HeaderPinned => _stuck;
 
+	internal StickyExpander()
+	{
+		// Expander 的默认样式自带控件模板；套上后 Header 会挂到模板的 presenter 上，
+		// 这里的吸顶排布与命中顺序全部落空，所以显式退出模板，Header 与 Content 仍作直接子元素。
+		// 代价是模板负责的那几段（测量、标题点击、正文可见性）要在这里自己实现。
+		Template = null;
+	}
+
 	internal bool HeaderDisplaced => _displaced;
 
 	internal Rect HeaderBand => _headerBand;
@@ -134,6 +142,41 @@ internal sealed class StickyExpander : Expander, IVisualTreeHost
 		button.Opacity = _stuck ? 1 : 0;
 		button.IsHitTestVisible = _stuck;
 		button.Focusable = _stuck;
+	}
+
+	/// 没有控件模板时高度全由这里算：框架的 HeaderedContentControl 不知道 IsExpanded，
+	/// 会一直按正文量高，收起后组体缩不回去。
+	protected override Size MeasureContent(Size availableSize)
+	{
+		var inner = availableSize.Deflate(Padding);
+		var header = Header;
+		double headerHeight;
+		double desiredWidth;
+		if (header is null)
+		{
+			headerHeight = MinHeaderHeight;
+			desiredWidth = GlyphAreaWidth;
+		}
+		else
+		{
+			// 左侧留给箭头列，宽度与 ArrangeContent 一致。
+			header.Measure(new Size(Math.Max(0, inner.Width - GlyphAreaWidth), double.PositiveInfinity));
+			headerHeight = Math.Max(header.DesiredSize.Height, MinHeaderHeight);
+			desiredWidth = header.DesiredSize.Width + GlyphAreaWidth;
+		}
+
+		if (!IsExpanded || Content is not { } content)
+		{
+			return new Size(desiredWidth, headerHeight).Inflate(Padding);
+		}
+
+		var spacing = Math.Max(0, HeaderSpacing);
+		var contentHeight = double.IsPositiveInfinity(inner.Height)
+			? double.PositiveInfinity
+			: Math.Max(0, inner.Height - headerHeight - spacing);
+		content.Measure(new Size(inner.Width, contentHeight));
+		desiredWidth = Math.Max(desiredWidth, content.DesiredSize.Width);
+		return new Size(desiredWidth, headerHeight + spacing + content.DesiredSize.Height).Inflate(Padding);
 	}
 
 	protected override void ArrangeContent(Rect bounds)
@@ -252,24 +295,26 @@ internal sealed class StickyExpander : Expander, IVisualTreeHost
 
 	private void OnHeaderMouseDown(MouseEventArgs e)
 	{
-		if (_displaced && !e.Handled && e.Button == MouseButton.Left && IsEffectivelyEnabled) _headerDown = e;
+		// 记下「这一次按下起于标题」，随后由 OnMouseDown 用同一事件对象判定来源。
+		// 按下落在标题里的按钮上时 Button 已经 Handled，不算标题开合。
+		if (!e.Handled && e.Button == MouseButton.Left && IsEffectivelyEnabled) _headerDown = e;
 	}
 
 	protected override void OnMouseDown(MouseEventArgs e)
 	{
-		// 吸顶后标题在视口顶部，而基类只认「标题在原位」的那个矩形：与吸顶横带重叠时，
+		// 吸顶后标题在视口顶部，而框架只认「标题在原位」的那个矩形：与吸顶横带重叠时，
 		// 同一次点击会被算两次（重叠）或点「回到开头」图标也被当成开合。标题位移期间一律由这里判定。
-		if (_displaced)
+		// 没有控件模板，基类也不再判定未位移时的标题点击，两条路都走这里。
+		var fromHeader = ReferenceEquals(_headerDown, e);
+		_headerDown = null;
+		if (fromHeader)
 		{
-			var fromHeader = ReferenceEquals(_headerDown, e);
-			_headerDown = null;
-			if (!fromHeader) return;
 			CommitTargetValue(IsExpandedProperty, !IsExpanded);
 			Focus();
 			e.Handled = true;
 			return;
 		}
-		_headerDown = null;
+		if (_displaced) return;
 		base.OnMouseDown(e);
 	}
 
