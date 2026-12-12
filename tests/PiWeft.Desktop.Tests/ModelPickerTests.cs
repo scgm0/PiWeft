@@ -63,6 +63,23 @@ public sealed class ModelPickerTests
 	}
 
 	[Fact]
+	public void SourceSwapAppliesWhenThePickerIsReopened()
+	{
+		// 在设置里保存 models.json 时弹层是关着的：下次打开不能还读旧目录。
+		IReadOnlyList<Model> models = [Model("before")];
+		var picker = new ModelPicker(() => models, () => models[0], _ => { });
+		var window = new Window();
+		picker.Show(window);
+		picker.CloseInstantly();
+		IReadOnlyList<Model> updated = [.. models, Model("added")];
+		picker.SetSource(() => updated);
+		picker.Show(window);
+		Find<TextBox>(picker.View).Single().Text = "added";
+		Assert.Contains(Find<TextBlock>(picker.View), block => block.Text == Strings.ModelResultCount(1, 2));
+		picker.Hide();
+	}
+
+	[Fact]
 	public void ModelPickerClosesWithEscape()
 	{
 		// 面板互斥替换由 PaletteOverlayTests.OpeningAnotherPaletteClosesThePreviousWindowOverlay 覆盖；

@@ -2125,9 +2125,11 @@ public sealed partial class MainWindow : Window
 		CodingAgentSession session, ChatViewModel? chat = null, SessionStatisticsDisplay? statistics = null)
 	{
 		// 选择器与会话沿用同一启动环境，避免热重载后列出当前会话尚不能调用的新端点。
+		// 源按 cwd 现查 EnvironmentFor：保存 models.json / auth.json 会清空 _environments，
+		// 捕获环境实例会让已打开的标签停在旧目录，输入框的选择器看不到新模型。
 		var environment = EnvironmentFor(session.Cwd);
 		var tab = new SessionTab(session, environment.ListAvailableModels(_arguments.ApiKey), SessionTab.TitleFor(session),
-			() => environment.ListAvailableModels(_arguments.ApiKey), chat, statistics);
+			() => EnvironmentFor(session.Cwd).ListAvailableModels(_arguments.ApiKey), chat, statistics);
 		tab.TitleChanged += _ => UpdateTabHeaders();
 		// 首轮发送前等 MCP direct 工具连上（pi 的 10 秒上限）；服务器在后台连接。
 		tab.AwaitDirectMcpTools = async token =>
@@ -3624,6 +3626,8 @@ public sealed partial class MainWindow : Window
 		});
 	}
 
+	/// 标签的选择器源本身按 cwd 现查环境，这里补的是「弹层正开着」的那一份快照：
+	/// <see cref="ModelPicker.SetSource"/> 只对开着的弹层立刻重读目录。
 	private void UpdateSessionModelSources()
 	{
 		foreach (var tab in _tabEntries.OfType<SessionTab>())
@@ -3641,9 +3645,15 @@ public sealed partial class MainWindow : Window
 			_environments.Clear();
 			_environments[Path.GetFullPath(_cwd)] = environment;
 			_models = environment.ListAvailableModels(_arguments.ApiKey);
-			// 认证条目会改变可用模型集合：已打开的标签页也要换模型源，其它配置仍只影响新会话。
-			if (file == ConfigFile.Auth) UpdateSessionModelSources();
-			_banner.Text(file == ConfigFile.Auth ? Strings.AuthModelsRefreshed : Strings.ConfigApplied);
+			// models.json 与 auth.json 都改可用模型集合：已打开的标签页也要换模型源，
+			// 其它配置仍只影响新会话。
+			if (file is ConfigFile.Models or ConfigFile.Auth) UpdateSessionModelSources();
+			_banner.Text(file switch
+			{
+				ConfigFile.Auth => Strings.AuthModelsRefreshed,
+				ConfigFile.Models => Strings.ModelsRefreshed,
+				_ => Strings.ConfigApplied,
+			});
 		}
 		catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
 		{

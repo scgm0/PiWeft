@@ -99,7 +99,8 @@ public static partial class Strings
 	public const string ConfigSourceHiddenHint = "打开上面的开关后显示并编辑 JSON 原文。";
 	public const string ConfigDirty = "未保存";
 	public const string ConfigSaved = "配置已保存";
-	public const string ConfigApplied = "模型目录已更新；已打开的会话继续使用原设置，新会话使用新配置。";
+	public const string ConfigApplied = "配置已保存；已打开的会话继续使用原设置，新会话使用新配置。";
+	public const string ModelsRefreshed = "模型目录已更新，已打开的会话也刷新了模型选择。";
 	public const string ConfigDiscard = "放弃尚未保存的修改？";
 	public const string ConfigConflict = "配置文件已被其他程序修改或正在写入，请重新加载后再保存。";
 	public const string ConfigAuthGlobalOnly = "认证只保存在全局 auth.json。";
