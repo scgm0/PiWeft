@@ -301,6 +301,10 @@ public sealed partial class SessionTab : IDisposable
 	/// 而且它还要顺带重刷会话列表，每轮都来一次不划算。
 	public event Action<SessionTab>? GoalProgressChanged;
 
+	/// 视图被关掉时发一次（关标签、关闭悬空子会话）：宿主用它摧掉注册在会话上的订阅。
+	/// 会话比视图活得久时，这些订阅会通过闭包钉住整棵视图树。
+	internal event Action? ViewDisposed;
+
 	public SessionTab(CodingAgentSession session, IReadOnlyList<Model> models, string title,
 		Func<IReadOnlyList<Model>>? availableModels = null, ChatViewModel? chat = null,
 		SessionStatisticsDisplay? statistics = null)
@@ -1268,6 +1272,8 @@ public sealed partial class SessionTab : IDisposable
 		_chat.Dispose();
 		UiLifetime.Release(View);
 		UiLifetime.Release(_usagePanel.View);
+		ViewDisposed?.Invoke();
+		ViewDisposed = null;
 		GC.SuppressFinalize(this);
 	}
 

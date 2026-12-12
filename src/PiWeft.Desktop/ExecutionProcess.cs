@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using PiWeft.CodingAgent.Subagents;
@@ -667,7 +668,10 @@ internal static class ExecutionProcess
 internal sealed class ExecutionProcessProjector
 {
 	private ChatEntry[] _source = [];
+	// 前缀行复用同一块缓冲：尾投每帧只有当前轮在变，以前每帧都新分配一个「历史行数」长的数组。
+	// 返回的 ArraySegment 只在本帧有效，消费端（行表）同步复制后再不接受旧引用。
 	private ChatEntry[] _projected = [];
+	private int _projectedCount;
 	private int _lastBoundarySourceIndex = -1;
 	private int _prefixRows;
 
@@ -691,10 +695,14 @@ internal sealed class ExecutionProcessProjector
 			// Turn boundaries are independent, so the rows of every earlier turn are still valid.
 			TailPasses++;
 			var tail = ExecutionProcess.ProjectRange(entries, _lastBoundarySourceIndex, busy, out var lastTurnStart);
-			var rows = new ChatEntry[_prefixRows + tail.Count];
-			_projected.AsSpan(0, _prefixRows).CopyTo(rows);
-			tail.CopyTo(rows.AsSpan(_prefixRows));
-			_projected = rows;
+			var needed = _prefixRows + tail.Count;
+			if (_projected.Length < needed)
+			{
+				Array.Resize(ref _projected, Math.Max(needed, _projected.Length * 2));
+			}
+
+			CollectionsMarshal.AsSpan(tail).CopyTo(_projected.AsSpan(_prefixRows));
+			_projectedCount = needed;
 			// 消费端（时间线行表）手里还是上一帧的行。这一帧若把刚收口的一轮从尾部移进前缀，
 			// 那些行是本次重新投影的，未必与上一帧同引用；只能先担保旧前缀，下一帧再担保整段。
 			// 否则行表会跳过它们、继续用上一帧的流式快照，思考/工具秒表就停不下来。
@@ -709,18 +717,24 @@ internal sealed class ExecutionProcessProjector
 			}
 			LastStablePrefix = stablePrefix;
 			LastPrefixReused = true;
-			return rows;
+			return new ArraySegment<ChatEntry>(_projected, 0, _projectedCount);
 		}
 
 		FullPasses++;
 		var full = ExecutionProcess.ProjectRange(entries, 0, busy, out var lastTurnStartFull);
 		_source = [.. entries];
-		_projected = [.. full];
+		if (_projected.Length < full.Count)
+		{
+			Array.Resize(ref _projected, Math.Max(full.Count, 16));
+		}
+
+		CollectionsMarshal.AsSpan(full).CopyTo(_projected);
+		_projectedCount = full.Count;
 		_lastBoundarySourceIndex = lastBoundary;
 		_prefixRows = lastBoundary >= 0 ? lastTurnStartFull : 0;
 		LastStablePrefix = _prefixRows;
 		LastPrefixReused = false;
-		return _projected;
+		return new ArraySegment<ChatEntry>(_projected, 0, _projectedCount);
 	}
 
 	/// 尾投的起点必须和 <see cref="ExecutionProcess.ProjectRange"/> 认的轮次边界一致：

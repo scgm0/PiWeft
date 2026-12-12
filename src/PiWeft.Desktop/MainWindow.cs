@@ -2165,12 +2165,20 @@ public sealed partial class MainWindow : Window
 		if (session.Subagents is { } subagents)
 		{
 			// 事件来自子会话的事件派发线程：toast 与问询卡都要回 UI 线程，否则跨线程碰窗口。
-			subagents.AwaitingChanged += run => Dispatch(() => Toasts.Show(this, Strings.SubagentAwaitingInput(run.Name)));
+			Action<SubagentRun> awaiting = run => Dispatch(() => Toasts.Show(this, Strings.SubagentAwaitingInput(run.Name)));
 			var owner = tab;
-			subagents.QuestionRaised += run => Dispatch(() => _ = EscalateQuestionAsync(owner, subagents, run));
+			Action<SubagentRun> question = run => Dispatch(() => _ = EscalateQuestionAsync(owner, subagents, run));
+			subagents.AwaitingChanged += awaiting;
+			subagents.QuestionRaised += question;
 			// 离开父标签后仍要能看出谁在跑、谁在等：状态边沿进窗口级索引，
 			// 工具活动与 token 变化留在卡片里原地刷新。
 			subagents.Changed += QueueSubagentStatusRefresh;
+			tab.ViewDisposed += () =>
+			{
+				subagents.AwaitingChanged -= awaiting;
+				subagents.QuestionRaised -= question;
+				subagents.Changed -= QueueSubagentStatusRefresh;
+			};
 		}
 		// 发过一条消息才记「上次用过的模型」（PiDeck 的 lastUsedModel），选而未发不算。
 		tab.MessageSent += sent => RememberUsedModel(sent.Session.Model);
@@ -2233,7 +2241,8 @@ public sealed partial class MainWindow : Window
 		panel.View.IsVisible(false);
 
 		// 进入/退出副本会换当前目录：面板与标签上的副本标记一起跟上。
-		session.WorkingDirectoryChanged += _ => Dispatch(() =>
+		// 会话可能比标签活得久（无标签子会话被 hub 保留）：关标签时要能摘掉这个订阅。
+		Action<string> workingDirectoryChanged = _ => Dispatch(() =>
 		{
 			if (_sessionPanels.TryGetValue(tab, out var current))
 			{
@@ -2242,6 +2251,8 @@ public sealed partial class MainWindow : Window
 
 			tab.RefreshWorktreeState();
 		});
+		session.WorkingDirectoryChanged += workingDirectoryChanged;
+		tab.ViewDisposed += () => session.WorkingDirectoryChanged -= workingDirectoryChanged;
 
 		// 副本标记点开 Git 面板：切到该标签再展开，避免打开的是上一个会话的面板。
 		tab.RightPanelRequested += (owner, section) =>
