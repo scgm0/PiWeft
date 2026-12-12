@@ -253,6 +253,8 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private readonly Lock _abortGate = new();
 	private CancellationTokenSource? _runAbort;
+	// AbortAsync 等这个完成，而不是每 10ms 轮询 IsRunning：收尾卡在不可取消的 await 上时轮询永远不返回。
+	private TaskCompletionSource? _runCompletion;
 	private readonly Lock _compactionGate = new();
 	private volatile bool _isCompacting;
 
@@ -1815,6 +1817,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		_projectedCacheHead = null;
 		// 冻结的 head 属于上一个会话：新会话按自己的历史（有压缩检查点就用它）重新定。
 		_frozenHead = null;
+		// 「已写入的思考档」也属于上一个会话：不复位会让新会话少写或多写一条，重开时读到错档位。
+		_persistedThinkingLevelLoaded = false;
+		_persistedThinkingLevel = null;
 		_scanProjected = null;
 		_scanSnapshot = null;
 		_scanSystems = [];
@@ -2429,9 +2434,26 @@ public sealed partial class CodingAgentSession : IDisposable
 	public async Task AbortAsync(CancellationToken cancellationToken = default)
 	{
 		Abort();
-		while (IsRunning && !cancellationToken.IsCancellationRequested)
+
+		TaskCompletionSource? completion;
+		lock (_abortGate)
 		{
-			await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+			completion = _runCompletion;
+		}
+
+		if (completion is null)
+		{
+			return;
+		}
+
+		try
+		{
+			// 30 秒上盖：收尾阶段挂在不响应取消的 await 上时，调用方（RPC abort / 桌面停止）仍能拿到返回。
+			await completion.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+		}
+		catch (TimeoutException)
+		{
+			// 仍在收尾，把控制权交回调用方；下一轮开始前会话自己会落定。
 		}
 	}
 
@@ -2452,6 +2474,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		lock (_abortGate)
 		{
 			_runAbort = run;
+			_runCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		}
 
 		return run;
@@ -2464,6 +2487,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			if (ReferenceEquals(_runAbort, run))
 			{
 				_runAbort = null;
+				_runCompletion?.TrySetResult();
+				_runCompletion = null;
 			}
 		}
 	}
@@ -4264,7 +4289,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				DispatchExtension("turn_start", new JsonObject());
 				break;
 			case TurnEndEvent turn:
-				DispatchExtension("turn_end", new JsonObject
+				DispatchExtension("turn_end", () => new JsonObject
 				{
 					["message"] = JsonNode.Parse(PiJson.SerializeMessage(turn.Message)),
 					["toolResults"] = new JsonArray([.. turn.ToolResults.Select(static result =>
@@ -4272,19 +4297,19 @@ public sealed partial class CodingAgentSession : IDisposable
 				});
 				break;
 			case MessageStartEvent start:
-				DispatchExtension("message_start", new JsonObject
+				DispatchExtension("message_start", () => new JsonObject
 				{
 					["message"] = JsonNode.Parse(PiJson.SerializeMessage(start.Message)),
 				});
 				break;
 			case MessageEndEvent end:
-				DispatchExtension("message_end", new JsonObject
+				DispatchExtension("message_end", () => new JsonObject
 				{
 					["message"] = JsonNode.Parse(PiJson.SerializeMessage(end.Message)),
 				});
 				break;
 			case ToolExecutionStartEvent start:
-				DispatchExtension("tool_execution_start", new JsonObject
+				DispatchExtension("tool_execution_start", () => new JsonObject
 				{
 					["toolCallId"] = start.ToolCallId,
 					["toolName"] = start.ToolName,
@@ -4292,7 +4317,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				});
 				break;
 			case ToolExecutionEndEvent end:
-				DispatchExtension("tool_execution_end", new JsonObject
+				DispatchExtension("tool_execution_end", () => new JsonObject
 				{
 					["toolCallId"] = end.ToolCallId,
 					["toolName"] = end.ToolName,
@@ -4378,6 +4403,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (Extensions is { } extensions && extensions.ListensTo(@event))
 		{
 			extensions.Dispatch(@event, payload);
+		}
+	}
+
+	/// 懒构造 payload：没人监听时连序列化都不做。消息与工具结果的 JSON 化是每轮最大的一笔临时分配。
+	private void DispatchExtension(string @event, Func<JsonObject> payload)
+	{
+		if (Extensions is { } extensions && extensions.ListensTo(@event))
+		{
+			extensions.Dispatch(@event, payload());
 		}
 	}
 
@@ -5069,7 +5103,10 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		_cacheWarmer?.Cancel();
 		ArgumentNullException.ThrowIfNull(model);
-		if (model.Id == _agent.Model.Id && model.Provider == _agent.Model.Provider)
+		var previous = _agent.Model;
+		// 目录重建会产出「同 id 不同元数据」的实例（端点、窗口、计价、请求头）：按值比较，
+		// 否则已打开的会话永远用着旧端点。
+		if (model == previous)
 		{
 			return;
 		}
@@ -5082,7 +5119,11 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			["model"] = PiJson.SerializeModelNode(model),
 		});
-		Session.AppendModelChange(model.Provider, model.Id);
+		// 只是元数据刷新时不追加 model_change：历史里多一条同 id 的切换记录没有意义。
+		if (model.Id != previous.Id || model.Provider != previous.Provider)
+		{
+			Session.AppendModelChange(model.Provider, model.Id);
+		}
 	}
 
 	public void SetThinkingLevel(string level)
@@ -5095,6 +5136,9 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_agent.SetThinkingLevel(clamped);
 		Session.AppendThinkingLevelChange(clamped);
+		// 记下已写入的值：下一轮 PersistAsync 不再为同一档位多写一条。
+		_persistedThinkingLevel = clamped;
+		_persistedThinkingLevelLoaded = true;
 		Emit(new ThinkingLevelChangedEvent { Level = clamped });
 		DispatchExtension("thinking_level_select", new JsonObject { ["level"] = clamped });
 	}

@@ -38,6 +38,24 @@ public sealed class ModelAvailabilityTests : IDisposable
 	}
 
 	[Fact]
+	public void ProjectModelsFileIsIgnoredWithoutTrust()
+	{
+		var project = Path.Combine(_root, "project");
+		Directory.CreateDirectory(Path.Combine(project, ".pi"));
+		File.WriteAllText(Path.Combine(project, ".pi", "models.json"), """
+			{"providers":{"untrusted":{"baseUrl":"https://example.invalid/v1","api":"openai-completions","models":[{"id":"secret-model"}]}}}
+			""");
+
+		// --list-models 与 Create 走同一套门控：未受信项目的 models.json 不合并。
+		Assert.DoesNotContain(
+			CliEnvironment.ListModels(project, "secret-model", trustOverride: false),
+			model => model.Id == "secret-model");
+		Assert.Contains(
+			CliEnvironment.ListModels(project, "secret-model", trustOverride: true),
+			model => model.Id == "secret-model");
+	}
+
+	[Fact]
 	public void ConfiguredStoredAndEnvironmentCredentialsAreRecognizedPerProvider()
 	{
 		File.WriteAllText(AuthStore.Path(), """

@@ -68,7 +68,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 		if (arguments.ListModels)
 		{
-			foreach (var model in CliEnvironment.ListModels(cwd, arguments.ListModelsSearch))
+			foreach (var model in CliEnvironment.ListModels(cwd, arguments.ListModelsSearch, arguments.ProjectTrustOverride))
 			{
 				output.WriteLine($"{model.Provider}/{model.Id}");
 			}
@@ -1571,6 +1571,13 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		{
 			_backgroundRuns.Add(run);
 		}
+
+		// 完成即摘掉：RPC 进程长驻，逐条都留着会把每次输入的图片与消息钉在内存里。
+		_ = run.ContinueWith(
+			completed => { lock (_backgroundRuns) _backgroundRuns.Remove(completed); },
+			CancellationToken.None,
+			TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default);
 	}
 
 	private static string TextMessage(JsonObject command) =>

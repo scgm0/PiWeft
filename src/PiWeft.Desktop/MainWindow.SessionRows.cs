@@ -594,6 +594,21 @@ public sealed partial class MainWindow
 			openWorkspaces[SessionIdOf(open)] = open.Session.WorkingDirectory;
 		}
 
+		// 工作目录判断只跟会话目录有关：每对（标签, 会话）两次 GetFullPath 会变成
+		// 标签数 × 会话数 次分配，这里按原串缓存规范化键。
+		var workspaceKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+		string WorkspaceKey(string path)
+		{
+			if (workspaceKeys.TryGetValue(path, out var cached))
+			{
+				return cached;
+			}
+
+			var key = SessionGroups.SafeProjectPath(path);
+			workspaceKeys[path] = key;
+			return key;
+		}
+
 		foreach (var tab in _tabEntries.OfType<SessionTab>())
 		{
 			var tabId = SessionIdOf(tab);
@@ -612,7 +627,7 @@ public sealed partial class MainWindow
 				}
 
 				var itemWorkspace = openWorkspaces.GetValueOrDefault(item.Id, item.Cwd);
-				var sameWorkspace = SessionGroups.SamePath(itemWorkspace, tabWorkspace);
+				var sameWorkspace = SessionGroups.SameKey(WorkspaceKey(itemWorkspace), WorkspaceKey(tabWorkspace));
 				if (DescribeWorkspaceUsage(item, ownFiles, sameWorkspace) is { } usage)
 				{
 					_workspaceNotices.Add(new WorkspaceNoticeEntry(

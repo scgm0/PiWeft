@@ -1686,7 +1686,8 @@ public sealed partial class MainWindow : Window
 			{
 				if (hub.UnloadSession(id))
 				{
-					SoundAlerts.Shared.Forget(id);
+					// 提示音状态是 UI 线程的普通字典：后台线程直接 Forget 会把桶链写坏。
+					Dispatch(() => SoundAlerts.Shared.Forget(id));
 					AppLog.For<MainWindow>().ZLogInformation($"Subagent session unloaded after its turn: child={id}");
 				}
 			});

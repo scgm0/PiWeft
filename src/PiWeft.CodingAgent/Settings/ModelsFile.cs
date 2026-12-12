@@ -228,10 +228,12 @@ public static partial class ModelsFileLoader
 		CollectOverrides(overrides, project);
 
 		var applied = 0;
+		// 一次建 id 索引：每个 override 都 List() 一遍会复制整张目录。
+		var byId = registry.List().ToLookup(static model => model.Id, StringComparer.Ordinal);
 		foreach (var (id, entry) in overrides)
 		{
 			// 同一个 id 可能出现在多个 provider 上，因此每个匹配都会被覆盖；未知 id 按 pi 的做法忽略。
-			foreach (var existing in registry.List().Where(model => string.Equals(model.Id, id, StringComparison.Ordinal)))
+			foreach (var existing in byId[id])
 			{
 				registry.Add(existing with
 				{

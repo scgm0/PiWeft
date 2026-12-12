@@ -53,6 +53,37 @@ public sealed class ModelPreferenceTests : IDisposable
 	}
 
 	[Fact]
+	public void PickingTheSameModelAgainAdoptsTheNewRecordWithoutAModelChangeEntry()
+	{
+		var baseModel = ScriptedSessions.Model("same") with { BaseUrl = "https://old.invalid/v1", ContextWindow = 128_000 };
+		var rediscovered = baseModel with { BaseUrl = "https://new.invalid/v1", ContextWindow = 400_000 };
+		var registry = new ModelRegistry();
+		registry.Add(baseModel);
+
+		var manager = SessionManager.InMemory(_project);
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("hello") });
+		var entriesBefore = manager.Entries.Count;
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _project,
+			Model = baseModel,
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Registry = registry,
+			Session = manager,
+			Skills = [],
+			Settings = new CodingAgentSettings(),
+		});
+
+		// 目录重建后同 id 但端点/窗口变了：选择器不能再被 id 短路挡住。
+		session.SetModel(rediscovered);
+		Assert.Equal("https://new.invalid/v1", session.Model.BaseUrl);
+		Assert.Equal(400_000, session.Model.ContextWindow);
+		// 只是元数据刷新，不该往历史里多写一条 model_change。
+		Assert.Equal(entriesBefore, manager.Entries.Count);
+	}
+
+	[Fact]
 	public void RecordedModelWinsOverTheHostDefaultWhenRestoring()
 	{
 		var recorded = ScriptedSessions.Model("recorded");

@@ -16,6 +16,8 @@ internal static class ModelAvailability
 		// 命令型凭据按可用处理（与 pi 一致：命令在请求时执行）；这里只查文件，不在启动路径上跑进程。
 		var commandProviders = new HashSet<string>(AuthStore.CommandCredentialProviders(), StringComparer.Ordinal);
 		var credentials = ReadCodexCredentials();
+		// 一次读完全部 OAuth 凭据：逐 provider Read 会把同一份 auth.json 读+解析几十次。
+		var oauthCredentials = OAuthStore.ReadAll();
 		var providers = new Dictionary<(string Provider, string Api), bool>();
 		var oauthProviders = new Dictionary<string, bool>(StringComparer.Ordinal);
 		return [.. models.Where(model =>
@@ -33,7 +35,7 @@ internal static class ModelAvailability
 				var hasCommandKey = commandProviders.Contains(model.Provider);
 				if (!oauthProviders.TryGetValue(model.Provider, out var hasOAuth))
 				{
-					hasOAuth = OAuthStore.Read(model.Provider) is not null;
+					hasOAuth = oauthCredentials.ContainsKey(model.Provider);
 					oauthProviders[model.Provider] = hasOAuth;
 				}
 				available = model.Api switch

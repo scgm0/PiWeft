@@ -229,7 +229,7 @@ if (environment is null)
 	if (arguments.ListModels)
 	{
 		// 列举不需要可用的模型，但要把自定义端点包含进来。
-		foreach (var model in CliEnvironment.ListModels(cwd, arguments.ListModelsSearch))
+		foreach (var model in CliEnvironment.ListModels(cwd, arguments.ListModelsSearch, arguments.ProjectTrustOverride))
 		{
 			Console.WriteLine($"{model.Provider}/{model.Id}");
 		}

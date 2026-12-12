@@ -79,6 +79,8 @@ public sealed partial class SessionTab : IDisposable
 	// 发送/复制按钮可用性的缓存：随投影结果更新，不必每帧整表扫描。
 	private int _chromeRowCount = -1;
 	private string _chromeFilter = string.Empty;
+	// 末行正文长度：思考型模型的首个回复长在行数不变，只看行数会让复制按钮一直灰着。
+	private int _chromeTailLength = -1;
 	private bool _rowsHaveUser;
 	private bool _rowsHaveReply;
 	private (string Id, string Provider, string Thinking, string? Error) _statusKey;
@@ -2956,11 +2958,13 @@ public sealed partial class SessionTab : IDisposable
 		}
 		_testButton.IsEnabled = !busy && !_testing;
 		// 这两个开关以前每帧都整表扫描一遍（流式期就是每 40 ms 扫两千行，还各分配一个枚举器）。
-		// 用户行与「有没有正文」只随投影结果变化，按行数与过滤条件缓存即可。
-		if (entries.Count != _chromeRowCount || _filter != _chromeFilter)
+		// 用户行与「有没有正文」只随投影结果变化，按行数、末行长度与过滤条件缓存即可。
+		var tailLength = entries.Count > 0 ? entries[entries.Count - 1].TextLength : 0;
+		if (entries.Count != _chromeRowCount || _filter != _chromeFilter || tailLength != _chromeTailLength)
 		{
 			_chromeRowCount = entries.Count;
 			_chromeFilter = _filter;
+			_chromeTailLength = tailLength;
 			_rowsHaveUser = false;
 			_rowsHaveReply = false;
 			foreach (var row in entries)

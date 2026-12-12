@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using PiWeft.Ai;
@@ -16,7 +17,9 @@ public sealed partial class SessionManager
 	private readonly Lock _stateGate = new();
 	private long _revision;
 	private readonly List<SessionLine> _fileEntries = [];
-	private readonly Dictionary<string, SessionEntry> _byId = new(StringComparer.Ordinal);
+	// 写方在 _stateGate 内，读方（ForkAt、树渲染、扩展事件）不带闸：普通 Dictionary 在扩容
+	// 瞬间可能让读线程拿到空桶，表现为「条目存在却找不到」。用并发字典，读不加锁。
+	private readonly ConcurrentDictionary<string, SessionEntry> _byId = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, string> _labelsById = new(StringComparer.Ordinal);
 	private readonly bool _persist;
 	private System.Buffers.ArrayBufferWriter<byte> _persistBuffer = new(1024);
@@ -1192,7 +1195,7 @@ public sealed partial class SessionManager
 			_fileEntries.RemoveAll(item => ReferenceEquals(item.Value, entry));
 		}
 
-		_byId.Remove(entry.Id);
+		_byId.TryRemove(entry.Id, out _);
 		if (entry is LabelEntry labelEntry)
 		{
 			if (hadLabel)

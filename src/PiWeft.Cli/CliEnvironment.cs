@@ -515,14 +515,16 @@ public sealed class CliEnvironment
 	public IReadOnlyList<Model> ListAvailableModels(string? explicitKey = null) =>
 		ModelAvailability.Filter(ListModels(), ProviderApiKeys, explicitKey);
 
-	public static IReadOnlyList<Model> ListModels(string cwd, string? search) =>
-		ListModels(BuildRegistry(cwd), search);
+	public static IReadOnlyList<Model> ListModels(string cwd, string? search, bool? trustOverride = null) =>
+		ListModels(BuildRegistry(cwd, trustOverride), search);
 
 	private static void ApplyOAuthProviderEndpoints(ModelRegistry registry)
 	{
+		// 一次读完整份 auth.json：逐 provider Read 会把同一个文件读+解析几十次。
+		var credentials = PiWeft.Ai.Auth.OAuthStore.ReadAll();
 		foreach (var provider in registry.Providers)
 		{
-			if (PiWeft.Ai.Auth.OAuthStore.Read(provider)?.BaseUrl is not { Length: > 0 } baseUrl)
+			if (!credentials.TryGetValue(provider, out var credential) || credential.BaseUrl is not { Length: > 0 } baseUrl)
 			{
 				continue;
 			}
@@ -534,11 +536,15 @@ public sealed class CliEnvironment
 		}
 	}
 
-	public static ModelRegistry BuildRegistry(string cwd)
+	public static ModelRegistry BuildRegistry(string cwd, bool? trustOverride = null)
 	{
+		// 列举模型也要过项目信任：models.json 里的 !command 会在当前进程里执行，
+		// 与 Create 用同一套门控，否则 git clone 之后 --list-models 就是远程代码执行。
+		var projectTrusted = ProjectTrust.Resolve(
+			cwd, trustOverride, CodingAgentSettings.GlobalDefaultProjectTrust());
 		var registry = ModelCatalogOverlay.CreateRegistry();
 		var userModels = ModelsFileLoader.Read(ModelsFileLoader.UserPath());
-		var projectModels = ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(cwd));
+		var projectModels = projectTrusted ? ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(cwd)) : null;
 		// 先叠加远程缓存与自定义模型，再应用 provider 级设置：否则缓存目录里已有 headers 的模型
 		// 会漏掉 provider 级补头/端点覆盖（Copilot 代理、TokenDance 归因、自建网关等）。
 		ModelCatalogStore.LoadCached(registry);
@@ -548,7 +554,7 @@ public sealed class CliEnvironment
 		// 与 CliEnvironment.Create 的装配顺序一致：Copilot proxy / 自定义 Radius 端点也要作用于缓存模型。
 		ApplyOAuthProviderEndpoints(registry);
 
-		var customModels = ModelsFileLoader.Load(cwd);
+		var customModels = ModelsFileLoader.Load(cwd, agentDir: null, includeProject: projectTrusted);
 		foreach (var custom in customModels.Models)
 		{
 			registry.Add(custom);

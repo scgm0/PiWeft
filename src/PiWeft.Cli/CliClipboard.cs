@@ -66,8 +66,36 @@ internal static class CliClipboard
 			return false;
 		}
 
-		process.StandardInput.Write(input);
-		process.StandardInput.Close();
-		return process.WaitForExit(2_000) && process.ExitCode == 0;
+		// 两路输出必须有人读：wl-copy/xclip 往 stderr 写满管道后，子进程会卡在 WaitForExit 上。
+		var stdout = process.StandardOutput.ReadToEndAsync();
+		var stderr = process.StandardError.ReadToEndAsync();
+		try
+		{
+			process.StandardInput.Write(input);
+			process.StandardInput.Close();
+		}
+		catch (IOException)
+		{
+			// 工具提前退出：输入管道已断，按失败处理。
+		}
+
+		if (!process.WaitForExit(2_000))
+		{
+			// 超时必须杀：wl-copy 会守着剪贴板选择等下一个客户端，留着就是常驻进程。
+			try
+			{
+				process.Kill(entireProcessTree: true);
+			}
+			catch (InvalidOperationException)
+			{
+				// 已经退出。
+			}
+
+			return false;
+		}
+
+		// 进程已退出，输出任务随即完成；给个上限只为防孙进程抱着管道不放。
+		Task.WaitAll([stdout, stderr], 500);
+		return process.ExitCode == 0;
 	}
 }

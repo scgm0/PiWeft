@@ -716,13 +716,36 @@ public static partial class AuthStore
 		try
 		{
 			var path = Path(agentDir);
-			if (!File.Exists(path))
+			var info = new FileInfo(path);
+			if (!info.Exists)
 			{
+				InvalidateReadCache();
 				return null;
 			}
 
+			// 每个请求都要取一次凭据：与同步读共用同一份 mtime 缓存，否则每轮都读盘 + 解析整份 auth.json。
+			lock (ReadCacheGate)
+			{
+				if (_cachedRoot is not null &&
+					string.Equals(_cachedPath, path, StringComparison.Ordinal) &&
+					_cachedWriteUtc == info.LastWriteTimeUtc &&
+					_cachedLength == info.Length)
+				{
+					return _cachedRoot;
+				}
+			}
+
 			var text = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-			return JsonNode.Parse(text) as JsonObject;
+			var root = JsonNode.Parse(text) as JsonObject;
+			lock (ReadCacheGate)
+			{
+				_cachedPath = path;
+				_cachedWriteUtc = info.LastWriteTimeUtc;
+				_cachedLength = info.Length;
+				_cachedRoot = root;
+			}
+
+			return root;
 		}
 		catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
 		{
