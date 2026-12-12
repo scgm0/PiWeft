@@ -2015,7 +2015,7 @@ public sealed partial class SessionTab : IDisposable
 	/// 过程组行本身不带正文，不展开成员会让工具输出成为搜索盲区。
 	internal static bool Matches(ChatEntry entry, string filter) =>
 		filter.Length == 0 ||
-		entry.Text.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+		entry.ContainsText(filter, StringComparison.OrdinalIgnoreCase) ||
 		entry.Thinking.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
 		(entry.ToolName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false) ||
 		entry.ProcessEntries.Any(member => Matches(member, filter));

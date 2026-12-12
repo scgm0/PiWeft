@@ -150,6 +150,16 @@ public sealed record ChatEntry
 
 	public int TextLength => _text is not null ? _text.Length : StreamedText?.Length ?? Deferred?.Length ?? 0;
 
+	/// 搜索用的子串判定：不走 <see cref="Text"/>，免得为一行命中把整篇工具输出物化出来。
+	internal bool ContainsText(string value, StringComparison comparison)
+	{
+		if (value.Length == 0) return true;
+		if (value.Length > TextLength) return false;
+		if (_text is { } text) return text.Contains(value, comparison);
+		if (StreamedText is { } streamed) return streamed.Materialize().Contains(value, comparison);
+		return Deferred?.Contains(value, comparison) ?? false;
+	}
+
 	/// 正文前 <paramref name="maxCharacters"/> 个字符。表头摘要、单行预览用它：不必为一行字把几十 KB 解出来。
 	internal string TextPrefix(int maxCharacters)
 	{
