@@ -86,6 +86,9 @@ internal sealed partial class WelcomeSurface
 
 	public void SetModels(IReadOnlyList<Model> models) => _models = models;
 
+	/// 选择器的刷新按钮要真重读 models.json：由宿主重建启动目录的环境缓存。
+	public void SetModelSourceReload(Func<IReadOnlyList<Model>?> reload) => _modelPicker.SetReloadSource(reload);
+
 	/// 模型铭牌与会话同款：provider/model · 强度；模型或环境未就绪时两个按钮一起不占位。
 	public void SetModel(Model? model, string thinking)
 	{

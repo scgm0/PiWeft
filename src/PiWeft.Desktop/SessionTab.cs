@@ -3478,6 +3478,9 @@ public sealed partial class SessionTab : IDisposable
 	public void ShowStatistics() => _statisticsPanel.Show(_statisticsTrigger, StatisticsDisplay(), IsStreaming || Session.IsCompacting);
 
 	public void SetAvailableModels(Func<IReadOnlyList<Model>> availableModels) => _modelPicker.SetSource(availableModels);
+
+	/// 选择器的刷新按钮要真重读 models.json：宿主丢掉这个 cwd 的环境缓存后重建。
+	public void SetModelSourceReload(Func<IReadOnlyList<Model>?> reload) => _modelPicker.SetReloadSource(reload);
 	public void ShowStatisticsDetails()
 	{
 		ShowStatistics();

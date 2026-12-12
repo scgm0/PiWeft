@@ -16,6 +16,7 @@ internal sealed class ModelPicker
 	internal const string CurrentCheckTag = "model-current-check";
 
 	private Func<IReadOnlyList<Model>> _models;
+	private Func<IReadOnlyList<Model>?>? _reloadSource;
 	private readonly Func<Model> _current;
 	private readonly Action<Model> _pick;
 	private readonly TreeView _tree = new();
@@ -193,8 +194,19 @@ internal sealed class ModelPicker
 	public void SetSource(Func<IReadOnlyList<Model>> models)
 	{
 		_models = models;
-		if (IsOpen) Reload();
+		if (!IsOpen)
+		{
+			return;
+		}
+
+		// 宿主动作已经重建过环境，不再走一次磁盘重读。
+		Rebuild();
+		Refresh();
 	}
+
+	/// 刷新按钮先问宿主重读磁盘上的模型目录；返回 null 表示读失败，继续用旧快照。
+	/// 宿主重读会清掉自己的环境缓存，所以返回值直接当本轮快照即可。
+	public void SetReloadSource(Func<IReadOnlyList<Model>?> reload) => _reloadSource = reload;
 
 	public void Show(UIElement owner)
 	{
@@ -246,6 +258,12 @@ internal sealed class ModelPicker
 
 	private void Reload()
 	{
+		// 宿主读不出来（null）时保留旧快照，别把筛选结果清空。
+		if (_reloadSource?.Invoke() is { } models)
+		{
+			_models = () => models;
+		}
+
 		Rebuild();
 		Refresh();
 	}

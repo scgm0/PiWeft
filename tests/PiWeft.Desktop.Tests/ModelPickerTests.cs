@@ -63,6 +63,36 @@ public sealed class ModelPickerTests
 	}
 
 	[Fact]
+	public void RefreshButtonAsksTheHostToRereadTheCatalog()
+	{
+		// 刷新不能只重读环境缓存：宿主回调会先清缓存再重读盘上的 models.json。
+		IReadOnlyList<Model> models = [Model("before")];
+		IReadOnlyList<Model> onDisk = [.. models, Model("added")];
+		var reloads = 0;
+		var picker = new ModelPicker(() => models, () => models[0], _ => { });
+		picker.SetReloadSource(() => { reloads++; return onDisk; });
+		var window = new Window();
+		picker.Show(window);
+		ImagePreviewTests.Click(Find<Button>(picker.View).Single(button => HoverHints.Text(button) == Strings.RefreshModels));
+		Assert.Equal(1, reloads);
+		Assert.Contains(Find<TextBlock>(picker.View), block => block.Text == Strings.ModelResultCount(2, 2));
+		picker.Hide();
+	}
+
+	[Fact]
+	public void RefreshKeepsTheOldCatalogWhenTheHostCannotReread()
+	{
+		var model = Model("before");
+		var picker = new ModelPicker(() => [model], () => model, _ => { });
+		picker.SetReloadSource(() => null);
+		var window = new Window();
+		picker.Show(window);
+		ImagePreviewTests.Click(Find<Button>(picker.View).Single(button => HoverHints.Text(button) == Strings.RefreshModels));
+		Assert.Contains(Find<TextBlock>(picker.View), block => block.Text == Strings.ModelResultCount(1, 1));
+		picker.Hide();
+	}
+
+	[Fact]
 	public void SourceSwapAppliesWhenThePickerIsReopened()
 	{
 		// 在设置里保存 models.json 时弹层是关着的：下次打开不能还读旧目录。

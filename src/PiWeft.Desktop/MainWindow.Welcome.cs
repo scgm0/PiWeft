@@ -29,6 +29,13 @@ public sealed partial class MainWindow
 		surface.NotifyError += message => Toasts.Error(surface.View, message);
 		surface.QuickMessagesSettingsRequested += OpenQuickMessagesSettings;
 		surface.ResourceProvider = StartResources;
+		// 起始页的刷新按钮重读启动目录的 models.json；新会话接着用这份目录。
+		surface.SetModelSourceReload(() =>
+		{
+			var models = ReloadModelsFor(_cwd);
+			if (models is not null) surface.SetModels(models);
+			return models;
+		});
 		return surface;
 	}
 

@@ -2130,6 +2130,8 @@ public sealed partial class MainWindow : Window
 		var environment = EnvironmentFor(session.Cwd);
 		var tab = new SessionTab(session, environment.ListAvailableModels(_arguments.ApiKey), SessionTab.TitleFor(session),
 			() => EnvironmentFor(session.Cwd).ListAvailableModels(_arguments.ApiKey), chat, statistics);
+		// 选择器的刷新按钮重读 models.json：重建这个会话 cwd 的环境缓存。
+		tab.SetModelSourceReload(() => ReloadModelsFor(session.Cwd));
 		tab.TitleChanged += _ => UpdateTabHeaders();
 		// 首轮发送前等 MCP direct 工具连上（pi 的 10 秒上限）；服务器在后台连接。
 		tab.AwaitDirectMcpTools = async token =>
@@ -3632,6 +3634,31 @@ public sealed partial class MainWindow : Window
 	{
 		foreach (var tab in _tabEntries.OfType<SessionTab>())
 			tab.SetAvailableModels(() => EnvironmentFor(tab.Session.Cwd).ListAvailableModels(_arguments.ApiKey));
+	}
+
+	/// 选择器的刷新按钮走这里：丢掉该 cwd 的环境缓存后重建，重读盘上的 models.json。
+	/// 启动目录同时换掉窗口级目录，新会话不再拿旧列表；读不出来时返回 null，弹层保留旧快照。
+	private IReadOnlyList<Model>? ReloadModelsFor(string cwd)
+	{
+		try
+		{
+			var key = ResolveCwd(cwd);
+			_environments.Remove(key);
+			var environment = EnvironmentFor(cwd);
+			var models = environment.ListAvailableModels(_arguments.ApiKey);
+			if (string.Equals(key, ResolveCwd(_cwd), StringComparison.Ordinal))
+			{
+				_environment = environment;
+				_models = models;
+			}
+
+			return models;
+		}
+		catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
+		{
+			_banner.Text(Strings.ConfigFailed);
+			return null;
+		}
 	}
 
 	private void ReloadConfiguration(ConfigFile file)
