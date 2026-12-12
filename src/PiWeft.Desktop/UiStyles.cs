@@ -17,6 +17,18 @@ public static class UiStyles
 		.Padding(new Thickness(8, 4, 8, 4))
 		.MinHeight(AppTheme.ControlHeightSm);
 
+	/// 与 <see cref="Ghost"/> 同尺寸，但悬停时不动底色；用于页脚这类安静入口。
+	public static Button Quiet(this Button button) => button
+		.StyleName(AppStyles.QuietButton)
+		.Padding(new Thickness(8, 4, 8, 4))
+		.MinHeight(AppTheme.ControlHeightSm);
+
+	/// 发送键：主按钮的强调底，但悬停与按下都不变色，两段拼成的整块不能只暗一段。
+	public static Button Send(this Button button) => button
+		.StyleName(AppStyles.SendButton)
+		.Padding(new Thickness(14, 6, 14, 6))
+		.MinHeight(AppTheme.ControlHeightMd);
+
 	public static Button Icon(this Button button) => button
 		.Ghost()
 		.Padding(new Thickness(6, 2, 6, 2));

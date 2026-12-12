@@ -449,7 +449,7 @@ public sealed partial class MainWindow : Window
 		{
 			var image = AppIcons.Icon(icon, AppStyles.RoleSubtle, AppIcons.ToolbarSize)
 				.HorizontalAlignment(HorizontalAlignment.Center);
-			return new Button().Ghost()
+			return new Button().Quiet()
 				.HorizontalAlignment(HorizontalAlignment.Stretch)
 				.VerticalAlignment(VerticalAlignment.Center)
 				.Padding(new Thickness(5, 3, 5, 3))

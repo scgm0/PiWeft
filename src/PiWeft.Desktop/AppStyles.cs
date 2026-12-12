@@ -85,6 +85,15 @@ public static class AppStyles
 
 	/// 主按钮旁的展开段：与主按钮共用强调色底，禁用时只压暗图标，不换成一块深灰。
 	public const string AccentSegmentButton = "pi-button-accent-segment";
+
+	/// 发送键：主按钮的强调底，悬停与按下都不变色。
+	public const string SendButton = "pi-button-send";
+
+	/// 发送键右侧的展开段：与发送键拼成同一块，同样不随悬停变化。
+	public const string SendSegmentButton = "pi-button-send-segment";
+
+	/// 页脚一类的安静入口：可点，但没有悬停底色。
+	public const string QuietButton = "pi-button-quiet";
 	public const string CodeButton = "pi-button-code";
 	public const string GhostButton = "pi-button-ghost";
 	public const string SelectedButton = "pi-button-selected";
@@ -165,6 +174,151 @@ public static class AppStyles
 			},
 		],
 	};
+
+	/// 主按钮与发送键共用一份定义：主按钮用透明度做悬停/按下反馈，发送键连这个反馈也不要。
+	/// 底色必须写进状态触发器：框架默认样式的悬停/按下色排在应用 setter 之后，
+	/// 不写就会把强调底换成深灰，与旁边的分段拼不成一块。
+	private static Style CreatePrimaryButtonStyle(bool hoverFeedback)
+	{
+		var background = (Func<Theme, Color>)(t => AppTheme.For(t).Accent);
+		return new Style(typeof(Button))
+		{
+			BasedOn = ButtonInteraction,
+			Transitions = [Transition.Create(UIElement.OpacityProperty)],
+			Setters =
+			[
+				Setter.Create(Control.BackgroundProperty, background),
+				Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextOnAccent)),
+				Setter.Create(Control.BorderThicknessProperty, 0.0),
+				Setter.Create(Control.CornerRadiusProperty, AppTheme.RadiusSm),
+				// 常态不透明度写进样式：悬停/按下触发退出后能可靠回到 1。
+				Setter.Create(UIElement.OpacityProperty, 1.0),
+			],
+			Triggers =
+			[
+				CreateAccentStateTrigger(VisualStateFlags.Hot, hoverFeedback ? 0.9 : null, background),
+				CreateAccentStateTrigger(VisualStateFlags.Pressed, hoverFeedback ? 0.78 : null, background),
+				// 禁用态整体变灰，不保留醒目的强调白。
+				// 字色取 TextSubtle，不用 TextFaint：底色是 HoverBackground，Faint 在深色主题下
+				// 只有 1.5:1 对比，「保存」读不出来；Subtle 仍明确弱于可用态。
+				new StateTrigger
+				{
+					Exclude = VisualStateFlags.Enabled,
+					Setters =
+					[
+						Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground)),
+						Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle)),
+					],
+				},
+			],
+		};
+	}
+
+	/// 发送键右侧的展开段。与主按钮同一块强调底色，显隐与圆角由外面切。
+	private static Style CreateAccentSegmentStyle(bool hoverFeedback)
+	{
+		var background = (Func<Theme, Color>)(t => AppTheme.For(t).Accent);
+		return new Style(typeof(Button))
+		{
+			BasedOn = ButtonInteraction,
+			Transitions = [Transition.Create(UIElement.OpacityProperty)],
+			Setters =
+			[
+				// 与主按钮同一块强调色底：两段拼起来才是完整的发送按钮。
+				Setter.Create(Control.BackgroundProperty, background),
+				Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextOnAccent)),
+				Setter.Create(Control.BorderThicknessProperty, 0.0),
+				Setter.Create(Control.CornerRadiusProperty, 0.0),
+				Setter.Create(UIElement.OpacityProperty, 1.0),
+			],
+			Triggers =
+			[
+				CreateAccentStateTrigger(VisualStateFlags.Hot, hoverFeedback ? 0.9 : null, background),
+				CreateAccentStateTrigger(VisualStateFlags.Pressed, hoverFeedback ? 0.78 : null, background),
+				// 禁用只压暗箭头，底色保持强调色，和主按钮仍是同一块。
+				// Background 要在触发器里再写一遍：内置默认样式的禁用触发器排在应用 setter 之上。
+				new StateTrigger
+				{
+					Exclude = VisualStateFlags.Enabled,
+					Setters =
+					[
+						Setter.Create(Control.BackgroundProperty, background),
+						Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle)),
+					],
+				},
+			],
+		};
+	}
+
+	/// 悬停/按下触发器：钉住强调底色，可选的透明度就是反馈本身；null 表示这一态不变色也不变淡。
+	private static StateTrigger CreateAccentStateTrigger(
+		VisualStateFlags state, double? opacity, Func<Theme, Color> background)
+	{
+		Setter baseFill = Setter.Create(Control.BackgroundProperty, background);
+		return new StateTrigger
+		{
+			Match = state | VisualStateFlags.Enabled,
+			Setters = opacity is { } dimmed
+				? [baseFill, Setter.Create(UIElement.OpacityProperty, dimmed)]
+				: [baseFill],
+		};
+	}
+
+	/// 幽灵按钮与页脚入口共用一份定义；后者不要悬停底色。
+	private static Style CreateGhostButtonStyle(bool hoverFeedback)
+	{
+		// 底色用「悬停色的零 alpha」，不用 Transparent：黑色全透明到浅灰的插值会经过深灰，
+		// 悬停进出时肉眼看到闪一下（MewUI 的 flat 按钮样式也是这么处理的）。
+		var background = (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground.WithAlpha(0));
+		// 不要反馈时，触发器把常态底色再写一遍，只负责压住框架默认样式的悬停色。
+		// 有反馈时，悬停色取「轨道与活动段之间」的一档：深色 #141414→#252525→#2b2b2b，
+		// 浅色 #e0e0e0→#f0f0f0→#ffffff。不再和轨道同色，浅色也能看见反馈。
+		var hotFill = hoverFeedback
+			? (Func<Theme, Color>)(t => AppTheme.For(t).CardBackgroundAlt)
+			: background;
+		var pressedFill = hoverFeedback
+			? (Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft)
+			: background;
+		return new Style(typeof(Button))
+		{
+			BasedOn = ButtonInteraction,
+			Transitions = [Transition.Create(UIElement.OpacityProperty)],
+			Setters =
+			[
+				Setter.Create(Control.BackgroundProperty, background),
+				Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextMuted)),
+				Setter.Create(Control.BorderThicknessProperty, 0.0),
+				Setter.Create(Control.CornerRadiusProperty, AppTheme.RadiusSm),
+				// 常态不透明度写进样式：禁用触发退出后能可靠回到 1。
+				Setter.Create(UIElement.OpacityProperty, 1.0),
+			],
+			Triggers =
+			[
+				new StateTrigger
+				{
+					Match = VisualStateFlags.Hot | VisualStateFlags.Enabled,
+					Setters = [Setter.Create(Control.BackgroundProperty, hotFill)],
+				},
+				new StateTrigger
+				{
+					Match = VisualStateFlags.Pressed | VisualStateFlags.Enabled,
+					Setters = [Setter.Create(Control.BackgroundProperty, pressedFill)],
+				},
+				// 禁用只把内容压淡，不铺灰底：工具条里那块灰比待读的模型铭牌更抢眼。
+				// Background 要在触发器里再写一遍：内置默认样式的禁用触发器排在应用 setter 之上。
+				new StateTrigger
+				{
+					Exclude = VisualStateFlags.Enabled,
+					Setters =
+					[
+						Setter.Create(Control.BackgroundProperty, background),
+						Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextMuted)),
+						Setter.Create(UIElement.OpacityProperty, 0.55),
+					],
+				},
+			],
+		};
+	}
 
 	public static StyleSheet Create()
 	{
@@ -677,6 +831,7 @@ public static class AppStyles
 					Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextMuted)),
 					Setter.Create(Control.BorderThicknessProperty, 0.0),
 					Setter.Create(Control.CornerRadiusProperty, AppTheme.RadiusXs),
+					Setter.Create(UIElement.OpacityProperty, 1.0),
 				],
 				Triggers =
 				[
@@ -687,6 +842,17 @@ public static class AppStyles
 						[
 							Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground)),
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
+						],
+					},
+					// 已配置的模型 chip 会整个禁用：保留 chip 底色与形状，只压淡内容，
+					// 换成框架的禁用灰会在旁边同排 chip 里多出一块异色方块。
+					new StateTrigger
+					{
+						Exclude = VisualStateFlags.Enabled,
+						Setters =
+						[
+							Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).CardBackgroundAlt)),
+							Setter.Create(UIElement.OpacityProperty, 0.6),
 						],
 					},
 				],
@@ -719,80 +885,11 @@ public static class AppStyles
 
 				],
 			})
-			.With(PrimaryButton, () => new Style(typeof(Button))
-			{
-				BasedOn = ButtonInteraction,
-				// 主按钮的强调色在浅色是近黑、深色是近白，用透明度做悬停/按下反馈，
-				// 两个主题的反馈方向一致，也不必为两种底色各配一套颜色。
-				Transitions = [Transition.Create(UIElement.OpacityProperty)],
-				Setters =
-				[
-					Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Accent)),
-					Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextOnAccent)),
-					Setter.Create(Control.BorderThicknessProperty, 0.0),
-					Setter.Create(Control.CornerRadiusProperty, AppTheme.RadiusSm),
-					// 常态不透明度写进样式：悬停/按下触发退出后能可靠回到 1。
-					Setter.Create(UIElement.OpacityProperty, 1.0),
-				],
-				Triggers =
-				[
-					new StateTrigger
-					{
-						Match = VisualStateFlags.Hot | VisualStateFlags.Enabled,
-						Setters = [Setter.Create(UIElement.OpacityProperty, 0.9)],
-					},
-					new StateTrigger
-					{
-						Match = VisualStateFlags.Pressed | VisualStateFlags.Enabled,
-						Setters = [Setter.Create(UIElement.OpacityProperty, 0.78)],
-					},
-					// 主按钮没有“未保存”时可点：禁用态整体变灰，不保留醒目的强调白。
-					// 字色取 TextSubtle，不用 TextFaint：底色是 HoverBackground，Faint 在深色主题下
-					// 只有 1.5:1 对比，「保存」读不出来；Subtle 仍明确弱于可用态。
-					new StateTrigger
-					{
-						Exclude = VisualStateFlags.Enabled,
-						Setters =
-						[
-							Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground)),
-							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle)),
-						],
-					},
-				],
-			})
-			.With(AccentSegmentButton, () => new Style(typeof(Button))
-			{
-				BasedOn = ButtonInteraction,
-				Transitions = [Transition.Create(UIElement.OpacityProperty)],
-				Setters =
-				[
-					// 与主按钮同一块强调色底：两段拼起来才是完整的发送按钮。
-					Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Accent)),
-					Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextOnAccent)),
-					Setter.Create(Control.BorderThicknessProperty, 0.0),
-					Setter.Create(Control.CornerRadiusProperty, 0.0),
-					Setter.Create(UIElement.OpacityProperty, 1.0),
-				],
-				Triggers =
-				[
-					new StateTrigger
-					{
-						Match = VisualStateFlags.Hot | VisualStateFlags.Enabled,
-						Setters = [Setter.Create(UIElement.OpacityProperty, 0.9)],
-					},
-					new StateTrigger
-					{
-						Match = VisualStateFlags.Pressed | VisualStateFlags.Enabled,
-						Setters = [Setter.Create(UIElement.OpacityProperty, 0.78)],
-					},
-					// 禁用只压暗箭头，不设背景触发器：底色保持强调色，和主按钮仍是同一块。
-					new StateTrigger
-					{
-						Exclude = VisualStateFlags.Enabled,
-						Setters = [Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle))],
-					},
-				],
-			})
+			// 发送键与主按钮共用一份定义，只是不要悬停反馈。
+			.With(PrimaryButton, () => CreatePrimaryButtonStyle(hoverFeedback: true))
+			.With(SendButton, () => CreatePrimaryButtonStyle(hoverFeedback: false))
+			.With(AccentSegmentButton, () => CreateAccentSegmentStyle(hoverFeedback: true))
+			.With(SendSegmentButton, () => CreateAccentSegmentStyle(hoverFeedback: false))
 			.With(SelectedButton, () => new Style(typeof(Button))
 			{
 				BasedOn = ButtonInteraction,
@@ -804,6 +901,7 @@ public static class AppStyles
 					Setter.Create(Control.BorderBrushProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Border)),
 					Setter.Create(Control.BorderThicknessProperty, 1.0),
 					Setter.Create(Control.CornerRadiusProperty, AppTheme.RadiusSm),
+					Setter.Create(UIElement.OpacityProperty, 1.0),
 				],
 				Triggers =
 				[
@@ -816,37 +914,23 @@ public static class AppStyles
 					{
 						Match = VisualStateFlags.Pressed | VisualStateFlags.Enabled,
 						Setters = [Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground))],
+					},
+					// 选中项被禁用（例如已配置的模型 chip）仍要保持选中底色：
+					// 换成框架禁用灰就看不出它和未选中项的区别了。
+					new StateTrigger
+					{
+						Exclude = VisualStateFlags.Enabled,
+						Setters =
+						[
+							Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft)),
+							Setter.Create(Control.BorderBrushProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Border)),
+							Setter.Create(UIElement.OpacityProperty, 0.6),
+						],
 					},
 				],
 			})
-			.With(GhostButton, () => new Style(typeof(Button))
-			{
-				BasedOn = ButtonInteraction,
-				Setters =
-				[
-					// 底色用「悬停色的零 alpha」，不用 Transparent：黑色全透明到浅灰的插值会经过深灰，
-					// 悬停进出时肉眼看到闪一下（MewUI 的 flat 按钮样式也是这么处理的）。
-					Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground.WithAlpha(0))),
-					Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextMuted)),
-					Setter.Create(Control.BorderThicknessProperty, 0.0),
-					Setter.Create(Control.CornerRadiusProperty, AppTheme.RadiusSm),
-				],
-				Triggers =
-				[
-					new StateTrigger
-					{
-						// 悬停色取「轨道与活动段之间」的一档：深色 #141414→#252525→#2b2b2b，
-						// 浅色 #e0e0e0→#f0f0f0→#ffffff。不再和轨道同色，浅色也能看见反馈。
-						Match = VisualStateFlags.Hot | VisualStateFlags.Enabled,
-						Setters = [Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).CardBackgroundAlt))],
-					},
-					new StateTrigger
-					{
-						Match = VisualStateFlags.Pressed | VisualStateFlags.Enabled,
-						Setters = [Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft))],
-					},
-				],
-			});
+			.With(GhostButton, () => CreateGhostButtonStyle(hoverFeedback: true))
+			.With(QuietButton, () => CreateGhostButtonStyle(hoverFeedback: false));
 
 		// 未命名输入框（设置、供应商、分支等）统一发丝级边框与内嵌底色；
 		// 框架默认的亮描边在深色主题里像一圈白线，和 PiWeft 的结构线不属于同一套语言。

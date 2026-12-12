@@ -500,7 +500,7 @@ public sealed partial class SessionTab : IDisposable
 				_sendIcon, _sendLabel.Text(Strings.Send).FontSize(AppTheme.FontSizeCaption).OnAccentText()))
 			.OnClick(OnPrimaryAction)
 			.OnMouseDown(_ => Diagnostics.NoteInput())
-			.Primary().Height(AppTheme.ControlHeightMd)
+			.Send().Height(AppTheme.ControlHeightMd)
 			.CornerRadius(0)
 			.Padding(new Thickness(AppTheme.Space3, 0, AppTheme.Space3, 0))
 			.VerticalAlignment(VerticalAlignment.Center);
@@ -512,7 +512,7 @@ public sealed partial class SessionTab : IDisposable
 				.HorizontalAlignment(HorizontalAlignment.Center)
 				.VerticalAlignment(VerticalAlignment.Center)))
 			.OnClick(ShowSendMenu)
-			.StyleName(AppStyles.AccentSegmentButton)
+			.StyleName(AppStyles.SendSegmentButton)
 			.Height(AppTheme.ControlHeightMd).MinWidth(28)
 			.CornerRadius(0).Padding(new Thickness(5, 0, 7, 0))
 			.VerticalAlignment(VerticalAlignment.Center).IsVisible(false)
