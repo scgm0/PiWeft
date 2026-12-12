@@ -177,6 +177,8 @@ internal sealed class SidebarRowView
 		more.Width(22);
 		more.Height(22);
 		more.Padding(Thickness.Zero);
+		// DockPanel 的停靠子项默认顶对齐；固定高度的按钮不显式居中会比标题高半行。
+		more.VerticalAlignment = VerticalAlignment.Center;
 		_more = more;
 
 		// 项目行右缘常显的「+」：项目是新会话的主要落点，藏在右键菜单里等于没有入口。
@@ -193,6 +195,7 @@ internal sealed class SidebarRowView
 		newSession.Width(22);
 		newSession.Height(22);
 		newSession.Padding(Thickness.Zero);
+		newSession.VerticalAlignment = VerticalAlignment.Center;
 		_newSession = newSession;
 
 		// 图标与标题放进 Grid：最后一列是 Star，标题才会按剩余宽度截断；

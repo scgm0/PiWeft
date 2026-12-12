@@ -156,6 +156,18 @@ public sealed class SidebarRowsTests
 	}
 
 	[Fact]
+	public void NewSessionButtonIsVerticallyCenteredInTheRow()
+	{
+		var view = new SidebarRowView((_, _) => { }, (_, _) => { }, _ => { }, _ => { });
+		view.Bind(new SidebarProjectRow("/work/piweft", "piweft", Count: 2, Writers: 0,
+			StatusRole: null, Pinned: false));
+		ConversationPerformanceTests.Layout(view.View, 250, 36);
+
+		var bounds = BoundsInRoot(view.NewSessionButton);
+		Assert.Equal(18, bounds.Y + bounds.Height / 2, 1);
+	}
+
+	[Fact]
 	public void NewSessionButtonUsesTheProjectAndDoesNotToggleTheRow()
 	{
 		SidebarProjectRow? created = null;
@@ -247,6 +259,10 @@ public sealed class SidebarRowsTests
 
 	private static SidebarRowView NewView(Action<SidebarProjectRow>? projectClick = null) =>
 		new((_, _) => { }, (_, _) => { }, projectClick);
+
+	private static Rect BoundsInRoot(UIElement element) =>
+		(Rect)typeof(UIElement).GetMethod("GetBoundsInRoot", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(element, null)!;
 
 	private static void InvokeMouseDown(SidebarRowView view, MouseEventArgs args) =>
 		typeof(UIElement).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
