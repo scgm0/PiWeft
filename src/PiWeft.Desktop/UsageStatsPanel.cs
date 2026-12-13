@@ -1074,19 +1074,27 @@ internal sealed class UsageStatsPanel
 		if (detail.Models.Count > 0)
 		{
 			body.Children(GroupLabel(Strings.UsageStatsDayDetailModels, AppTheme.Space1));
-			body.Children(DayBreakdown([.. detail.Models.Select(static model => (
-				UsageStatsFormat.ModelName(model),
-				UsageStatsFormat.Tokens(model.Totals.Tokens),
-				model.Totals.Cost))]));
+			body.Children(DayBreakdown(
+			[
+				.. detail.Models.Select(static model => (
+					UsageStatsFormat.ModelName(model),
+					UsageStatsFormat.Tokens(model.Totals.Tokens),
+					model.Totals.Cost,
+					UsageStatsCharts.ColorIndexFor(model.Provider, model.Model))),
+			]));
 		}
 
 		if (detail.Projects.Count > 0)
 		{
 			body.Children(GroupLabel(Strings.UsageStatsDayDetailProjects, AppTheme.Space1));
-			body.Children(DayBreakdown([.. detail.Projects.Select(static project => (
-				project.Directory,
-				UsageStatsFormat.Tokens(project.Totals.Tokens),
-				project.Totals.Cost))]));
+			body.Children(DayBreakdown(
+			[
+				.. detail.Projects.Select(static project => (
+					project.Directory,
+					UsageStatsFormat.Tokens(project.Totals.Tokens),
+					project.Totals.Cost,
+					-1)),
+			]));
 		}
 
 		if (detail.Models.Count == 0 && detail.Projects.Count == 0)
@@ -1110,21 +1118,27 @@ internal sealed class UsageStatsPanel
 				.TextTrimming(TextTrimming.CharacterEllipsis));
 	}
 
-	private static Element DayBreakdown(IReadOnlyList<(string Name, string Tokens, double Cost)> rows)
+	private static Element DayBreakdown(IReadOnlyList<(string Name, string Tokens, double Cost, int Color)> rows)
 	{
 		var list = new StackPanel().Spacing(0);
-		foreach (var (name, tokens, cost) in rows.Take(5))
+		foreach (var (name, tokens, cost, color) in rows.Take(5))
 		{
-			list.Children(new DockPanel().LastChildFill()
-				.Padding(new Thickness(0, AppTheme.Space1, 0, AppTheme.Space1))
-				.Children(
-					new TextBlock().Text(UsageStatsFormat.ProjectValue(tokens,
-						UsageStatsFormat.Cost(cost, cost > 0)))
-						.FontFamily(AppTheme.MonoFont).FontSize(11).SubtleText()
-						.DockRight().Margin(new Thickness(AppTheme.Space3, 0, 0, 0)),
-					new TextBlock().Text(name)
-						.FontFamily(AppTheme.MonoFont).FontSize(11).MutedText()
-						.TextTrimming(TextTrimming.CharacterEllipsis)));
+			var row = new DockPanel().LastChildFill()
+				.Padding(new Thickness(0, AppTheme.Space1, 0, AppTheme.Space1));
+			row.Children(
+				new TextBlock().Text(UsageStatsFormat.ProjectValue(tokens, UsageStatsFormat.Cost(cost, cost > 0)))
+					.FontFamily(AppTheme.MonoFont).FontSize(11).SubtleText()
+					.DockRight().Margin(new Thickness(AppTheme.Space3, 0, 0, 0)));
+			// 模型行带色点，和环形图、堆叠柱同一套颜色；项目没有颜色概念。
+			if (color >= 0)
+			{
+				row.Children(ColorDot(color, 7).DockLeft().Margin(new Thickness(0, 0, AppTheme.Space2, 0)));
+			}
+
+			row.Children(new TextBlock().Text(name)
+				.FontFamily(AppTheme.MonoFont).FontSize(11).MutedText()
+				.TextTrimming(TextTrimming.CharacterEllipsis));
+			list.Children(row);
 		}
 
 		return list;
