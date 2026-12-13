@@ -22,14 +22,14 @@ internal static class UsageStatsCharts
 {
 	public const double TrendHeight = 146;
 
-	/// <summary>柱宽随区间长度变化：7 天宽一点，30 天窄，按月分桶后再放宽。</summary>
+	/// <summary>柱宽随区间长度变化：7 天宽一点，44 天窄到 12。</summary>
 	public static double BarWidth(int buckets) => buckets switch
 	{
 		<= 2 => 40,
-		<= 7 => 26,
-		<= 14 => 20,
-		<= 31 => 12,
-		_ => 8,
+		<= 7 => 28,
+		<= 14 => 22,
+		<= 31 => 14,
+		_ => 12,
 	};
 
 	/// <summary>模型配色按名字散列：环形图、堆叠柱和列表用同一个颜色，换区间也不变色。</summary>
