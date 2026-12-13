@@ -525,7 +525,32 @@ internal sealed class UsageStatsPanel
 	{
 		const int weeks = 52;
 		var cells = UsageStats.Heatmap(report, weeks, today);
-		var rows = new StackPanel().Spacing(2);
+		var months = new StackPanel().Orientation(Orientation.Horizontal);
+		// 月份刻度按「该列第一天所在的月」切段：每段一个容器，宽度正好铺到下一段，文字贴住月首列。
+		var starts = new List<int>();
+		for (var week = 0; week < weeks; week++)
+		{
+			var month = cells[week * 7].Date.AsSpan(0, 7);
+			if (starts.Count == 0 || !cells[starts[^1] * 7].Date.AsSpan(0, 7).SequenceEqual(month))
+			{
+				starts.Add(week);
+			}
+		}
+
+		for (var index = 0; index < starts.Count; index++)
+		{
+			var start = starts[index];
+			var end = index + 1 < starts.Count ? starts[index + 1] : weeks;
+			// 首段太窄时不写字，否则会压在下一个刻度上。
+			var label = end - start >= 2 ? UsageStatsFormat.MonthTick(cells[start * 7].Date) : string.Empty;
+			months.Children(new TextBlock().Text(label)
+				.FontSize(10).FaintText()
+				// 段宽取整列宽：累计偏移必须和方块列严丝合缝，否则越往右错得越多。
+				.Width((end - start) * 13)
+				.Margin(new Thickness(1, 0, 0, 2)));
+		}
+
+		var rows = new StackPanel().Spacing(2).Children(months);
 		for (var weekday = 0; weekday < 7; weekday++)
 		{
 			var row = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2);

@@ -116,6 +116,12 @@ internal static class UsageStatsFormat
 	public static string FullDate(DateOnly date) =>
 		date.ToString("yyyy/M/d", CultureInfo.InvariantCulture);
 
+	/// <summary>热力图刻度用的「M月」，入参是 yyyy-MM-dd。</summary>
+	public static string MonthTick(string date) =>
+		DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+			? $"{parsed.Month}月"
+			: string.Empty;
+
 	public static string ShortDate(string date) =>
 		DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
 			? parsed.ToString("yyyy/M/d", CultureInfo.InvariantCulture)
