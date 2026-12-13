@@ -155,6 +155,10 @@ public sealed record StreamOptions : ProviderRequestOptions
 
 	/// settings.thinkingBudgets：minimal / low / medium / high 的自定义 token 预算。
 	public IReadOnlyDictionary<string, int>? ThinkingBudgets { get; init; }
+
+	/// Anthropic OAuth 请求是否用 Claude Code 的工具名（<c>read</c> → <c>Read</c>）。
+	/// 未设置时看模型目录的 <c>compat.claudeCodeToolNames</c>，默认开启。
+	public bool? ClaudeCodeToolNames { get; init; }
 }
 
 public static class CacheRetentions

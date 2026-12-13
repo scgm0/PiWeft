@@ -16,6 +16,13 @@ internal sealed record ExtensionToolRegistration(
 	string? PromptSnippet,
 	IReadOnlyList<string> PromptGuidelines);
 
+/// 扩展声明的、工具可能稍后才到的命名空间（pi 的 <c>pi.registerPendingNamespace</c>）。
+public sealed record ExtensionPendingNamespace(
+	string Name,
+	IReadOnlyList<string> Aliases,
+	string? Description,
+	string? Instructions);
+
 /// 一个已加载扩展注册出来的东西。宿主读它来拼工具集、命令表与钩子，
 /// 单独抽出来是因为「注册表」要在扩展线程之外被读（代理构建工具声明时）。
 internal sealed class ExtensionRegistration
@@ -49,6 +56,7 @@ internal sealed class ExtensionRegistration
 	private readonly List<ExtensionToolRegistration> _tools = [];
 	private readonly List<ExtensionCommand> _commands = [];
 	private readonly List<ExtensionFlag> _flags = [];
+	private readonly List<ExtensionPendingNamespace> _pendingNamespaces = [];
 
 	public IReadOnlyList<AgentTool> Tools => [.. _tools.Select(static tool => tool.Tool)];
 
@@ -58,6 +66,8 @@ internal sealed class ExtensionRegistration
 
 	public IReadOnlyList<ExtensionFlag> Flags => _flags;
 
+	public IReadOnlyList<ExtensionPendingNamespace> PendingNamespaces => _pendingNamespaces;
+
 	public IReadOnlyList<string> UnsupportedEvents => _unsupported;
 
 	public void AddTool(ExtensionToolRegistration tool) => _tools.Add(tool);
@@ -65,6 +75,8 @@ internal sealed class ExtensionRegistration
 	public void AddCommand(ExtensionCommand command) => _commands.Add(command);
 
 	public void AddFlag(ExtensionFlag flag) => _flags.Add(flag);
+
+	public void AddPendingNamespace(ExtensionPendingNamespace pending) => _pendingNamespaces.Add(pending);
 
 	public bool NoteListener(string @event)
 	{

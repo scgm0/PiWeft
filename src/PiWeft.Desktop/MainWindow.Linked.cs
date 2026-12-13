@@ -82,6 +82,7 @@ public sealed partial class MainWindow
 				worktreeHost: _worktreeHost,
 				initialPlanMode: context.Parent.PlanModeEnabled),
 			cancellationToken).ConfigureAwait(false);
+		ApplyPendingNamespaces(child);
 
 		try
 		{
@@ -182,6 +183,7 @@ public sealed partial class MainWindow
 			return null;
 		}
 
+		ApplyPendingNamespaces(child);
 		var attached = await DispatchAsync(
 			() =>
 			{

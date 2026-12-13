@@ -144,11 +144,23 @@ public sealed record ExtensionDescriptor
 	{
 		try
 		{
-			return Path.GetFullPath(path);
+			var full = Path.GetFullPath(path);
+			// 配置里用符号链接指向约定目录里的文件（或反过来）时，解析到最终目标才算同一个扩展。
+			var target = File.ResolveLinkTarget(full, returnFinalTarget: true);
+			return target?.FullName ?? full;
 		}
-		catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+		catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException
+			or IOException or UnauthorizedAccessException)
 		{
-			return path;
+			// 路径不存在时 ResolveLinkTarget 也会抛；仍然尽量返回完整路径，别让去重退回相对写法。
+			try
+			{
+				return Path.GetFullPath(path);
+			}
+			catch (Exception inner) when (inner is ArgumentException or NotSupportedException or PathTooLongException)
+			{
+				return path;
+			}
 		}
 	}
 

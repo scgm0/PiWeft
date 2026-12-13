@@ -100,6 +100,15 @@ public sealed class ExtensionHost : IDisposable
 						definition.namespace && typeof definition.namespace === "object" ? JSON.stringify(definition.namespace) : "",
 						text(definition.executionMode || ""));
 				},
+				registerPendingNamespace: function (definition) {
+					if (!definition || typeof definition !== "object") { __piDiagnose("pi.registerPendingNamespace(...) 需要一个定义对象。"); return; }
+					__piRegisterPendingNamespace(
+						text(definition.name),
+						Array.isArray(definition.aliases) ? JSON.stringify(definition.aliases) : "",
+						text(definition.description || ""),
+						text(definition.instructions || ""));
+				},
+				getPendingNamespaces: function () { return JSON.parse(__piGetPendingNamespaces()); },
 				registerCommand: function (name, second, third) {
 					var definition = commandDefinition(second, third);
 					if (!callable(definition.handler)) { __piDiagnose("命令 \"" + text(name) + "\" 没有 handler 函数。"); return; }
@@ -191,6 +200,9 @@ public sealed class ExtensionHost : IDisposable
 
 	internal IReadOnlyList<ExtensionToolRegistration> ToolRegistrations =>
 		[.. _states.Where(static state => state.Loaded).SelectMany(state => state.Registration.ToolRegistrations)];
+
+	public IReadOnlyList<ExtensionPendingNamespace> PendingNamespaces =>
+		[.. _states.Where(static state => state.Loaded).SelectMany(state => state.Registration.PendingNamespaces)];
 
 	public IReadOnlyList<ExtensionCommand> Commands =>
 		[.. _states.Where(static state => state.Loaded).SelectMany(state => state.Registration.Commands)];
@@ -639,6 +651,42 @@ public sealed class ExtensionHost : IDisposable
 			return JsValue.Undefined;
 		}));
 
+		engine.SetValue("__piRegisterPendingNamespace", new ClrFunction(engine, "__piRegisterPendingNamespace", (thisObject, args) =>
+		{
+			var name = args.At(0).AsString().Trim();
+			if (name.Length == 0)
+			{
+				Report(state, "pi.registerPendingNamespace：缺少 name。");
+				return JsValue.Undefined;
+			}
+
+			registration.AddPendingNamespace(new ExtensionPendingNamespace(
+				name,
+				ParseStringArray(args.At(1).AsString()),
+				OptionalString(args.At(2)),
+				OptionalString(args.At(3))));
+			return JsValue.Undefined;
+		}));
+
+		engine.SetValue("__piGetPendingNamespaces", new ClrFunction(engine, "__piGetPendingNamespaces", (thisObject, args) =>
+		{
+			var array = new JsonArray();
+			foreach (var pending in _states.Where(static state => state.Loaded).SelectMany(static state => state.Registration.PendingNamespaces))
+			{
+				var entry = new JsonObject { ["name"] = pending.Name };
+				if (pending.Aliases is { Count: > 0 } aliases)
+				{
+					entry["aliases"] = new JsonArray([.. aliases.Select(static alias => (JsonNode?)JsonValue.Create(alias))]);
+				}
+
+				if (!string.IsNullOrEmpty(pending.Description)) entry["description"] = pending.Description;
+				if (!string.IsNullOrEmpty(pending.Instructions)) entry["instructions"] = pending.Instructions;
+				array.Add((JsonNode)entry);
+			}
+
+			return array.ToJsonString();
+		}));
+
 		engine.SetValue("__piRegisterCommand", new ClrFunction(engine, "__piRegisterCommand", (thisObject, args) =>
 		{
 			var name = args.At(0).AsString();
@@ -1025,6 +1073,9 @@ public sealed class ExtensionHost : IDisposable
 
 		return values;
 	}
+
+	private static string? OptionalString(JsValue value) =>
+		value.IsUndefined() || value.IsNull() ? null : value.AsString();
 
 	private static IReadOnlyList<string> ParseStringArray(string json)
 	{

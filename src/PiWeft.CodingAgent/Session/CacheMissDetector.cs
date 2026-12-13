@@ -150,7 +150,7 @@ public static class CacheMissDetector
 			missed * Math.Max(0, paidPerToken - readPerToken),
 			Math.Max(0, current.Timestamp - previous.Timestamp),
 			!string.Equals(current.Provider, previous.Provider, StringComparison.Ordinal) ||
-				!string.Equals(current.Model, previous.Model, StringComparison.Ordinal));
+				!string.Equals(ServedModel(current), ServedModel(previous), StringComparison.Ordinal));
 	}
 
 	/// 压缩/分支摘要在投影里是带固定前缀的 user 消息；旧形状的 CustomMessage 一并认。
@@ -165,6 +165,11 @@ public static class CacheMissDetector
 
 	private static bool HasCacheActivity(AssistantMessage message) =>
 		message.Usage.CacheRead + message.Usage.CacheWrite > 0;
+
+	/// 缓存条目属于实际服务的模型：供应商把 <c>claude-opus-5.5</c> 服务成 <c>claude-opus-5-5</c> 时，
+	/// 按配置 id 比较会把手动预热后的每次未命中都报成「换模型」。
+	private static string ServedModel(AssistantMessage message) =>
+		message.ResponseModel is { Length: > 0 } served ? served : message.Model;
 
 	private static long PromptTokens(Usage usage) => usage.Input + usage.CacheRead + usage.CacheWrite;
 

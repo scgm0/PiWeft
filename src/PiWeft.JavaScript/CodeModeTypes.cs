@@ -192,6 +192,16 @@ public sealed record CodeModeSandboxOptions
 {
 	public IReadOnlyList<CodeModeTool> Tools { get; init; } = [];
 
+	/// 执行时若给出，取当前工具集而不是构造时的 <see cref="Tools"/>：MCP 工具可能在脚本运行中才连上，
+	/// pending 命名空间的调用要等它们出现。
+	public Func<IReadOnlyList<CodeModeTool>>? ToolsProvider { get; init; }
+
+	/// 仍未连上的命名空间：脚本按名字调用时等待，发现函数里标成 connecting。
+	public IReadOnlyList<CodeModeNamespace> PendingNamespaces { get; init; } = [];
+
+	/// 执行时若给出，取当前 pending 命名空间而不是构造时的 <see cref="PendingNamespaces"/>。
+	public Func<IReadOnlyList<CodeModeNamespace>>? PendingNamespacesProvider { get; init; }
+
 	public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(5);
 
 	public long MemoryLimitBytes { get; init; } = 256L * 1024 * 1024;

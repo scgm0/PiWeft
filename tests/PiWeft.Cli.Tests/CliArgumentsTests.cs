@@ -239,6 +239,16 @@ public class CliEnvironmentTests
 	}
 
 	[Fact]
+	public void FindModel_PrefersTheLowestRankAmongSubstringMatches()
+	{
+		var registry = new ModelRegistry();
+		registry.Add(TestModels.Model("dup-a", "provider-a") with { Rank = 1 });
+		registry.Add(TestModels.Model("dup-b", "provider-b") with { Rank = 0 });
+
+		Assert.Equal("provider-b", CliEnvironment.FindModel(registry, "dup")!.Provider);
+	}
+
+	[Fact]
 	public void Create_GatesProjectSettingsWhenUntrusted()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "piweft-env-trust-" + Guid.NewGuid().ToString("N")[..8]);
@@ -503,7 +513,7 @@ public class CliEnvironmentTests
 	public void VersionReportsTheCompatiblePiVersion()
 	{
 		// PiDeck 把 `pi --version` 当功能门槛与更新比较用：报 RPC 契约版本会让它一直提示升级。
-		Assert.Equal("1.8.0", CliRunner.PiCompatibilityVersion);
+		Assert.Equal("1.10.0", CliRunner.PiCompatibilityVersion);
 		Assert.Equal(CliRunner.PiCompatibilityVersion, CliRunner.VersionString);
 		Assert.Equal("1.3.0", CliRunner.RpcContractVersion);
 	}

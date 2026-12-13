@@ -242,6 +242,54 @@ public sealed class CodeModeSandbox
 			toolsByIdentifier.TryAdd(CodeModeIdentifier.ToIdentifier(tool.Name), tool);
 		}
 
+		// 工具集与 pending 命名空间在执行期间可能变化（MCP 后台连接）：每次按需取快照。
+		IReadOnlyList<CodeModeTool> CurrentTools() => _options.ToolsProvider?.Invoke() ?? _options.Tools;
+
+		IReadOnlyList<CodeModeNamespace> CurrentPending() =>
+			_options.PendingNamespacesProvider?.Invoke() ?? _options.PendingNamespaces;
+
+		CodeModeTool? ResolveTool(string name)
+		{
+			if (toolsByName.TryGetValue(name, out var snapshot)) return snapshot;
+			if (toolsByIdentifier.TryGetValue(CodeModeIdentifier.ToIdentifier(name), out snapshot)) return snapshot;
+			return CodeModeDiscovery.FindToolNamed(CurrentTools(), name);
+		}
+
+		static string? RestOf(string name, string alias)
+		{
+			if (name.StartsWith($"{alias}__", StringComparison.Ordinal)) return name[(alias.Length + 2)..];
+			var identifier = CodeModeIdentifier.ToIdentifier(alias);
+			return name.StartsWith($"{identifier}__", StringComparison.Ordinal) ? name[(identifier.Length + 2)..] : null;
+		}
+
+		// pending 命名空间里的工具：脚本写 `tools.mcp__docs.search` 或 `tools.docs.search`，
+		// 命名空间之后的部分按名字（大小写/标点不敏感）匹配已到的工具。
+		CodeModeTool? ResolvePendingTool(string name, CodeModeNamespace pending)
+		{
+			foreach (var alias in new[] { pending.Name }.Concat(pending.Aliases ?? []))
+			{
+				if (RestOf(name, alias) is not { } rest) continue;
+				var candidates = CurrentTools()
+					.Where(tool => string.Equals(tool.Namespace, pending.Name, StringComparison.Ordinal))
+					.ToList();
+				var exact = candidates.FirstOrDefault(tool =>
+					string.Equals(tool.Name, rest, StringComparison.Ordinal) ||
+					string.Equals(RestOf(tool.Name, pending.Name), rest, StringComparison.Ordinal));
+				if (exact is not null) return exact;
+				// 比较命名空间之后的那一段，不含 <c>mcp__docs__</c> 前缀：成员写错大小写/标点时也要解析到。
+				var wanted = CodeModeDiscovery.ComparableName(rest);
+				var close = candidates
+					.Where(tool => CodeModeDiscovery.ComparableName(RestOf(tool.Name, pending.Name) ?? tool.Name) == wanted)
+					.Take(2)
+					.ToList();
+				if (close.Count == 1) return close[0];
+			}
+
+			return null;
+		}
+
+
+
 		var timeout = options.Timeout ?? _options.Timeout;
 		// Jint 只接受 (0, TimeSpan.MaxValue) 内的时限：无限的与过小的值都夹到可用区间。
 		var effectiveTimeout = timeout == Timeout.InfiniteTimeSpan || timeout > MaxEffectiveTimeout
@@ -287,19 +335,146 @@ public sealed class CodeModeSandbox
 		{
 			var manual = engine.Tasks.RegisterPromise();
 			var name = args.At(0).AsString();
-			if (!toolsByName.TryGetValue(name, out var tool))
+			var argumentsJson = args.At(1).AsString();
+			if (ResolveTool(name) is { } tool)
+			{
+				var call = new CallRecord(tool.Name);
+				calls.Add(call);
+				Interlocked.Increment(ref pendingCalls);
+				_ = InvokeToolAsync(tool, argumentsJson, call, manual, token, worker, () => Interlocked.Decrement(ref pendingCalls));
+				return manual.Promise;
+			}
+
+			var pending = CodeModeDiscovery.PendingNamespaceOf(name, CurrentPending());
+			if (pending is null)
 			{
 				manual.Reject($"Tool \"{name}\" is not available in this script");
 				return manual.Promise;
 			}
 
-			var call = new CallRecord(name);
-			calls.Add(call);
+			// 命名空间里的工具还没到：等它连上再调用，脚本的其余部分照常推进。
+			var pendingCall = new CallRecord(name);
+			calls.Add(pendingCall);
 			Interlocked.Increment(ref pendingCalls);
-			_ = InvokeToolAsync(tool, args.At(1).AsString(), call, manual, token, worker, () => Interlocked.Decrement(ref pendingCalls));
+			_ = CallPendingToolAsync(name, argumentsJson, pending, pendingCall, manual);
 			return manual.Promise;
 		}));
 
+		async Task CallPendingToolAsync(
+			string name,
+			string argumentsJson,
+			CodeModeNamespace pending,
+			CallRecord call,
+			Jint.Native.Promise.ManualPromise manual)
+		{
+			var startedAt = Stopwatch.GetTimestamp();
+			var handedOff = false;
+			using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+			wait.CancelAfter(CodeModeDiscovery.PendingWait);
+			try
+			{
+				while (!wait.IsCancellationRequested)
+				{
+					if (ResolvePendingTool(name, pending) is { } tool)
+					{
+						handedOff = true;
+						await InvokeToolAsync(
+							tool,
+							argumentsJson,
+							call,
+							manual,
+							token,
+							worker,
+							() => Interlocked.Decrement(ref pendingCalls)).ConfigureAwait(false);
+						return;
+					}
+
+					await Task.Delay(100, wait.Token).ConfigureAwait(false);
+				}
+
+				call.Status = CodeModeCallStatus.Error;
+				worker.Post(() => TrySettle(() => manual.Reject(
+					$"Namespace \"{pending.Name}\" did not connect in {CodeModeDiscovery.PendingWait.TotalSeconds:0} seconds")));
+			}
+			catch (OperationCanceledException)
+			{
+				call.Status = CodeModeCallStatus.Cancelled;
+				if (!token.IsCancellationRequested)
+				{
+					worker.Post(() => TrySettle(() => manual.Reject(
+						$"Namespace \"{pending.Name}\" did not connect in {CodeModeDiscovery.PendingWait.TotalSeconds:0} seconds")));
+				}
+			}
+			catch (Exception ex)
+			{
+				call.Status = CodeModeCallStatus.Error;
+				var message = ex.Message;
+				worker.Post(() => TrySettle(() => manual.Reject(message)));
+			}
+			finally
+			{
+				call.DurationMs += Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+				if (!handedOff)
+				{
+					Interlocked.Decrement(ref pendingCalls);
+				}
+			}
+		}
+
+		async Task WaitForNamespacesAsync(IReadOnlyList<CodeModeNamespace> named)
+		{
+			foreach (var pending in named)
+			{
+				if (!pending.Pending) continue;
+				using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+				wait.CancelAfter(CodeModeDiscovery.PendingWait);
+				try
+				{
+					while (CurrentTools().All(tool => !string.Equals(tool.Namespace, pending.Name, StringComparison.Ordinal)))
+					{
+						await Task.Delay(100, wait.Token).ConfigureAwait(false);
+					}
+				}
+				catch (OperationCanceledException)
+				{
+					// 脚本整体被取消时由外层结束；只是等不到就按现有工具回答。
+				}
+			}
+		}
+
+		// 发现类宿主调用是异步的：等 pending 命名空间时脚本其余 Promise 仍能推进。
+		void RunDiscoveryAsync(Func<Task<object?>> work, Jint.Native.Promise.ManualPromise manual)
+		{
+			Interlocked.Increment(ref pendingCalls);
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					var value = await work().ConfigureAwait(false);
+					worker.Post(() => TrySettle(() =>
+					{
+						if (value is null) manual.Resolve(JsValue.Undefined);
+						else manual.Resolve(JsValue.FromObject(engine, value));
+					}));
+				}
+				catch (OperationCanceledException)
+				{
+					if (!token.IsCancellationRequested)
+					{
+						worker.Post(() => TrySettle(() => manual.Reject("The discovery call was cancelled")));
+					}
+				}
+				catch (Exception ex)
+				{
+					var message = ex.Message;
+					worker.Post(() => TrySettle(() => manual.Reject(message)));
+				}
+				finally
+				{
+					Interlocked.Decrement(ref pendingCalls);
+				}
+			});
+		}
 		var modelCalls = new List<ModelCallRecord>();
 		var modelSlots = new SemaphoreSlim(4);
 		var modelUsageGate = new Lock();
@@ -428,122 +603,120 @@ public sealed class CodeModeSandbox
 			}
 		}
 
-		// 检索语料按需构建：脚本没有调用 searchTools/describeNamespace 时，不做 schema 遍历与分词。
-		List<SearchDocument>? searchDocuments = null;
-		List<SearchDocument> SearchDocuments()
+		engine.SetValue("__cmApi", new ClrFunction(engine, "__cmApi", (thisArg, args) =>
 		{
-			if (searchDocuments is not null) return searchDocuments;
-			searchDocuments = new List<SearchDocument>(_options.Tools.Count);
-			foreach (var tool in _options.Tools)
+			var manual = engine.Tasks.RegisterPromise();
+			var argumentsJson = args.At(0).AsString();
+			RunDiscoveryAsync(async () =>
 			{
-				var namespaceText = string.Join(
-					" ",
-					new[] { tool.Namespace, tool.NamespaceDescription, tool.NamespaceInstructions }
-						.Where(static part => !string.IsNullOrWhiteSpace(part)));
-				var document = CodeModeSearch.CreateToolSearchDocument(
-					tool.Name,
-					tool.SearchDescription ?? tool.Description,
-					tool.InputSchema,
-					namespaceText: namespaceText);
-				searchDocuments.Add(new SearchDocument(
-					tool.Name,
-					document,
-					CodeModeSearch.Index(document),
-					tool.Namespace,
-					tool.NamespaceAliases));
-			}
-
-			return searchDocuments;
-		}
+				var arguments = JsonNode.Parse(argumentsJson) as JsonArray ?? [];
+				var namespaces = CodeModeDiscovery.Namespaces(CurrentTools(), CurrentPending());
+				await WaitForNamespacesAsync(CodeModeDiscovery.NamedNamespaces(namespaces, "api", arguments)).ConfigureAwait(false);
+				return CodeModeDiscovery.Answer(CurrentTools(), CurrentPending(), arguments);
+			}, manual);
+			return manual.Promise;
+		}));
 
 		engine.SetValue("__cmSearch", new ClrFunction(engine, "__cmSearch", (thisArg, args) =>
 		{
-			var documents = SearchDocuments();
-			List<SearchDocument> filtered;
-			var namespaceName = OptionalString(args.At(2));
-			if (string.IsNullOrEmpty(namespaceName))
-			{
-				filtered = documents;
-			}
-			else
-			{
-				filtered = new List<SearchDocument>(documents.Count);
-				foreach (var document in documents)
-				{
-					if (NamespaceMatches(document.Namespace, document.NamespaceAliases, namespaceName)) filtered.Add(document);
-				}
-			}
-
+			var manual = engine.Tasks.RegisterPromise();
+			var query = args.At(0).AsString();
 			var limit = ClampSearchLimit(args.At(1).AsNumber());
-			var ranked = CodeModeSearch.Rank(
-				args.At(0).AsString(),
-				[.. filtered.Select(static document => document.Indexed)],
-				limit);
-			var matches = new JsonArray();
-			if (ranked.Count == 0) return matches.ToJsonString();
-
-			// 排名只返回名字，这里按名字取回描述；重名取先出现的那个，与逐步 First 的行为一致。
-			var byName = new Dictionary<string, SearchDocument>(filtered.Count, StringComparer.Ordinal);
-			foreach (var candidate in filtered) byName.TryAdd(candidate.RawName, candidate);
-
-			foreach (var name in ranked)
+			var namespaceName = OptionalString(args.At(2));
+			RunDiscoveryAsync(async () =>
 			{
-				var document = byName[name];
-				matches.Add((JsonNode)new JsonObject
+				var tools = CurrentTools();
+				var namespaces = CodeModeDiscovery.Namespaces(tools, CurrentPending());
+				IReadOnlyList<CodeModeNamespace>? within = null;
+				if (!string.IsNullOrEmpty(namespaceName))
 				{
-					["name"] = CodeModeIdentifier.ToIdentifier(document.RawName),
-					["description"] = toolsByName.TryGetValue(document.RawName, out var tool) ? tool.Description : null,
-				});
-			}
+					within = CodeModeDiscovery.FindNamespaces(namespaces, namespaceName);
+					if (within.Count == 0) return "[]";
+					var searchArgs = new JsonArray
+					{
+						(JsonNode?)JsonValue.Create(query),
+						(JsonNode?)new JsonObject { ["namespace"] = namespaceName },
+					};
+					await WaitForNamespacesAsync(CodeModeDiscovery.NamedNamespaces(namespaces, "searchTools", searchArgs)).ConfigureAwait(false);
+					tools = CurrentTools();
+				}
 
-			return matches.ToJsonString();
+				var found = CodeModeDiscovery.Search(tools, namespaces, query, limit, within);
+				var matches = new JsonArray();
+				foreach (var tool in found)
+				{
+					matches.Add((JsonNode)new JsonObject
+					{
+						["name"] = CodeModeIdentifier.ToIdentifier(tool.Name),
+						["description"] = CodeModeDeclarations.RenderSample(tool),
+					});
+				}
+
+				return matches.ToJsonString();
+			}, manual);
+			return manual.Promise;
 		}));
 
 		engine.SetValue("__cmDescribeNamespace", new ClrFunction(engine, "__cmDescribeNamespace", (thisArg, args) =>
 		{
-			CodeModeTool? first = null;
+			var manual = engine.Tasks.RegisterPromise();
 			var name = args.At(0).AsString();
-			var tools = new JsonArray();
-			foreach (var tool in _options.Tools)
+			RunDiscoveryAsync(async () =>
 			{
-				if (!NamespaceMatches(tool.Namespace, tool.NamespaceAliases, name)) continue;
-				first ??= tool;
-				tools.Add((JsonNode?)JsonValue.Create(CodeModeIdentifier.ToIdentifier(tool.Name)));
-			}
+				var tools = CurrentTools();
+				var namespaces = CodeModeDiscovery.Namespaces(tools, CurrentPending());
+				await WaitForNamespacesAsync(CodeModeDiscovery.NamedNamespaces(
+					namespaces,
+					"describeNamespace",
+					new JsonArray { (JsonNode?)JsonValue.Create(name) })).ConfigureAwait(false);
+				tools = CurrentTools();
+				namespaces = CodeModeDiscovery.Namespaces(tools, CurrentPending());
+				var found = CodeModeDiscovery.FindNamespaces(namespaces, name);
+				if (found.Count == 0) return null;
 
-			if (first is null) return JsValue.Null;
+				var entry = found[0];
+				var payload = new JsonObject { ["name"] = entry.Name };
+				if (entry.Aliases is { Count: > 0 } aliases)
+				{
+					var aliasArray = new JsonArray();
+					foreach (var alias in aliases) aliasArray.Add((JsonNode?)JsonValue.Create(alias));
+					payload["aliases"] = aliasArray;
+				}
 
-			var payload = new JsonObject { ["name"] = first.Namespace, ["tools"] = tools };
-			if (first.NamespaceAliases is { Count: > 0 } aliases)
-			{
-				var aliasArray = new JsonArray();
-				foreach (var alias in aliases) aliasArray.Add((JsonNode?)JsonValue.Create(alias));
-				payload["aliases"] = aliasArray;
-			}
+				if (!string.IsNullOrWhiteSpace(entry.Description)) payload["description"] = entry.Description;
+				if (!string.IsNullOrWhiteSpace(entry.Instructions)) payload["instructions"] = entry.Instructions;
+				if (CodeModeDiscovery.IsConnecting(tools, entry)) payload["pending"] = true;
 
-			if (!string.IsNullOrWhiteSpace(first.NamespaceDescription))
-			{
-				payload["description"] = first.NamespaceDescription;
-			}
+				var listed = new JsonArray();
+				foreach (var tool in CodeModeDiscovery.ToolsOf(tools, entry))
+				{
+					listed.Add((JsonNode?)JsonValue.Create(CodeModeIdentifier.ToIdentifier(tool.Name)));
+				}
 
-			if (!string.IsNullOrWhiteSpace(first.NamespaceInstructions))
-			{
-				payload["instructions"] = first.NamespaceInstructions;
-			}
-
-			return payload.ToJsonString();
+				payload["tools"] = listed;
+				return payload.ToJsonString();
+			}, manual);
+			return manual.Promise;
 		}));
 
 		engine.SetValue("__cmDescribe", new ClrFunction(engine, "__cmDescribe", (thisArg, args) =>
 		{
+			var manual = engine.Tasks.RegisterPromise();
 			var name = args.At(0).AsString();
-			if (!toolsByName.TryGetValue(name, out var tool)
-				&& !toolsByIdentifier.TryGetValue(CodeModeIdentifier.ToIdentifier(name), out tool))
+			RunDiscoveryAsync(async () =>
 			{
-				return JsValue.Undefined;
-			}
-
-			return tool.Description;
+				var tools = CurrentTools();
+				var namespaces = CodeModeDiscovery.Namespaces(tools, CurrentPending());
+				await WaitForNamespacesAsync(CodeModeDiscovery.NamedNamespaces(
+					namespaces,
+					"describeTool",
+					new JsonArray { (JsonNode?)JsonValue.Create(name) })).ConfigureAwait(false);
+				tools = CurrentTools();
+				var found = CodeModeDiscovery.FindTools(tools, name);
+				var tool = found.Count > 0 ? found[0] : CodeModeDiscovery.FindToolNamed(tools, name);
+				return tool is null ? null : CodeModeDeclarations.RenderSample(tool);
+			}, manual);
+			return manual.Promise;
 		}));
 
 		engine.SetValue("__cmModels", new ClrFunction(engine, "__cmModels", (thisArg, args) =>
@@ -575,7 +748,8 @@ public sealed class CodeModeSandbox
 		{
 			engine.SetValue("__cmToolsJson", BuildToolsJson());
 			engine.SetValue("__cmStoreJson", BuildStoreJson(options.Store));
-			var runtime = engine.Evaluate(PreludeSource + "(__cmToolsJson, __cmStoreJson)", "codemode-prelude.js");
+			engine.SetValue("__cmPendingJson", BuildPendingJson());
+			var runtime = engine.Evaluate(PreludeSource + "(__cmToolsJson, __cmStoreJson, __cmPendingJson)", "codemode-prelude.js");
 			engine.SetValue("__cmRuntime", runtime);
 
 			// 包装前缀与脚本首行同一行，行号与输入完全一致（与 pi 相同）。
@@ -760,13 +934,44 @@ public sealed class CodeModeSandbox
 		var array = new JsonArray();
 		foreach (var tool in _options.Tools)
 		{
-			array.Add((JsonNode)new JsonObject
+			var item = new JsonObject
 			{
 				["name"] = tool.Name,
 				["jsName"] = CodeModeIdentifier.ToIdentifier(tool.Name),
 				// Description 已经是完整样例（由工具工厂渲染一次），ALL_TOOLS 与 describeTool() 直接用。
 				["description"] = tool.Description,
-			});
+			};
+			if (tool.Namespace is { Length: > 0 } space)
+			{
+				item["namespace"] = space;
+				if (tool.NamespaceAliases is { Count: > 0 } aliases)
+				{
+					var list = new JsonArray();
+					foreach (var alias in aliases) list.Add((JsonNode?)JsonValue.Create(alias));
+					item["aliases"] = list;
+				}
+			}
+
+			array.Add((JsonNode)item);
+		}
+
+		return array.ToJsonString();
+	}
+
+	private string BuildPendingJson()
+	{
+		var array = new JsonArray();
+		foreach (var entry in _options.PendingNamespacesProvider?.Invoke() ?? _options.PendingNamespaces)
+		{
+			var item = new JsonObject { ["name"] = entry.Name };
+			if (entry.Aliases is { Count: > 0 } aliases)
+			{
+				var aliasArray = new JsonArray();
+				foreach (var alias in aliases) aliasArray.Add((JsonNode?)JsonValue.Create(alias));
+				item["aliases"] = aliasArray;
+			}
+
+			array.Add((JsonNode)item);
 		}
 
 		return array.ToJsonString();

@@ -42,11 +42,14 @@ public class OpenAiCompletionsReasoningTests
 		return await stream.Result;
 	}
 
-	private static async Task<JsonDocument> ReplayAsync(Model model, IReadOnlyList<Message> messages)
+	private static async Task<JsonDocument> ReplayAsync(
+		Model model,
+		IReadOnlyList<Message> messages,
+		StreamOptions? options = null)
 	{
 		var handler = new FakeHttpHandler { Responder = _ => Sse("data: [DONE]\n\n") };
 		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
-		var stream = provider.Stream(model, new Context { Messages = messages }, new StreamOptions { ApiKey = "k" });
+		var stream = provider.Stream(model, new Context { Messages = messages }, options ?? new StreamOptions { ApiKey = "k" });
 		await foreach (var _ in stream)
 		{
 		}
@@ -84,6 +87,76 @@ public class OpenAiCompletionsReasoningTests
 		Assert.Null(CompletionsReasoningReplay.Decode("""[{"type":"reasoning.text"}]"""));
 		Assert.Null(CompletionsReasoningReplay.Decode("""{"field":"reasoning"}"""));
 		Assert.Null(CompletionsReasoningReplay.Decode("""{"field":"bogus","reasoning_opaque":"x"}"""));
+	}
+
+	[Fact]
+	public async Task QwenFormatSendsEnableThinkingAndTheBudgetField()
+	{
+		var model = new Model
+		{
+			Id = "qwen3.6-flash",
+			Provider = "qwen-token-plan",
+			Api = OpenAiCompletionsProvider.ApiId,
+			BaseUrl = "https://dashscope.example/v1",
+			Reasoning = true,
+			ContextWindow = 128_000,
+			MaxTokens = 8192,
+			Compat = new System.Text.Json.Nodes.JsonObject
+			{
+				["thinkingFormat"] = "qwen",
+				["supportsReasoningEffort"] = false,
+				["thinkingTokenBudgetField"] = "thinking_budget",
+			},
+		};
+
+		using var on = await ReplayAsync(
+			model,
+			[new UserMessage { Content = MessageContent.FromText("hi") }],
+			new StreamOptions { ApiKey = "k", ThinkingLevel = ThinkingLevels.Medium });
+		Assert.True(on.RootElement.GetProperty("enable_thinking").GetBoolean());
+		Assert.True(on.RootElement.GetProperty("thinking_budget").GetInt32() > 0);
+		Assert.False(on.RootElement.TryGetProperty("reasoning_effort", out _));
+
+		using var off = await ReplayAsync(
+			model,
+			[new UserMessage { Content = MessageContent.FromText("hi") }],
+			new StreamOptions { ApiKey = "k", ThinkingLevel = ThinkingLevels.Off });
+		Assert.False(off.RootElement.GetProperty("enable_thinking").GetBoolean());
+		Assert.False(off.RootElement.TryGetProperty("thinking_budget", out _));
+	}
+
+	[Fact]
+	public async Task ChatTemplateFormatSendsTheMappedEffort()
+	{
+		var model = new Model
+		{
+			Id = "preset-model",
+			Provider = "llama.cpp",
+			Api = OpenAiCompletionsProvider.ApiId,
+			BaseUrl = "http://127.0.0.1:8080/v1",
+			Reasoning = true,
+			ContextWindow = 32_000,
+			MaxTokens = 8192,
+			ThinkingLevelMap = new Dictionary<string, string?> { ["medium"] = "high" },
+			Compat = new System.Text.Json.Nodes.JsonObject
+			{
+				["thinkingFormat"] = "chat-template",
+				["chatTemplateKwargs"] = new System.Text.Json.Nodes.JsonObject
+				{
+					["enable_thinking"] = new System.Text.Json.Nodes.JsonObject { ["$var"] = "thinking.enabled" },
+					["reasoning_effort"] = new System.Text.Json.Nodes.JsonObject { ["$var"] = "thinking.effort" },
+				},
+			},
+		};
+
+		using var document = await ReplayAsync(
+			model,
+			[new UserMessage { Content = MessageContent.FromText("hi") }],
+			new StreamOptions { ApiKey = "k", ThinkingLevel = ThinkingLevels.Medium });
+
+		var kwargs = document.RootElement.GetProperty("chat_template_kwargs");
+		Assert.True(kwargs.GetProperty("enable_thinking").ValueKind == JsonValueKind.True, kwargs.GetRawText());
+		Assert.Equal("high", kwargs.GetProperty("reasoning_effort").GetString());
 	}
 
 	[Fact]

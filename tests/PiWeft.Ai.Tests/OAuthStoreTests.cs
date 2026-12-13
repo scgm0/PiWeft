@@ -30,6 +30,7 @@ public sealed class OAuthStoreTests : IDisposable
 			Expires = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
 			ClientId = "client",
 			Scopes = ["a", "b"],
+			Gateway = "https://radius.example",
 		}, _root);
 
 		var read = OAuthStore.Read("anthropic", _root);
@@ -38,6 +39,7 @@ public sealed class OAuthStoreTests : IDisposable
 		Assert.Equal("sk-ant-oat-1", read!.Access);
 		Assert.Equal("refresh-1", read.Refresh);
 		Assert.Equal(["a", "b"], read.Scopes);
+		Assert.Equal("https://radius.example", read.Gateway);
 	}
 
 	[Fact]

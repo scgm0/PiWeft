@@ -85,6 +85,14 @@ public static class McpExposure
 	public static bool IsFullyHidden(McpServerConfig config) =>
 		Normalize(config.Exposure) == Hidden && config.ToolExposure is not { Count: > 0 };
 
+	/// 服务器是否有只给脚本的工具（codemode 或 deferred）：这样的服务器连上前对脚本是「connecting」。
+	public static bool HasScriptTools(McpServerConfig config)
+	{
+		static bool Script(string? value) => Normalize(value) is Codemode or Deferred;
+		if (Script(config.Exposure)) return true;
+		return config.ToolExposure is { Count: > 0 } overrides && overrides.Values.Any(Script);
+	}
+
 	internal static bool MatchesWildcard(string pattern, string value)
 	{
 		var patternIndex = 0;

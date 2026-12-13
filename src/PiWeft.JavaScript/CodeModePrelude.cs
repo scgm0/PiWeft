@@ -20,20 +20,21 @@ internal static class CodeModePrelude
 	/// 或 <c>{"ok":false,"errorJson":"{name,message,stack}"}</c>。
 	public const string Source =
 		"""
-		(function (toolsJson, storeJson) {
+		(function (toolsJson, storeJson, pendingJson) {
 			"use strict";
 
 			// 宿主桥只留在 prelude 的闭包里：脚本拿不到它们，也就无法伪造输出或提前收尾。
 			const hostOutput = __cmOutput;
 			const hostCall = __cmCall;
 			const hostSearch = __cmSearch;
+			const hostApi = __cmApi;
 			const hostDescribe = __cmDescribe;
 			const hostDescribeNamespace = __cmDescribeNamespace;
 			const hostModels = __cmModels;
 			const hostModelCall = __cmModelCall;
 			const finish = __cmFinish;
 			[
-				"__cmOutput", "__cmCall", "__cmSearch", "__cmDescribe", "__cmDescribeNamespace", "__cmModels", "__cmModelCall", "__cmFinish",
+				"__cmOutput", "__cmCall", "__cmSearch", "__cmApi", "__cmDescribe", "__cmDescribeNamespace", "__cmModels", "__cmModelCall", "__cmFinish",
 			].forEach(function (name) {
 				try { delete globalThis[name]; } catch (error) { }
 			});
@@ -176,6 +177,8 @@ internal static class CodeModePrelude
 			const tools = Object.create(null);
 			const allTools = [];
 			const listed = parse(toolsJson);
+			// 仍在连接的命名空间：它们的工具还没到，按名字调用时由宿主等待。
+			const pendingNamespaces = parse(pendingJson);
 			for (let index = 0; index < listed.length; index++) {
 				const entry = listed[index];
 				const fn = caller(entry.name);
@@ -188,6 +191,25 @@ internal static class CodeModePrelude
 			}
 			Object.freeze(tools);
 			Object.freeze(allTools);
+
+			// api(...)：命名空间、工具名、{ query, namespace?, limit? } 或 { namespace }。
+			// 宿主会先等被点名的 pending 命名空间，再按同一份目录回答。
+			function api() {
+				const args = [];
+				for (let index = 0; index < arguments.length; index++) args.push(arguments[index]);
+				let json;
+				try {
+					json = stringify(args);
+				} catch (error) {
+					return Promise.reject(error);
+				}
+				if (json === undefined) return Promise.reject(new TypeErrorCtor("api() arguments are not JSON-serializable"));
+				try {
+					return hostApi(json);
+				} catch (error) {
+					return Promise.reject(error);
+				}
+			}
 
 			// 未列在描述里的工具（被预算裁掉或 MCP 提供的）用这些函数按需发现。
 			// pi 的发现函数是 async；用 Promise.resolve 保持脚本里的 await 形状一致。
@@ -203,7 +225,7 @@ internal static class CodeModePrelude
 					if (namespace !== undefined && namespace !== null && typeof namespace !== "string") {
 						throw new TypeErrorCtor("searchTools() namespace must be a string");
 					}
-					return Promise.resolve(parse(hostSearch(query, limit, namespace === undefined ? null : namespace)));
+					return Promise.resolve(hostSearch(query, limit, namespace === undefined ? null : namespace)).then(parse);
 				} catch (error) {
 					return Promise.reject(error);
 				}
@@ -212,8 +234,9 @@ internal static class CodeModePrelude
 			function describeTool(name) {
 				try {
 					if (typeof name !== "string") throw new TypeErrorCtor("describeTool() expects a tool name");
-					const description = hostDescribe(name);
-					return Promise.resolve(description === undefined ? undefined : String(description));
+					return Promise.resolve(hostDescribe(name)).then(function (description) {
+						return description === undefined || description === null ? undefined : String(description);
+					});
 				} catch (error) {
 					return Promise.reject(error);
 				}
@@ -222,8 +245,9 @@ internal static class CodeModePrelude
 			function describeNamespace(name) {
 				try {
 					if (typeof name !== "string") throw new TypeErrorCtor("describeNamespace() expects a namespace name");
-					const raw = hostDescribeNamespace(name);
-					return Promise.resolve(raw === undefined || raw === null ? undefined : parse(raw));
+					return Promise.resolve(hostDescribeNamespace(name)).then(function (raw) {
+						return raw === undefined || raw === null ? undefined : parse(raw);
+					});
 				} catch (error) {
 					return Promise.reject(error);
 				}
@@ -332,6 +356,172 @@ internal static class CodeModePrelude
 				return name.toLowerCase().replace(/[^a-z0-9]/g, "");
 			}
 
+			// 名字按小写、去标点比较：成员只差大小写/标点时解析到那一个成员（pi 的 findToolNamed 口径）。
+			// 命名空间按 __ 分段比较，所以 tools.MCP.Docs.Search、tools.mcp.docs.search、
+			// tools.mcp__docs__search 都是同一个工具；别名（服务器原名）同样可用。
+			const pendingEntries = pendingNamespaces || [];
+			// 命名空间表按需构建：不用 tools.<ns>.<tool> 的脚本（多数）不必为整份目录建索引。
+			let accessTools = null;
+			let accessNamespaces = null;
+			let accessToolByKey = null;
+			let accessNamespaceByKey = null;
+
+			function segmentsOf(name) {
+				return String(name).split("__").filter(function (part) { return part.length > 0; });
+			}
+
+			function keyOf(segments) {
+				return segments.map(comparable);
+			}
+
+			function keyText(key) {
+				return key.join("\u0001");
+			}
+
+			function samePath(left, right) {
+				if (left.length !== right.length) return false;
+				for (var index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
+				return true;
+			}
+
+			function startsWithPath(path, prefix) {
+				if (prefix.length > path.length) return false;
+				for (var index = 0; index < prefix.length; index++) if (path[index] !== prefix[index]) return false;
+				return true;
+			}
+
+			function addAccessTool(segments, name) {
+				var key = keyOf(segments);
+				var text = keyText(key);
+				if (accessToolByKey.has(text)) return;
+				accessToolByKey.set(text, name);
+				accessTools.push({ key: key, name: name });
+			}
+
+			function addAccessNamespace(segments, name, pending) {
+				var key = keyOf(segments);
+				var text = keyText(key);
+				var existing = accessNamespaceByKey.get(text);
+				if (existing !== undefined) {
+					existing.pending = existing.pending || pending;
+					return;
+				}
+				var entry = { key: key, name: name, pending: pending };
+				accessNamespaceByKey.set(text, entry);
+				accessNamespaces.push(entry);
+			}
+
+			function ensureAccess() {
+				if (accessTools !== null) return;
+				accessTools = [];
+				accessNamespaces = [];
+				accessToolByKey = new Map();
+				accessNamespaceByKey = new Map();
+
+				for (var listedIndex = 0; listedIndex < listed.length; listedIndex++) {
+					var listedTool = listed[listedIndex];
+					if (!listedTool.namespace) continue;
+					var toolSegments = segmentsOf(listedTool.name);
+					var canonicalSegments = segmentsOf(listedTool.namespace);
+					// 工具名是扁平的全名（mcp__docs__search）：命名空间之后的尾部按 canonical 前缀算，
+					// 别名只替换前缀，不能拿别名去切工具名。
+					var prefixSegments = toolSegments.slice(0, canonicalSegments.length);
+					var rest = samePath(keyOf(prefixSegments), keyOf(canonicalSegments))
+						? toolSegments.slice(canonicalSegments.length)
+						: toolSegments;
+					var spaces = [listedTool.namespace].concat(Array.isArray(listedTool.aliases) ? listedTool.aliases : []);
+					for (var spaceIndex = 0; spaceIndex < spaces.length; spaceIndex++) {
+						var spaceSegments = segmentsOf(spaces[spaceIndex]);
+						addAccessTool(spaceSegments.concat(rest), listedTool.name);
+						addAccessNamespace(spaceSegments, spaces[spaceIndex], false);
+					}
+				}
+
+				for (var pendingIndex = 0; pendingIndex < pendingEntries.length; pendingIndex++) {
+					var pendingEntry = pendingEntries[pendingIndex];
+					var pendingSpaces = [pendingEntry.name].concat(pendingEntry.aliases || []);
+					for (var pendingSpaceIndex = 0; pendingSpaceIndex < pendingSpaces.length; pendingSpaceIndex++) {
+						addAccessNamespace(segmentsOf(pendingSpaces[pendingSpaceIndex]), pendingEntry.name, true);
+					}
+				}
+			}
+
+			function findAccess(segments) {
+				ensureAccess();
+				var key = keyOf(segments);
+				var text = keyText(key);
+				var toolName = accessToolByKey.get(text);
+				if (toolName !== undefined) return { tool: toolName };
+				var namespace = accessNamespaceByKey.get(text);
+				if (namespace !== undefined) return { namespace: namespace };
+				if (key.length === 0) return null;
+				for (var prefixToolIndex = 0; prefixToolIndex < accessTools.length; prefixToolIndex++) {
+					if (startsWithPath(accessTools[prefixToolIndex].key, key)) return { prefix: true };
+				}
+				for (var prefixNamespaceIndex = 0; prefixNamespaceIndex < accessNamespaces.length; prefixNamespaceIndex++) {
+					if (startsWithPath(accessNamespaces[prefixNamespaceIndex].key, key)) return { prefix: true };
+				}
+				return null;
+			}
+
+			function hasToolsUnder(namespace) {
+				for (var index = 0; index < accessTools.length; index++) {
+					if (startsWithPath(accessTools[index].key, namespace.key)) return true;
+				}
+				return false;
+			}
+
+			function pendingCall(namespaceName, property) {
+				return caller(namespaceName + "__" + property);
+			}
+
+			function namespaceProxy(segments) {
+				return new Proxy({}, {
+					get: function (target, property) {
+						if (typeof property !== "string" || property in Object.prototype ||
+							property === "then" || property === "toJSON") {
+							return Reflect.get(target, property);
+						}
+
+						var next = segments.concat(segmentsOf(property));
+						var hit = findAccess(next);
+						if (hit && hit.tool) return caller(hit.tool);
+						if (hit && hit.prefix) return namespaceProxy(next);
+						if (hit && hit.namespace) return namespaceProxy(next);
+
+						var self = findAccess(segments);
+						if (self && self.namespace && self.namespace.pending && !hasToolsUnder(self.namespace)) {
+							return pendingCall(self.namespace.name, property);
+						}
+
+						throw new TypeErrorCtor(
+							"tools." + next.join(".") + " does not exist, and no tool or namespace matches it. " +
+							"ALL_TOOLS lists every tool; await api(\"<namespace>\") shows a namespace's tools.");
+					},
+				});
+			}
+
+			function namespaceOf(property) {
+				var segments = segmentsOf(property);
+				var hit = findAccess(segments);
+				if (hit === null) {
+					// tools.mcp__docs__search（整个工具名当一个属性）：pending 命名空间的前缀匹配后
+					// 直接交给宿主等待，和 tools.mcp__docs.search 走同一条 pending 路径。
+					var key = keyOf(segments);
+					for (var index = 0; index < accessNamespaces.length; index++) {
+						var namespace = accessNamespaces[index];
+						if (namespace.pending && key.length > namespace.key.length && startsWithPath(key, namespace.key)) {
+							return caller(property);
+						}
+					}
+
+					return null;
+				}
+
+				if (hit.tool) return caller(hit.tool);
+				return namespaceProxy(segments);
+			}
+
 			function guard(target, label, names) {
 				return new Proxy(target, {
 					get: function (object, property, receiver) {
@@ -341,6 +531,9 @@ internal static class CodeModePrelude
 						}
 						const wanted = comparable(property);
 						const exact = names.filter(function (name) { return comparable(name) === wanted; });
+						if (exact.length === 1) return object[exact[0]];
+						const namespace = namespaceOf(property);
+						if (namespace !== null) return namespace;
 						const close = exact.length > 0
 							? exact
 							: names.filter(function (name) {
@@ -350,7 +543,7 @@ internal static class CodeModePrelude
 						let message = label + "." + property + " does not exist.";
 						if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map(function (name) { return label + "." + name; }).join(", ") + "?";
 						else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
-						message += " ALL_TOOLS lists every tool.";
+						message += " ALL_TOOLS lists every tool; await api(\"" + property + "\") searches them.";
 						throw new TypeErrorCtor(message);
 					},
 				});
@@ -521,6 +714,7 @@ internal static class CodeModePrelude
 			Object.defineProperty(globalThis, "exit", { value: exit, enumerable: true });
 			Object.defineProperty(globalThis, "store", { value: store, enumerable: true });
 			Object.defineProperty(globalThis, "load", { value: load, enumerable: true });
+			Object.defineProperty(globalThis, "api", { value: api, enumerable: true });
 			Object.defineProperty(globalThis, "searchTools", { value: searchTools, enumerable: true });
 			Object.defineProperty(globalThis, "describeTool", { value: describeTool, enumerable: true });
 			Object.defineProperty(globalThis, "describeNamespace", { value: describeNamespace, enumerable: true });

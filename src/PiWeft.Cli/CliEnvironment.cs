@@ -260,7 +260,7 @@ public sealed class CliEnvironment
 		["openai"] = "gpt-6.2-sol",
 		["azure"] = "gpt-6.2-sol",
 		["openai-codex"] = "gpt-6.2-sol",
-		["radius"] = "balanced",
+		["radius"] = "deepseek-v4.1-flash",
 		["nvidia"] = "nvidia/nemotron-3.5-super-vl-120b-a12b",
 		["deepseek"] = "deepseek-v4-pro",
 		["google"] = "gemini-4-argon",
@@ -470,13 +470,17 @@ public sealed class CliEnvironment
 		var substring = qualified
 			.Where(entry =>
 				entry.Key.Contains(pattern, StringComparison.OrdinalIgnoreCase) ||
-				entry.Model.Id.Contains(pattern, StringComparison.OrdinalIgnoreCase))
+				entry.Model.Id.Contains(pattern, StringComparison.OrdinalIgnoreCase) ||
+				entry.Model.Label?.Contains(pattern, StringComparison.OrdinalIgnoreCase) == true)
 			.Select(static entry => entry.Model)
 			.ToList();
 
 		if (substring.Count > 0)
 		{
-			return PreferCredentialed(substring, providerApiKeys, explicitApiKey) is { Count: > 0 } preferred
+			// pi 的模糊回退先留最低 rank：`qwen3.8` 不能挑中 llama.cpp 的 draft 缓存副本。
+			var lowestRank = substring.Min(static model => model.Rank);
+			var ranked = substring.Where(model => model.Rank == lowestRank).ToList();
+			return PreferCredentialed(ranked, providerApiKeys, explicitApiKey) is { Count: > 0 } preferred
 				? preferred[0]
 				: null;
 		}
@@ -578,10 +582,15 @@ public sealed class CliEnvironment
 			models = models.Where(m =>
 				m.Id.Contains(search, StringComparison.OrdinalIgnoreCase) ||
 				m.Provider.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+				m.Label?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
 				$"{m.Provider}/{m.Id}".Contains(search, StringComparison.OrdinalIgnoreCase));
 		}
 
-		return [.. models.OrderBy(static m => m.Provider, StringComparer.Ordinal).ThenBy(static m => m.Id, StringComparer.Ordinal)];
+		// 与 pi 一致：先按 provider，再按 rank（llama.cpp 的 preset 在缓存副本之前），最后 id。
+		return [.. models
+			.OrderBy(static m => m.Provider, StringComparer.Ordinal)
+			.ThenBy(static m => m.Rank)
+			.ThenBy(static m => m.Id, StringComparer.Ordinal)];
 	}
 
 	public static IReadOnlyList<AgentTool> ResolveTools(CliArguments arguments, string cwd) =>

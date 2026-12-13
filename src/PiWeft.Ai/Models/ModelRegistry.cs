@@ -219,13 +219,46 @@ public sealed class ModelRegistry
 			?? throw new InvalidOperationException($"embedded model catalog '{name}' could not be opened");
 	}
 
+	// 内嵌目录解析一次就好：每次 LoadDefault 都反序列化 1800 多个模型要 25 ms、4 MiB，
+	// 而 Model 是不可变记录，共享解析结果不会让注册表之间互相影响。
+	private static readonly Lazy<IReadOnlyDictionary<string, List<Model>>> EmbeddedProviders =
+		new(LoadEmbeddedProviders);
+
+	/// 内嵌目录已解析的 provider 分组；在线目录的状态检查复用同一份，不重复反序列化。
+	internal static IReadOnlyDictionary<string, List<Model>> EmbeddedCatalogProviders => EmbeddedProviders.Value;
+
 	/// 读取内嵌模型目录的新注册表。
 	public static ModelRegistry LoadDefault()
 	{
-		using var stream = OpenEmbeddedCatalog();
 		var registry = new ModelRegistry();
-		registry.AddCatalog(stream);
+		registry.AddCatalog(EmbeddedProviders.Value);
 		return registry;
+	}
+
+	private static IReadOnlyDictionary<string, List<Model>> LoadEmbeddedProviders()
+	{
+		using var stream = OpenEmbeddedCatalog();
+		var providers = JsonSerializer.Deserialize(stream, PiJsonContext.Default.DictionaryStringListModel)
+			?? throw new JsonException("model catalog was empty");
+		foreach (var (providerId, models) in providers)
+		{
+			if (models is null)
+			{
+				throw new JsonException($"model catalog provider '{providerId}' has no models array");
+			}
+
+			for (var index = 0; index < models.Count; index++)
+			{
+				var model = models[index];
+				if (model is null) continue;
+				var normalized = string.Equals(model.Provider, providerId, StringComparison.Ordinal)
+					? model
+					: model with { Provider = providerId };
+				models[index] = SanitizeCost(normalized);
+			}
+		}
+
+		return providers;
 	}
 
 	/// 合并一份 <c>provider → 模型</c> 目录，格式与内嵌 <c>models.json</c> 相同。
@@ -273,13 +306,39 @@ public sealed class ModelRegistry
 
 				// OpenRouter 对 openrouter/auto 之类的路由模型报 -1 作为「价格取决于它选中的模型」的
 				// 占位值；pi 把负价一律当 0（否则界面会显示 -$1,000,000/1M）。
-				incoming.Add(SanitizeCost(model with { Provider = providerId }));
+				var normalized = string.Equals(model.Provider, providerId, StringComparison.Ordinal)
+					? model
+					: model with { Provider = providerId };
+				incoming.Add(SanitizeCost(normalized));
 			}
 		}
 
 		if (incoming.Count == 0)
 		{
 			throw new JsonException("model catalog has no models");
+		}
+
+		// 空注册表批量装目录时没有重名要清：直接填表并最后清一次缓存，省掉 1800 次
+		// RemoveAll/InvalidateCaches。非空注册表仍走 Add，保持逐条覆盖语义。
+		if (_byKey.Count == 0)
+		{
+			foreach (var model in incoming)
+			{
+				var key = Key(model.Provider, model.Id);
+				if (!_byProvider.TryGetValue(model.Provider, out var list))
+				{
+					list = [];
+					_byProvider[model.Provider] = list;
+				}
+
+				// 目录里重复 id：与 Add 一样后者覆盖前者，不能留下两条。
+				if (_byKey.ContainsKey(key)) list.RemoveAll(candidate => string.Equals(candidate.Id, model.Id, StringComparison.Ordinal));
+				_byKey[key] = model;
+				list.Add(model);
+			}
+
+			InvalidateCaches();
+			return incoming.Count;
 		}
 
 		foreach (var model in incoming)

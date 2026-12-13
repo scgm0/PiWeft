@@ -385,11 +385,15 @@ public static class ContextFiles
 		try
 		{
 			FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-			return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Path.GetFullPath(path);
+			var resolved = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? Path.GetFullPath(path);
+			// Windows 不区分大小写：agent 目录写成 <c>C:\Temp\demo</c>、磁盘上是 <c>C:\Temp\Demo</c> 时
+			// 它们是同一个 AGENTS.md，不能因为写法不同就注入两次。
+			return OperatingSystem.IsWindows() ? resolved.ToUpperInvariant() : resolved;
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
-			return Path.GetFullPath(path);
+			var full = Path.GetFullPath(path);
+			return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
 		}
 	}
 

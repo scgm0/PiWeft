@@ -147,7 +147,7 @@ internal sealed class ModelPicker
 			var check = context.Get<Image>("check")!;
 			if (node.Tag is Model model)
 			{
-				title.Text($"{model.Provider}/{(model.Name.Length > 0 ? model.Name : model.Id)}")
+				title.Text($"{model.Provider}/{(model.Name.Length > 0 ? model.Name : model.Id)}{(model.Label is { Length: > 0 } label ? $" · {label}" : string.Empty)}")
 					.FontFamily(AppTheme.MonoFont)
 					.FontWeight(FontWeight.Normal);
 				meta.Text(Strings.ModelMeta(model)).IsVisible(true);
@@ -297,6 +297,7 @@ internal sealed class ModelPicker
 			[
 				.. group
 					.OrderBy(model => IsCurrentModel(model) ? 0 : _recent.Contains((model.Provider, model.Id)) ? 1 : 2)
+					.ThenBy(model => model.Rank)
 					.ThenBy(static model => model.Id, StringComparer.Ordinal)
 					.Select(EntryFor)
 			]))];
@@ -305,8 +306,8 @@ internal sealed class ModelPicker
 	private static Entry EntryFor(Model model) => new(
 		model,
 		new TreeViewNode(model.Provider + "/" + model.Id, tag: model),
-		// 能力文案也进搜索词：搜「图片」「推理」能挑出对应模型。
-		SearchText.Normalize($"{model.Provider} {model.Id} {model.Name} {Strings.ModelMeta(model)}"));
+		// 能力文案也进搜索词：搜「图片」「推理」能挑出对应模型。label 同样参与（如 llama.cpp 的 preset/hf cache）。
+		SearchText.Normalize($"{model.Provider} {model.Id} {model.Name} {model.Label} {Strings.ModelMeta(model)}"));
 
 	private void Refresh()
 	{
@@ -357,7 +358,7 @@ internal sealed class ModelPicker
 	/// 单条模型的匹配判定：与 <see cref="Refresh"/> 走同一套归一化，供测试与排查用。
 	internal static bool Matches(Model model, string? query) =>
 		SearchText.ContainsAll(
-			SearchText.Normalize($"{model.Provider} {model.Id} {model.Name} {Strings.ModelMeta(model)}"),
+			SearchText.Normalize($"{model.Provider} {model.Id} {model.Name} {model.Label} {Strings.ModelMeta(model)}"),
 			SearchText.Words(query));
 
 	private bool IsCurrentModel(Model model) =>

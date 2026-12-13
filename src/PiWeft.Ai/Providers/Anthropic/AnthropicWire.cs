@@ -16,7 +16,8 @@ internal static class AnthropicWire
 		ThinkingConfig thinking,
 		int maxTokens,
 		bool oauth = false,
-		bool disablePreferredStrictTools = false)
+		bool disablePreferredStrictTools = false,
+		bool claudeCodeToolNames = false)
 	{
 		writer.WriteStartObject();
 		writer.WriteString("model", model.Id);
@@ -63,7 +64,7 @@ internal static class AnthropicWire
 		var declaredTools = nativeToolChanges ? Transcript.GetInitialTools(messages)! : tools;
 
 		writer.WritePropertyName("messages");
-		WriteMessages(writer, messages, options, model, nativeToolChanges, disablePreferredStrictTools);
+		WriteMessages(writer, messages, options, model, nativeToolChanges, disablePreferredStrictTools, claudeCodeToolNames);
 
 		if (declaredTools.Count > 0)
 		{
@@ -78,7 +79,8 @@ internal static class AnthropicWire
 					model,
 					declaredTools[index],
 					disablePreferredStrictTools,
-					cacheTools && index == declaredTools.Count - 1 ? options : null);
+					cacheTools && index == declaredTools.Count - 1 ? options : null,
+					claudeCodeToolNames);
 			}
 
 			if (nativeToolChanges)
@@ -208,7 +210,8 @@ internal static class AnthropicWire
 		StreamOptions options,
 		Model model,
 		bool nativeToolChanges,
-		bool disablePreferredStrictTools)
+		bool disablePreferredStrictTools,
+		bool claudeCodeToolNames)
 	{
 		// 会话历史的缓存断点要落在最后一条 user 消息上，否则每轮都把整段历史重算一遍。
 		var cacheLast = CacheEnabled(options);
@@ -228,7 +231,7 @@ internal static class AnthropicWire
 					}
 
 					// 中段 system：每轮变化的章节与工具增删就地发，不动开头前缀。
-					WriteMidConversationSystem(writer, system, model, nativeToolChanges, disablePreferredStrictTools);
+					WriteMidConversationSystem(writer, system, model, nativeToolChanges, disablePreferredStrictTools, claudeCodeToolNames);
 					break;
 
 				case UserMessage user:
@@ -236,7 +239,7 @@ internal static class AnthropicWire
 					break;
 
 				case AssistantMessage assistant:
-					WriteAssistant(writer, assistant, model);
+					WriteAssistant(writer, assistant, model, claudeCodeToolNames);
 					break;
 
 				case ToolResultMessage:
@@ -296,7 +299,8 @@ internal static class AnthropicWire
 		SystemMessage message,
 		Model model,
 		bool nativeToolChanges,
-		bool disablePreferredStrictTools)
+		bool disablePreferredStrictTools,
+		bool claudeCodeToolNames)
 	{
 		var text = Transcript.RenderSystemMessageUpdate(message);
 		var added = nativeToolChanges ? message.ToolsAdded : null;
@@ -340,7 +344,7 @@ internal static class AnthropicWire
 				writer.WritePropertyName("tool");
 				writer.WriteStartObject();
 				writer.WriteString("type", "tool_reference");
-				writer.WriteString("name", removal.Name);
+				writer.WriteString("name", claudeCodeToolNames ? ClaudeCodeNames.ToClaudeCodeName(removal.Name) : removal.Name);
 				writer.WriteEndObject();
 				writer.WriteEndObject();
 			}
@@ -353,7 +357,7 @@ internal static class AnthropicWire
 				writer.WriteStartObject();
 				writer.WriteString("type", "tool_definition");
 				writer.WritePropertyName("definition");
-				WriteToolDefinition(writer, model, tool, disablePreferredStrictTools, null);
+				WriteToolDefinition(writer, model, tool, disablePreferredStrictTools, null, claudeCodeToolNames);
 				writer.WriteEndObject();
 				writer.WriteEndObject();
 			}
@@ -369,7 +373,8 @@ internal static class AnthropicWire
 		Model model,
 		Tool tool,
 		bool disablePreferredStrictTools,
-		StreamOptions? cacheOptions)
+		StreamOptions? cacheOptions,
+		bool claudeCodeToolNames = false)
 	{
 		// Claude 的严格工具要模型目录显式声明（compat.supportsStrictTools），
 		// 且只接受 JSON Schema 的一个子集；不满足的工具仍按普通 schema 发。
@@ -383,7 +388,7 @@ internal static class AnthropicWire
 					ConstrainedSampling.IsAnthropicStrictUnsupportedKeyword);
 		var parameters = ConstrainedSampling.GetJsonSchemaToolParameters(tool, strict);
 		writer.WriteStartObject();
-		writer.WriteString("name", tool.Name);
+		writer.WriteString("name", claudeCodeToolNames ? ClaudeCodeNames.ToClaudeCodeName(tool.Name) : tool.Name);
 		writer.WriteString("description", tool.Description);
 		if (strict == true)
 		{
@@ -527,7 +532,7 @@ internal static class AnthropicWire
 		ToolCall => false,
 	};
 
-	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message, Model? model = null)
+	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message, Model? model = null, bool claudeCodeToolNames = false)
 	{
 		writer.WriteStartObject();
 		writer.WriteString("role", "assistant");
@@ -589,7 +594,7 @@ internal static class AnthropicWire
 					writer.WriteStartObject();
 					writer.WriteString("type", "tool_use");
 					writer.WriteString("id", call.Id);
-					writer.WriteString("name", call.Name);
+					writer.WriteString("name", claudeCodeToolNames ? ClaudeCodeNames.ToClaudeCodeName(call.Name) : call.Name);
 					writer.WritePropertyName("input");
 					call.Arguments.WriteTo(writer);
 					writer.WriteEndObject();
@@ -642,12 +647,12 @@ internal static class AnthropicWire
 	}
 
 	/// 把一条助手消息按线上形态写成 <c>messages</c> 数组里的一项，供 message thread 记录前缀。
-	public static JsonArray WriteAssistantReply(AssistantMessage message, Model? model = null)
+	public static JsonArray WriteAssistantReply(AssistantMessage message, Model? model = null, bool claudeCodeToolNames = false)
 	{
 		var bytes = JsonPayload.Write(writer =>
 		{
 			writer.WriteStartArray();
-			WriteAssistant(writer, message, model);
+			WriteAssistant(writer, message, model, claudeCodeToolNames);
 			writer.WriteEndArray();
 		});
 

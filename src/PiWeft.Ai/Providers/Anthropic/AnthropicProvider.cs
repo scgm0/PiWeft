@@ -63,6 +63,8 @@ public sealed class AnthropicProvider : IApiProvider
 
 			var messages = Transcript.Normalize(context, model);
 			var tools = Transcript.GetTools(messages);
+			var isAnthropicOAuth = apiKey.StartsWith("sk-ant-oat", StringComparison.Ordinal);
+			var claudeCodeToolNames = ClaudeCodeNames.Enabled(model, options, isAnthropicOAuth);
 			var thinking = ResolveThinking(model, options);
 			var maxTokens = ResolveMaxTokens(model, options, thinking);
 
@@ -79,7 +81,7 @@ public sealed class AnthropicProvider : IApiProvider
 				// 上一次尝试可能已经把响应头等到了（严限重试）：先收掉它的计时器。
 				headerTimeout?.Dispose();
 				headerTimeout = ProviderHttp.BeginHeaderTimeout(options);
-				var bytes = BuildPayload(model, messages, tools, options, thinking, maxTokens, disablePreferredStrictTools);
+				var bytes = BuildPayload(model, messages, tools, options, thinking, maxTokens, disablePreferredStrictTools, isAnthropicOAuth, claudeCodeToolNames);
 				JsonObject? fullBody = null;
 				if (threadSessionId is { } session)
 				{
@@ -109,11 +111,11 @@ public sealed class AnthropicProvider : IApiProvider
 						.ReadBodyAsync(response, options, options.CancellationToken)
 						.ConfigureAwait(false);
 
-					await ParseAsync(bodyStream, model, options, stream, startedAt, options.CancellationToken)
+					await ParseAsync(bodyStream, model, options, stream, startedAt, tools, claudeCodeToolNames, options.CancellationToken)
 						.ConfigureAwait(false);
 					if (threadSessionId is { } recordSession && fullBody is not null)
 					{
-						await RecordThreadReplyAsync(recordSession, fullBody, model, stream).ConfigureAwait(false);
+						await RecordThreadReplyAsync(recordSession, fullBody, model, stream, claudeCodeToolNames).ConfigureAwait(false);
 					}
 
 					return;
@@ -206,12 +208,13 @@ public sealed class AnthropicProvider : IApiProvider
 		StreamOptions options,
 		ThinkingConfig thinking,
 		int maxTokens,
-		bool disablePreferredStrictTools)
+		bool disablePreferredStrictTools,
+		bool isAnthropicOAuth,
+		bool claudeCodeToolNames)
 	{
-		var isAnthropicOAuth = (options.ApiKey ?? string.Empty).StartsWith("sk-ant-oat", StringComparison.Ordinal);
 		var bytes = JsonPayload.Write(
 			writer => AnthropicWire.WriteRequest(
-				writer, model, messages, tools, options, thinking, maxTokens, isAnthropicOAuth, disablePreferredStrictTools),
+				writer, model, messages, tools, options, thinking, maxTokens, isAnthropicOAuth, disablePreferredStrictTools, claudeCodeToolNames),
 			Transcript.EstimateRequestBytes(messages, tools));
 
 		if (options.OnPayload is { } onPayload)
@@ -260,7 +263,8 @@ public sealed class AnthropicProvider : IApiProvider
 		string sessionId,
 		JsonObject fullBody,
 		Model model,
-		AssistantMessageEventStream stream)
+		AssistantMessageEventStream stream,
+		bool claudeCodeToolNames)
 	{
 		try
 		{
@@ -272,7 +276,7 @@ public sealed class AnthropicProvider : IApiProvider
 				return;
 			}
 
-			AnthropicThreads.Record(sessionId, fullBody, AnthropicWire.WriteAssistantReply(reply, model), replyId);
+			AnthropicThreads.Record(sessionId, fullBody, AnthropicWire.WriteAssistantReply(reply, model, claudeCodeToolNames), replyId);
 		}
 		catch (Exception)
 		{
@@ -404,9 +408,11 @@ public sealed class AnthropicProvider : IApiProvider
 		StreamOptions options,
 		AssistantMessageEventStream stream,
 		long startedAt,
+		IReadOnlyList<Tool> tools,
+		bool claudeCodeToolNames,
 		CancellationToken cancellationToken)
 	{
-		var state = new AnthropicStreamState(model, stream, startedAt);
+		var state = new AnthropicStreamState(model, stream, startedAt, tools, claudeCodeToolNames);
 		var sse = new SseJsonReader();
 		var parser = SseParser.Create<bool>(body, (eventType, span) =>
 		{

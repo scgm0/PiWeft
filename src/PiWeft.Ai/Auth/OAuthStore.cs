@@ -19,6 +19,9 @@ public sealed record OAuthCredential
 
 	public string? EnterpriseUrl { get; init; }
 
+	/// 签发这些令牌的 Radius 网关 origin。旧凭据没有这个字段，按「未记录」放行。
+	public string? Gateway { get; init; }
+
 	public DateTimeOffset ExpiresAt => DateTimeOffset.FromUnixTimeSeconds(Expires);
 }
 
@@ -74,6 +77,7 @@ public static class OAuthStore
 			AccountId = Text(entry, "accountId"),
 			BaseUrl = Text(entry, "baseUrl"),
 			EnterpriseUrl = Text(entry, "enterpriseUrl"),
+			Gateway = Text(entry, "gateway"),
 		};
 	}
 
@@ -113,6 +117,7 @@ public static class OAuthStore
 				["accountId"] = credential.AccountId,
 				["baseUrl"] = credential.BaseUrl,
 				["enterpriseUrl"] = credential.EnterpriseUrl,
+				["gateway"] = credential.Gateway,
 			};
 			Write(root, agentDir);
 		}

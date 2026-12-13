@@ -15,6 +15,7 @@ using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Subagents;
 using PiWeft.CodingAgent.Themes;
 using PiWeft.Mcp;
+using PiWeft.JavaScript;
 using ZLogger;
 
 namespace PiWeft.Desktop;
@@ -1892,6 +1893,7 @@ public sealed partial class MainWindow : Window
 						recordInitialThinkingLevel: false, uiHost: uiHost, preferredModel: RememberedModel(environment),
 						linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost,
 						worktreeHost: _worktreeHost);
+					ApplyPendingNamespaces(session);
 					// 聊天记录投影是纯模型工作（无 UI 依赖），提前在后台做完，标签页直接接手。
 					var chat = new ChatViewModel();
 					chat.Attach(session);
@@ -2057,11 +2059,11 @@ public sealed partial class MainWindow : Window
 		var environment = EnvironmentFor(manager.Cwd);
 		// 问询卡片需要标签的视图来定位窗口，因此先建宿主、构造会话，再把视图挂回去。
 		var uiHost = new DesktopUiHost();
-		OpenPreparedSession(
-			environment.CreateSession(_arguments, manager.Cwd, session: manager, extraTools: McpToolsFor(manager.Cwd),
-				recordInitialThinkingLevel: false, uiHost: uiHost, preferredModel: RememberedModel(environment),
-				linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost, worktreeHost: _worktreeHost),
-			uiHost);
+		var session = environment.CreateSession(_arguments, manager.Cwd, session: manager, extraTools: McpToolsFor(manager.Cwd),
+			recordInitialThinkingLevel: false, uiHost: uiHost, preferredModel: RememberedModel(environment),
+			linkedSessionHost: LinkedSessionsHost, subagentHost: SubagentSessionsHost, worktreeHost: _worktreeHost);
+		ApplyPendingNamespaces(session);
+		OpenPreparedSession(session, uiHost);
 	}
 
 	private void OpenPreparedSession(
@@ -4268,6 +4270,20 @@ public sealed partial class MainWindow : Window
 	private IReadOnlyList<AgentTool> McpToolsFor(string cwd) =>
 		McpBuiltinEnabled && _mcpTools.Count > 0 && IsWithinWorkspace(_cwd, cwd) ? _mcpTools : [];
 
+	private IReadOnlyList<CodeModeNamespace> PendingNamespacesFor(string cwd) =>
+		McpBuiltinEnabled && _mcp is not null && IsWithinWorkspace(_cwd, cwd)
+			? [.. _mcp.PendingNamespaces.Select(static entry => new CodeModeNamespace
+			{
+				Name = entry.Name,
+				Aliases = entry.Aliases,
+				Description = entry.Description,
+				Pending = true,
+			})]
+			: [];
+
+	private void ApplyPendingNamespaces(CodingAgentSession session) =>
+		session.SetPendingCodemodeNamespaces(PendingNamespacesFor(session.Cwd));
+
 	/// 子目录沿用父工作区的 MCP 工具；别的项目仍不借用。
 	private static bool IsWithinWorkspace(string root, string path)
 	{
@@ -4298,6 +4314,8 @@ public sealed partial class MainWindow : Window
 						{
 							tab.Session.SetTools(WithoutMcp(tools));
 						}
+
+						tab.Session.SetPendingCodemodeNamespaces([]);
 					}
 					catch (ObjectDisposedException)
 					{
@@ -4363,6 +4381,7 @@ public sealed partial class MainWindow : Window
 						foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpToolsFor(tab.Session.Cwd).Count > 0))
 						{
 							tab.Session.SetTools([.. WithoutMcp(tab.Session.Tools), .. tools]);
+							ApplyPendingNamespaces(tab.Session);
 						}
 
 						_settingsView?.Refresh();
@@ -4374,6 +4393,7 @@ public sealed partial class MainWindow : Window
 				foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpToolsFor(tab.Session.Cwd).Count > 0))
 				{
 					tab.Session.SetTools([.. WithoutMcp(tab.Session.Tools), .. _mcpTools]);
+					ApplyPendingNamespaces(tab.Session);
 				}
 
 				if (connection.Errors.Count == 0 && connection.Servers.Count > 0)

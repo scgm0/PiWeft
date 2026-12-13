@@ -162,7 +162,7 @@ public static partial class Strings
 	public const string ConfigCodemodeMode = "Codemode 模式";
 	public const string ConfigCodemodeModeHint = "on：脚本与直调并存（默认）。only：模型只能经脚本调工具。扩展可用且工具已激活时生效。";
 	public const string ConfigCodemodeBudget = "Codemode 声明预算";
-	public const string ConfigCodemodeBudgetHint = "codemode 描述里工具声明的 token 预算，默认 3000；0 表示只列命名空间。留空用默认。";
+	public const string ConfigCodemodeBudgetHint = "codemode 系统提示章节里工具声明的 token 预算，默认 0（只列工具名与命名空间）；留空用默认。";
 	public const string ConfigCodemodeBudgetInvalid = "codemode 声明预算必须是非负整数。";
 
 	public const string ConfigShellTitle = "命令执行";

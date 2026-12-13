@@ -347,9 +347,7 @@ public static class ModelCatalogOverlay
 
 	private static EmbeddedCatalog ReadEmbedded()
 	{
-		var bytes = ReadEmbeddedBytes();
-		var models = ParseCatalog(bytes);
-		var summary = Summarize(models);
+		var summary = Summarize(ModelRegistry.EmbeddedCatalogProviders);
 		return new EmbeddedCatalog(summary.ProviderCount, summary.EntryCount);
 	}
 

@@ -40,7 +40,7 @@ public static class ModelCatalogStore
 		var added = 0;
 		foreach (var (providerId, node) in providers)
 		{
-			if (node?["models"] is not JsonArray models)
+			if (node?["models"] is not JsonArray models || IsForeignGateway(providerId, node))
 			{
 				continue;
 			}
@@ -149,9 +149,11 @@ public static class ModelCatalogStore
 		}
 
 		var newest = 0L;
-		foreach (var node in providers)
+		foreach (var (providerId, node) in providers)
 		{
-			if (node.Value?["checkedAt"] is JsonValue value && value.TryGetValue<long>(out var checkedAt) && checkedAt > newest)
+			// 别的网关的缓存不该拖住当前网关的首次刷新。
+			if (IsForeignGateway(providerId, node)) continue;
+			if (node?["checkedAt"] is JsonValue value && value.TryGetValue<long>(out var checkedAt) && checkedAt > newest)
 			{
 				newest = checkedAt;
 			}
@@ -422,6 +424,14 @@ public static class ModelCatalogStore
 		return result;
 	}
 
+	/// 缓存里的 Radius 模型来自另一个网关时不可用：baseUrl 与令牌都绑定那个网关。
+	private static bool IsForeignGateway(string providerId, JsonNode? node) =>
+		providerId == "radius" &&
+		node?["gateway"] is JsonValue value &&
+		value.TryGetValue<string>(out var gateway) &&
+		gateway.Length > 0 &&
+		!string.Equals(gateway, RadiusOAuth.GatewayOrigin, StringComparison.Ordinal);
+
 	private static async Task<bool> RefreshRadiusAsync(
 		HttpClient http,
 		JsonObject providerNodes,
@@ -429,7 +439,8 @@ public static class ModelCatalogStore
 		CancellationToken cancellationToken)
 	{
 		var credential = await OAuthStore.ReadAsync("radius", agentDir, cancellationToken).ConfigureAwait(false);
-		if (credential is null)
+		// 换过网关就不再拿旧网关的令牌去问新网关。
+		if (credential is null || !PiWeft.Ai.Auth.RadiusOAuth.IsCurrentGateway(credential))
 		{
 			return false;
 		}
@@ -473,6 +484,7 @@ public static class ModelCatalogStore
 			providerNodes["radius"] = new JsonObject
 			{
 				["models"] = items,
+				["gateway"] = RadiusOAuth.GatewayOrigin,
 				["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			};
 			return true;
@@ -631,7 +643,8 @@ public static class ModelCatalogStore
 			buffer.Write(chunk, 0, Math.Min(read, remaining));
 		}
 
-		return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+		// GetBuffer 直接用底层数组，省掉 4 MB 上限的 ToArray 拷贝。
+		return System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
 	}
 
 	private static JsonObject? ReadRoot(string? agentDir)

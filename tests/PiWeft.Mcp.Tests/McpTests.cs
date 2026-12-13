@@ -424,6 +424,20 @@ public class McpExposureTests
 	}
 
 	[Fact]
+	public void HasScriptTools_TrueForCodemodeOrDeferredAnywhere()
+	{
+		Assert.True(McpExposure.HasScriptTools(new McpServerConfig { Name = "s" }));
+		Assert.True(McpExposure.HasScriptTools(new McpServerConfig { Name = "s", Exposure = "deferred" }));
+		Assert.False(McpExposure.HasScriptTools(new McpServerConfig { Name = "s", Exposure = "direct" }));
+		Assert.True(McpExposure.HasScriptTools(new McpServerConfig
+		{
+			Name = "s",
+			Exposure = "direct",
+			ToolExposure = new Dictionary<string, string> { ["late"] = "codemode" },
+		}));
+	}
+
+	[Fact]
 	public void IsFullyHidden_OnlyWhenTheWholeServerIsHiddenWithoutOverrides()
 	{
 		Assert.True(McpExposure.IsFullyHidden(new McpServerConfig { Name = "s", Exposure = "hidden" }));

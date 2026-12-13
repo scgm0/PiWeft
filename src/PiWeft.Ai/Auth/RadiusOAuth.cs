@@ -13,6 +13,20 @@ public static class RadiusOAuth
 			? value
 			: "https://radius.pi.dev").TrimEnd('/');
 
+	/// 网关的 origin（scheme + host + port）：凭据按它绑定，换网关后旧令牌不会发给新网关。
+	public static string GatewayOrigin
+	{
+		get
+		{
+			var value = Gateway.Contains("://", StringComparison.Ordinal) ? Gateway : $"https://{Gateway}";
+			return Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri.GetLeftPart(UriPartial.Authority) : value;
+		}
+	}
+
+	/// 凭据是否由当前网关签发。没有记录网关的旧凭据按兼容处理放行。
+	public static bool IsCurrentGateway(OAuthCredential credential) =>
+		credential.Gateway is not { Length: > 0 } issuer || string.Equals(issuer, GatewayOrigin, StringComparison.Ordinal);
+
 	public static async Task<OAuthCredential> LoginAsync(
 		TextWriter output,
 		string? agentDir = null,
@@ -58,7 +72,7 @@ public static class RadiusOAuth
 		string? agentDir = null,
 		CancellationToken cancellationToken = default)
 	{
-		if (credential.Refresh.Length == 0)
+		if (credential.Refresh.Length == 0 || !IsCurrentGateway(credential))
 		{
 			return null;
 		}
@@ -175,11 +189,15 @@ public static class RadiusOAuth
 
 			var json = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)) as JsonObject;
 			var baseUrl = json?["baseUrl"]?.GetValue<string>();
-			return baseUrl is { Length: > 0 } ? credential with { BaseUrl = baseUrl } : credential;
+			return credential with
+			{
+				BaseUrl = baseUrl is { Length: > 0 } ? baseUrl : credential.BaseUrl,
+				Gateway = GatewayOrigin,
+			};
 		}
 		catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException)
 		{
-			return credential;
+			return credential with { Gateway = GatewayOrigin };
 		}
 	}
 }

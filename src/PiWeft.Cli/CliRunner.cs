@@ -12,6 +12,7 @@ using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Stats;
 using PiWeft.Mcp;
+using PiWeft.JavaScript;
 using ZLogger;
 
 namespace PiWeft.Cli;
@@ -186,6 +187,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 			try
 			{
 				session.SetTools(environment.ComposeTools(_arguments!, [.. connection.Tools, .. _resourceTools]));
+				ApplyPendingNamespaces(session);
 			}
 			catch (Exception ex)
 			{
@@ -199,6 +201,18 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 	private void RefreshExtraTools() =>
 		_extraTools = _mcp is null ? [] : [.. _mcp.Tools, .. _resourceTools];
+
+	/// 把仍在连接的 MCP 服务器交给会话：codemode 的 pending 命名空间章节与脚本等待都读这一份。
+	private void ApplyPendingNamespaces(CodingAgentSession session) =>
+		session.SetPendingCodemodeNamespaces(_mcp is null
+			? []
+			: [.. _mcp.PendingNamespaces.Select(static entry => new CodeModeNamespace
+			{
+				Name = entry.Name,
+				Aliases = entry.Aliases,
+				Description = entry.Description,
+				Pending = true,
+			})]);
 
 	private JsonObject McpStatus()
 	{
@@ -447,8 +461,8 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 	/// `--version` 报告的是**兼容的 pi 版本**，不是本端口的契约版本：PiDeck 拿它做功能门槛
 	/// （`piVersionAtLeast(version, "0.99.0")`、`MIN_PI_VERSION = "1.0.0"`）与「有新版本」比较。
 	/// 报 1.3.0 会让 PiDeck 每轮都提示升级到一个它实际用不上的 npm 包；
-	/// 报得比实现高又会让它启用本端口没有的能力。这里取对齐基准 pi `v1.8.0`。
-	public const string PiCompatibilityVersion = "1.8.0";
+	/// 报得比实现高又会让它启用本端口没有的能力。这里取对齐基准 pi `v1.10.0`。
+	public const string PiCompatibilityVersion = "1.10.0";
 
 	public static string VersionString => PiCompatibilityVersion;
 
@@ -749,6 +763,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		_cwd = cwd;
 		// 当前 RPC 会话的事件订阅；换会话实例时必须重建。
 		_session = environment.CreateSession(arguments, cwd, extraTools: _extraTools, uiHost: this);
+		ApplyPendingNamespaces(_session);
 		if (RejectUnknownExtensionFlags(_session) is { } flagError)
 		{
 			return flagError;
@@ -1162,6 +1177,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 						previousSessionFile: previousFile);
 					previous?.Dispose();
 
+					ApplyPendingNamespaces(_session!);
 					ReportWarnings(_session!);
 
 									// 新实例需要新的订阅：旧订阅随旧会话一起失效。
@@ -2302,18 +2318,30 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 				var argument = separator < 0 ? null : rest[(separator + 1)..].Trim();
 				try
 				{
-					void Register(IEnumerable<LlamaRouter.ModelInfo> models, bool select)
+					async Task RegisterAsync(IEnumerable<LlamaRouter.ModelInfo> models, bool select)
 					{
-						foreach (var info in models.Where(static model => model.Status is "loaded" or "sleeping"))
+						var catalog = models.ToList();
+						foreach (var entry in LlamaRouter.Classify(catalog).Where(static entry => entry.IsLoaded))
 						{
-							var llamaModel = LlamaRouter.ToModel(info);
+							// 已加载与 sleeping 的模型都能直接问模板；sleeping 的从缓存回答，不会叫醒。
+							LlamaRouter.ServerProps? props = null;
+							try
+							{
+								props = await LlamaRouter.PropsAsync(entry.Model.Id, cancellationToken: cancellationToken).ConfigureAwait(false);
+							}
+							catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+							{
+								// 旧服务端或单个模型读不到 props 时按不思考处理，不影响注册。
+							}
+
+							var llamaModel = LlamaRouter.ToModel(entry.Model, LlamaRouter.ThinkingFromProps(props), entry.Rank, entry.Label);
 							environment.Registry.Add(llamaModel);
 							if (select && argument is { Length: > 0 } &&
-								(string.Equals(info.Id, argument, StringComparison.Ordinal) ||
-								 info.Id.StartsWith(argument + ":", StringComparison.Ordinal)))
+								(string.Equals(entry.Model.Id, argument, StringComparison.Ordinal) ||
+								 entry.Model.Id.StartsWith(argument + ":", StringComparison.Ordinal)))
 							{
 								session.SetModel(llamaModel);
-								error.WriteLine($"当前模型 → llama.cpp/{info.Id}");
+								error.WriteLine($"当前模型 → llama.cpp/{entry.Model.Id}");
 							}
 						}
 					}
@@ -2324,11 +2352,13 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 						case "refresh":
 						{
 							var models = await LlamaRouter.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-							Register(models, select: false);
+							await RegisterAsync(models, select: false).ConfigureAwait(false);
 							error.WriteLine($"llama.cpp router: {LlamaRouter.BaseUrl}（{models.Count} 个模型）");
-							foreach (var item in models)
+							foreach (var entry in LlamaRouter.Classify(models))
 							{
-								error.WriteLine($"  {item.Id}  [{item.Status}]{(item.Name is { Length: > 0 } name ? $"  {name}" : string.Empty)}");
+								var name = entry.Model.Name is { Length: > 0 } value ? $"  {value}" : string.Empty;
+								var label = entry.Label is { Length: > 0 } tag ? $"  {tag}" : string.Empty;
+								error.WriteLine($"  {entry.Model.Id}  [{entry.Model.Status}]{label}{name}");
 							}
 
 							error.WriteLine("用法：/llama load|unload|download <id>、/llama search <query>、/llama details <repo>、/llama list");
@@ -2345,7 +2375,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 							await LlamaRouter.LoadAsync(argument, cancellationToken: cancellationToken).ConfigureAwait(false);
 							var models = await LlamaRouter.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-							Register(models, select: true);
+							await RegisterAsync(models, select: true).ConfigureAwait(false);
 							error.WriteLine($"llama.cpp load: {argument}");
 							break;
 						}
@@ -2459,7 +2489,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 								}
 							}
 
-							Register(models, select: true);
+							await RegisterAsync(models, select: true).ConfigureAwait(false);
 							if (models.Any(model => model.Status is "loaded" or "sleeping" && model.Id.StartsWith(repository, StringComparison.Ordinal)))
 							{
 								error.WriteLine($"已下载 {requested}");

@@ -32,6 +32,9 @@ public sealed record CodeModeHost
 	public Func<CodeModeModelCall, CancellationToken, Task<CodeModeModelCallResult>>? ModelCall { get; init; }
 
 	public Func<string, IReadOnlyList<string>>? Guidelines { get; init; }
+
+	/// 仍在连接、脚本可以按名字等待的命名空间。
+	public Func<IReadOnlyList<CodeModeNamespace>>? PendingNamespaces { get; init; }
 }
 
 /// 原生 <c>codemode</c> 工具：模型写 JavaScript，在 Jint 沙箱里调用其它工具。
@@ -53,20 +56,17 @@ public static class CodeModeTool
 
 	private const int CharsPerToken = 4;
 
-	public const int DefaultInlineBudget = 3000;
-
 	public static readonly TimeSpan DefaultTimeout = Timeout.InfiniteTimeSpan;
 
+	/// pi 的 CODEMODE_DESCRIPTION：每个会话都一样。工具清单在系统提示的 `codemode` 章节里，
+	/// 这段只说脚本环境与 `api()`；宿主再追加自己的扩展（models、图片落盘）。
 	private const string DescriptionIntro =
-		"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a restricted sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\n" +
-		"- `await tools.<name>({ ...args })` resolves to a string (JSON text for structured results), and rejects with an Error when the call fails. Calls still running when the script ends are cancelled.\n" +
-		"- Optional first line: `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`";
+		"Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`: the tools you are offered, and the tools and namespaces in the `codemode` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Only what you `return` or `text()` comes back, so filter, join and count inside the script.\n" +
+		"Before first use, `return await api(...)` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or `{ query: \"what you want to do\", namespace? }` to search. Ask for everything you need in one call; \"…\" marks text cut short.\n" +
+		"Also: `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, an optional first line `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`.";
 
 	private const string DescriptionGlobalsTools =
-		"Globals:\n" +
-		"- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\n" +
-		"- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\n" +
-		"- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find unlisted tools, such as MCP tools.";
+		"`image()` also saves the image to a temp file and the result names its path. `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: legacy discovery, kept for scripts written before `api()`.";
 
 	private const string DescriptionGlobalsModels =
 		"- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)`, and `models.getModelOfType(type, provider, id)` read the model catalog; type is `chat`, `image`, or `classifier`.";
@@ -82,12 +82,9 @@ public static class CodeModeTool
 		ExecuteTool = static (name, _, _, _, _) => throw new InvalidOperationException($"Tool \"{name}\" is not available in this script"),
 	});
 
-	/// 构建绑定到会话的工具。<paramref name="declaredTools"/> 是写进描述的工具有集（默认取
-	/// <see cref="CodeModeHost.Tools"/>）；执行时始终以宿主当前的工具集为准。
-	public static BuiltinTool Create(
-		CodeModeHost host,
-		IReadOnlyList<AgentTool>? declaredTools = null,
-		int? inlineBudget = null)
+	/// 构建绑定到会话的工具。工具清单不写进描述，模型从系统提示的 <c>codemode</c> 章节读取；
+	/// 执行时以宿主当前的工具集为准。
+	public static BuiltinTool Create(CodeModeHost host)
 	{
 		ArgumentNullException.ThrowIfNull(host);
 
@@ -98,12 +95,7 @@ public static class CodeModeTool
 				Label = Name,
 				// 脚本里的嵌套调用走同一条守卫：未标记只读的工具在计划模式下仍会被拒。
 				PlanAccess = ToolPlanAccess.Allowed,
-				Description = CreateDescription(
-					declaredTools ?? host.Tools(),
-					host.Models is not null,
-					inlineBudget,
-					host.Guidelines,
-					host.ModelCall is not null),
+				Description = CreateDescription(host.Models is not null, host.ModelCall is not null),
 				Parameters = new JsonObject
 				{
 					["type"] = "object",
@@ -123,125 +115,11 @@ public static class CodeModeTool
 			Guidelines);
 	}
 
-	public static string CreateDescription(
-		IReadOnlyList<AgentTool> tools,
-		bool models = true,
-		int? inlineBudget = null,
-		Func<string, IReadOnlyList<string>>? guidelines = null,
-		bool modelCalls = false)
+	public static string CreateDescription(bool models = true, bool modelCalls = false)
 	{
-		var callable = CallableTools(tools);
 		var globals = models ? $"{DescriptionGlobalsTools}\n{DescriptionGlobalsModels}" : DescriptionGlobalsTools;
 		if (modelCalls) globals = $"{globals}\n{DescriptionGlobalsModelCalls}";
-		var sections = new List<string> { DescriptionIntro, globals };
-		if (callable.Count == 0) return string.Join("\n\n", sections);
-
-		var budget = (inlineBudget ?? DefaultInlineBudget) * CharsPerToken;
-		var entries = callable
-			.Select(tool =>
-			{
-				var section = RenderToolSection(tool, guidelines);
-				return new CatalogEntry(tool.Name, tool.Namespace, tool.NamespaceDescription, section, (section.Length + CharsPerToken - 1) / CharsPerToken);
-			})
-			.ToList();
-
-		// 与 pi 一致的目录分组：无命名空间的工具在前，其余按名字；每个组只列预算内最便宜的工具。
-		var groups = new List<CatalogGroup>();
-		var byNamespace = new Dictionary<string, CatalogGroup>(StringComparer.Ordinal);
-		foreach (var entry in entries)
-		{
-			var key = entry.Namespace ?? string.Empty;
-			if (!byNamespace.TryGetValue(key, out var group))
-			{
-				group = new CatalogGroup(entry.Namespace, entry.NamespaceDescription);
-				byNamespace[key] = group;
-				groups.Add(group);
-			}
-
-			group.Entries.Add(entry);
-		}
-
-		groups = [.. groups.OrderBy(static group => group.Namespace is null ? 0 : 1).ThenBy(static group => group.Namespace, StringComparer.Ordinal)];
-		var shown = SelectCatalog(groups, budget);
-
-		var toolSections = new List<string> { "Nested tools:" };
-		foreach (var group in groups)
-		{
-			var visible = group.Entries.Where(entry => shown.Contains(entry.Name)).ToList();
-			if (group.Namespace is not null)
-			{
-				var listing = visible.Count == group.Entries.Count
-					? string.Empty
-					: visible.Count == 0 ? " (tools not listed)" : " (some tools not listed)";
-				var heading = $"## {group.Namespace}{listing}";
-				if (!string.IsNullOrWhiteSpace(group.Description))
-				{
-					heading += $"\n{group.Description.Trim()}";
-				}
-
-				toolSections.Add(heading);
-			}
-
-			foreach (var entry in visible)
-			{
-				toolSections.Add(entry.Section);
-			}
-		}
-
-		sections.Add(string.Join("\n\n", toolSections));
-		return string.Join("\n\n", sections);
-	}
-
-	private sealed record CatalogEntry(string Name, string? Namespace, string? NamespaceDescription, string Section, int Cost);
-
-	private sealed record CatalogGroup(string? Namespace, string? Description)
-	{
-		public List<CatalogEntry> Entries { get; } = [];
-	}
-
-	/// 预算选择（pi 的 selectCatalog）：每轮让各组放入最便宜且放得下的工具，放不下的组本轮退出。
-	/// 每个命名空间先有代表，再逐步补全。
-	private static HashSet<string> SelectCatalog(IReadOnlyList<CatalogGroup> groups, int budget)
-	{
-		var queues = groups
-			.Select(group => new Queue<CatalogEntry>(group.Entries.OrderBy(static entry => entry.Cost)))
-			.ToList();
-		var shown = new HashSet<string>(StringComparer.Ordinal);
-		var remaining = budget;
-		var active = queues.Where(static queue => queue.Count > 0).ToList();
-		while (active.Count > 0)
-		{
-			var next = new List<Queue<CatalogEntry>>();
-			foreach (var queue in active)
-			{
-				var entry = queue.Peek();
-				if (entry.Cost > remaining) continue;
-
-				remaining -= entry.Cost;
-				shown.Add(entry.Name);
-				queue.Dequeue();
-				if (queue.Count > 0) next.Add(queue);
-			}
-
-			active = next;
-		}
-
-		return shown;
-	}
-
-	private static string RenderToolSection(AgentTool tool, Func<string, IReadOnlyList<string>>? guidelines)
-	{
-		var identifier = CodeModeIdentifier.ToIdentifier(tool.Name);
-		var heading = identifier == tool.Name
-			? $"### `{identifier}`"
-			: $"### `{identifier}` (`{tool.Name}`)";
-
-		var declaration = new CodeModeToolDeclaration(
-			tool.Name,
-			AppendGuidelines(tool.Description, guidelines?.Invoke(tool.Name)),
-			tool.Parameters,
-			tool.OutputSchema);
-		return $"{heading}\n{declaration.RenderSample().Trim()}";
+		return $"{DescriptionIntro}\n\n{globals}";
 	}
 
 	public static string RenderDeclaration(AgentTool tool, IReadOnlyList<string>? guidelines = null) =>
@@ -251,7 +129,7 @@ public static class CodeModeTool
 			tool.Parameters,
 			tool.OutputSchema).RenderSample();
 
-	private static string AppendGuidelines(string description, IReadOnlyList<string>? guidelines)
+	internal static string AppendGuidelines(string description, IReadOnlyList<string>? guidelines)
 	{
 		if (guidelines is not { Count: > 0 }) return description;
 		var bullets = string.Join(
@@ -294,10 +172,22 @@ public static class CodeModeTool
 		// 消息快照每次执行取一份，全部嵌套调用复用（pi 把同一段会话记录传给所有嵌套上下文）。
 		var messages = host.Messages?.Invoke();
 		var sandboxTools = new List<JsCodeModeTool>(callable.Count);
-		foreach (var tool in callable)
+		var sandboxByName = new Dictionary<string, JsCodeModeTool>(StringComparer.Ordinal);
+		var sandboxGate = new object();
+		// MCP 工具可能在脚本运行中才连上：按名字第一次用到时再转换，结果缓存复用。
+		JsCodeModeTool Convert(AgentTool tool)
 		{
-			sandboxTools.Add(ToSandboxTool(tool, host, calls, invocation.ToolCallId, publish, messages));
+			lock (sandboxGate)
+			{
+				if (sandboxByName.TryGetValue(tool.Name, out var existing)) return existing;
+				var mapped = ToSandboxTool(tool, host, calls, invocation.ToolCallId, publish, messages);
+				sandboxByName[tool.Name] = mapped;
+				sandboxTools.Add(mapped);
+				return mapped;
+			}
 		}
+
+		foreach (var tool in callable) Convert(tool);
 
 		var timeout = sourceOptions.TimeoutMs is { } timeoutMs
 			? TimeSpan.FromMilliseconds(timeoutMs)
@@ -306,6 +196,10 @@ public static class CodeModeTool
 		var sandbox = new CodeModeSandbox(new CodeModeSandboxOptions
 		{
 			Tools = sandboxTools,
+			// 快照只用于构造；执行中每次取当前工具集，pending 命名空间才能等到刚连上的工具。
+			ToolsProvider = () => [.. CallableTools(host.Tools()).Select(Convert)],
+			PendingNamespaces = host.PendingNamespaces?.Invoke() ?? [],
+			PendingNamespacesProvider = host.PendingNamespaces,
 			Timeout = timeout,
 			Models = host.Models,
 			ModelCall = host.ModelCall,
@@ -421,8 +315,8 @@ public static class CodeModeTool
 		Action? publish,
 		IReadOnlyList<Message>? messages)
 	{
-		// 样例只渲染一次：Description（ALL_TOOLS/describeTool 返回的声明）与
-		// SearchDescription（检索语料用的原始描述）分开，避免样例套样例。
+		// Description 保存原始说明（附工具指南），发现函数按需渲染成声明；
+		// SearchDescription 是检索语料用的原始描述，避免把渲染结果再喂给检索。
 		var declaration = new JsCodeModeTool
 		{
 			Name = tool.Name,
@@ -438,7 +332,6 @@ public static class CodeModeTool
 		};
 		return declaration with
 		{
-			Description = CodeModeDeclarations.RenderSample(declaration),
 			SearchDescription = tool.Description,
 			Execute = async (arguments, cancellationToken) =>
 			{

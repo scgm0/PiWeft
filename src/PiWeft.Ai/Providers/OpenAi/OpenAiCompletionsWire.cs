@@ -34,9 +34,28 @@ internal static class OpenAiCompletionsWire
 			writer.WriteNumber("temperature", temperature);
 		}
 
-		if (reasoningEffort is not null && ModelCompat.FlagOr(model, "supportsReasoningEffort", true))
+		if (reasoningEffort is not null && ModelCompat.FlagOr(model, "supportsReasoningEffort", true) &&
+			!string.Equals(ModelCompat.Text(model, "thinkingFormat"), "qwen", StringComparison.Ordinal))
 		{
 			writer.WriteString("reasoning_effort", reasoningEffort);
+		}
+
+		// Qwen Token Plan 一类网关用 enable_thinking 开关，强度仍走 reasoning_effort。
+		if (string.Equals(ModelCompat.Text(model, "thinkingFormat"), "qwen", StringComparison.Ordinal) && model.Reasoning)
+		{
+			var thinkingOn = reasoningEffort is not null;
+			writer.WriteBoolean("enable_thinking", thinkingOn);
+			if (thinkingOn && ModelCompat.FlagOr(model, "supportsReasoningEffort", true))
+			{
+				writer.WriteString("reasoning_effort", reasoningEffort);
+			}
+		}
+
+		// 只有开关、没有强度档的模型用一个预算字段限制思考长度，避免吃掉整个输出额度。
+		if (reasoningEffort is not null && ThinkingTokenBudgetField(model) is { Length: > 0 } budgetField &&
+			ThinkingBudget(model, options, maxTokens) is { } budget)
+		{
+			writer.WriteNumber(budgetField, budget);
 		}
 
 		if (thinkingMode is not null)
@@ -73,6 +92,15 @@ internal static class OpenAiCompletionsWire
 		{
 			writer.WritePropertyName("chat_template_args");
 			chatTemplateArgs.WriteTo(writer);
+		}
+
+		// llama.cpp 1.9 起的模板：llama.cpp 报出的 reasoning_effort_levels 决定可选档位，
+		// 实际值走 chat_template_kwargs（与 llama-ui 一致），顶层 reasoning_effort 只负责关。
+		if (string.Equals(ModelCompat.Text(model, "thinkingFormat"), "chat-template", StringComparison.Ordinal) &&
+			ResolveChatTemplateKwargs(model, options, maxTokens, reasoningEffort is not null) is { } chatTemplateKwargs)
+		{
+			writer.WritePropertyName("chat_template_kwargs");
+			chatTemplateKwargs.WriteTo(writer);
 		}
 
 		// OpenRouter 上的 Anthropic 模型能接受 anthropic 风格的 cache_control：透传断点才有缓存读折扣。
@@ -620,6 +648,82 @@ internal static class OpenAiCompletionsWire
 
 		return resolved.Count > 0 ? resolved : null;
 	}
+
+	/// <c>compat.chatTemplateKwargs</c> 同样支持 <c>$var</c>；<c>thinking.effort</c> 取映射后的档位，
+	/// 关闭且映射没给值时省略该项。
+	private static JsonObject? ResolveChatTemplateKwargs(
+		Model model,
+		StreamOptions options,
+		int? maxTokens,
+		bool thinkingEnabled)
+	{
+		if (model.Compat?["chatTemplateKwargs"] is not JsonObject templateKwargs)
+		{
+			return null;
+		}
+
+		var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
+		var mappedEffort = model.ThinkingLevelMap?.TryGetValue(level, out var mapped) == true ? mapped : level;
+		var budget = ThinkingBudget(model, options, maxTokens);
+		var resolved = new JsonObject();
+		foreach (var (key, value) in templateKwargs)
+		{
+			if (value is JsonObject spec)
+			{
+				if (!thinkingEnabled && spec["omitWhenOff"] is JsonValue omit && omit.TryGetValue<bool>(out var omitWhenOff) && omitWhenOff)
+				{
+					continue;
+				}
+
+				var varName = spec["$var"] is JsonValue varValue && varValue.TryGetValue<string>(out var name) ? name : null;
+				if (varName is not null)
+				{
+					if (string.Equals(varName, "thinking.enabled", StringComparison.Ordinal))
+					{
+						resolved[key] = thinkingEnabled;
+						continue;
+					}
+
+					if (string.Equals(varName, "thinking.budget", StringComparison.Ordinal) && budget is { } capped)
+					{
+						resolved[key] = capped;
+						continue;
+					}
+
+					if (string.Equals(varName, "thinking.effort", StringComparison.Ordinal) && mappedEffort is not null)
+					{
+						resolved[key] = mappedEffort;
+						continue;
+					}
+
+					continue;
+				}
+			}
+
+			resolved[key] = value?.DeepClone();
+		}
+
+		return resolved.Count > 0 ? resolved : null;
+	}
+
+	/// 思考档对应的预算，按 maxTokens 留下答话空间。没有开启思考时返回 null。
+	private static int? ThinkingBudget(Model model, StreamOptions options, int? maxTokens)
+	{
+		var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
+		if (string.Equals(level, ThinkingLevels.Off, StringComparison.Ordinal)) return null;
+		var budget = options.ThinkingBudgets?.TryGetValue(level, out var custom) == true && custom > 0
+			? custom
+			: Anthropic.AnthropicProvider.BudgetFor(level, options.ThinkingBudgets);
+		var ceiling = maxTokens ?? model.MaxTokens;
+		var clamped = Math.Min(budget, Math.Max(0, ceiling - 1024));
+		return clamped > 0 ? clamped : null;
+	}
+
+	/// <c>thinkingTokenBudgetField</c> 或旧布尔键 <c>supportsThinkingTokenBudget</c> 指定的预算字段。
+	private static string? ThinkingTokenBudgetField(Model model) =>
+		ModelCompat.Text(model, "thinkingTokenBudgetField") is { Length: > 0 } field
+			? field
+			: ModelCompat.FlagOr(model, "supportsThinkingTokenBudget", false) ? "thinking_token_budget" : null;
 
 	internal static bool UsesMaxCompletionTokens(Model model) =>
 		ModelCompat.Text(model, "maxTokensField") is { Length: > 0 } field

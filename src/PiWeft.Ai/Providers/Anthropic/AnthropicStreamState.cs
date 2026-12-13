@@ -11,6 +11,8 @@ internal sealed class AnthropicStreamState
 {
 	private readonly Model _model;
 	private readonly AssistantMessageEventStream _stream;
+	private readonly IReadOnlyList<Tool>? _tools;
+	private readonly bool _claudeCodeToolNames;
 	private readonly List<ContentBlock> _content = [];
 
 	private readonly StringBuilder _text = new();
@@ -36,10 +38,17 @@ internal sealed class AnthropicStreamState
 	private bool _started;
 	private bool _finished;
 
-	public AnthropicStreamState(Model model, AssistantMessageEventStream stream, long startedAt)
+	public AnthropicStreamState(
+		Model model,
+		AssistantMessageEventStream stream,
+		long startedAt,
+		IReadOnlyList<Tool>? tools = null,
+		bool claudeCodeToolNames = false)
 	{
 		_model = model;
 		_stream = stream;
+		_tools = tools;
+		_claudeCodeToolNames = claudeCodeToolNames;
 		_partial = new AssistantMessage
 		{
 			Api = AnthropicProvider.ApiId,
@@ -179,7 +188,9 @@ internal sealed class AnthropicStreamState
 				_content.Add(new ToolCall
 				{
 					Id = GetString(block, "id") ?? string.Empty,
-					Name = GetString(block, "name") ?? string.Empty,
+					Name = _claudeCodeToolNames
+						? ClaudeCodeNames.FromClaudeCodeName(GetString(block, "name") ?? string.Empty, _tools)
+						: GetString(block, "name") ?? string.Empty,
 					Arguments = ReadObject(block, "input"),
 				});
 				Push(new ToolCallStartEvent { ContentIndex = _index, Partial = Snapshot() });

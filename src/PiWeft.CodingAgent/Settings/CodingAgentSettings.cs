@@ -1513,7 +1513,7 @@ public sealed record CodingAgentSettings
 
 public sealed record CodemodeSettings
 {
-	public const int DefaultInlineBudget = 3000;
+	public const int DefaultInlineBudget = 0;
 
 	public string Mode { get; init; } = "on";
 

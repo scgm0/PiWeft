@@ -6,6 +6,7 @@ using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Tools;
 using Xunit;
+using JsCodeModeTool = PiWeft.JavaScript.CodeModeTool;
 
 namespace PiWeft.CodingAgent.Tests;
 
@@ -84,6 +85,11 @@ public sealed class CodeModeToolTests : IDisposable
 			Label = "late_tool",
 			Description = "A tool that appeared later",
 			Parameters = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+			OutputSchema = new JsonObject
+			{
+				["type"] = "object",
+				["properties"] = new JsonObject { ["value"] = new JsonObject { ["type"] = "string" } },
+			},
 			Execute = static _ => Task.FromResult(AgentToolResult.Text("ok")),
 		};
 
@@ -96,9 +102,20 @@ public sealed class CodeModeToolTests : IDisposable
 
 		// 但它们的声明里会说明怎么从脚本调用，且重复 SetTools 不会叠加。
 		var lateTool = session.DeclaredTools.Single(static tool => tool.Name == "late_tool");
-		Assert.Contains("Codemode: `tools.late_tool(args)` resolves to a string.", lateTool.Description);
+		Assert.Contains("Codemode: `tools.late_tool(args)` resolves to an object.", lateTool.Description);
 		Assert.Equal(1, CountOccurrences(lateTool.Description, "Codemode: `tools."));
 	}
+
+	private static string? JsSection(IReadOnlyList<JsCodeModeTool> tools, int budgetTokens) =>
+		PiWeft.JavaScript.CodeModeDiscovery.Section(tools, [], budgetTokens);
+
+	private static JsCodeModeTool JsTool(string name, string description) => new()
+	{
+		Name = name,
+		Description = description,
+		InputSchema = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+		Execute = static (_, _) => Task.FromResult<JsonNode?>(null),
+	};
 
 	private static int CountOccurrences(string text, string value) =>
 		text.Split(value, StringSplitOptions.None).Length - 1;
@@ -110,9 +127,11 @@ public sealed class CodeModeToolTests : IDisposable
 		using var session = CreateSession(settings: settings);
 
 		var codemode = session.Tools.Single(static tool => tool.Name == CodeModeTool.Name);
-		Assert.Contains("### `read`", codemode.Description);
-		Assert.Contains("- Use read to examine files instead of cat or sed.", codemode.Description);
-		Assert.DoesNotContain("### `codemode`", codemode.Description);
+		Assert.DoesNotContain("### `read`", codemode.Description);
+		var system = session.CurrentSystemPrompt;
+		Assert.Contains("### `read`", system);
+		Assert.Contains("- Use read to examine files instead of cat or sed.", system);
+		Assert.DoesNotContain("### `codemode`", system);
 
 		// mode=only：直接工具只给脚本，不声明给模型；codemode 自身仍然声明。
 		Assert.Contains(session.DeclaredTools, static tool => tool.Name == CodeModeTool.Name);
@@ -121,16 +140,14 @@ public sealed class CodeModeToolTests : IDisposable
 	}
 
 	[Fact]
-	public void Description_ListsCallableToolsButNotCodemode()
+	public void Description_IsStaticAndPointsAtTheCodemodeSection()
 	{
-		var read = FileTools.Read(_root);
-		var description = CodeModeTool.CreateDescription([read, FileTools.Write(_root)]);
+		var description = CodeModeTool.CreateDescription();
 
-		Assert.Contains("Run JavaScript that calls other tools", description);
-		Assert.Contains("### `read`", description);
-		Assert.Contains("read(args:", description);
-		Assert.Contains("ALL_TOOLS", description);
-		Assert.DoesNotContain("### `codemode`", description);
+		Assert.Contains("Run JavaScript in a sandbox", description);
+		Assert.Contains("await api(", description);
+		Assert.DoesNotContain("### `", description);
+		Assert.DoesNotContain("Nested tools:", description);
 	}
 
 	[Fact]
@@ -179,37 +196,43 @@ public sealed class CodeModeToolTests : IDisposable
 	}
 
 	[Fact]
-	public void Description_GroupsToolsByNamespace()
+	public void Section_GroupsToolsByNamespace()
 	{
-		var read = FileTools.Read(_root);
-		var docs = DiscoveryTool("docs_search", ToolExposure.Direct, "Search the docs") with
-		{
-			Namespace = "mcp__docs",
-			NamespaceDescription = "Docs server",
-		};
+		var section = JsSection(
+			[
+				JsTool("read", description: "Read a file"),
+				JsTool("docs_search", description: "Search the docs") with
+				{
+					Namespace = "mcp__docs",
+					NamespaceDescription = "Docs server",
+				},
+			],
+			budgetTokens: 3000);
 
-		var description = CodeModeTool.CreateDescription([read, docs], inlineBudget: 3000);
-
-		Assert.Contains("## mcp__docs\nDocs server", description);
-		Assert.Contains("### `docs_search`", description);
+		Assert.NotNull(section);
+		Assert.Contains("- mcp__docs: Docs server", section);
+		Assert.Contains("### `docs_search`", section);
 		Assert.True(
-			description.IndexOf("### `read`", StringComparison.Ordinal)
-			< description.IndexOf("## mcp__docs", StringComparison.Ordinal));
+			section.IndexOf("### `read`", StringComparison.Ordinal)
+			< section.IndexOf("- mcp__docs", StringComparison.Ordinal));
 	}
 
 	[Fact]
-	public void Description_LabelsNamespacesWhoseToolsDoNotFitTheBudget()
+	public void Section_ListsNamespaceNamesWhenDeclarationsDoNotFitTheBudget()
 	{
-		var docs = DiscoveryTool("docs_search", ToolExposure.Direct, "Search the docs") with
-		{
-			Namespace = "mcp__docs",
-			NamespaceDescription = "Docs server",
-		};
+		var section = JsSection(
+			[
+				JsTool("docs_search", description: "Search the docs") with
+				{
+					Namespace = "mcp__docs",
+					NamespaceDescription = "Docs server",
+				},
+			],
+			budgetTokens: 0);
 
-		var description = CodeModeTool.CreateDescription([docs], inlineBudget: 1);
-
-		Assert.Contains("## mcp__docs (tools not listed)", description);
-		Assert.DoesNotContain("### `docs_search`", description);
+		Assert.NotNull(section);
+		Assert.Contains("- mcp__docs: Docs server", section);
+		Assert.DoesNotContain("### `docs_search`", section);
 	}
 
 	[Fact]
@@ -646,12 +669,10 @@ public sealed class CodeModeToolTests : IDisposable
 	}
 
 	[Fact]
-	public void Description_AppendsToolGuidelines()
+	public void RenderDeclaration_AppendsToolGuidelines()
 	{
 		var read = FileTools.Read(_root);
-		var description = CodeModeTool.CreateDescription(
-			[read],
-			guidelines: static _ => ["Prefer read over cat."]);
+		var description = CodeModeTool.RenderDeclaration(read, ["Prefer read over cat."]);
 
 		Assert.Contains("- Prefer read over cat.", description);
 	}
@@ -722,7 +743,9 @@ public sealed class CodeModeToolTests : IDisposable
 
 		Assert.Contains(session.Tools, static tool => tool.Name == "script_only");
 		Assert.DoesNotContain(session.DeclaredTools, static tool => tool.Name == "script_only");
-		Assert.Contains("### `script_only`", codemode.Description);
+		// inlineBudget 默认 0：章节只列名字，不贴声明。
+		Assert.Contains("Tools scripts can call:", session.CurrentSystemPrompt);
+		Assert.Contains("script_only", session.CurrentSystemPrompt);
 
 		var result = await codemode.Execute(Invoke(CodeModeTool.Name, """
 			return await tools.script_only({});

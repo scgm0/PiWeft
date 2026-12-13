@@ -99,6 +99,30 @@ public sealed class ModelCatalogStoreTests : IDisposable
 		Assert.Equal(64000, model.ContextWindow);
 	}
 
+	[Fact]
+	public void LoadCached_SkipsRadiusModelsFromAnotherGateway()
+	{
+		File.WriteAllText(Path.Combine(_root, "models-store.json"), """
+			{
+				"providers": {
+					"radius": {
+						"gateway": "https://other.example",
+						"checkedAt": 1,
+						"models": [
+							{ "id": "foreign", "name": "Foreign", "api": "pi-messages", "baseUrl": "https://other.example/v1" }
+						]
+					}
+				}
+			}
+			""");
+
+		var registry = ModelRegistry.LoadDefault();
+		Assert.Equal(0, ModelCatalogStore.LoadCached(registry, _root));
+		Assert.Null(registry.Resolve("radius", "foreign"));
+		// 别的网关的时间戳不能抑制当前网关的刷新。
+		Assert.True(ModelCatalogStore.ShouldRefresh(_root));
+	}
+
 	private sealed class FakeCatalogHandler(string body) : HttpMessageHandler
 	{
 		public List<string?> IfNoneMatch { get; } = [];

@@ -919,4 +919,25 @@ public sealed class ExtensionHostTests : IDisposable
 			Environment.SetEnvironmentVariable("PI_CODING_AGENT_DIR", null);
 		}
 	}
+
+	[Fact]
+	public void PendingNamespacesAreRegistered()
+	{
+		var state = Load("pending.js", """
+			module.exports = function (pi) {
+				pi.registerPendingNamespace({
+					name: "mcp__docs",
+					aliases: ["docs"],
+					description: "Docs server",
+					instructions: "Search first.",
+				});
+			};
+			""");
+
+		var pending = Assert.Single(state.Registration.PendingNamespaces);
+		Assert.Equal("mcp__docs", pending.Name);
+		Assert.Equal(["docs"], pending.Aliases);
+		Assert.Equal("Docs server", pending.Description);
+		Assert.Equal("Search first.", pending.Instructions);
+	}
 }

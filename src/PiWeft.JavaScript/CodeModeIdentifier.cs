@@ -7,6 +7,9 @@ public static class CodeModeIdentifier
 	public static string ToIdentifier(string name)
 	{
 		ArgumentNullException.ThrowIfNull(name);
+		// 绝大多数工具名已经是合法 ASCII 标识符：直接返回原串，省掉逐 rune 扫描与 builder。
+		if (IsAsciiIdentifier(name)) return name;
+
 		var identifier = new System.Text.StringBuilder(name.Length);
 		foreach (var rune in name.EnumerateRunes())
 		{
@@ -17,6 +20,21 @@ public static class CodeModeIdentifier
 		}
 
 		return identifier.Length == 0 ? "_" : identifier.ToString();
+	}
+
+	private static bool IsAsciiIdentifier(string name)
+	{
+		if (name.Length == 0) return false;
+		for (var index = 0; index < name.Length; index++)
+		{
+			var c = name[index];
+			var valid = index == 0
+				? char.IsAsciiLetter(c) || c == '_' || c == '$'
+				: char.IsAsciiLetterOrDigit(c) || c == '_' || c == '$';
+			if (!valid) return false;
+		}
+
+		return true;
 	}
 
 	private static bool IsIdentifierStart(System.Text.Rune rune) =>

@@ -90,6 +90,13 @@ public sealed record Model
 
 	public int MaxTokens { get; init; }
 
+	/// 同一 provider 内的排序权重，越小越优先。0 或缺省与 pi 的默认值相同；llama.cpp 用它把
+	/// preset 与本地模型排在 Hugging Face 缓存副本之前。
+	public int Rank { get; init; }
+
+	/// 模型来源短标签（如 <c>preset</c>、<c>hf cache</c>），参与搜索并显示在模型名后。
+	public string? Label { get; init; }
+
 	// Input 是 init 属性，with 复制会把两个字段一起搬走；引用一变就重算，所以不会取到旧值。
 	private IReadOnlyList<string>? _supportsImagesInput;
 	private bool _supportsImages;

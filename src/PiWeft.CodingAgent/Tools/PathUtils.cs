@@ -7,19 +7,31 @@ public static partial class ToolPaths
 	public static string ResolveToCwd(string path, string cwd)
 	{
 		var expanded = Expand(path);
-		return Path.IsPathRooted(expanded)
+		var resolved = Path.IsPathRooted(expanded)
 			? Path.GetFullPath(expanded)
 			: Path.GetFullPath(Path.Combine(cwd, expanded));
+
+		// pi 1.10 起工具不再剥开头的 @（@types/global.d.ts 是真路径）；桌面端仍会把 @file
+		// 引用原样发给模型，模型复制进工具参数时才能找到文件。只在字面路径不存在、去掉 @ 后
+		// 确实存在时才回退，两边都不中时保留 @，写新文件不误落到别的目录。
+		if (expanded.StartsWith('@') && !Path.Exists(resolved))
+		{
+			var withoutAt = expanded[1..];
+			var candidate = Path.IsPathRooted(withoutAt)
+				? Path.GetFullPath(withoutAt)
+				: Path.GetFullPath(Path.Combine(cwd, withoutAt));
+			if (Path.Exists(candidate))
+			{
+				return candidate;
+			}
+		}
+
+		return resolved;
 	}
 
 	public static string Expand(string path)
 	{
 		var value = path;
-		if (value.StartsWith('@'))
-		{
-			value = value[1..];
-		}
-
 		value = NormalizeUnicodeSpaces(value);
 		value = NormalizeWindowsShellPath(value);
 

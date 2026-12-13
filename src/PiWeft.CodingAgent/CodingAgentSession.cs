@@ -38,6 +38,7 @@ using AskQuestionToolFactory = PiWeft.CodingAgent.Tools.AskQuestionTool;
 
 // `PiWeft.JavaScript` 里也有 CodeModeTool（沙箱侧类型），这里只用工具工厂。
 using CodeModeToolFactory = PiWeft.CodingAgent.Tools.CodeModeTool;
+using JsCodeModeTool = PiWeft.JavaScript.CodeModeTool;
 
 namespace PiWeft.CodingAgent;
 
@@ -306,6 +307,13 @@ public sealed partial class CodingAgentSession : IDisposable
 	private int _estimateCount;
 
 	private IReadOnlyList<BuiltinTool> _fullTools = [];
+	// tool_search 的检索索引：工具集不变时复用。每次查询都重新分词 500 个工具的 schema
+	// 要 ~10 ms、3 MB；缓存后只剩查询词与打分。
+	private IReadOnlyList<(AgentTool Tool, CodeModeSearch.IndexedDocument Indexed)>? _toolSearchIndex;
+	// 仍在连接、脚本可以按名字等待的 MCP 命名空间；由宿主在连接状态变化时更新。
+	private IReadOnlyList<CodeModeNamespace> _pendingCodemodeNamespaces = [];
+	// 扩展用 pi.registerPendingNamespace 声明的命名空间，随扩展加载重建。
+	private IReadOnlyList<CodeModeNamespace> _extensionPendingNamespaces = [];
 	/// 工具名查表：守卫与 codemode 嵌套调用在每次工具调用前都要问一次，别线性扫整张表。
 	private FrozenDictionary<string, AgentTool> _toolsByName = FrozenDictionary<string, AgentTool>.Empty;
 	private FrozenDictionary<string, AgentTool> _callableByName = FrozenDictionary<string, AgentTool>.Empty;
@@ -775,6 +783,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		_sessionOptions = options with { SubagentParent = null };
 		_builtinTools = builtins;
 		_fullTools = builtins;
+		_toolSearchIndex = null;
 		LoadExtensions(options);
 		// 提示词按并表后的工具集构造：扩展注册的工具也要出现在给模型的声明里，
 		// 否则工具能被执行、模型却不知道它存在。
@@ -2730,6 +2739,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 任务板打开就把规则挂到父会话提示词里：只靠工具描述，模型容易把板子当第二套待办而不去建任务。
 		if (Subagents?.Team is not null) Merge()["agent_team"] = TeamBoard.Policy;
 		if (BuildMcpServersSection() is { } mcpServers) Merge()["mcp_servers"] = mcpServers;
+		if (BuildCodemodeSection() is { } codemodeSection) Merge()["codemode"] = codemodeSection;
 
 		dynamic = changed;
 		return _systemPromptSections with
@@ -2738,6 +2748,83 @@ public sealed partial class CodingAgentSession : IDisposable
 			InitialTools = _initialTools,
 			SectionOverrides = overrides,
 		};
+	}
+
+	/// <summary>pi 的 <c>codemode</c> 章节：脚本能调用的工具与命名空间。</summary>
+	private string? BuildCodemodeSection()
+	{
+		if (!_fullTools.Any(static builtin => string.Equals(builtin.Tool.Name, CodeModeToolFactory.Name, StringComparison.Ordinal)))
+		{
+			return null;
+		}
+
+		var only = string.Equals(Settings.Codemode.Mode, "only", StringComparison.Ordinal);
+		var scripts = new List<JsCodeModeTool>();
+		var namespaces = new List<CodeModeNamespace>();
+		var inline = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var builtin in _fullTools)
+		{
+			var tool = builtin.Tool;
+			if (tool.Name is CodeModeToolFactory.Name or ToolSearchName || WorktreeTools.IsName(tool.Name))
+			{
+				continue;
+			}
+
+			if (string.Equals(tool.Exposure, ToolExposure.Hidden, StringComparison.Ordinal)
+				|| string.Equals(tool.Exposure, ToolExposure.ModelOnly, StringComparison.Ordinal)
+				|| (PlanModeEnabled && !PlanMode.IsToolAllowed(tool)))
+			{
+				continue;
+			}
+
+			var direct = string.Equals(tool.Exposure, ToolExposure.Direct, StringComparison.Ordinal);
+			// mode=on：直接声明的工具不重复列在章节里；mode=only：它们不声明给模型，必须列。
+			if (direct && !only)
+			{
+				continue;
+			}
+
+			if (direct) inline.Add(tool.Name);
+			// 预算为 0 且不是 inline 的工具不会贴声明，别为它们拼 guideline 文本。
+			var needsDeclaration = Settings.Codemode.InlineBudget > 0 || inline.Contains(tool.Name);
+
+			// deferred 工具等 tool_search 加载：只列命名空间，不列工具名。
+			if (string.Equals(tool.Exposure, ToolExposure.Deferred, StringComparison.Ordinal))
+			{
+				if (tool.Namespace is { Length: > 0 } deferredNamespace)
+				{
+					namespaces.Add(new CodeModeNamespace
+					{
+						Name = deferredNamespace,
+						Aliases = tool.NamespaceAliases,
+						Description = tool.NamespaceDescription,
+						Instructions = tool.NamespaceInstructions,
+					});
+				}
+
+				continue;
+			}
+
+			scripts.Add(new JsCodeModeTool
+			{
+				Name = tool.Name,
+				Description = needsDeclaration
+					? CodeModeToolFactory.AppendGuidelines(
+						tool.Description,
+						_guidelinesByName.TryGetValue(tool.Name, out var guidelines) ? guidelines : null)
+					: tool.Description,
+				InputSchema = tool.Parameters,
+				OutputSchema = tool.OutputSchema,
+				Namespace = tool.Namespace,
+				NamespaceAliases = tool.NamespaceAliases,
+				NamespaceDescription = tool.NamespaceDescription,
+				NamespaceInstructions = tool.NamespaceInstructions,
+				Execute = static (_, _) => Task.FromResult<JsonNode?>(null),
+			});
+		}
+
+		namespaces.AddRange(AllPendingNamespaces());
+		return CodeModeDiscovery.Section(scripts, namespaces, Settings.Codemode.InlineBudget, inline);
 	}
 
 	/// 与 pi 的 <c>mcp_servers</c> 章节对齐：列出工具没有直接声明给模型的 MCP 服务器，
@@ -2827,7 +2914,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	/// 摘要只取第一行：配置里的 description 与服务器 initialize 的 instructions 都可能是多段文字，
-	/// 整段塞进系统提示会把章节预算吃掉。
+	/// 整段塞进系统提示会把章节预算吃掉。以冒号结尾的标题行（<c>Azure MCP server usage rules:</c>）
+	/// 不提供信息，跳过它取下一条；与 pi 的 <c>mcpServerSummary</c> 同口径。
 	private static string? FirstLine(string? text)
 	{
 		if (string.IsNullOrWhiteSpace(text))
@@ -2835,9 +2923,18 @@ public sealed partial class CodingAgentSession : IDisposable
 			return null;
 		}
 
-		var line = text.AsSpan().Trim();
-		var newline = line.IndexOf('\n');
-		return (newline < 0 ? line : line[..newline]).TrimEnd().ToString();
+		string? first = null;
+		foreach (var raw in text.Split('\n'))
+		{
+			var line = raw.Trim();
+			first ??= line;
+			if (line.Length > 0 && !line.EndsWith(':'))
+			{
+				return line;
+			}
+		}
+
+		return first;
 	}
 
 	private sealed record McpNamespaceInfo(string? Description, string? Instructions, bool Deferred, bool Codemode);
@@ -2997,7 +3094,22 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_fullTools = merged;
+		_toolSearchIndex = null;
+		_extensionPendingNamespaces =
+		[
+			.. host.PendingNamespaces.Select(static pending => new CodeModeNamespace
+			{
+				Name = pending.Name,
+				Aliases = pending.Aliases,
+				Description = pending.Description,
+				Instructions = pending.Instructions,
+				Pending = true,
+			}),
+		];
 	}
+
+	private IReadOnlyList<CodeModeNamespace> AllPendingNamespaces() =>
+		[.. _extensionPendingNamespaces, .. _pendingCodemodeNamespaces];
 
 	/// 工具调用前置钩子的公开缝：计划模式、扩展 tool_call 与安全门都在这里按顺序生效。
 	/// 宿主（RPC / 桌面）也可以直接作为 <c>BeforeToolCall</c> 选项注入自己的钩子。
@@ -3087,22 +3199,23 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		var rebuilt = _fullTools.ToList();
-		rebuilt[index] = CreateCodeModeTool(tools);
+		rebuilt[index] = CreateCodeModeTool();
 		_fullTools = rebuilt;
+		_toolSearchIndex = null;
 		if (applyTools)
 		{
 			ApplyTools(rebindCodeMode: false);
 		}
 	}
 
-	private BuiltinTool CreateCodeModeTool(IReadOnlyList<AgentTool> tools) => CodeModeToolFactory.Create(
+	private BuiltinTool CreateCodeModeTool() => CodeModeToolFactory.Create(
 		new CodeModeHost
 		{
 			// 执行时用代理当前的工具集（MCP 刷新/计划模式之后仍然正确）。
 			// 副本切换会重建工具集，只允许模型直接调用，脚本里看不到。
 			Tools = () =>
 			{
-				var current = _agent?.Tools ?? tools;
+				var current = _agent?.Tools ?? [];
 				// 没有副本工具时直接返回原列表，避免每次执行脚本都分配一份新数组。
 				return current.Any(static tool => WorktreeTools.IsName(tool.Name))
 					? [.. current.Where(static tool => !WorktreeTools.IsName(tool.Name))]
@@ -3116,27 +3229,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			Guidelines = ToolGuidelines,
 			// 嵌套调用的钩子上下文复用同一份消息快照，避免每次工具调用拷贝整段会话记录。
 			Messages = () => [.. _agent.Messages],
-		},
-		declaredTools: CodemodeDescribedTools(tools),
-		inlineBudget: Settings.Codemode.InlineBudget);
-
-	/// codemode 描述里列出的工具。pi 的 mode=on 只列 <c>codemode</c> exposure 的工具：已经直接
-	/// 声明给模型的工具不再重复一遍（它们的描述里会加上怎么从脚本调用），deferred 留给
-	/// <c>tool_search</c>。mode=only 额外列出 direct 工具。
-	private IReadOnlyList<AgentTool> CodemodeDescribedTools(IReadOnlyList<AgentTool> tools)
-	{
-		var only = string.Equals(Settings.Codemode.Mode, "only", StringComparison.Ordinal);
-		return
-		[
-			.. tools.Where(tool =>
-				!string.Equals(tool.Name, CodeModeToolFactory.Name, StringComparison.Ordinal)
-				&& !string.Equals(tool.Name, ToolSearchName, StringComparison.Ordinal)
-				&& !WorktreeTools.IsName(tool.Name)
-				&& !string.Equals(tool.Exposure, ToolExposure.Hidden, StringComparison.Ordinal)
-				&& (string.Equals(tool.Exposure, ToolExposure.Codemode, StringComparison.Ordinal)
-					|| (only && !string.Equals(tool.Exposure, ToolExposure.Deferred, StringComparison.Ordinal)))),
-		];
-	}
+			PendingNamespaces = AllPendingNamespaces,
+		});
 
 	private HashSet<string> LoadedToolNames()
 	{
@@ -3172,6 +3266,33 @@ public sealed partial class CodingAgentSession : IDisposable
 		Execute = SearchToolsAsync,
 	};
 
+	/// tool_search 的语料随 <c>_fullTools</c> 重建；查询时只按声明/加载/计划模式过滤。
+	private IReadOnlyList<(AgentTool Tool, CodeModeSearch.IndexedDocument Indexed)> ToolSearchIndex()
+	{
+		if (_toolSearchIndex is { } cached) return cached;
+		var fullTools = _fullTools;
+		var index = new List<(AgentTool, CodeModeSearch.IndexedDocument)>(fullTools.Count);
+		foreach (var builtin in fullTools)
+		{
+			var tool = builtin.Tool;
+			// hidden/direct 永远不会进 tool_search 候选，别为它们分词。
+			if (!IsDiscoveryExposure(tool.Exposure)) continue;
+			var document = CodeModeSearch.CreateToolSearchDocument(
+				tool.Name,
+				tool.Description,
+				tool.Parameters,
+				namespaceText: string.Join(
+					" ",
+					new[] { tool.Namespace, tool.NamespaceDescription, tool.NamespaceInstructions }
+						.Where(static part => !string.IsNullOrWhiteSpace(part))));
+			index.Add((tool, CodeModeSearch.Index(document)));
+		}
+
+		// 构建期间工具集可能被 MCP 刷新换掉；只缓存与快照一致的结果，否则查询仍用本地索引。
+		if (ReferenceEquals(_fullTools, fullTools)) _toolSearchIndex = index;
+		return index;
+	}
+
 	private Task<AgentToolResult> SearchToolsAsync(AgentToolInvocation invocation)
 	{
 		var query = invocation.Arguments["query"] is JsonValue value && value.TryGetValue<string>(out var text)
@@ -3191,29 +3312,19 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var declared = _agent.DeclaredTools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
 		var loaded = LoadedToolNames();
-		var candidates = _fullTools
-			.Select(static tool => tool.Tool)
-			.Where(tool => IsDiscoveryExposure(tool.Exposure)
-				&& (!PlanModeEnabled || PlanMode.IsToolAllowed(tool))
-				&& !declared.Contains(tool.Name)
-				&& !loaded.Contains(tool.Name))
+		var candidates = ToolSearchIndex()
+			.Where(entry => IsDiscoveryExposure(entry.Tool.Exposure)
+				&& (!PlanModeEnabled || PlanMode.IsToolAllowed(entry.Tool))
+				&& !declared.Contains(entry.Tool.Name)
+				&& !loaded.Contains(entry.Tool.Name))
+			.Select(static entry => entry.Indexed)
 			.ToList();
 		if (candidates.Count == 0)
 		{
 			return Task.FromResult(AgentToolResult.Text("No matching tools found."));
 		}
 
-		var documents = candidates
-			.Select(tool => CodeModeSearch.CreateToolSearchDocument(
-				tool.Name,
-				tool.Description,
-				tool.Parameters,
-				namespaceText: string.Join(
-					" ",
-					new[] { tool.Namespace, tool.NamespaceDescription, tool.NamespaceInstructions }
-						.Where(static part => !string.IsNullOrWhiteSpace(part)))))
-			.ToList();
-		var matches = CodeModeSearch.Rank(query, documents, limit);
+		var matches = CodeModeSearch.Rank(query, candidates, limit);
 		if (matches.Count == 0)
 		{
 			return Task.FromResult(AgentToolResult.Text("No matching tools found."));
@@ -3229,9 +3340,10 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 立即重建 loadout：后续回合的声明与脚本可调用集合都包含这些工具。
 		ApplyTools();
 
+		var index = ToolSearchIndex();
 		var loadedLines = matches.Select(name =>
 		{
-			var tool = candidates.First(candidate => string.Equals(candidate.Name, name, StringComparison.Ordinal));
+			var tool = index.First(entry => string.Equals(entry.Indexed.Name, name, StringComparison.Ordinal)).Tool;
 			var firstLine = tool.Description.Trim().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
 			return $"- {name}: {firstLine}";
 		});
@@ -3248,17 +3360,57 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 调用方可能把已经带提示的工具再传回来（MCP 刷新/测试），避免重复追加。
 		if (tool.Description.Contains("\n\nCodemode: `tools.", StringComparison.Ordinal)) return tool;
 
-		var output = tool.OutputSchema is null
-			? "a string"
-			: tool.OutputSchema["anyOf"] is JsonArray variants &&
-				variants.Any(static variant => variant is JsonObject obj &&
-					obj["type"]?.GetValue<string>() == "string")
-				? "a string, or an image object"
-				: "an object";
+		// 没有输出类型的工具在脚本里拿到的就是它的文本，codemode 工具描述已经说过这个默认，
+		// 不再给每个工具加一行（pi 的 offeredToolsLine 只列不解析成文本的工具）。
+		if (ScriptOutputShape(tool) is not { } output) return tool;
 		return tool with
 		{
 			Description = $"{tool.Description.Trim()}\n\nCodemode: `tools.{CodeModeIdentifier.ToIdentifier(tool.Name)}(args)` resolves to {output}.",
 		};
+	}
+
+	/// 工具在脚本里的返回值形状；纯文本返回 <see langword="null"/>，不需要提示。
+	private static string? ScriptOutputShape(AgentTool tool)
+	{
+		if (tool.OutputSchema is null) return null;
+		var variants = tool.OutputSchema["anyOf"] as JsonArray;
+		if (variants is null)
+		{
+			return tool.OutputSchema["type"] is JsonValue type
+				&& type.TryGetValue<string>(out var name)
+				&& name == "string"
+				? null
+				: "an object";
+		}
+
+		var hasString = false;
+		var hasObject = false;
+		var hasImage = false;
+		foreach (var variant in variants)
+		{
+			if (variant is not JsonObject obj) continue;
+			if (obj["type"] is not JsonValue type || !type.TryGetValue<string>(out var kind)) continue;
+			switch (kind)
+			{
+				case "string":
+					hasString = true;
+					break;
+				case "object":
+					hasObject = true;
+					if (obj["properties"] is JsonObject properties
+						&& properties.ContainsKey("data")
+						&& properties.ContainsKey("mimeType"))
+					{
+						hasImage = true;
+					}
+
+					break;
+			}
+		}
+
+		if (!hasObject && hasString) return null;
+		if (hasObject && hasString) return hasImage ? "a string, or an image object" : "a string, or an object";
+		return hasObject ? "an object" : null;
 	}
 
 	/// 执行脚本发起的一次嵌套调用。与顶层调用共用同一条管线：参数修正、schema 校验、
@@ -6015,6 +6167,16 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// 替换生效的工具集，例如 MCP 服务器宣告 <c>tools/list_changed</c> 之后。系统提示词会
 	/// 用新的工具声明重建，未变动的工具沿用已有的措辞。
+	/// <summary>更新仍在连接的 codemode 命名空间：系统提示的 codemode 章节与脚本的等待都用这一份。</summary>
+	public void SetPendingCodemodeNamespaces(IReadOnlyList<CodeModeNamespace> namespaces)
+	{
+		_pendingCodemodeNamespaces = [.. namespaces];
+		if (_agent is not null)
+		{
+			RefreshSystemPrompt();
+		}
+	}
+
 	public void SetTools(IReadOnlyList<AgentTool> tools)
 	{
 		// builtin:codemode 停用后，MCP 工具刷新也不能把 codemode 带回来。
@@ -6114,7 +6276,7 @@ public sealed partial class CodingAgentSession : IDisposable
 					continue;
 				case CodeModeToolFactory.Name:
 					// 工具集变化后 codemode 的描述也要重新列出可调用工具。
-					rebuilt.Add(CreateCodeModeTool(bound));
+					rebuilt.Add(CreateCodeModeTool());
 					continue;
 				case "bash":
 					// 工具集被 MCP 刷新重建时，bash 也要重新绑定会话上下文（PI_* 注入）。
@@ -6166,6 +6328,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_fullTools = rebuilt;
+		_toolSearchIndex = null;
 		ApplyTools();
 	}
 

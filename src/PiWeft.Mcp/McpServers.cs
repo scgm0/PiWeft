@@ -9,6 +9,81 @@ public sealed class McpProcess : IAsyncDisposable
 {
 	private readonly Process _process;
 
+	// 宿主没走到 Dispose 就退出时（异常、强杀信号之外的退出路径），MCP 子进程会留在后台。
+	// 进程表按 pid 记录，ProcessExit 里同步整树杀掉；Windows 的父子进程关系在父进程退出后就查不到了。
+	private static readonly Lock LiveProcessGate = new();
+	private static readonly HashSet<int> LiveProcesses = [];
+	private static bool _exitHookInstalled;
+
+	private static void TrackProcess(Process process)
+	{
+		try
+		{
+			lock (LiveProcessGate)
+			{
+				if (LiveProcesses.Add(process.Id) && !_exitHookInstalled)
+				{
+					_exitHookInstalled = true;
+					AppDomain.CurrentDomain.ProcessExit += static (_, _) => KillLiveProcesses();
+				}
+			}
+		}
+		catch (InvalidOperationException)
+		{
+			// 进程在拿到 pid 前已经退出。
+		}
+	}
+
+	private static void UntrackProcess(Process process)
+	{
+		try
+		{
+			lock (LiveProcessGate)
+			{
+				LiveProcesses.Remove(process.Id);
+			}
+		}
+		catch (InvalidOperationException)
+		{
+			// 同上。
+		}
+	}
+
+	private static void KillLiveProcesses()
+	{
+		int[] pids;
+		lock (LiveProcessGate)
+		{
+			pids = [.. LiveProcesses];
+			LiveProcesses.Clear();
+		}
+
+		foreach (var pid in pids)
+		{
+			// .NET 11：进程已退出时返回 false，不用异常做常规分支。
+			if (!Process.TryGetProcessById(pid, out var process))
+			{
+				continue;
+			}
+
+			using (process)
+			{
+				try
+				{
+					if (!process.HasExited)
+					{
+						process.Kill(entireProcessTree: true);
+					}
+				}
+				catch (Exception ex) when (ex is InvalidOperationException
+					or NotSupportedException or System.ComponentModel.Win32Exception)
+				{
+					// 已经退出，或平台不支持整树杀进程。
+				}
+			}
+		}
+	}
+
 	private McpProcess(Process process, McpClient client, McpServerConfig config)
 	{
 		_process = process;
@@ -71,6 +146,8 @@ public sealed class McpProcess : IAsyncDisposable
 		{
 			throw new InvalidOperationException($"Failed to start MCP server '{config.Name}' ({config.Command})");
 		}
+
+		TrackProcess(process);
 
 		// 持续读取 stderr，避免话多的服务器写满管道而阻塞；同时留一份有界摘要。
 		// 进程异常退出时，挂起请求能带上退出码与最后几行 stderr，不只一句
@@ -146,6 +223,7 @@ public sealed class McpProcess : IAsyncDisposable
 				// 进程已经退出，或平台不支持整树杀进程。
 			}
 
+			UntrackProcess(process);
 			process.Dispose();
 
 			if (detail.Length > 0 && exception is IOException closed)
@@ -226,6 +304,7 @@ public sealed class McpProcess : IAsyncDisposable
 			// 该平台不支持整树杀进程。
 		}
 
+		UntrackProcess(_process);
 		_process.Dispose();
 	}
 
@@ -368,6 +447,9 @@ public static class McpToolAdapter
 
 public sealed record McpServerState(string Name, bool Connected, int ToolCount, string? Error);
 
+/// 还没连上的 MCP 命名空间：codemode 脚本可以按名字等待它。
+public sealed record McpPendingNamespace(string Name, IReadOnlyList<string> Aliases, string? Description);
+
 /// 一台服务器连接的结果，后台连接时按配置顺序摊进 <see cref="McpConnection"/>。
 internal sealed record ServerConnectResult(
 	IReadOnlyList<IAsyncDisposable> Transports,
@@ -385,6 +467,8 @@ public sealed class McpConnection : IAsyncDisposable
 	private readonly List<IMcpResourceProvider> _resourceServers;
 	private readonly List<string> _errors;
 	private readonly List<McpServerState> _states;
+	private readonly IReadOnlyList<McpServerConfig> _configs;
+	private readonly HashSet<int> _completed = [];
 	private readonly SemaphoreSlim _refreshGate = new(1, 1);
 	private readonly McpServerLog? _log;
 
@@ -406,6 +490,7 @@ public sealed class McpConnection : IAsyncDisposable
 		List<IMcpResourceProvider> resourceServers,
 		List<string> errors,
 		List<McpServerState> states,
+		IReadOnlyList<McpServerConfig> configs,
 		McpServerLog? log = null)
 	{
 		_transports = transports;
@@ -414,6 +499,7 @@ public sealed class McpConnection : IAsyncDisposable
 		_resourceServers = resourceServers;
 		_errors = errors;
 		_states = states;
+		_configs = configs;
 		_log = log;
 	}
 
@@ -451,6 +537,36 @@ public sealed class McpConnection : IAsyncDisposable
 			lock (_fillGate)
 			{
 				return [.. _states];
+			}
+		}
+	}
+
+	/// 还在连接、且有脚本可见工具的服务器：codemode 脚本的 pending 命名空间。
+	public IReadOnlyList<McpPendingNamespace> PendingNamespaces
+	{
+		get
+		{
+			lock (_fillGate)
+			{
+				var pending = new List<McpPendingNamespace>();
+				for (var index = 0; index < _configs.Count; index++)
+				{
+					var config = _configs[index];
+					if (_completed.Contains(index)
+						|| !config.Enabled
+						|| McpExposure.IsFullyHidden(config)
+						|| !McpExposure.HasScriptTools(config))
+					{
+						continue;
+					}
+
+					pending.Add(new McpPendingNamespace(
+						McpToolAdapter.NamespaceName(config.Name),
+						[config.Name],
+						config.Description));
+				}
+
+				return pending;
 			}
 		}
 	}
@@ -648,6 +764,7 @@ public sealed class McpConnection : IAsyncDisposable
 				continue;
 			}
 
+			_completed.Add(_nextFillIndex - 1);
 			_transports.AddRange(result.Transports);
 			if (result.Entry is { } entry)
 			{
@@ -815,6 +932,7 @@ public static class McpServers
 			resourceServers,
 			errors,
 			states,
+			servers,
 			new McpServerLog(agentDir));
 
 		for (var index = 0; index < servers.Count; index++)
@@ -994,6 +1112,13 @@ public static class McpServers
 				if (!McpExposure.IsVisible(exposure))
 				{
 					continue;
+				}
+
+				// 参数名 provider 接不了（如 $vectorSearch）的工具不能直接声明：声明了每个请求都会 400。
+				// 降到 codemode 后仍可被脚本调用，会话也会因此自动启用 codemode。
+				if (exposure == McpExposure.Direct && !McpInputSchema.IsDeclarable(tool.InputSchema))
+				{
+					exposure = McpExposure.Codemode;
 				}
 
 				tools.Add(McpToolAdapter.Create(

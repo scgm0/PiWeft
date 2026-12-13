@@ -2,7 +2,7 @@
 
 PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electron + React。本文记录桌面功能、配置安全边界与剩余差距。当前实现见 [状态](00-status.md)，视觉契约见 [DESIGN.md](../DESIGN.md)。
 
-对照基准（只读）：pi `v1.8.0`（`2989ae118`，2026-12-03）、PiDeck `0.14.1`（`e0f82c60d`，2026-11-29）；pi_agent_rust / pi-go 仅作方向参考。
+对照基准（只读）：pi `v1.10.0`（`23b38e60d`，2026-12-11），并跟随到 `fc3d954eb`（2026-12-13）的未发布修复；PiDeck `0.14.1`（`e0f82c60d`，2026-11-29）；pi_agent_rust / pi-go 仅作方向参考。
 
 ## 视觉与主题
 
@@ -276,7 +276,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 ### 命令行与网络
 
 - `--agent-dir <dir>` 等价于 `PI_CODING_AGENT_DIR`，在日志、设置与子命令分发之前生效；`--` 之后的同名文本不当开关。
-- `--version` 报告**兼容的 pi 版本**（`1.8.0`），不是 RPC 契约版本：PiDeck 拿它做功能门槛与更新比较，报契约版本会让它一直提示升级到用不上的 npm 包。RPC 契约版本（`1.3.0`）留在 `/changelog` 与 `--bug` 报告里。
+- `--version` 报告**兼容的 pi 版本**（`1.10.0`），不是 RPC 契约版本：PiDeck 拿它做功能门槛与更新比较，报契约版本会让它一直提示升级到用不上的 npm 包。RPC 契约版本（`1.3.0`）留在 `/changelog` 与 `--bug` 报告里。
 - `--offline` / `PI_OFFLINE=1` 跳过模型目录刷新、包更新和启动目录拉取；显式登录、安装与对话照常。
 - `pi update` 在 NativeAOT 构建里提示用发行页更新本体；`pi update --extensions` 更新包并报告 npm 版本或 git commit 变化；`--all` 同时提示本体与更新包。
 - 未知长选项按 `--flag=value` / `--flag value` / 布尔 `--flag` 收集，交给扩展；无人注册报错退出 2。短选项立即报错。
@@ -317,11 +317,11 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 | 编号 | 能力 | 状态 |
 |---|---|---|
 | PI-01 | JS/TS 扩展 | JS 可用（发现、`-e npm:`/`git:`、专属线程、工具/命令、会话/回合/消息/工具执行/模型等 16 个事件、flag、reload）；ESM 的 `import`/`export`、相对 import、`typebox` 与 `@earendil-works/pi-*` 宿主模块、异步处理器可用；流式 update 与 provider/context 事件、TypeScript 不支持 |
-| PI-02 | 扩展 UI | 对话框与 setStatus/setWidget/setTitle/set_editor_text 已实现；扩展工具支持 `promptSnippet`/`promptGuidelines`/`outputSchema`/`exposure`/`namespace`/`executionMode`；`before_agent_start` 支持 sections 与注入 message；无自定义 renderer、无 `ctx.executeTool` 扩展入口 |
+| PI-02 | 扩展 UI | 对话框与 setStatus/setWidget/setTitle/set_editor_text 已实现；扩展工具支持 `promptSnippet`/`promptGuidelines`/`outputSchema`/`exposure`/`namespace`/`executionMode`，`pi.registerPendingNamespace()` 与 `getPendingNamespaces()` 已接；`before_agent_start` 支持 sections 与注入 message；无自定义 renderer、无 `ctx.executeTool` 扩展入口 |
 | PI-03 | 包管理 | 安装/列表/移除/更新已实现，npm/git 更新报告版本或 commit 变化；无自更新执行、依赖冲突治理与资源筛选界面 |
 | PI-04 | 完整 TUI | 行式 REPL；缺多行编辑、`$EDITOR`、TUI 图片粘贴、补全、选择器、终端图片与完整键位 |
-| PI-05 | codemode / tool_search | 已实现（含 worker 排队、`PI_CODEMODE_MAX_WORKERS`、检索 `$ref`、prelude lockdown）；余项只有顶层 `arguments` 等轻微差异 |
-| PI-06 | MCP 高级运行时 | OAuth/PKCE/客户端凭据、`callbackUrl`、`clientRegistration` 的 `auto`/`dcr`/`cimd`、与 pi 共享 `mcp-auth.json`、401 重放、HTTP 通知、瞬时故障重试、`mcp.log`、后台并行连接与首轮 direct 等待已覆盖；缺跨进程刷新锁 |
+| PI-05 | codemode / tool_search | 已实现（含 worker 排队、`PI_CODEMODE_MAX_WORKERS`、检索 `$ref`、prelude lockdown、`api()`、系统提示 `codemode` 章节、pending 命名空间与大小写/标点不敏感成员解析）；余项只有顶层 `arguments`、titled 类型复用等轻微差异 |
+| PI-06 | MCP 高级运行时 | OAuth/PKCE/客户端凭据、`callbackUrl`、`clientRegistration` 的 `auto`/`dcr`/`cimd`、与 pi 共享 `mcp-auth.json`、401 重放、HTTP 通知、瞬时故障重试、`mcp.log`、后台并行连接与首轮 direct 等待、direct 工具的参数名可声明性降级、宿主退出时杀 stdio 进程树已覆盖；缺跨进程刷新锁 |
 | PI-07 | 认证 | OAuth + API Key 全覆盖；桌面与 `pi login` 共用供应商目录，支持 Cloudflare/Vertex/Bedrock 多字段与凭据 env；缺 AWS 配置文件/实例元数据链、OIDC/SSO、多账号 |
 | PI-08 | 动态模型目录 | 远程刷新、离线缓存、账号目录、条件请求、6 小时节流已实现；缺账号能力同步与增量合并 |
 | PI-09 | 高级模型运行时 | 虚拟模型、cache warming、samplingParams、Codex WebSocket、生图/分类已实现（图像含 Radius 的 `pi-image` 与 OpenDesign 的 `opendesign-images`（任务式轮询，含参考图 uploads/commit））；缺 `pi-decision` 分类方言、扩展注册 route、连接复用、生图入口 |
@@ -334,6 +334,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 | PI-16 | 子工具账本 | `nestedCalls` / `parentToolCallId` 尚未产出 |
 | PI-17 | 分类器方言 | `openai-decisions`、`typesafe-system-one`、`cloudflare-workers-ai-system-one` 已实现；缺其它供应商的私有分类协议 |
 | PI-18 | 网络细项 | Codex `websocket-cached` 复用、zstd/continuation；AWS ambient 链 |
+| PI-19 | Google AI Ultra | 内嵌目录不收录 `google-ai-ultra`：pi 把它排除在 `builtinProviders()` 之外，接入需要应用自注册的 Google `Desktop app` OAuth 客户端、DPoP 与 `google-interactions` SSE 协议，PiWeft 没有应用客户端可配；目录下载若带回该 provider，模型会因缺少 auth 条目而无法选用 |
 | D-01 | 问询/待办/计划 | 已实现，含计划步骤跟踪（`Plan:` 解析、`pi-deck-plan-todos` 进度、`[DONE:n]`、执行确认选单）与目标模式（自动续轮、`GOAL_COMPLETE`/`GOAL_BLOCKED`、轮次上限、桌面目标条）；缺独立后台 Ask 工作流 |
 | D-02 | 文件工作台 | 导航、编辑、汇总、diff 已实现；缺多文件标签、草稿本、跨行块注释、内嵌浏览器 |
 | D-03 | 内置终端 | MiniPty 与主要 VT 行为；缺 Windows/macOS 实机回归、完整 VT100、多标签、快照回放 |

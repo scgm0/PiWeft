@@ -72,6 +72,31 @@ public sealed class CodeModeSandboxTests
 	}
 
 	[Fact]
+	public async Task Execute_ResolvesNestedNamespaceMembers()
+	{
+		var tool = Tool("mcp__docs__search", (arguments, _) =>
+			Task.FromResult<JsonNode?>(JsonValue.Create(arguments?["path"]?.GetValue<string>() ?? ""))) with
+		{
+			Namespace = "mcp__docs",
+			NamespaceAliases = ["docs"],
+		};
+
+		var result = await Run(
+			"""
+			return [
+			  await tools.mcp.docs.search({ path: "a" }),
+			  await tools.docs.search({ path: "b" }),
+			  await tools.MCP.Docs.Search({ path: "c" }),
+			  await tools.mcp__docs.search({ path: "d" }),
+			];
+			""",
+			tool);
+
+		Assert.True(result.Ok, result.Error?.Message);
+		Assert.Equal(["a", "b", "c", "d"], result.Value!.AsArray().Select(node => node!.GetValue<string>()));
+	}
+
+	[Fact]
 	public async Task Execute_RejectsToolFailuresInsideTheScript()
 	{
 		var result = await Run(
@@ -713,6 +738,118 @@ public sealed class CodeModeSandboxTests
 
 		Assert.True(result.Ok, result.Error?.Message);
 		Assert.Equal("undefined|undefined|undefined|false", result.Value!.GetValue<string>());
+	}
+
+
+	[Fact]
+	public async Task Execute_ApiAnswersToolDocumentation()
+	{
+		var result = await Run(
+			"""return await api("echo");""",
+			Tool("echo", (_, _) => Task.FromResult<JsonNode?>(JsonValue.Create("content"))));
+
+		Assert.True(result.Ok, result.Error?.Message);
+		var answer = result.Value!.GetValue<string>();
+		Assert.Contains("tools.echo(args:", answer);
+		Assert.Contains("Promise<string>", answer);
+	}
+
+	[Fact]
+	public async Task Execute_ApiSearchesByName()
+	{
+		var result = await Run(
+			"""return await api({ query: "echo" });""",
+			Tool("echo", (_, _) => Task.FromResult<JsonNode?>(JsonValue.Create("content"))));
+
+		Assert.True(result.Ok, result.Error?.Message);
+		Assert.Contains("best matches for", result.Value!.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task Execute_ResolvesMembersIgnoringCaseAndPunctuation()
+	{
+		var result = await Run(
+			"""return await tools.Echo({ path: "x" });""",
+			Tool("echo", (_, _) => Task.FromResult<JsonNode?>(JsonValue.Create("content"))));
+
+		Assert.True(result.Ok, result.Error?.Message);
+		Assert.Equal("content", result.Value!.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task Execute_WaitsForAPendingNamespaceTool()
+	{
+		var tools = new List<CodeModeTool>();
+		var gate = new Lock();
+		_ = Task.Run(async () =>
+		{
+			await Task.Delay(300);
+			lock (gate)
+			{
+				tools.Add(Tool("search", (_, _) => Task.FromResult<JsonNode?>(JsonValue.Create("found"))) with
+				{
+					Namespace = "mcp__docs",
+					NamespaceAliases = ["docs"],
+				});
+			}
+		});
+
+		var sandbox = new CodeModeSandbox(new CodeModeSandboxOptions
+		{
+			Tools = [],
+			ToolsProvider = () =>
+			{
+				lock (gate) return [.. tools];
+			},
+			PendingNamespaces =
+			[
+				new CodeModeNamespace { Name = "mcp__docs", Aliases = ["docs"], Pending = true },
+			],
+			Timeout = TimeSpan.FromSeconds(30),
+		});
+
+		var result = await sandbox.ExecuteAsync("""return await tools.mcp__docs.search({ path: "x" });""");
+
+		Assert.True(result.Ok, result.Error?.Message);
+		Assert.Equal("found", result.Value!.GetValue<string>());
+	}
+	[Fact]
+	public async Task Execute_PendingNamespaceAcceptsWholeToolNamesAndNestedPaths()
+	{
+		var tools = new List<CodeModeTool>();
+		var gate = new Lock();
+		_ = Task.Run(async () =>
+		{
+			await Task.Delay(200);
+			lock (gate)
+			{
+				tools.Add(Tool("search", (_, _) => Task.FromResult<JsonNode?>(JsonValue.Create("found"))) with
+				{
+					Namespace = "mcp__docs",
+					NamespaceAliases = ["docs"],
+				});
+			}
+		});
+
+		var sandbox = new CodeModeSandbox(new CodeModeSandboxOptions
+		{
+			Tools = [],
+			ToolsProvider = () =>
+			{
+				lock (gate) return [.. tools];
+			},
+			PendingNamespaces =
+			[
+				new CodeModeNamespace { Name = "mcp__docs", Aliases = ["docs"], Pending = true },
+			],
+			Timeout = TimeSpan.FromSeconds(30),
+		});
+
+		var result = await sandbox.ExecuteAsync(
+			"""return [await tools.mcp__docs__search({ path: "a" }), await tools.MCP.Docs.search({ path: "b" })];""");
+
+		Assert.True(result.Ok, result.Error?.Message);
+		Assert.Equal(["found", "found"], result.Value!.AsArray().Select(node => node!.GetValue<string>()));
 	}
 
 }
