@@ -47,13 +47,42 @@ internal static class UsageStatsFormat
 
 	public static string Days(int days) => $"{days} 天";
 
-	public static string Percent(double? value) => value is { } number && double.IsFinite(number)
-		? number.ToString("0.#", CultureInfo.InvariantCulture) + "%"
-		: "--";
+	/// <summary>百分比。99.96 不显示成 100：四舍五入到整数会在「差一点满」时骗人。</summary>
+	public static string Percent(double? value)
+	{
+		if (value is not { } number || !double.IsFinite(number))
+		{
+			return "--";
+		}
 
-	public static string Cost(double cost) => cost > 0
-		? cost.ToString("0.##", CultureInfo.InvariantCulture)
-		: "--";
+		var rounded = Math.Round(number, 1);
+		if (number < 100 && rounded >= 100)
+		{
+			rounded = 99.9;
+		}
+
+		return rounded.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+	}
+
+	/// <summary>费用。小于一分钱显示 &lt;0.01，没定价显示 --。</summary>
+	public static string Cost(double cost, bool known = true)
+	{
+		if (!known || !double.IsFinite(cost) || cost <= 0)
+		{
+			return "--";
+		}
+
+		return cost < 0.005
+			? "<$0.01"
+			: "$" + cost.ToString(cost >= 100 ? "0" : "0.##", CultureInfo.InvariantCulture);
+	}
+
+	/// <summary>估算费用后面加 *，和实记的区分开。</summary>
+	public static string Cost(double cost, bool known, bool estimated)
+	{
+		var text = Cost(cost, known);
+		return estimated && text != "--" ? text + "*" : text;
+	}
 
 	public static string ModelName(ModelStats model) =>
 		model.DisplayName.Length > 0 ? model.DisplayName : Strings.UsageStatsUnknownModel;
@@ -67,6 +96,25 @@ internal static class UsageStatsFormat
 		DateTime.TryParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
 			? parsed.ToString("yy/M", CultureInfo.InvariantCulture)
 			: month;
+
+	/// <summary>会话数；有子代理时在括号里注明其中多少个。</summary>
+	public static string Sessions(long sessions, long subagentSessions)
+	{
+		var text = sessions.ToString(System.Globalization.CultureInfo.InvariantCulture);
+		var subagent = Math.Min(sessions, Math.Max(0, subagentSessions));
+		return subagent > 0 ? $"{text}（其中子代理 {subagent}）" : text;
+	}
+
+	/// <summary>排行行的「tokens · 费用」。</summary>
+	public static string ProjectValue(string tokens, string cost) => $"{tokens} · {cost}";
+
+	/// <summary>周期区间里的短日期，省掉年份。</summary>
+	public static string PeriodDate(DateOnly date) =>
+		date.ToString("M/d", CultureInfo.InvariantCulture);
+
+	/// <summary>完整日期，用在当天明细与提示里。</summary>
+	public static string FullDate(DateOnly date) =>
+		date.ToString("yyyy/M/d", CultureInfo.InvariantCulture);
 
 	public static string ShortDate(string date) =>
 		DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)

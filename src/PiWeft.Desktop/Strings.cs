@@ -430,9 +430,9 @@ public static partial class Strings
 
 	public const string UsageStatsHeatmap = "Token 活动";
 
-	public const string UsageStatsHeatmapHint = "颜色越深表示当天 Token 越多。";
+	public const string UsageStatsHeatmapHint = "颜色越深表示当天 Token 越多。点有颜色的格子看当天明细。";
 
-	public const string UsageStatsProjects = "按项目";
+	public const string UsageStatsProjects = "项目用量";
 
 	public static string McpConnected(int servers, int tools) => $"已连接 {servers} 个 MCP 服务器，共 {tools} 个工具。";
 

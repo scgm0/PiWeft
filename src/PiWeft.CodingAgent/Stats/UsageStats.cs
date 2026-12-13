@@ -16,9 +16,28 @@ public sealed record StatsTotals
 
 	public long CacheWrite { get; init; }
 
+	/// <summary>思考 token；多数供应商把它并进 <see cref="Output"/>，这里只存单独回报的部分。</summary>
+	public long Reasoning { get; init; }
+
 	public long Messages { get; init; }
 
+	/// <summary>有过用量的会话数。同日多个模型不重复计；子代理会话单独算。</summary>
+	public long Sessions { get; init; }
+
+	/// <summary>用户亲手发出的消息数。</summary>
+	public long Turns { get; init; }
+
+	/// <summary>会话里写的 cost 加上按价格表估算的部分。</summary>
 	public double Cost { get; init; }
+
+	/// <summary>会话自己记下的 cost。</summary>
+	public double RecordedCost { get; init; }
+
+	/// <summary>没记 cost 的 token 按价格表估算的钱。</summary>
+	public double EstimatedCost { get; init; }
+
+	/// <summary>缓存读按输入价计会多花的钱，用来回答「缓存到底省了多少」。</summary>
+	public double CacheSaving { get; init; }
 
 	/// <summary>供应商回报的总 token 数；为 0 时回退到四个桶之和。</summary>
 	public long ReportedTokens { get; init; }
@@ -29,11 +48,33 @@ public sealed record StatsTotals
 	public double? CacheHitPercent => Input + CacheRead + CacheWrite > 0
 		? 100.0 * CacheRead / (Input + CacheRead + CacheWrite)
 		: null;
+
+	/// <summary>费用里有估算成分。界面上要和实记费用区分开。</summary>
+	public bool CostEstimated => EstimatedCost > 0;
+
+	public static StatsTotals operator +(StatsTotals left, StatsTotals right) => new()
+	{
+		Input = left.Input + right.Input,
+		Output = left.Output + right.Output,
+		CacheRead = left.CacheRead + right.CacheRead,
+		CacheWrite = left.CacheWrite + right.CacheWrite,
+		Reasoning = left.Reasoning + right.Reasoning,
+		Messages = left.Messages + right.Messages,
+		Sessions = left.Sessions + right.Sessions,
+		Turns = left.Turns + right.Turns,
+		Cost = left.Cost + right.Cost,
+		RecordedCost = left.RecordedCost + right.RecordedCost,
+		EstimatedCost = left.EstimatedCost + right.EstimatedCost,
+		CacheSaving = left.CacheSaving + right.CacheSaving,
+		ReportedTokens = left.ReportedTokens + right.ReportedTokens,
+	};
 }
 
 public sealed record DailyStats(string Date, StatsTotals Totals);
 
 public sealed record DailyModelStats(string Date, IReadOnlyList<ModelStats> Models);
+
+public sealed record DailyProjectStats(string Date, IReadOnlyList<ProjectStats> Projects);
 
 public sealed record ModelStats(string Provider, string Model, StatsTotals Totals)
 {
@@ -42,6 +83,18 @@ public sealed record ModelStats(string Provider, string Model, StatsTotals Total
 }
 
 public sealed record ProjectStats(string Directory, StatsTotals Totals);
+
+public sealed record ProviderStats(string Provider, StatsTotals Totals);
+
+/// <summary>一个会话有过用量的日期集合；区间会话数靠它与区间求交去重。</summary>
+public sealed record SessionDays(IReadOnlyList<string> Dates);
+
+/// <summary>某一天的模型与项目拆解，供热力图下钻。</summary>
+public sealed record DailyUsage(
+	string Date,
+	StatsTotals Totals,
+	IReadOnlyList<ModelStats> Models,
+	IReadOnlyList<ProjectStats> Projects);
 
 /// <summary>一段连续日期内的用量切片。</summary>
 public sealed record UsageStatsSlice(
@@ -53,7 +106,26 @@ public sealed record UsageStatsSlice(
 	string? PeakDay,
 	int ActiveDays,
 	int CurrentStreakDays,
-	int LongestStreakDays);
+	int LongestStreakDays)
+{
+	/// <summary>区间首日与末日（yyyy-MM-dd）。全部历史时为实际数据首尾。</summary>
+	public string Start { get; init; } = string.Empty;
+
+	public string End { get; init; } = string.Empty;
+
+	/// <summary>区间内的会话数；同一天多个模型不重复计。</summary>
+	public long Sessions { get; init; }
+
+	/// <summary>区间内用户亲手发出的消息数。</summary>
+	public long Turns { get; init; }
+
+	public IReadOnlyList<ProviderStats> Providers { get; init; } = [];
+
+	public IReadOnlyList<ProjectStats> Projects { get; init; } = [];
+
+	/// <summary>切片里的子代理总量，已包含在 <see cref="Totals"/> 里。</summary>
+	public StatsTotals SubagentTotals { get; init; } = new();
+}
 
 /// <summary>连续活跃天数。</summary>
 public sealed record UsageStreak(int Current, int Longest);
@@ -74,6 +146,24 @@ public sealed record UsageStatsReport(
 
 	/// <summary>用户亲手发出的消息数；注入上下文不计。</summary>
 	public int Turns { get; init; }
+
+	/// <summary>按供应商汇总的用量。</summary>
+	public IReadOnlyList<ProviderStats> Providers { get; init; } = [];
+
+	/// <summary>按日期拆开的项目用量；热力图下钻只从这里取。</summary>
+	public IReadOnlyList<DailyProjectStats> DailyProjects { get; init; } = [];
+
+	/// <summary>子代理会话的用量，已经包含在 <see cref="Totals"/> 里。</summary>
+	public StatsTotals SubagentTotals { get; init; } = new();
+
+	/// <summary>子代理会话数，已经包含在 <see cref="Sessions"/> 里。</summary>
+	public int SubagentSessions { get; init; }
+
+	/// <summary>每个会话有量的日期；区间会话数从这里去重，跨天会话不会重复计数。</summary>
+	public IReadOnlyList<SessionDays> SessionDays { get; init; } = [];
+
+	/// <summary>子代理按日拆开的用量；区间里的子代理占比从这里算。</summary>
+	public IReadOnlyList<DailyStats> SubagentDays { get; init; } = [];
 
 	/// <summary>单个会话内助手回复时长之和的最大值（毫秒）；没有时长记录时退回首末时间跨度。</summary>
 	public double LongestSessionMs { get; init; }
@@ -315,14 +405,23 @@ public static partial class UsageStats
 	{
 		var days = new Dictionary<DateOnly, Bucket>();
 		var models = new Dictionary<ModelKey, Bucket>();
+		var providers = new Dictionary<string, Bucket>(StringComparer.Ordinal);
 		var projects = new Dictionary<string, Bucket>(StringComparer.Ordinal);
 		var dailyModels = new Dictionary<DateOnly, Dictionary<ModelKey, Bucket>>();
+		var dailyProjects = new Dictionary<DateOnly, Dictionary<string, Bucket>>();
+		var subagentDays = new Dictionary<DateOnly, Bucket>();
+		var dailySessions = new Dictionary<DateOnly, int>();
+		var dailyTurns = new Dictionary<DateOnly, int>();
+		var sessionDays = new List<SessionDays>(scans.Count);
 		var undated = new Bucket();
+		var subagent = new Bucket();
+		var subagentSessions = 0;
 		var rates = options.Rates;
 
 		// 文件缓存里保留未定价的 token 桶，价格只在这里应用一次；rates 变化不必重扫文件。
 		foreach (var scan in scans)
 		{
+			var dailyProject = default(Dictionary<string, Bucket>);
 			foreach (var (date, byModel) in scan.Days)
 			{
 				if (!days.TryGetValue(date, out var day))
@@ -337,32 +436,89 @@ public static partial class UsageStats
 					dailyModels[date] = daily;
 				}
 
+				dailyProject ??= GetOrAddProjectDay(date);
 				foreach (var (key, bucket) in byModel)
 				{
-					var cost = bucket.CostWith(rates, key.Provider, key.Model);
+					var cost = bucket.Price(rates, key.Provider, key.Model);
 					day.AddCosted(bucket, cost);
 					AddCosted(daily, key, bucket, cost);
 					AddCosted(models, key, bucket, cost);
+					AddCosted(providers, key.Provider, bucket, cost);
 					AddCosted(projects, scan.Project, bucket, cost);
+					AddCosted(dailyProject, scan.Project, bucket, cost);
+					if (scan.IsSubagent)
+					{
+						subagent.AddCosted(bucket, cost);
+						if (!subagentDays.TryGetValue(date, out var subagentDay))
+						{
+							subagentDay = new Bucket();
+							subagentDays[date] = subagentDay;
+						}
+
+						subagentDay.AddCosted(bucket, cost);
+					}
 				}
 			}
 
 			foreach (var (key, bucket) in scan.Undated)
 			{
-				var cost = bucket.CostWith(rates, key.Provider, key.Model);
+				var cost = bucket.Price(rates, key.Provider, key.Model);
 				undated.AddCosted(bucket, cost);
 				AddCosted(models, key, bucket, cost);
+				AddCosted(providers, key.Provider, bucket, cost);
 				AddCosted(projects, scan.Project, bucket, cost);
+				if (scan.IsSubagent)
+				{
+					subagent.AddCosted(bucket, cost);
+				}
+			}
+
+			if (scan.SessionDates.Count > 0)
+			{
+				sessionDays.Add(new SessionDays([.. scan.SessionDates.Order().Select(FormatDate)]));
+			}
+
+			foreach (var date in scan.SessionDates)
+			{
+				dailySessions[date] = dailySessions.GetValueOrDefault(date) + 1;
+			}
+
+			foreach (var (date, count) in scan.TurnsByDay)
+			{
+				dailyTurns[date] = dailyTurns.GetValueOrDefault(date) + count;
+			}
+
+			if (scan.IsSubagent && scan.SessionDates.Count > 0)
+			{
+				subagentSessions++;
+			}
+
+			Dictionary<string, Bucket> GetOrAddProjectDay(DateOnly date)
+			{
+				if (!dailyProjects.TryGetValue(date, out var map))
+				{
+					map = new Dictionary<string, Bucket>(StringComparer.Ordinal);
+					dailyProjects[date] = map;
+				}
+
+				return map;
 			}
 		}
 
+		var total = Sum(days.Values, undated, dailySessions.Values.Sum(), dailyTurns.Values.Sum());
 		return new UsageStatsReport(
-			[.. days.OrderBy(static pair => pair.Key).Select(static pair => new DailyStats(FormatDate(pair.Key), pair.Value.ToTotals()))],
+			[.. days.OrderBy(static pair => pair.Key).Select(pair => new DailyStats(
+				FormatDate(pair.Key),
+				pair.Value.ToTotals() with
+				{
+					Sessions = dailySessions.GetValueOrDefault(pair.Key),
+					Turns = dailyTurns.GetValueOrDefault(pair.Key),
+				}))],
 			[.. models.OrderByDescending(static pair => pair.Value.Tokens).ThenByDescending(static pair => pair.Value.Cost)
 				.Select(static pair => new ModelStats(pair.Key.Provider, pair.Key.Model, pair.Value.ToTotals()))],
 			[.. projects.OrderByDescending(static pair => pair.Value.Tokens)
 				.Select(static pair => new ProjectStats(pair.Key, pair.Value.ToTotals()))],
-			Sum(days.Values, undated))
+			total)
 		{
 			DailyModels =
 			[
@@ -372,14 +528,34 @@ public static partial class UsageStats
 						.ThenByDescending(static bucket => bucket.Value.Cost)
 						.Select(static bucket => new ModelStats(bucket.Key.Provider, bucket.Key.Model, bucket.Value.ToTotals()))]))
 			],
+			DailyProjects =
+			[
+				.. dailyProjects.OrderBy(static pair => pair.Key).Select(static pair => new DailyProjectStats(
+					FormatDate(pair.Key),
+					[.. pair.Value.OrderByDescending(static bucket => bucket.Value.Tokens)
+						.Select(static bucket => new ProjectStats(bucket.Key, bucket.Value.ToTotals()))]))
+			],
+			Providers =
+			[
+				.. providers.OrderByDescending(static pair => pair.Value.Tokens)
+					.Select(static pair => new ProviderStats(pair.Key, pair.Value.ToTotals()))
+			],
+			SessionDays = sessionDays,
+			SubagentDays =
+			[
+				.. subagentDays.OrderBy(static pair => pair.Key)
+					.Select(static pair => new DailyStats(FormatDate(pair.Key), pair.Value.ToTotals()))
+			],
 			Sessions = sessions,
 			Turns = turns,
+			SubagentTotals = subagent.ToTotals(),
+			SubagentSessions = subagentSessions,
 			LongestSessionMs = longestSessionMs,
 			Truncated = truncated,
 		};
 	}
 
-	private static void AddCosted<TKey>(Dictionary<TKey, Bucket> map, TKey key, Bucket source, double cost)
+	private static void AddCosted<TKey>(Dictionary<TKey, Bucket> map, TKey key, Bucket source, PricedCost cost)
 		where TKey : notnull
 	{
 		ref var target = ref CollectionsMarshal.GetValueRefOrAddDefault(map, key, out _);
@@ -393,16 +569,7 @@ public static partial class UsageStats
 	/// </summary>
 	public static UsageStatsSlice Slice(UsageStatsReport report, int days, DateOnly today)
 	{
-		var byDate = new Dictionary<DateOnly, StatsTotals>();
-		foreach (var day in report.Days)
-		{
-			if (DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-			{
-				byDate[date] = day.Totals;
-			}
-		}
-
-		DateOnly start;
+		DateOnly? start = null;
 		if (days > 0)
 		{
 			start = today.AddDays(1 - days);
@@ -412,29 +579,48 @@ public static partial class UsageStats
 		{
 			start = first;
 		}
-		else
+
+		return SliceRange(report, start ?? today, today, historical: days > 0);
+	}
+
+	/// <summary>
+	/// 取 <paramref name="start"/> 到 <paramref name="end"/> 的闭区间切片。
+	/// 会话数按会话与区间求交去重；历史区间不重算「当前连续天数」，免得把旧周期读成今天。
+	/// </summary>
+	public static UsageStatsSlice SliceRange(UsageStatsReport report, DateOnly start, DateOnly end, bool historical = true)
+	{
+		if (end < start)
 		{
-			start = today;
+			(end, start) = (start, end);
 		}
 
-		if (start > today)
+		var byDate = new Dictionary<DateOnly, StatsTotals>();
+		foreach (var day in report.Days)
 		{
-			start = today;
+			if (DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+			{
+				byDate[date] = day.Totals;
+			}
 		}
 
-		var series = new List<DailyStats>(Math.Max(0, today.DayNumber - start.DayNumber + 1));
-		for (var date = start; date <= today; date = date.AddDays(1))
+		var series = new List<DailyStats>(Math.Max(0, end.DayNumber - start.DayNumber + 1));
+		for (var date = start; date <= end; date = date.AddDays(1))
 		{
-			series.Add(new DailyStats(FormatDate(date), byDate.TryGetValue(date, out var dayTotals) ? dayTotals : new StatsTotals()));
+			series.Add(new DailyStats(FormatDate(date), byDate.TryGetValue(date, out var dayTotals)
+				? dayTotals
+				: new StatsTotals()));
 		}
 
+		var startText = FormatDate(start);
+		var endText = FormatDate(end);
 		var dailyModels = new List<DailyModelStats>();
 		var modelBuckets = new Dictionary<ModelKey, Bucket>();
+		var providerBuckets = new Dictionary<string, Bucket>(StringComparer.Ordinal);
 		foreach (var day in report.DailyModels)
 		{
 			if (day.Date.Length == 0 ||
 				!DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ||
-				date < start || date > today)
+				date < start || date > end)
 			{
 				continue;
 			}
@@ -451,6 +637,13 @@ public static partial class UsageStats
 				}
 
 				bucket.Add(model.Totals);
+				if (!providerBuckets.TryGetValue(model.Provider, out var provider))
+				{
+					provider = new Bucket();
+					providerBuckets[model.Provider] = provider;
+				}
+
+				provider.Add(model.Totals);
 			}
 
 			if (kept.Count > 0)
@@ -459,14 +652,68 @@ public static partial class UsageStats
 			}
 		}
 
+		var dailyProjects = new List<DailyProjectStats>();
+		var projectBuckets = new Dictionary<string, Bucket>(StringComparer.Ordinal);
+		foreach (var day in report.DailyProjects)
+		{
+			if (day.Date.Length == 0 || string.CompareOrdinal(day.Date, startText) < 0 ||
+				string.CompareOrdinal(day.Date, endText) > 0)
+			{
+				continue;
+			}
+
+			dailyProjects.Add(day);
+			foreach (var project in day.Projects)
+			{
+				if (!projectBuckets.TryGetValue(project.Directory, out var bucket))
+				{
+					bucket = new Bucket();
+					projectBuckets[project.Directory] = bucket;
+				}
+
+				bucket.Add(project.Totals);
+			}
+		}
+
 		// 旧报告没有日模型数据时，至少让「全部」区间能显示模型排行。
 		var models = modelBuckets
 			.OrderByDescending(static pair => pair.Value.Tokens).ThenByDescending(static pair => pair.Value.Cost)
 			.Select(static pair => new ModelStats(pair.Key.Provider, pair.Key.Model, pair.Value.ToTotals()))
 			.ToList();
-		if (models.Count == 0 && days <= 0)
+		if (models.Count == 0 && report.DailyModels.Count == 0)
 		{
 			models = [.. report.Models];
+		}
+
+		var projects = projectBuckets
+			.OrderByDescending(static pair => pair.Value.Tokens)
+			.Select(static pair => new ProjectStats(pair.Key, pair.Value.ToTotals()))
+			.ToList();
+		if (projects.Count == 0 && report.DailyProjects.Count == 0)
+		{
+			projects = [.. report.Projects];
+		}
+
+		var providers = providerBuckets
+			.OrderByDescending(static pair => pair.Value.Tokens)
+			.Select(static pair => new ProviderStats(pair.Key, pair.Value.ToTotals()))
+			.ToList();
+		if (providers.Count == 0 && report.Providers.Count == 0)
+		{
+			// 老报告没有供应商桶：从模型行现推，别让「供应商用量」整卡消失。
+			foreach (var model in models)
+			{
+				if (!providerBuckets.TryGetValue(model.Provider, out var bucket))
+				{
+					bucket = new Bucket();
+					providerBuckets[model.Provider] = bucket;
+				}
+
+				bucket.Add(model.Totals);
+			}
+
+			providers = [.. providerBuckets.OrderByDescending(static pair => pair.Value.Tokens)
+				.Select(static pair => new ProviderStats(pair.Key, pair.Value.ToTotals()))];
 		}
 
 		long peak = 0;
@@ -500,7 +747,7 @@ public static partial class UsageStats
 			}
 		}
 
-		// 序列连续且以 today 结尾，当前连续天数从尾部倒数即可，不再建集合重复解析日期。
+		// 序列连续且以区间末日结尾，当前连续天数从尾部倒数即可，不再建集合重复解析日期。
 		var currentStreak = 0;
 		var index = series.Count - 1;
 		if (index >= 0 && series[index].Totals.Tokens == 0)
@@ -514,16 +761,75 @@ public static partial class UsageStats
 			index--;
 		}
 
+		var totalsValue = totals.ToTotals();
 		return new UsageStatsSlice(
 			series,
 			dailyModels,
 			models,
-			totals.ToTotals(),
+			totalsValue,
 			peak,
 			peakDay,
 			activeDays,
 			currentStreak,
-			longestStreak);
+			longestStreak)
+		{
+			Start = startText,
+			End = endText,
+			Sessions = CountSessions(report, startText, endText),
+			Turns = totalsValue.Turns,
+			Providers = providers,
+			Projects = projects,
+			SubagentTotals = SumSubagent(report, startText, endText),
+		};
+	}
+
+	/// <summary>会话与区间有交集的算一个；同一天多个模型不重复计。</summary>
+	private static long CountSessions(UsageStatsReport report, string start, string end)
+	{
+		long count = 0;
+		foreach (var session in report.SessionDays)
+		{
+			var dates = session.Dates;
+			// 日期串是 yyyy-MM-dd 且按升序放好，字典序即时间序，找到第一个不小于 start 的即可。
+			var low = 0;
+			var high = dates.Count;
+			while (low < high)
+			{
+				var middle = (low + high) / 2;
+				if (string.CompareOrdinal(dates[middle], start) < 0)
+				{
+					low = middle + 1;
+				}
+				else
+				{
+					high = middle;
+				}
+			}
+
+			if (low < dates.Count && string.CompareOrdinal(dates[low], end) <= 0)
+			{
+				count++;
+			}
+		}
+
+		return count;
+	}
+
+	private static StatsTotals SumSubagent(UsageStatsReport report, string start, string end)
+	{
+		var sum = new Bucket();
+		foreach (var day in report.SubagentDays)
+		{
+			if (day.Date.Length == 0 || string.CompareOrdinal(day.Date, start) < 0 ||
+				string.CompareOrdinal(day.Date, end) > 0)
+			{
+				continue;
+			}
+
+			sum.Add(day.Totals);
+		}
+
+		return sum.ToTotals();
 	}
 
 	/// <summary>连续活跃天数：今天还没使用不算断，从昨天继续算。</summary>
@@ -559,6 +865,47 @@ public static partial class UsageStats
 		}
 
 		return new UsageStreak(current, longest);
+	}
+
+	/// <summary>某一天的模型与项目拆解；那天没有任何用量时返回 null。</summary>
+	public static DailyUsage? DayUsage(UsageStatsReport report, string date)
+	{
+		DailyStats? day = null;
+		foreach (var candidate in report.Days)
+		{
+			if (string.Equals(candidate.Date, date, StringComparison.Ordinal))
+			{
+				day = candidate;
+				break;
+			}
+		}
+
+		if (day is null)
+		{
+			return null;
+		}
+
+		IReadOnlyList<ModelStats> models = [];
+		foreach (var candidate in report.DailyModels)
+		{
+			if (string.Equals(candidate.Date, date, StringComparison.Ordinal))
+			{
+				models = candidate.Models;
+				break;
+			}
+		}
+
+		IReadOnlyList<ProjectStats> projects = [];
+		foreach (var candidate in report.DailyProjects)
+		{
+			if (string.Equals(candidate.Date, date, StringComparison.Ordinal))
+			{
+				projects = candidate.Projects;
+				break;
+			}
+		}
+
+		return new DailyUsage(date, day.Totals, models, projects);
 	}
 
 	public static IReadOnlyList<UsageHeatCell> Heatmap(UsageStatsReport report, int weeks = 26, DateOnly? today = null)
@@ -716,13 +1063,14 @@ public static partial class UsageStats
 				if (firstLine)
 				{
 					firstLine = false;
-					if (TryReadHeader(reader.CurrentLineMemory, out var headerCwd))
+					if (TryReadHeader(reader.CurrentLineMemory, out var headerCwd, out var headerOrigin))
 					{
 						if (headerCwd is { Length: > 0 })
 						{
 							scan.Project = headerCwd;
 						}
 
+						scan.IsSubagent = string.Equals(headerOrigin, "subagent", StringComparison.Ordinal);
 						continue;
 					}
 				}
@@ -736,6 +1084,11 @@ public static partial class UsageStats
 						if (role.SequenceEqual(UserValue) && line.IndexOf(CustomTypeMarker) < 0)
 						{
 							scan.Turns++;
+							if (hasTimestamp)
+							{
+								var day = DateOf(timestamp, timeZone);
+								scan.TurnsByDay[day] = scan.TurnsByDay.GetValueOrDefault(day) + 1;
+							}
 						}
 
 						continue;
@@ -757,9 +1110,14 @@ public static partial class UsageStats
 				if (sample.DurationMs > 0)
 				{
 					scan.HasDurations = true;
-					if (sample.Timestamp > 0)
+					// 消息行缺 message.timestamp 时用行时间戳兜底：很多写入方只在行上记时间，
+					// 拿不到起点会让「最长聊天时长」整段丢掉。
+					var start = sample.Timestamp > 0
+						? sample.Timestamp
+						: hasTimestamp ? timestamp.ToUnixTimeMilliseconds() : 0;
+					if (start > 0)
 					{
-						scan.Active.Add(sample.Timestamp, sample.Timestamp + sample.DurationMs);
+						scan.Active.Add(start, start + sample.DurationMs);
 					}
 				}
 			}
@@ -803,16 +1161,17 @@ public static partial class UsageStats
 		var bucketTokens = sample.Input + sample.Output + sample.CacheRead + sample.CacheWrite;
 		var totalTokens = sample.ReportedTokens > bucketTokens ? sample.ReportedTokens : bucketTokens;
 		scan.Add(date, new ModelKey(sample.Provider, sample.Model), sample.Input, sample.Output,
-			sample.CacheRead, sample.CacheWrite, totalTokens, sample.Messages, sample.Cost);
+			sample.CacheRead, sample.CacheWrite, sample.Reasoning, totalTokens, sample.Messages, sample.Cost);
 		return (sample.DurationMs, sample.Timestamp);
 	}
 
 	private static DateOnly DateOf(DateTimeOffset timestamp, TimeZoneInfo timeZone) =>
 		DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timestamp, timeZone).DateTime);
 
-	private static bool TryReadHeader(ReadOnlyMemory<byte> line, out string? cwd)
+	private static bool TryReadHeader(ReadOnlyMemory<byte> line, out string? cwd, out string? origin)
 	{
 		cwd = null;
+		origin = null;
 		if (line.Span.IndexOf(SessionMarker) < 0)
 		{
 			return false;
@@ -831,6 +1190,7 @@ public static partial class UsageStats
 		}
 
 		cwd = ReadString(root, "cwd");
+		origin = ReadString(root, "origin");
 		return true;
 	}
 
@@ -915,7 +1275,7 @@ public static partial class UsageStats
 	private static string? ReadString(JsonElement element, string property) =>
 		element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-	private static StatsTotals Sum(IEnumerable<Bucket> buckets, Bucket extra)
+	private static StatsTotals Sum(IEnumerable<Bucket> buckets, Bucket extra, long sessions, long turns)
 	{
 		var sum = new Bucket();
 		foreach (var bucket in buckets)
@@ -924,7 +1284,13 @@ public static partial class UsageStats
 		}
 
 		sum.Add(extra);
-		return sum.ToTotals();
+		return sum.ToTotals() with { Sessions = sessions, Turns = turns };
+	}
+
+	/// <summary>一个桶按价格表算出来的钱。<paramref name="CacheSaving"/> 是缓存读相对输入价省下的部分。</summary>
+	internal readonly record struct PricedCost(double Recorded, double Estimated, double CacheSaving)
+	{
+		public double Total => Recorded + Estimated;
 	}
 
 	internal sealed class Bucket
@@ -937,12 +1303,23 @@ public static partial class UsageStats
 
 		public long CacheWrite { get; private set; }
 
+		public long Reasoning { get; private set; }
+
+		/// <summary>用户轮次；只出现在日/区间这类由 DailyStats 合成的桶里。</summary>
+		public long Turns { get; private set; }
+
 		public long ReportedTokens { get; private set; }
 
 		public long Messages { get; private set; }
 
-		/// <summary>已写进会话的 cost 之和；没写 cost 的 token 另记，构建报告时按价格表估算。</summary>
+		/// <summary>已写进会话的 cost 加上按价格表估算的部分；拆分另记在两个明细字段里。</summary>
 		public double Cost { get; private set; }
+
+		public double RecordedCost { get; private set; }
+
+		public double EstimatedCost { get; private set; }
+
+		public double CacheSaving { get; private set; }
 
 		public long UnpricedInput { get; private set; }
 
@@ -954,17 +1331,20 @@ public static partial class UsageStats
 
 		public long Tokens => ReportedTokens > 0 ? ReportedTokens : Input + Output + CacheRead + CacheWrite;
 
-		public void Add(long input, long output, long cacheRead, long cacheWrite, long reportedTokens, long messages, double cost)
+		public void Add(long input, long output, long cacheRead, long cacheWrite, long reasoning,
+			long reportedTokens, long messages, double cost)
 		{
 			Input += input;
 			Output += output;
 			CacheRead += cacheRead;
 			CacheWrite += cacheWrite;
+			Reasoning += reasoning;
 			ReportedTokens += reportedTokens;
 			Messages += messages;
 			if (cost > 0)
 			{
 				Cost += cost;
+				RecordedCost += cost;
 				return;
 			}
 
@@ -974,20 +1354,40 @@ public static partial class UsageStats
 			UnpricedCacheWrite += cacheWrite;
 		}
 
-		public void AddCosted(Bucket source, double cost) =>
-			Add(source.Input, source.Output, source.CacheRead, source.CacheWrite, source.Tokens, source.Messages, cost);
-
-		/// <summary>没记 cost 的 token 按价格表估算；已记 cost 的部分不重复算。</summary>
-		public double CostWith(Func<string, string, ModelCostRates?>? rates, string provider, string model)
+		/// <summary>把已经定过价的桶并进来；token 原样带过，钱按 <paramref name="cost"/> 累加。</summary>
+		public void AddCosted(Bucket source, PricedCost cost)
 		{
-			if (rates is null || UnpricedInput + UnpricedOutput + UnpricedCacheRead + UnpricedCacheWrite == 0 ||
-				rates(provider, model) is not { } value)
+			Input += source.Input;
+			Output += source.Output;
+			CacheRead += source.CacheRead;
+			CacheWrite += source.CacheWrite;
+			Reasoning += source.Reasoning;
+			ReportedTokens += source.Tokens;
+			Messages += source.Messages;
+			Cost += cost.Total;
+			RecordedCost += cost.Recorded;
+			EstimatedCost += cost.Estimated;
+			CacheSaving += cost.CacheSaving;
+		}
+
+		/// <summary>没记 cost 的 token 按价格表估算；缓存节省按输入价与缓存读价之差算在同一份桶上。</summary>
+		public PricedCost Price(Func<string, string, ModelCostRates?>? rates, string provider, string model)
+		{
+			if (rates is null || rates(provider, model) is not { } value)
 			{
-				return Cost;
+				return new PricedCost(Cost, 0, 0);
 			}
 
-			return Cost + value.Input / 1_000_000.0 * UnpricedInput + value.Output / 1_000_000.0 * UnpricedOutput +
-				value.CacheRead / 1_000_000.0 * UnpricedCacheRead + value.CacheWrite / 1_000_000.0 * UnpricedCacheWrite;
+			var estimated = 0.0;
+			if (UnpricedInput + UnpricedOutput + UnpricedCacheRead + UnpricedCacheWrite > 0)
+			{
+				estimated = value.Input / 1_000_000.0 * UnpricedInput + value.Output / 1_000_000.0 * UnpricedOutput +
+					value.CacheRead / 1_000_000.0 * UnpricedCacheRead + value.CacheWrite / 1_000_000.0 * UnpricedCacheWrite;
+			}
+
+			// 缓存读单价高于输入价时没有节省，别把负值画成收益。
+			var saving = Math.Max(0, value.Input - value.CacheRead) / 1_000_000.0 * CacheRead;
+			return new PricedCost(Cost, estimated, saving);
 		}
 
 		public Bucket Clone() => new()
@@ -996,20 +1396,38 @@ public static partial class UsageStats
 			Output = Output,
 			CacheRead = CacheRead,
 			CacheWrite = CacheWrite,
+			Reasoning = Reasoning,
+			Turns = Turns,
 			ReportedTokens = ReportedTokens,
 			Messages = Messages,
 			Cost = Cost,
+			RecordedCost = RecordedCost,
+			EstimatedCost = EstimatedCost,
+			CacheSaving = CacheSaving,
 			UnpricedInput = UnpricedInput,
 			UnpricedOutput = UnpricedOutput,
 			UnpricedCacheRead = UnpricedCacheRead,
 			UnpricedCacheWrite = UnpricedCacheWrite,
 		};
 
-		public void Add(StatsTotals totals) =>
-			Add(totals.Input, totals.Output, totals.CacheRead, totals.CacheWrite, totals.Tokens, totals.Messages, totals.Cost);
+		/// <summary>合并已经定过价的总量；用于日期序列与区间累加，不再套第二遍价格。</summary>
+		public void Add(StatsTotals totals)
+		{
+			Input += totals.Input;
+			Output += totals.Output;
+			CacheRead += totals.CacheRead;
+			CacheWrite += totals.CacheWrite;
+			Reasoning += totals.Reasoning;
+			Turns += totals.Turns;
+			ReportedTokens += totals.Tokens;
+			Messages += totals.Messages;
+			Cost += totals.Cost;
+			RecordedCost += totals.RecordedCost;
+			EstimatedCost += totals.EstimatedCost;
+			CacheSaving += totals.CacheSaving;
+		}
 
-		public void Add(Bucket other) =>
-			Add(other.Input, other.Output, other.CacheRead, other.CacheWrite, other.Tokens, other.Messages, other.Cost);
+		public void Add(Bucket other) => Add(other.ToTotals());
 
 		public StatsTotals ToTotals() => new()
 		{
@@ -1017,9 +1435,14 @@ public static partial class UsageStats
 			Output = Output,
 			CacheRead = CacheRead,
 			CacheWrite = CacheWrite,
+			Reasoning = Reasoning,
+			Turns = Turns,
 			ReportedTokens = ReportedTokens,
 			Messages = Messages,
 			Cost = Cost,
+			RecordedCost = RecordedCost,
+			EstimatedCost = EstimatedCost,
+			CacheSaving = CacheSaving,
 		};
 	}
 }

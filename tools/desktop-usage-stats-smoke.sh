@@ -28,8 +28,8 @@ const compact = variant === 'compact';
 const narrow = compact || variant === 'light';
 fs.writeFileSync(path.join(agent, 'desktop.json'), JSON.stringify({
   theme: variant === 'light' ? 'light' : 'dark',
-  windowWidth: compact ? 720 : narrow ? 1000 : 1280,
-  windowHeight: compact ? 520 : narrow ? 720 : 820,
+  windowWidth: compact ? 880 : narrow ? 1000 : 1280,
+  windowHeight: compact ? 560 : narrow ? 720 : 820,
 }));
 fs.writeFileSync(path.join(agent, 'settings.json'), JSON.stringify({
   defaultProvider: 'local-openai',
@@ -112,17 +112,21 @@ JS
 
   sleep 3.5
   import -window "$window" "$directory/top.png"
-  if [[ "$variant" == "compact" ]]; then pointer="400 380"; elif [[ "$variant" == "light" ]]; then pointer="520 540"; else pointer="760 620"; fi
+  if [[ "$variant" == "compact" ]]; then pointer="440 420"; elif [[ "$variant" == "light" ]]; then pointer="520 540"; else pointer="760 620"; fi
   # shellcheck disable=SC2086
   xdotool mousemove --window "$window" $pointer
-  for _ in {1..6}; do xdotool click 5; sleep 0.12; done
+  # 矮窗口滚同样的格数会冲过明细，按窗口高度分档。
+  scrolls=6
+  if [[ "$variant" == "compact" ]]; then scrolls=3; fi
+  if [[ "$variant" == "dark" ]]; then scrolls=8; fi
+  for _ in $(seq 1 "$scrolls"); do xdotool click 5; sleep 0.12; done
   sleep 0.8
   import -window "$window" "$directory/details.png"
 
   dimensions="$(identify -format '%wx%h' "$directory/top.png")"
   expected="1280x820"
   if [[ "$variant" == "light" ]]; then expected="1000x720"; fi
-  if [[ "$variant" == "compact" ]]; then expected="720x520"; fi
+  if [[ "$variant" == "compact" ]]; then expected="880x560"; fi
   if [[ "$dimensions" != "$expected" ]]; then
     printf 'Screenshot was clipped (%s, expected %s); use a 1600x1000 Xvfb screen.\n' "$dimensions" "$expected"
     exit 1

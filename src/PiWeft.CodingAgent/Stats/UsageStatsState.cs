@@ -85,10 +85,19 @@ public static partial class UsageStats
 		/// <summary>文件开头一段的哈希：头部（cwd）被改写时不能沿用旧 Project 与旧聚合。</summary>
 		public ulong HeadHash;
 		public string Project = string.Empty;
+
+		/// <summary>会话头写了 origin=subagent：子代理会话单独统计，别混进用户的会话数。</summary>
+		public bool IsSubagent;
 		public int Turns;
 		public DateTimeOffset? Start;
 		public DateTimeOffset? End;
 		public bool HasDurations;
+
+		/// <summary>该文件有 usage 的日期；一天多次回复只算一次。</summary>
+		public HashSet<DateOnly> SessionDates = [];
+
+		/// <summary>按天拆开的用户轮次；无时间戳的消息进不了日报，只计入文件总数。</summary>
+		public Dictionary<DateOnly, int> TurnsByDay = [];
 
 		/// <summary>本次扫描是否从断点续读；不参与缓存，Clone 不复制。</summary>
 		public bool Resumed;
@@ -111,11 +120,14 @@ public static partial class UsageStats
 				BoundaryHash = BoundaryHash,
 				HeadHash = HeadHash,
 				Project = Project,
+				IsSubagent = IsSubagent,
 				Turns = Turns,
 				Start = Start,
 				End = End,
 				HasDurations = HasDurations,
 				Active = Active.Clone(),
+				SessionDates = [.. SessionDates],
+				TurnsByDay = new Dictionary<DateOnly, int>(TurnsByDay),
 			};
 
 			foreach (var (key, bucket) in Undated)
@@ -144,23 +156,25 @@ public static partial class UsageStats
 			long output,
 			long cacheRead,
 			long cacheWrite,
+			long reasoning,
 			long reportedTokens,
 			long messages,
 			double cost)
 		{
 			if (date is not { } day)
 			{
-				AddTo(Undated, key, input, output, cacheRead, cacheWrite, reportedTokens, messages, cost);
+				AddTo(Undated, key, input, output, cacheRead, cacheWrite, reasoning, reportedTokens, messages, cost);
 				return;
 			}
 
+			SessionDates.Add(day);
 			if (!Days.TryGetValue(day, out var byModel))
 			{
 				byModel = new Dictionary<ModelKey, Bucket>();
 				Days[day] = byModel;
 			}
 
-			AddTo(byModel, key, input, output, cacheRead, cacheWrite, reportedTokens, messages, cost);
+			AddTo(byModel, key, input, output, cacheRead, cacheWrite, reasoning, reportedTokens, messages, cost);
 		}
 
 		private static void AddTo(
@@ -170,13 +184,14 @@ public static partial class UsageStats
 			long output,
 			long cacheRead,
 			long cacheWrite,
+			long reasoning,
 			long reportedTokens,
 			long messages,
 			double cost)
 		{
 			ref var bucket = ref CollectionsMarshal.GetValueRefOrAddDefault(map, key, out _);
 			bucket ??= new Bucket();
-			bucket.Add(input, output, cacheRead, cacheWrite, reportedTokens, messages, cost);
+			bucket.Add(input, output, cacheRead, cacheWrite, reasoning, reportedTokens, messages, cost);
 		}
 	}
 

@@ -194,6 +194,156 @@ public sealed class UsageStatsPanelTests
 	}
 
 	[Fact]
+	public void PanelShowsCostSessionsAndReasoning()
+	{
+		var today = DateOnly.FromDateTime(DateTime.Now);
+		var date = today.ToString("yyyy-MM-dd");
+		var totals = new StatsTotals
+		{
+			Input = 1_000_000,
+			Output = 200_000,
+			CacheRead = 500_000,
+			Reasoning = 300,
+			Messages = 4,
+			Turns = 3,
+			Sessions = 2,
+			Cost = 0.06,
+			RecordedCost = 0.06,
+			CacheSaving = 1.35,
+		};
+		var model = new ModelStats("openai", "gpt-a", totals);
+		var report = new UsageStatsReport([new DailyStats(date, totals)], [model],
+			[new ProjectStats("/work/alpha", totals)], totals)
+		{
+			DailyModels = [new DailyModelStats(date, [model])],
+			DailyProjects = [new DailyProjectStats(date, [new ProjectStats("/work/alpha", totals)])],
+			Sessions = 2,
+			Turns = 3,
+			LongestSessionMs = 60_000,
+		};
+
+		var panel = new UsageStatsPanel(() => "/missing", null);
+		panel.Apply(report, DateTimeOffset.Now);
+		var texts = Find<TextBlock>(panel.View).Select(static text => text.Text).ToList();
+
+		Assert.Contains("$0.06", texts);
+		Assert.Contains(Strings.UsageStatsLifetimeCost, texts);
+		Assert.Contains(Strings.UsageStatsReasoning, texts);
+		Assert.Contains(Strings.UsageStatsCacheSaving, texts);
+		// 会话数在活动区，子代理为 0 时不加括号。
+		Assert.Contains(texts, static text => text.StartsWith("2", StringComparison.Ordinal));
+		UiLifetime.Release(panel.View);
+	}
+
+	[Fact]
+	public void EstimatedCostCarriesAStar()
+	{
+		var today = DateOnly.FromDateTime(DateTime.Now);
+		var date = today.ToString("yyyy-MM-dd");
+		var totals = new StatsTotals { Input = 1000, Cost = 0.5, EstimatedCost = 0.5 };
+		var report = new UsageStatsReport([new DailyStats(date, totals)], [], [], totals)
+		{
+			DailyModels = [new DailyModelStats(date, [new ModelStats("openai", "gpt-a", totals)])],
+		};
+
+		var panel = new UsageStatsPanel(() => "/missing", null);
+		panel.Apply(report, DateTimeOffset.Now);
+		var texts = Find<TextBlock>(panel.View).Select(static text => text.Text).ToList();
+
+		Assert.Contains(texts, static text => text == "$0.5*");
+		Assert.Contains(Strings.UsageStatsCostEstimated, texts);
+		UiLifetime.Release(panel.View);
+	}
+
+	[Fact]
+	public void PeriodSwitchingMovesBackAndShowsTheRange()
+	{
+		var today = DateOnly.FromDateTime(DateTime.Now);
+		var days = new List<DailyStats>();
+		for (var offset = 20; offset >= 0; offset--)
+		{
+			var date = today.AddDays(-offset);
+			days.Add(new DailyStats(date.ToString("yyyy-MM-dd"), new StatsTotals { Input = 10, Sessions = 1, Turns = 1 }));
+		}
+
+		var report = new UsageStatsReport(days, [], [], new StatsTotals { Input = 210 })
+		{
+			Sessions = 21,
+			Turns = 21,
+			LongestSessionMs = 60_000,
+		};
+		var panel = new UsageStatsPanel(() => "/missing", null);
+		panel.Apply(report, DateTimeOffset.Now);
+
+		// 默认按周：先切到「日」，标签是今天。
+		var day = Find<TextBlock>(panel.View).Single(text => text.Text == Strings.UsageStatsRangeDay);
+		ImagePreviewTests.Click(Assert.IsType<Button>(day.Parent));
+		// 当前日显示「今天」，退一天后才是具体日期。
+		Assert.Contains(Strings.UsageStatsPeriodToday, Texts(panel));
+
+		// 点「上一段」，标签退到昨天，且没有重新扫描（Apply 后没有 report 变化）。
+		var previous = Find<Button>(panel.View).Single(button => HoverHints.Text(button) == Strings.UsageStatsPeriodPrevious);
+		ImagePreviewTests.Click(previous);
+		Assert.Contains(UsageStatsFormat.FullDate(today.AddDays(-1)), Texts(panel));
+		Assert.DoesNotContain(UsageStatsFormat.FullDate(today), Texts(panel));
+		UiLifetime.Release(panel.View);
+	}
+
+	[Fact]
+	public void HeatmapSelectionShowsTheDayBreakdown()
+	{
+		var today = DateOnly.FromDateTime(DateTime.Now);
+		var date = today.ToString("yyyy-MM-dd");
+		var totals = new StatsTotals { Input = 500, Output = 100, Messages = 2, Sessions = 1, Turns = 1, Cost = 0.02 };
+		var model = new ModelStats("openai", "gpt-a", totals);
+		var report = new UsageStatsReport([new DailyStats(date, totals)], [model],
+			[new ProjectStats("/work/alpha", totals)], totals)
+		{
+			DailyModels = [new DailyModelStats(date, [model])],
+			DailyProjects = [new DailyProjectStats(date, [new ProjectStats("/work/alpha", totals)])],
+		};
+
+		var panel = new UsageStatsPanel(() => "/missing", null);
+		panel.Apply(report, DateTimeOffset.Now);
+		panel.SelectDayForTest(date);
+		var texts = Texts(panel);
+
+		Assert.Contains(Strings.UsageStatsDayDetailTitle(UsageStatsFormat.ShortDate(date)), texts);
+		Assert.Contains(Strings.UsageStatsDayDetailModels, texts);
+		Assert.Contains("/work/alpha", texts);
+
+		panel.SelectDayForTest(null);
+		Assert.DoesNotContain(Strings.UsageStatsDayDetailModels, Texts(panel));
+		UiLifetime.Release(panel.View);
+	}
+
+	[Fact]
+	public void CopyButtonSwitchesItsLabel()
+	{
+		var today = DateOnly.FromDateTime(DateTime.Now);
+		var date = today.ToString("yyyy-MM-dd");
+		var totals = new StatsTotals { Input = 500, Output = 100, Cost = 0.02, RecordedCost = 0.02 };
+		var model = new ModelStats("openai", "gpt-a", totals);
+		var report = new UsageStatsReport([new DailyStats(date, totals)], [model], [], totals)
+		{
+			DailyModels = [new DailyModelStats(date, [model])],
+		};
+
+		var panel = new UsageStatsPanel(() => "/missing", null);
+		panel.Apply(report, DateTimeOffset.Now);
+		var copy = Find<Button>(panel.View).Single(button => HoverHints.Text(button) == Strings.UsageStatsCopyHint);
+		ImagePreviewTests.Click(copy);
+
+		// 无剪贴板后端时走「复制失败」，有后端时走「已复制」，两条都给反馈。
+		var texts = Texts(panel);
+		Assert.Contains(texts, static text => text is Strings.UsageStatsCopied or Strings.UsageStatsCopyFailed);
+		UiLifetime.Release(panel.View);
+	}
+
+	private static List<string> Texts(UsageStatsPanel panel) =>
+		[.. Find<TextBlock>(panel.View).Select(static text => text.Text)];
+
+	[Fact]
 	public void DuplicateModelNamesAreQualifiedByProvider()
 	{
 		var models = new[]

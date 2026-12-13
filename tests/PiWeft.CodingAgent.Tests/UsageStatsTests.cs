@@ -37,9 +37,14 @@ public class UsageStatsTests : IDisposable
 	private static string Header(string timestamp, string cwd) =>
 		$$"""{"type":"session","version":3,"id":"s1","timestamp":"{{timestamp}}","cwd":"{{cwd}}"}""";
 
-	private static string Assistant(string timestamp, string provider, string model, long input, long output, long cacheRead = 0, long cacheWrite = 0, double? cost = null, double? durationMs = null, long? totalTokens = null)
+	private static string User(string timestamp) =>
+		"{\"type\":\"message\",\"id\":\"u-" + timestamp + "\",\"timestamp\":\"" + timestamp +
+		"\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}";
+
+	private static string Assistant(string timestamp, string provider, string model, long input, long output, long cacheRead = 0, long cacheWrite = 0, double? cost = null, double? durationMs = null, long? totalTokens = null, long reasoning = 0)
 	{
 		var usage = $"{{\"input\":{input},\"output\":{output},\"cacheRead\":{cacheRead},\"cacheWrite\":{cacheWrite}" +
+			(reasoning > 0 ? $",\"reasoning\":{reasoning}" : string.Empty) +
 			(cost is { } value ? $",\"cost\":{{\"total\":{value.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}" : string.Empty) +
 			(totalTokens is { } total ? $",\"totalTokens\":{total}" : string.Empty) + "}";
 		var duration = durationMs is { } ms
@@ -821,4 +826,142 @@ public class UsageStatsTests : IDisposable
 		Assert.Equal(1, state.ReparsedFiles);
 		Assert.Equal(110, complete.Totals.Input);
 	}
+
+	[Fact]
+	public void DailySessionsAndTurnsAreSplitByDay()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			User("2026-06-01T10:00:01.000Z"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 100, 10),
+			User("2026-06-01T11:00:00.000Z"),
+			Assistant("2026-06-01T11:00:05.000Z", "openai", "gpt-a", 100, 10),
+			User("2026-06-02T09:00:00.000Z"),
+			Assistant("2026-06-02T09:00:05.000Z", "openai", "gpt-a", 100, 10));
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		// 同一天两条回复仍然只算一个会话；跨天各算一个「会话日」。
+		Assert.Equal(1, report.Days[0].Totals.Sessions);
+		Assert.Equal(1, report.Days[1].Totals.Sessions);
+		Assert.Equal(2, report.Days[0].Totals.Turns);
+		Assert.Equal(1, report.Days[1].Totals.Turns);
+
+		// 区间会话数按会话去重：跨两天也只算一个。
+		var slice = UsageStats.SliceRange(report, new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 2));
+		Assert.Equal(1, slice.Sessions);
+		Assert.Equal(3, slice.Turns);
+		Assert.Equal("2026-06-01", slice.Start);
+		Assert.Equal("2026-06-02", slice.End);
+	}
+
+	[Fact]
+	public void SubagentSessionsAreCountedSeparately()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 100, 10));
+		Session("--a--", "2026-06-01T10-05-00-000Z_s2.jsonl",
+			"""{ "type": "session", "version": 3, "id": "s2", "timestamp": "2026-06-01T10:05:00.000Z", "cwd": "/work/alpha", "origin": "subagent" }""",
+			Assistant("2026-06-01T10:05:05.000Z", "openai", "gpt-a", 400, 40));
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(500, report.Totals.Input);
+		Assert.Equal(400, report.SubagentTotals.Input);
+		Assert.Equal(1, report.SubagentSessions);
+		// 日报的会话数含子代理；两路是否分开由 SubagentSessions 决定。
+		Assert.Equal(2, report.Days[0].Totals.Sessions);
+
+		var slice = UsageStats.SliceRange(report, new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 1));
+		Assert.Equal(400, slice.SubagentTotals.Input);
+		Assert.Equal(2, slice.Sessions);
+	}
+
+	[Fact]
+	public void CostIsSplitIntoRecordedAndEstimatedAndCacheSaving()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "priced", 1_000_000, 1_000_000, cacheRead: 1_000_000, cost: 2.0),
+			Assistant("2026-06-01T10:00:09.000Z", "openai", "priced", 1_000_000, 1_000_000, cacheRead: 1_000_000),
+			Assistant("2026-06-01T10:00:11.000Z", "openai", "unknown", 1_000_000, 0));
+
+		var rates = new ModelCostRates { Input = 3, Output = 15, CacheRead = 0.3, CacheWrite = 3.75 };
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions
+		{
+			TimeZone = TimeZoneInfo.Utc,
+			Rates = (provider, model) => model == "priced" ? rates : null,
+		});
+
+		// 已记 cost 的不再估算；没记的按价格表算；没有价格的模型只留 0。
+		Assert.Equal(2.0, report.Totals.RecordedCost, 6);
+		Assert.Equal(3 + 15 + 0.3, report.Totals.EstimatedCost, 6);
+		Assert.Equal(report.Totals.RecordedCost + report.Totals.EstimatedCost, report.Totals.Cost, 6);
+		Assert.True(report.Totals.CostEstimated);
+
+		// 缓存读 2M token，输入价 3 与缓存价 0.3 的差价省下 5.4。
+		Assert.Equal(2 * (3 - 0.3), report.Totals.CacheSaving, 6);
+	}
+
+	[Fact]
+	public void ReasoningTokensAreReadFromUsage()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 100, 10, reasoning: 70));
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+		Assert.Equal(70, report.Totals.Reasoning);
+		Assert.Equal(70, Assert.Single(report.Models).Totals.Reasoning);
+	}
+
+	[Fact]
+	public void ProvidersAreAggregatedAcrossModels()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 100, 10),
+			Assistant("2026-06-01T10:00:07.000Z", "openai", "gpt-b", 200, 20),
+			Assistant("2026-06-01T10:00:09.000Z", "anthropic", "claude", 300, 30));
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(["anthropic", "openai"], report.Providers.Select(static provider => provider.Provider).Order(StringComparer.Ordinal));
+		Assert.Equal(300, report.Providers.Single(static provider => provider.Provider == "openai").Totals.Input);
+	}
+
+	[Fact]
+	public void LongestSessionFallsBackToTheLineTimestamp()
+	{
+		// 写入方只在行上记时间：缺 message.timestamp 时不能整段丢掉回复时长。
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			"""{"type":"message","id":"m1","parentId":null,"timestamp":"2026-06-01T10:00:00.000Z","message":{"role":"assistant","provider":"openai","model":"gpt-a","usage":{"input":10,"output":1},"durationMs":120000}}""");
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+		Assert.Equal(120_000, report.LongestSessionMs, 3);
+	}
+
+	[Fact]
+	public void DayUsageReturnsModelsAndProjectsForOneDay()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 100, 10));
+		Session("--b--", "2026-06-01T11-00-00-000Z_s2.jsonl",
+			Header("2026-06-01T11:00:00.000Z", "/work/beta"),
+			Assistant("2026-06-01T11:00:05.000Z", "anthropic", "claude", 200, 20));
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+		var day = UsageStats.DayUsage(report, "2026-06-01");
+
+		Assert.NotNull(day);
+		Assert.Equal(300, day.Totals.Input);
+		Assert.Equal(2, day.Totals.Sessions);
+		Assert.Equal(["anthropic", "openai"], day.Models.Select(static model => model.Provider).Order(StringComparer.Ordinal));
+		Assert.Equal(["/work/alpha", "/work/beta"], day.Projects.Select(static project => project.Directory).Order(StringComparer.Ordinal));
+		Assert.Null(UsageStats.DayUsage(report, "2026-06-02"));
+	}
+
 }

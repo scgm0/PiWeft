@@ -5,7 +5,7 @@ namespace PiWeft.CodingAgent.Stats;
 public static partial class UsageStats
 {
 	private readonly record struct UsageValues(
-		long Input, long Output, long CacheRead, long CacheWrite, long ReportedTokens, double Cost);
+		long Input, long Output, long CacheRead, long CacheWrite, long Reasoning, long ReportedTokens, double Cost);
 
 	private struct MessageFields
 	{
@@ -25,6 +25,7 @@ public static partial class UsageStats
 		long Output,
 		long CacheRead,
 		long CacheWrite,
+		long Reasoning,
 		long ReportedTokens,
 		double Cost,
 		double DurationMs,
@@ -118,6 +119,7 @@ public static partial class UsageStats
 					message.Usage.Output,
 					message.Usage.CacheRead,
 					message.Usage.CacheWrite,
+					message.Usage.Reasoning,
 					message.Usage.ReportedTokens,
 					message.Usage.Cost,
 					message.DurationMs,
@@ -135,6 +137,7 @@ public static partial class UsageStats
 					rootUsage.Output,
 					rootUsage.CacheRead,
 					rootUsage.CacheWrite,
+					rootUsage.Reasoning,
 					rootUsage.ReportedTokens,
 					rootUsage.Cost,
 					0,
@@ -229,6 +232,7 @@ public static partial class UsageStats
 		long output = 0;
 		long cacheRead = 0;
 		long cacheWrite = 0;
+		long reasoning = 0;
 		long reportedTokens = 0;
 		var cost = 0.0;
 
@@ -236,7 +240,7 @@ public static partial class UsageStats
 		{
 			if (reader.TokenType == JsonTokenType.EndObject)
 			{
-				usage = new UsageValues(input, output, cacheRead, cacheWrite, reportedTokens, cost);
+				usage = new UsageValues(input, output, cacheRead, cacheWrite, reasoning, reportedTokens, cost);
 				return true;
 			}
 
@@ -260,6 +264,10 @@ public static partial class UsageStats
 			else if (reader.ValueTextEquals("cacheWrite"u8))
 			{
 				ReadLong(ref reader, out cacheWrite);
+			}
+			else if (reader.ValueTextEquals("reasoning"u8))
+			{
+				ReadLong(ref reader, out reasoning);
 			}
 			else if (reader.ValueTextEquals("totalTokens"u8))
 			{
