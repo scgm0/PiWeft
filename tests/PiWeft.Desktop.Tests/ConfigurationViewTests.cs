@@ -640,6 +640,42 @@ public sealed class ConfigurationViewTests : IDisposable
 	}
 
 	[Fact]
+	public async Task FetchedModelsOfferImageInputSuggestionForConfiguredEntries()
+	{
+		Store.Save(Store.Read(ConfigFile.Models), """
+			{"providers":{"local":{"baseUrl":"https://api.example.com","api":"openai-completions","models":[
+				{"id":"minimax-m4","name":"MiniMax M4","contextWindow":1000000,"maxTokens":32000,"input":["text"]}
+			]}}}
+			""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { }, () =>
+		[
+			// 内置目录知道这条能读图，端点 /models 只报了 text。
+			new Model { Id = "minimax-m4", Provider = "upstream", Input = ["text", "image"] },
+		]);
+		await view.OpenAsync(ConfigFile.Models);
+		view.ShowRemoteModelsForSmoke("local",
+			[new RemoteModelInfo { Id = "minimax-m4", Name = "MiniMax M4", Input = ["text"] }]);
+
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchSuggestionTitle(1));
+		var save = Find<Button>(view.View).Single(button => AutomationProperties.GetName(button) == Strings.ConfigFetchSaveSelected);
+		// 已配置的条目不能勾 chip，只有能力建议能让保存变可用。
+		Assert.False(Find<Button>(view.View).Single(button => AutomationProperties.GetName(button) == "minimax-m4").IsEnabled);
+		Assert.False(save.IsEnabled);
+
+		Find<ToggleSwitch>(view.View).Single(toggle => AutomationProperties.GetName(toggle) == "minimax-m4").IsChecked = true;
+		Assert.True(save.IsEnabled);
+		ImagePreviewTests.Click(save);
+
+		var model = Assert.Single(Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!["models"]!.AsArray());
+		Assert.Equal(["text", "image"], model!["input"]!.AsArray().Select(item => item!.GetValue<string>()));
+		// 建议只补模态，已配置的容量不被重拉覆盖。
+		Assert.Equal(1000000, model["contextWindow"]!.GetValue<int>());
+		Assert.Equal(32000, model["maxTokens"]!.GetValue<int>());
+		// 写回后配置与目录一致，建议区跟着消失。
+		Assert.DoesNotContain(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigFetchSuggestionTitle(1));
+	}
+
+	[Fact]
 	public async Task FetchedModelSelectAllOnlyCoversVisibleUnconfiguredModels()
 	{
 		Store.Save(Store.Read(ConfigFile.Models), """

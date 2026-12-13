@@ -90,12 +90,14 @@ public static class ConfigurationModels
 
 	/// 把远程目录合并进供应商：已存在的 id 跳过，新条目带上端点实报的参数；
 	/// 缺失的容量用保守默认值，用户可在表单里继续修改。返回新对象与新增数量。
+	/// <paramref name="imageInput"/> 里的 id 按图片输入写入：端点只报文本、用户勾选了目录能力时用它盖过去。
 	public static (JsonObject Root, int Added) AddMissingModels(
 		JsonObject source,
 		string provider,
 		IReadOnlyList<RemoteModelInfo> models,
 		int contextWindow = 128000,
-		int maxTokens = 8192)
+		int maxTokens = 8192,
+		IReadOnlySet<string>? imageInput = null)
 	{
 		ValidateId(provider);
 		var root = source.DeepClone().AsObject();
@@ -130,6 +132,7 @@ public static class ConfigurationModels
 				output = context;
 			}
 
+			var input = InputsFor(model, imageInput);
 			var node = new JsonObject
 			{
 				["id"] = model.Id,
@@ -137,9 +140,7 @@ public static class ConfigurationModels
 				["contextWindow"] = context,
 				["maxTokens"] = output,
 				["reasoning"] = model.Reasoning ?? false,
-				["input"] = model.Input is { Count: > 0 } input
-					? new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))])
-					: new JsonArray("text"),
+				["input"] = new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))]),
 			};
 			if (!string.IsNullOrWhiteSpace(model.Api))
 			{
@@ -161,6 +162,15 @@ public static class ConfigurationModels
 
 		entry["models"] = new JsonArray([.. nodes]);
 		return (root, added);
+	}
+
+	// 端点声明的输入模态优先；只有用户勾选了「这条其实能读图」才补 image，且只增不减。
+	private static IReadOnlyList<string> InputsFor(RemoteModelInfo model, IReadOnlySet<string>? imageInput)
+	{
+		IReadOnlyList<string> input = model.Input is { Count: > 0 } declared ? declared : ["text"];
+		return imageInput?.Contains(model.Id) == true && !input.Contains("image", StringComparer.Ordinal)
+			? ["text", "image"]
+			: input;
 	}
 
 	/// 用内置目录补端点没声明的能力。OpenAI 官方 <c>/models</c> 只有 id，Anthropic/Mistral
@@ -253,6 +263,124 @@ public static class ConfigurationModels
 
 		return fallback;
 	}
+
+	/// 拉取结果里「配置缺图片输入」的条目，等用户逐条勾选后才写回。
+	/// 网关的 <c>/models</c> 元数据会滞后于实际上线的能力：实测 OpenDesign 把 minimax-m4 报成
+	/// <c>["text"]</c>，而同一网关直接收图片请求能正确读图。这类差异不自动改配置——
+	/// 目录也可能过时，写错了会让真的 text-only 模型被当成视觉模型。
+	public static IReadOnlyList<RemoteInputSuggestion> InputSuggestions(
+		JsonObject source,
+		string provider,
+		IReadOnlyList<Model> known,
+		IReadOnlyList<RemoteModelInfo> fetched)
+	{
+		var configured = new Dictionary<string, bool>(StringComparer.Ordinal);
+		if (source["providers"]?[provider]?["models"] is JsonArray models)
+		{
+			foreach (var node in models.OfType<JsonObject>())
+			{
+				if (Text(node, "id") is { Length: > 0 } id)
+				{
+					configured[id] = HasImageInput(node["input"]);
+				}
+			}
+		}
+
+		var suggestions = new List<RemoteInputSuggestion>();
+		foreach (var model in fetched)
+		{
+			// 图像生成与分类模型不吃图片输入，不参与这条建议。
+			if (model.Id.Length == 0 || model.Type is ModelType.Image or ModelType.Classifier)
+			{
+				continue;
+			}
+
+			var declared = model.Input?.Contains("image", StringComparer.Ordinal) == true;
+			var isConfigured = configured.TryGetValue(model.Id, out var configuredImage);
+			if (isConfigured && configuredImage)
+			{
+				continue;
+			}
+
+			// 新条目按端点声明建，端点已经报了图片就不需要建议。
+			if (!isConfigured && declared)
+			{
+				continue;
+			}
+
+			var reason = declared
+				? RemoteInputSuggestionSource.Endpoint
+				: CatalogSupportsImages(known, provider, model.Id)
+					? RemoteInputSuggestionSource.Catalog
+					: (RemoteInputSuggestionSource?)null;
+			if (reason is null)
+			{
+				continue;
+			}
+
+			suggestions.Add(new RemoteInputSuggestion(model.Id, model.Name ?? model.Id, reason.Value));
+		}
+
+		return suggestions;
+	}
+
+	// 只有当别的供应商持同一 id 且能读图时才算数。本供应商的条目是待修正的那份配置，
+	// 模型目录把 models.json 也烘进来了，拿它当依据会得出「配置自己说自己不支持图片」。
+	private static bool CatalogSupportsImages(IReadOnlyList<Model> known, string provider, string id)
+	{
+		foreach (var model in known)
+		{
+			if (!string.Equals(model.Provider, provider, StringComparison.Ordinal) &&
+				string.Equals(model.Id, id, StringComparison.OrdinalIgnoreCase) &&
+				// 生成/分类模型也常声明 text+image 输入，但它们不吃参考图之外的图片输入。
+				model.Type is not (ModelType.Image or ModelType.Classifier) &&
+				model.SupportsImages)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// 给已配置的模型补图片输入。只增不减：已有 image 的条目不动，也不把 image 降回 text。
+	public static (JsonObject Root, int Updated) AddImageInput(JsonObject source, string provider, IReadOnlySet<string> ids)
+	{
+		ValidateId(provider);
+		if (ids.Count == 0 || source["providers"]?[provider]?["models"] is not JsonArray models)
+		{
+			return (source, 0);
+		}
+
+		var updated = 0;
+		foreach (var node in models.OfType<JsonObject>())
+		{
+			if (Text(node, "id") is { Length: > 0 } id && ids.Contains(id) && !HasImageInput(node["input"]))
+			{
+				updated++;
+			}
+		}
+
+		if (updated == 0)
+		{
+			return (source, 0);
+		}
+
+		var root = source.DeepClone().AsObject();
+		foreach (var node in root["providers"]![provider]!["models"]!.AsArray().OfType<JsonObject>())
+		{
+			if (Text(node, "id") is { Length: > 0 } id && ids.Contains(id) && !HasImageInput(node["input"]))
+			{
+				node["input"] = new JsonArray("text", "image");
+			}
+		}
+
+		return (root, updated);
+	}
+
+	private static bool HasImageInput(JsonNode? node) =>
+		node is JsonArray array && array.Any(static item =>
+			item is JsonValue value && value.TryGetValue<string>(out var text) && text == "image");
 
 	/// 修正旧版本拉取留下的缺省类型：端点已声明为图像模型、配置里没有 type 的条目补上 image。
 	/// 只动没有 type 的旧条目；用户显式写成 chat/classifier 的不覆盖。
@@ -417,3 +545,19 @@ public static class ConfigurationModels
 }
 
 public readonly record struct ModelCostValues(double Input, double Output, double CacheRead, double CacheWrite);
+
+/// <summary>图片输入建议的来源。</summary>
+public enum RemoteInputSuggestionSource
+{
+	/// <summary>端点 <c>/models</c> 已声明图片输入，配置里还是文本。</summary>
+	Endpoint,
+
+	/// <summary>端点没报图片输入，内置目录声明支持。</summary>
+	Catalog,
+}
+
+/// <summary>拉取结果里一条「这条模型本该能读图」的建议。</summary>
+/// <param name="Id">模型 id。</param>
+/// <param name="Name">展示名，端点没给时为 id。</param>
+/// <param name="Source">建议依据。</param>
+public sealed record RemoteInputSuggestion(string Id, string Name, RemoteInputSuggestionSource Source);

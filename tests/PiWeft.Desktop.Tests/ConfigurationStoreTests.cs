@@ -309,6 +309,133 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void InputSuggestionsOnlyCoverModelsMissingImageInput()
+	{
+		var root = JsonNode.Parse("""
+			{"providers":{"gateway":{"models":[
+				{"id":"text-only","input":["text"]},
+				{"id":"already-image","input":["text","image"]},
+				{"id":"no-input"},
+				{"id":"custom-chat","input":["text"]},
+				{"id":"endpoint-vision","input":["text"]}
+			]}}}
+			""")!.AsObject();
+		var known = new[]
+		{
+			new Model { Provider = "upstream", Id = "text-only", Input = ["text", "image"] },
+			new Model { Provider = "upstream", Id = "already-image", Input = ["text", "image"] },
+			new Model { Provider = "upstream", Id = "no-input", Input = ["text", "image"] },
+			new Model { Provider = "upstream", Id = "fresh-vision", Input = ["text", "image"] },
+		};
+
+		var suggestions = ConfigurationModels.InputSuggestions(root, "gateway", known,
+		[
+			new RemoteModelInfo { Id = "text-only", Input = ["text"] },
+			new RemoteModelInfo { Id = "already-image", Input = ["text", "image"] },
+			new RemoteModelInfo { Id = "no-input", Input = ["text"] },
+			// 目录没有这个 id，无从建议。
+			new RemoteModelInfo { Id = "custom-chat", Input = ["text"] },
+			// 端点自己报了图片：已配置的补一下，未配置的按端点写就行。
+			new RemoteModelInfo { Id = "endpoint-vision", Input = ["text", "image"] },
+			new RemoteModelInfo { Id = "fresh-vision", Input = ["text"] },
+			new RemoteModelInfo { Id = "painter", Type = ModelType.Image },
+		]);
+
+		var byId = suggestions.ToDictionary(static item => item.Id);
+		Assert.Equal(4, suggestions.Count);
+		Assert.Equal(RemoteInputSuggestionSource.Catalog, byId["text-only"].Source);
+		Assert.Equal(RemoteInputSuggestionSource.Catalog, byId["no-input"].Source);
+		Assert.Equal(RemoteInputSuggestionSource.Catalog, byId["fresh-vision"].Source);
+		Assert.Equal(RemoteInputSuggestionSource.Endpoint, byId["endpoint-vision"].Source);
+
+		// 已有图片、图像生成模型、目录不认识的 id 都不出建议。
+		Assert.False(byId.ContainsKey("already-image"));
+		Assert.False(byId.ContainsKey("painter"));
+		Assert.False(byId.ContainsKey("custom-chat"));
+	}
+
+	[Fact]
+	public void InputSuggestionsIgnoreTheProvidersOwnMirrorEntry()
+	{
+		// 真实形状：模型目录把 models.json 的条目也烘进来了，同 provider 同名条目是待修的那份配置。
+		var root = JsonNode.Parse("""
+			{"providers":{"gateway":{"models":[{"id":"minimax-m4","input":["text"]}]}}}
+			""")!.AsObject();
+		var known = new[]
+		{
+			new Model { Provider = "gateway", Id = "minimax-m4", Input = ["text"] },
+			new Model { Provider = "opencode-go", Id = "minimax-m4", Input = ["text", "image"] },
+		};
+
+		var suggestion = Assert.Single(ConfigurationModels.InputSuggestions(root, "gateway", known,
+			[new RemoteModelInfo { Id = "minimax-m4", Input = ["text"] }]));
+
+		Assert.Equal(RemoteInputSuggestionSource.Catalog, suggestion.Source);
+	}
+
+	[Fact]
+	public void InputSuggestionsCompareAgainstConfiguredEntriesOnly()
+	{
+		var root = JsonNode.Parse("""{"providers":{"gateway":{"models":[]}}}""")!.AsObject();
+		var known = new[] { new Model { Provider = "upstream", Id = "minimax-m4", Input = ["text", "image"] } };
+
+		// 配置里还没这条、端点也只报文本：勾选时按建议新建。
+		var suggestions = ConfigurationModels.InputSuggestions(root, "gateway", known,
+			[new RemoteModelInfo { Id = "minimax-m4", Input = ["text"] }]);
+
+		var suggestion = Assert.Single(suggestions);
+		Assert.Equal("minimax-m4", suggestion.Name);
+	}
+
+	[Fact]
+	public void AddImageInputOnlyWidensCheckedModels()
+	{
+		var root = JsonNode.Parse("""
+			{"providers":{"gateway":{"models":[
+				{"id":"a","input":["text"]},
+				{"id":"b","input":["text","image"]},
+				{"id":"c","input":["text"]},
+				{"id":"d"}
+			]}}}
+			""")!.AsObject();
+
+		var (next, updated) = ConfigurationModels.AddImageInput(root, "gateway",
+			new HashSet<string>(["a", "b", "d", "missing"], StringComparer.Ordinal));
+
+		Assert.Equal(2, updated);
+		var models = next["providers"]!["gateway"]!["models"]!.AsArray();
+		Assert.Equal(["text", "image"], models[0]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+		Assert.Equal(["text", "image"], models[1]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+		// 没勾选的保持文本。
+		Assert.Equal(["text"], models[2]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+		Assert.Equal(["text", "image"], models[3]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+		Assert.Equal(["text"], root["providers"]!["gateway"]!["models"]![0]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+
+		// 没有可改的条目时返回原对象，不用克隆。
+		var (same, none) = ConfigurationModels.AddImageInput(root, "gateway", new HashSet<string>(["zzz"], StringComparer.Ordinal));
+		Assert.Equal(0, none);
+		Assert.Same(root, same);
+	}
+
+	[Fact]
+	public void AddMissingModelsWritesImageInputForApprovedIds()
+	{
+		var root = JsonNode.Parse("""{"providers":{"gateway":{"models":[]}}}""")!.AsObject();
+
+		var (next, added) = ConfigurationModels.AddMissingModels(root, "gateway",
+			[
+				new RemoteModelInfo { Id = "minimax-m4", Input = ["text"] },
+				new RemoteModelInfo { Id = "plain", Input = ["text"] },
+			],
+			imageInput: new HashSet<string>(["minimax-m4"], StringComparer.Ordinal));
+
+		Assert.Equal(2, added);
+		var models = next["providers"]!["gateway"]!["models"]!.AsArray();
+		Assert.Equal(["text", "image"], models[0]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+		Assert.Equal(["text"], models[1]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+	}
+
+	[Fact]
 	public void EnrichRemoteModelsFillsApiOnlyFromTheSameProvider()
 	{
 		var known = new[]

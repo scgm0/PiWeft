@@ -360,6 +360,9 @@ internal sealed partial class ConfigurationView
 		var summary = new TextBlock().FontSize(AppTheme.FontSizeMicro).SubtleText();
 		var limit = PageSize;
 		var configured = ConfiguredModelIds(provider);
+		// 端点报的模态和实际能力对不上时，把差异摆出来让用户逐条确认，不自动改配置。
+		var suggestions = ConfigurationModels.InputSuggestions(_root, provider, _models?.Invoke() ?? [], fetch.Models);
+		var suggested = suggestions.ToDictionary(static item => item.Id, StringComparer.Ordinal);
 		var matching = new List<RemoteModelInfo>();
 		// 每个已挂到界面上的 chip 都能原地换选中态：点一下不必重建整页 chip。
 		var rendered = new Dictionary<string, Action<bool>>(StringComparer.Ordinal);
@@ -389,8 +392,9 @@ internal sealed partial class ConfigurationView
 
 		void SaveSelection()
 		{
+			var approved = fetch.Approved;
 			var selected = fetch.Models.Where(model => fetch.Selected.Contains(model.Id)).ToList();
-			if (selected.Count == 0)
+			if (selected.Count == 0 && approved.Count == 0)
 			{
 				return;
 			}
@@ -399,28 +403,40 @@ internal sealed partial class ConfigurationView
 			var source = _root;
 			var normalized = false;
 			var currentUrl = ConfigurationModels.Text(_root["providers"]?[provider], "baseUrl").TrimEnd('/');
-			if (fetch.SuggestedBaseUrl is { Length: > 0 } suggested &&
-				!string.Equals(suggested, currentUrl, StringComparison.Ordinal) &&
+			if (fetch.SuggestedBaseUrl is { Length: > 0 } suggestedUrl &&
+				!string.Equals(suggestedUrl, currentUrl, StringComparison.Ordinal) &&
 				_root["providers"]?[provider] is JsonObject)
 			{
 				source = _root.DeepClone().AsObject();
-				source["providers"]![provider]!["baseUrl"] = suggested;
+				source["providers"]![provider]!["baseUrl"] = suggestedUrl;
 				normalized = true;
 			}
 
-			var (next, added) = ConfigurationModels.AddMissingModels(source, provider, selected);
-			if (added == 0 && !normalized)
+			// 勾了能力建议但没勾 chip 的条目也入库：勾建议就表示要这条能读图。
+			var adding = fetch.Models
+				.Where(model => fetch.Selected.Contains(model.Id) || approved.Contains(model.Id))
+				.ToList();
+			var (withModels, added) = ConfigurationModels.AddMissingModels(source, provider, adding, imageInput: approved);
+			// 已配置的条目不能被重新新增，只补 input；只增不减，手开的图片开关不会被顶回文本。
+			var (next, patched) = ConfigurationModels.AddImageInput(withModels, provider, approved);
+			if (added == 0 && patched == 0 && !normalized)
 			{
 				Toasts.Show(View, Strings.ConfigFetchNoNew);
 				return;
 			}
 
+			fetch.Approved.Clear();
 			Save(next, notify: false);
 			if (added > 0)
 			{
-				Toasts.Success(View, Strings.ConfigFetchDone(added, selected.Count));
+				Toasts.Success(View, Strings.ConfigFetchDone(added, adding.Count));
 			}
-			else
+
+			if (patched > 0)
+			{
+				Toasts.Success(View, Strings.ConfigFetchSuggestionApplied(patched));
+			}
+			else if (added == 0)
 			{
 				Toasts.Show(View, Strings.ConfigFetchNoNew);
 			}
@@ -477,7 +493,9 @@ internal sealed partial class ConfigurationView
 			{
 				var model = matching[i];
 				var (chip, apply) = RemoteModelChip(
-					model, fetch.Selected.Contains(model.Id), configured.Contains(model.Id), () => Toggle(model.Id));
+					model, fetch.Selected.Contains(model.Id), configured.Contains(model.Id),
+					suggested.GetValueOrDefault(model.Id),
+					() => Toggle(model.Id));
 				rendered[model.Id] = apply;
 				chips.Children(chip);
 			}
@@ -536,25 +554,98 @@ internal sealed partial class ConfigurationView
 			selectAllLabel.Text(selectable > 0 && selected == selectable
 				? Strings.ConfigFetchSelectNone
 				: Strings.ConfigFetchSelectAll);
-			summary.Text(Strings.ConfigFetchSelectionSummary(fetch.Selected.Count, fetch.Models.Count));
-			save.IsEnabled(fetch.Selected.Count > 0);
+			summary.Text(fetch.Approved.Count > 0
+				? $"{Strings.ConfigFetchSelectionSummary(fetch.Selected.Count, fetch.Models.Count)} · {Strings.ConfigFetchSuggestionPending(fetch.Approved.Count)}"
+				: Strings.ConfigFetchSelectionSummary(fetch.Selected.Count, fetch.Models.Count));
+			save.IsEnabled(fetch.Selected.Count > 0 || fetch.Approved.Count > 0);
 		}
 
 		foreach (var id in configured) fetch.Selected.Remove(id);
 		RecomputeMatching();
 		RenderChips();
 		RefreshChrome();
+		var body = new StackPanel().Spacing(AppTheme.Space2).Children(
+			new Grid().Columns("*,Auto").Spacing(AppTheme.Space2).Children(search.Column(0), selectAll.Column(1)),
+			summary,
+			chipHost);
+		if (suggestions.Count > 0)
+		{
+			body.Children(CapabilitySuggestions(fetch, suggestions, RefreshChrome), new Grid().Columns("*,Auto").Children(save.Column(1)));
+		}
+		else
+		{
+			body.Children(new Grid().Columns("*,Auto").Children(save.Column(1)));
+		}
+
 		return new Border().StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
 			.Padding(new Thickness(AppTheme.Space3))
-			.Child(new StackPanel().Spacing(AppTheme.Space2).Children(
-				new Grid().Columns("*,Auto").Spacing(AppTheme.Space2).Children(search.Column(0), selectAll.Column(1)),
-				summary,
-				chipHost,
-				new Grid().Columns("*,Auto").Children(save.Column(1))));
+			.Child(body);
 	}
 
+	/// 拉取结果里「端点声明与内置目录对不上」的条目：一条一行开关，勾选后随保存写回配置。
+	private UIElement CapabilitySuggestions(
+		RemoteModelFetch fetch, IReadOnlyList<RemoteInputSuggestion> suggestions, Action refresh)
+	{
+		var rows = new List<UIElement>();
+		foreach (var suggestion in suggestions)
+		{
+			// 行内只留一句短理由，完整解释放 hover：几十条建议时限高滚动已经不够看。
+			var row = new Grid().Columns("*,Auto").Spacing(AppTheme.Space2)
+				.HoverTip(InputSuggestionReason(suggestion.Source));
+			var label = new TextBlock().Text(suggestion.Name)
+				.FontSize(AppTheme.FontSizeControl).PrimaryText()
+				.MaxWidth(220).TextTrimming(TextTrimming.CharacterEllipsis)
+				.VerticalAlignment(VerticalAlignment.Center);
+			var reason = new TextBlock().Text(InputSuggestionShortReason(suggestion.Source))
+				.FontSize(AppTheme.FontSizeMicro).SubtleText()
+				.VerticalAlignment(VerticalAlignment.Center);
+			var toggle = new ToggleSwitch()
+				.IsChecked(fetch.Approved.Contains(suggestion.Id))
+				.VerticalAlignment(VerticalAlignment.Center);
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(toggle, suggestion.Id);
+			toggle.OnCheckedChanged(on =>
+			{
+				if (on) fetch.Approved.Add(suggestion.Id);
+				else fetch.Approved.Remove(suggestion.Id);
+				refresh();
+			});
+			row.Children(
+				new StackPanel().Orientation(Orientation.Horizontal).Spacing(6)
+					.VerticalAlignment(VerticalAlignment.Center).Children(label, reason).Column(0),
+				toggle.Column(1));
+			rows.Add(row);
+		}
+
+		return new Border().StyleName(AppStyles.Card).CornerRadius(AppTheme.RadiusSm)
+			.Padding(new Thickness(AppTheme.Space2))
+			.Child(new StackPanel().Spacing(AppTheme.Space2).Children(
+				[
+					new TextBlock().Text(Strings.ConfigFetchSuggestionTitle(suggestions.Count))
+						.FontSize(AppTheme.FontSizeMicro).AccentText(),
+					// 建议条数可能跟模型数一个量级，限高滚动，别把保存按钮挤出可视区。
+					new ScrollViewer().SmoothScrolling().AutoVerticalScroll().NoHorizontalScroll()
+						.MaxHeight(150)
+						.Content(new StackPanel().Spacing(AppTheme.Space2).Children([.. rows])),
+				]));
+	}
+
+	private static string InputSuggestionShortReason(RemoteInputSuggestionSource source) =>
+		source == RemoteInputSuggestionSource.Endpoint
+			? Strings.ConfigFetchSuggestionEndpointShort
+			: Strings.ConfigFetchSuggestionCatalogShort;
+
+	private static string InputSuggestionBadge(RemoteInputSuggestionSource source) =>
+		source == RemoteInputSuggestionSource.Endpoint
+			? Strings.ConfigFetchChipEndpointImage
+			: Strings.ConfigFetchChipCatalogImage;
+
+	private static string InputSuggestionReason(RemoteInputSuggestionSource source) =>
+		source == RemoteInputSuggestionSource.Endpoint
+			? Strings.ConfigFetchSuggestionEndpoint
+			: Strings.ConfigFetchSuggestionCatalog;
+
 	private static (Button Chip, Action<bool> Apply) RemoteModelChip(
-		RemoteModelInfo model, bool selected, bool configured, Action onClick)
+		RemoteModelInfo model, bool selected, bool configured, RemoteInputSuggestion? suggestion, Action onClick)
 	{
 		var name = new TextBlock().Text(model.Name ?? model.Id)
 			.FontSize(AppTheme.FontSizeMicro).FontWeight(FontWeight.Medium)
@@ -571,6 +662,12 @@ internal sealed partial class ConfigurationView
 		if (model.Type == ModelType.Image)
 		{
 			label.Children(SettingsUi.Badge(Strings.ConfigImageModel));
+		}
+
+		// 端点没报图片但目录说这条能读图（或反之）：角标只提示，真正写入要看建议区的开关。
+		if (suggestion is { } hint)
+		{
+			label.Children(SettingsUi.Badge(InputSuggestionBadge(hint.Source)).HoverTip(InputSuggestionReason(hint.Source)));
 		}
 
 		var check = AppIcons.Icon("check", AppStyles.RoleAccent, 12);

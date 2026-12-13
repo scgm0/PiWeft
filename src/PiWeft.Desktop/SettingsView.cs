@@ -504,6 +504,18 @@ public sealed class SettingsView
 		if (_configuration.IsValueCreated) _configuration.Value.OpenToolMenuForSmoke();
 	}
 
+	/// <summary>仅供 <c>--ui-smoke config-fetch</c>：摆出拉取面板和图片输入建议区。</summary>
+	internal async Task OpenRemoteFetchSmokeAsync()
+	{
+		await SwitchModeAsync(true);
+		await SelectSectionAsync("models");
+		if (_configuration.IsValueCreated && !_configuration.Value.ShowRemoteFetchForSmoke())
+		{
+			Console.Error.WriteLine("PiWeft: config-fetch smoke 没有可用的供应商模型");
+			Environment.ExitCode = 1;
+		}
+	}
+
 	internal async Task SelectSectionAsync(string section)
 	{
 		// 改键捕获属于快捷键分区；切走分区后不能再吃窗口按键。

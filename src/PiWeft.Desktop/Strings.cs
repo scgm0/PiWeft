@@ -1216,6 +1216,28 @@ public static partial class Strings
 
 	public static string ConfigFetchFetched(int count) => $"已获取 {count} 个模型，勾选后保存。";
 
+	/// 拉取面板里「端点的模态声明与内置目录不一致」的分组标题。
+	public static string ConfigFetchSuggestionTitle(int count) => $"图片输入建议（{count}）";
+
+	public const string ConfigFetchSuggestionCatalog = "端点只声明文本，内置目录声明支持图片。勾选后写入图片输入。";
+
+	public const string ConfigFetchSuggestionEndpoint = "端点已声明图片输入，配置里还是文本。勾选后写入。";
+
+	/// 建议行的短理由，完整解释放 hover。
+	public const string ConfigFetchSuggestionCatalogShort = "目录说能读图";
+
+	public const string ConfigFetchSuggestionEndpointShort = "端点已报图片";
+
+	/// chip 角标：端点已声明图片输入，配置里还是文本。
+	public const string ConfigFetchChipEndpointImage = "端点：图片";
+
+	/// chip 角标：端点没报图片，内置目录说这条能读图。
+	public const string ConfigFetchChipCatalogImage = "目录：图片";
+
+	public static string ConfigFetchSuggestionApplied(int count) => $"已给 {count} 个模型写入图片输入。";
+
+	public static string ConfigFetchSuggestionPending(int count) => $"{count} 条图片输入建议已勾选";
+
 	public static string ConfigFetchShowAll(int count) => $"显示全部 {count} 个";
 
 	public const string ConfigCostInput = "输入价";

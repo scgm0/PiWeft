@@ -2906,6 +2906,11 @@ public sealed partial class MainWindow : Window
 					_settingsView?.ShowConfiguration();
 					_settingsView?.MarkConfigDirtyForSmoke();
 					break;
+				case "config-fetch":
+					// 视觉验收：拉取面板与「端点只报文本、目录说能读图」的图片输入建议区。
+					OpenSettingsDialog();
+					if (_settingsView is { } fetchView) _ = fetchView.OpenRemoteFetchSmokeAsync();
+					break;
 				case "resources":
 					OpenSettingsDialog();
 					if (_settingsView is { } resourceView) _ = resourceView.SelectSectionAsync("resources");

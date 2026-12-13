@@ -68,6 +68,9 @@ internal sealed partial class ConfigurationView
 		public string Filter { get; set; } = string.Empty;
 
 		public HashSet<string> Selected { get; } = new(StringComparer.Ordinal);
+
+		/// 已勾选的图片输入建议 id；保存时随所选模型一同应用。
+		public HashSet<string> Approved { get; } = new(StringComparer.Ordinal);
 	}
 
 	public ConfigurationView(string agentDir, string cwd, Action<ConfigFile> saved,
@@ -173,6 +176,47 @@ internal sealed partial class ConfigurationView
 		_remoteModelFetches[provider] = new RemoteModelFetch(
 			models, ProviderBaseUrl(provider), ProviderApi(provider), _project, suggestedBaseUrl?.TrimEnd('/'));
 		BuildProviders();
+	}
+
+	/// <summary>仅供 <c>--ui-smoke config-fetch</c>：把配置里的模型当成端点返回值摆出来，
+	/// 聊天模型一律按 <c>["text"]</c> 报模态，重现「端点漏报图片输入」的界面。</summary>
+	internal bool ShowRemoteFetchForSmoke()
+	{
+		if (_root["providers"] is not JsonObject providers)
+		{
+			return false;
+		}
+
+		foreach (var (name, entry) in providers)
+		{
+			var models = new List<RemoteModelInfo>();
+			foreach (var node in entry?["models"] is JsonArray configured ? configured.OfType<JsonObject>() : [])
+			{
+				if (ConfigurationModels.Text(node, "id") is not { Length: > 0 } id)
+				{
+					continue;
+				}
+
+				var image = ConfigurationModels.Text(node, "type") == "image";
+				models.Add(new RemoteModelInfo
+				{
+					Id = id,
+					Name = ConfigurationModels.Text(node, "name") is { Length: > 0 } display ? display : null,
+					Type = image ? ModelType.Image : null,
+					Input = image ? ["text", "image"] : ["text"],
+				});
+			}
+
+			if (models.Count == 0)
+			{
+				continue;
+			}
+
+			ShowRemoteModelsForSmoke(name, models);
+			return true;
+		}
+
+		return false;
 	}
 	public void Discard() => Load();
 
