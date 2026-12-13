@@ -340,6 +340,36 @@ public sealed class UsageStatsPanelTests
 		UiLifetime.Release(panel.View);
 	}
 
+	[Fact]
+	public void EmptyPeriodOffersAJumpToTheLatestUsage()
+	{
+		var today = DateOnly.FromDateTime(DateTime.Now);
+		var older = today.AddDays(-60);
+		var date = older.ToString("yyyy-MM-dd");
+		var totals = new StatsTotals { Input = 900, Output = 100, Sessions = 1, Turns = 1 };
+		var report = new UsageStatsReport([new DailyStats(date, totals)], [], [], totals)
+		{
+			Sessions = 1,
+			Turns = 1,
+			LongestSessionMs = 60_000,
+		};
+
+		var panel = new UsageStatsPanel(() => "/missing", null);
+		panel.Apply(report, DateTimeOffset.Now);
+		// 点「今天」把锚点拉到本周，而本周没有用量。
+		var todayButton = Find<Button>(panel.View).Single(button => HoverHints.Text(button) == Strings.UsageStatsPeriodTodayHint);
+		ImagePreviewTests.Click(todayButton);
+		Assert.Contains(Strings.UsageStatsEmptyPeriodTitle, Texts(panel));
+
+		var jump = Find<Button>(panel.View).Single(button => HoverHints.Text(button) == Strings.UsageStatsEmptyJumpHint);
+		ImagePreviewTests.Click(jump);
+		var texts = Texts(panel);
+		Assert.DoesNotContain(Strings.UsageStatsEmptyPeriodTitle, texts);
+		// 跳回最近一次有用量的那一段：趋势卡回来了。
+		Assert.Contains(Strings.UsageStatsDailyChart, texts);
+		UiLifetime.Release(panel.View);
+	}
+
 	private static List<string> Texts(UsageStatsPanel panel) =>
 		[.. Find<TextBlock>(panel.View).Select(static text => text.Text)];
 

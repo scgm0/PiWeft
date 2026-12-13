@@ -31,6 +31,8 @@ public static partial class Strings
 	public const string UsageStatsEmptyDescription = "当前区间暂无可展示的用量数据。";
 	public const string UsageStatsEmptyPeriodTitle = "这一段没有用量";
 	public const string UsageStatsEmptyPeriodDescription = "换一段或回到今天看看。";
+	public const string UsageStatsEmptyJump = "看最近一段";
+	public const string UsageStatsEmptyJumpHint = "跳到最近一次有用量的区间。";
 	public const string UsageStatsLoadingTitle = "正在统计中";
 	public const string UsageStatsLoadingDescription = "正在读取本地会话历史，可能需要一点时间。";
 	public const string UsageStatsError = "无法读取使用统计。请稍后重试。";

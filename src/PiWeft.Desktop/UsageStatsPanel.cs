@@ -1166,22 +1166,46 @@ internal sealed class UsageStatsPanel
 			.HoverTip(error);
 	}
 
-	private static Element EmptyState(string title, string description)
+	private Element EmptyState(string title, string description)
 	{
+		var body = new StackPanel().Spacing(AppTheme.Space1)
+			.HorizontalAlignment(HorizontalAlignment.Center)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Children(
+				new TextBlock().Text(title)
+					.FontSize(AppTheme.FontSizeControl).FontWeight(FontWeight.Medium).PrimaryText()
+					.TextAlignment(TextAlignment.Center),
+				new TextBlock().Text(description)
+					.FontSize(AppTheme.FontSizeMicro).SubtleText()
+					.TextAlignment(TextAlignment.Center).TextWrapping(TextWrapping.Wrap));
+		// 从「全部」切回当前周期、而今天这一段又没用量时，空页要给出路。
+		if (_report is { Days.Count: > 0 } && _period != Period.All)
+		{
+			body.Children(AppIcons.TextButton("arrow-right", Strings.UsageStatsEmptyJump, JumpToLatest)
+				.HoverTip(Strings.UsageStatsEmptyJumpHint)
+				.HorizontalAlignment(HorizontalAlignment.Center)
+				.Margin(new Thickness(0, AppTheme.Space2, 0, 0)));
+		}
+
 		return new Border()
 			.StyleName(AppStyles.CardMuted)
 			.CornerRadius(AppTheme.RadiusMd)
 			.Padding(new Thickness(AppTheme.Space6))
-			.Child(new StackPanel().Spacing(AppTheme.Space1)
-				.HorizontalAlignment(HorizontalAlignment.Center)
-				.VerticalAlignment(VerticalAlignment.Center)
-				.Children(
-					new TextBlock().Text(title)
-						.FontSize(AppTheme.FontSizeControl).FontWeight(FontWeight.Medium).PrimaryText()
-						.TextAlignment(TextAlignment.Center),
-					new TextBlock().Text(description)
-						.FontSize(AppTheme.FontSizeMicro).SubtleText()
-						.TextAlignment(TextAlignment.Center).TextWrapping(TextWrapping.Wrap)));
+			.Child(body);
+	}
+
+	private void JumpToLatest()
+	{
+		if (_report is not { Days.Count: > 0 } report ||
+			!DateOnly.TryParseExact(report.Days[^1].Date, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+				System.Globalization.DateTimeStyles.None, out var latest))
+		{
+			return;
+		}
+
+		_anchor = latest;
+		InvalidateSlices();
+		RenderRange();
 	}
 
 	private static Element Card(string title, Element body, Element? right = null)
