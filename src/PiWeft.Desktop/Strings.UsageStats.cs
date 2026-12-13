@@ -44,6 +44,9 @@ public static partial class Strings
 	public const string UsageStatsDetailActivity = "活动";
 	public const string UsageStatsDetailCost = "开销";
 	public const string UsageStatsTotal = "合计 Token";
+	public const string UsageStatsComparedToPrevious = "较上一段";
+	public const string UsageStatsComparedToPreviousHint = "与同等长度的前一段比 Token 总量。";
+	public const string UsageStatsDeltaNew = "新增";
 	public const string UsageStatsUnknownModel = "未知模型";
 	public const string UsageStatsNoModels = "区间内没有模型用量。";
 	public const string UsageStatsInput = "输入 Token";

@@ -931,12 +931,18 @@ internal sealed class UsageStatsPanel
 		return name + " · " + UsageStatsFormat.Tokens(model.Totals.Tokens) + " tokens";
 	}
 
-	private static Element DetailsCard(UsageStatsSlice slice)
+	private Element DetailsCard(UsageStatsSlice slice)
 	{
 		var totals = slice.Totals;
 		var body = new StackPanel().Spacing(0);
 		body.Children(GroupLabel(Strings.UsageStatsDetailUsage));
 		body.Children(MetricRow(Strings.UsageStatsTotal, UsageStatsFormat.Tokens(totals.Tokens), Strings.UsageStatsRangeTotalHint));
+		if (PreviousSlice() is { } previous)
+		{
+			body.Children(MetricRow(Strings.UsageStatsComparedToPrevious,
+				UsageStatsFormat.Delta(totals.Tokens, previous.Totals.Tokens),
+				Strings.UsageStatsComparedToPreviousHint));
+		}
 		body.Children(MetricRow(Strings.UsageStatsInput, UsageStatsFormat.Tokens(totals.Input), null));
 		body.Children(MetricRow(Strings.UsageStatsOutput, UsageStatsFormat.Tokens(totals.Output), null));
 		if (totals.Reasoning > 0)
@@ -1189,6 +1195,19 @@ internal sealed class UsageStatsPanel
 			.WithTheme(static (theme, border) => border.Background = AppTheme.For(theme).Error.WithAlpha(0x14))
 			.Child(new DockPanel().LastChildFill().Children(weft.DockLeft(), message))
 			.HoverTip(error);
+	}
+
+	/// <summary>同长度的前一段；「全部」没有前一段。</summary>
+	private UsageStatsSlice? PreviousSlice()
+	{
+		if (_report is null || _period == Period.All)
+		{
+			return null;
+		}
+
+		var (start, end) = BoundsFor(_period, _anchor);
+		var length = end.DayNumber - start.DayNumber + 1;
+		return UsageStats.SliceRange(_report, start.AddDays(-length), start.AddDays(-1));
 	}
 
 	private Element EmptyState(string title, string description)

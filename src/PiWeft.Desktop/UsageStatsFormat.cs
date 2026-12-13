@@ -116,6 +116,24 @@ internal static class UsageStatsFormat
 	public static string FullDate(DateOnly date) =>
 		date.ToString("yyyy/M/d", CultureInfo.InvariantCulture);
 
+	/// <summary>与上一段比：有增有减带符号，上一段空时写「新增」。</summary>
+	public static string Delta(long current, long previous)
+	{
+		if (previous <= 0)
+		{
+			return current > 0 ? Strings.UsageStatsDeltaNew : "--";
+		}
+
+		var percent = (current - previous) * 100.0 / previous;
+		var rounded = (long)Math.Round(percent, MidpointRounding.AwayFromZero);
+		return rounded switch
+		{
+			0 => "0%",
+			> 0 => "+" + rounded + "%",
+			_ => rounded + "%",
+		};
+	}
+
 	/// <summary>热力图刻度用的「M月」，入参是 yyyy-MM-dd。</summary>
 	public static string MonthTick(string date) =>
 		DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
