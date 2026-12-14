@@ -12,7 +12,11 @@ internal readonly record struct UsageStatsCacheResult(UsageStatsReport Report, D
 internal sealed class UsageStatsCache
 {
 	private readonly SemaphoreSlim _gate = new(1, 1);
-	private readonly UsageStats.ScanState _state = new();
+	// 中间态落盘：跨进程首屏不必重扫几 GiB 会话。写失败不影响正确性，下次扫描照旧全量。
+	private readonly UsageStats.ScanState _state = new()
+	{
+		StatePath = UsageStats.ScanState.DefaultStatePath(),
+	};
 	private string? _root;
 	private UsageStatsReport? _report;
 	private DateTimeOffset _refreshedAt;

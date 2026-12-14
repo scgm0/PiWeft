@@ -104,6 +104,9 @@ internal sealed class ActiveIntervalUnion
 		_exact = true;
 	}
 
+	/// <summary>已收录的区间，按加入顺序；持久化中间态时原样写出，读回再逐条 Add。</summary>
+	internal ReadOnlySpan<(double Start, double End)> Spans => _spans.AsSpan(0, _count);
+
 	/// <summary>复制已经收录的区间；增量扫描续读时要接着合并新旧回复的时长。</summary>
 	internal ActiveIntervalUnion Clone()
 	{

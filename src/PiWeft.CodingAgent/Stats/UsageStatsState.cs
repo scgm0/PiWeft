@@ -8,13 +8,16 @@ public static partial class UsageStats
 	/// 增量扫描状态：按会话文件缓存已聚合的用量，只重读新增或变更的文件。
 	/// 时区、Since 或行长上限变化时会清空重扫。同一个实例不能并发扫描。
 	/// </summary>
-	public sealed class ScanState
+	public sealed partial class ScanState
 	{
 		private readonly Dictionary<string, FileScan> _files = new(StringComparer.Ordinal);
 		private string? _root;
 		private string? _timeZoneId;
 		private DateTimeOffset? _since;
 		private int _maxLineBytes;
+
+		/// <summary>中间态落盘路径；设置后首次扫描尝试读取，有文件被重读时写回。为空则不碰磁盘。</summary>
+		public string? StatePath { get; init; }
 
 		/// <summary>上一次 Scan 需要重读的文件数。</summary>
 		public int ReparsedFiles { get; internal set; }
@@ -24,7 +27,11 @@ public static partial class UsageStats
 
 		internal bool TryGetFile(string path, out FileScan scan) => _files.TryGetValue(path, out scan!);
 
-		internal void SetFile(string path, FileScan scan) => _files[path] = scan;
+		internal void SetFile(string path, FileScan scan)
+		{
+			_files[path] = scan;
+			_dirty = true;
+		}
 
 		internal void Prepare(string root, TimeZoneInfo timeZone, UsageStatsOptions options)
 		{
@@ -33,7 +40,10 @@ public static partial class UsageStats
 				_since != options.Since ||
 				_maxLineBytes != options.MaxLineBytes)
 			{
+				// 口径换了：内存态作废，磁盘上的中间态头部也对不上，下次加载会被拒绝。
 				_files.Clear();
+				_dirty = false;
+				_loaded = false;
 				_root = root;
 				_timeZoneId = timeZone.Id;
 				_since = options.Since;
@@ -70,6 +80,8 @@ public static partial class UsageStats
 			{
 				_files.Remove(path);
 			}
+
+			_dirty |= missing.Count > 0;
 		}
 	}
 

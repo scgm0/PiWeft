@@ -981,4 +981,73 @@ public class UsageStatsTests : IDisposable
 		Assert.Null(UsageStats.DayUsage(report, "2026-06-02"));
 	}
 
+	[Fact]
+	public void PersistedStateSkipsRescanningUnchangedSessions()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			User("2026-06-01T10:00:00.500Z"),
+			Assistant("2026-06-01T10:00:01.000Z", "openai", "priced", 1_000_000, 1_000_000, cacheRead: 1_000_000, cost: 2.0, durationMs: 60_000),
+			Assistant("2026-06-01T10:01:01.000Z", "openai", "priced", 1_000_000, 1_000_000, durationMs: 30_000));
+		var rates = new ModelCostRates { Input = 3, Output = 15, CacheRead = 0.3, CacheWrite = 3.75 };
+		var options = new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc, Rates = (_, _) => rates };
+		var path = Path.Combine(_root, "state.bin");
+
+		var first = UsageStats.Scan(_sessions, new UsageStats.ScanState { StatePath = path }, options);
+		Assert.True(File.Exists(path));
+
+		// 新进程：只剩 stat，不该重读一行。
+		var restarted = new UsageStats.ScanState { StatePath = path };
+		var second = UsageStats.Scan(_sessions, restarted, options);
+
+		Assert.Equal(0, restarted.ReparsedFiles);
+		Assert.Equal(first.Totals.Input, second.Totals.Input);
+		Assert.Equal(first.Totals.CacheRead, second.Totals.CacheRead);
+		Assert.Equal(first.Totals.Messages, second.Totals.Messages);
+		Assert.Equal(first.Totals.Turns, second.Totals.Turns);
+		Assert.Equal(first.Totals.Sessions, second.Totals.Sessions);
+		Assert.Equal(first.Totals.RecordedCost, second.Totals.RecordedCost, 9);
+		// 估算与缓存节省靠未定价的桶重算，读回时漏掉就会变成 0。
+		Assert.Equal(first.Totals.EstimatedCost, second.Totals.EstimatedCost, 9);
+		Assert.Equal(first.Totals.CacheSaving, second.Totals.CacheSaving, 9);
+		Assert.Equal(first.LongestSessionMs, second.LongestSessionMs, 6);
+		Assert.Equal(first.Days.Count, second.Days.Count);
+	}
+
+	[Fact]
+	public void PersistedStateIsIgnoredWhenScanParametersDiffer()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		UsageStats.Scan(_sessions, new UsageStats.ScanState { StatePath = path },
+			new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		// 换了时区口径，旧聚合不能混进来。
+		var other = new UsageStats.ScanState { StatePath = path };
+		UsageStats.Scan(_sessions, other, new UsageStatsOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai") });
+		Assert.Equal(1, other.ReparsedFiles);
+	}
+
+	[Fact]
+	public void CorruptStateFileFallsBackToFullScan()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		File.WriteAllBytes(path, [0x50, 0x57, 0x55]);
+
+		var state = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, state, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(1, state.ReparsedFiles);
+		Assert.Equal(10, report.Totals.Input);
+		// 坏文件被整体替换成新的，下次仍能命中。
+		var again = new UsageStats.ScanState { StatePath = path };
+		UsageStats.Scan(_sessions, again, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+		Assert.Equal(0, again.ReparsedFiles);
+	}
+
 }

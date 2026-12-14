@@ -238,6 +238,7 @@ public static partial class UsageStats
 		options ??= new UsageStatsOptions();
 		var timeZone = options.TimeZone ?? TimeZoneInfo.Local;
 		state?.Prepare(sessionsRoot, timeZone, options);
+		state?.EnsureLoaded();
 
 		var scanned = new List<FileScan>();
 		var turns = 0;
@@ -387,6 +388,8 @@ public static partial class UsageStats
 		{
 			state?.Trim(seen, options.Project, cancellationToken.IsCancellationRequested);
 		}
+
+		state?.PersistIfDirty();
 
 		return BuildReport(scanned, options, sessions, turns, longestSessionMs, truncated);
 	}
@@ -1498,6 +1501,30 @@ public static partial class UsageStats
 			UnpricedCacheRead = UnpricedCacheRead,
 			UnpricedCacheWrite = UnpricedCacheWrite,
 		};
+
+		/// <summary>从中间态读回的桶直接落位；<paramref name="unpriced*"/> 必须一起还原，否则重算价格时会漏掉未定价的部分。</summary>
+		internal void Restore(long input, long output, long cacheRead, long cacheWrite, long reasoning,
+			long reportedTokens, long messages, long turns, double cost, double recordedCost,
+			double estimatedCost, double cacheSaving,
+			long unpricedInput, long unpricedOutput, long unpricedCacheRead, long unpricedCacheWrite)
+		{
+			Input = input;
+			Output = output;
+			CacheRead = cacheRead;
+			CacheWrite = cacheWrite;
+			Reasoning = reasoning;
+			ReportedTokens = reportedTokens;
+			Messages = messages;
+			Turns = turns;
+			Cost = cost;
+			RecordedCost = recordedCost;
+			EstimatedCost = estimatedCost;
+			CacheSaving = cacheSaving;
+			UnpricedInput = unpricedInput;
+			UnpricedOutput = unpricedOutput;
+			UnpricedCacheRead = unpricedCacheRead;
+			UnpricedCacheWrite = unpricedCacheWrite;
+		}
 
 		/// <summary>合并已经定过价的总量；用于日期序列与区间累加，不再套第二遍价格。</summary>
 		public void Add(StatsTotals totals)
