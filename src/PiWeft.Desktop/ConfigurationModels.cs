@@ -41,7 +41,7 @@ public static class ConfigurationModels
 		return root;
 	}
 
-	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null, string? api = null)
+	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null, string? api = null, IReadOnlyDictionary<string, string?>? thinkingLevelMap = null)
 	{
 		ValidateId(id);
 		if (context <= 0 || maxTokens <= 0 || maxTokens > context) throw new ArgumentException(Strings.ConfigPositiveNumber);
@@ -61,6 +61,16 @@ public static class ConfigurationModels
 		model["maxTokens"] = maxTokens;
 		model["reasoning"] = reasoning;
 		model["input"] = image ? new JsonArray("text", "image") : new JsonArray("text");
+		// 勾选态由表单的开关组决定；只写非空映射，取消全部档位时删键回到 pi 的默认规则。
+		if (thinkingLevelMap is { Count: > 0 } thinking)
+		{
+			model["thinkingLevelMap"] = new JsonObject(thinking.Select(static pair =>
+				new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value is null ? null : JsonValue.Create(pair.Value))));
+		}
+		else
+		{
+			model.Remove("thinkingLevelMap");
+		}
 		// 供应商协议本身只做图像时，手工新增的模型也必须是 image，否则会落成聊天模型。
 		if (Text(entry, "api") is OpenDesignImagesProvider.ApiId)
 		{
@@ -534,6 +544,55 @@ public static class ConfigurationModels
 		key.Contains("secret", StringComparison.OrdinalIgnoreCase) || key.Contains("password", StringComparison.OrdinalIgnoreCase);
 
 	public static string Text(JsonNode? node, string key) => node?[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
+
+	/// <summary>读模型条目的 <c>thinkingLevelMap</c>；未知档位与非法值丢掉，与 pi 的解析一致。</summary>
+	public static IReadOnlyDictionary<string, string?>? ThinkingLevelMap(JsonNode? model)
+	{
+		if (model?["thinkingLevelMap"] is not JsonObject values)
+		{
+			return null;
+		}
+
+		var map = new Dictionary<string, string?>(StringComparer.Ordinal);
+		foreach (var level in ThinkingLevels.Model)
+		{
+			if (!values.TryGetPropertyValue(level, out var value))
+			{
+				continue;
+			}
+
+			if (value is null)
+			{
+				map[level] = null;
+			}
+			else if (value is JsonValue wire && wire.TryGetValue<string>(out var text))
+			{
+				map[level] = text;
+			}
+		}
+
+		return map.Count > 0 ? map : null;
+	}
+
+	/// <summary>已启用档位的短摘要：连续取首尾（<c>off → high</c>），有跳档用省略号。</summary>
+	public static string ThinkingLevelsSummary(IReadOnlyList<string> levels)
+	{
+		if (levels.Count == 0)
+		{
+			return string.Empty;
+		}
+
+		if (levels.Count == 1)
+		{
+			return levels[0];
+		}
+
+		var first = Array.IndexOf(ThinkingLevels.Model, levels[0]);
+		var last = Array.IndexOf(ThinkingLevels.Model, levels[^1]);
+		return last - first == levels.Count - 1
+			? $"{levels[0]} → {levels[^1]}"
+			: $"{levels[0]}…{levels[^1]}";
+	}
 	public static int Number(JsonNode? node, string key, int fallback) => node?[key] is JsonValue value && value.TryGetValue<int>(out var number) ? number : fallback;
 	public static double Decimal(JsonNode? node, string key, double fallback = 0) => node?[key] is JsonValue value && value.TryGetValue<double>(out var number) ? number : fallback;
 	public static bool Flag(JsonNode? node, string key) => node?[key] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

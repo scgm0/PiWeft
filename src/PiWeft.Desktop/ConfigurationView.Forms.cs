@@ -85,10 +85,17 @@ internal sealed partial class ConfigurationView
 					heading.Children(SettingsUi.Badge(Strings.ConfigVision));
 				}
 
+				var metaText = Strings.ConfigModelMeta(
+					ConfigurationModels.Number(model, "contextWindow", 0),
+					ConfigurationModels.Number(model, "maxTokens", 0));
+				if (ConfigurationModels.Flag(model, "reasoning"))
+				{
+					metaText += " · " + Strings.ConfigThinkingSummary(ConfigurationModels.ThinkingLevelsSummary(
+						ThinkingLevelResolver.GetSupported(true, ConfigurationModels.ThinkingLevelMap(model))));
+				}
+
 				var meta = new TextBlock()
-					.Text(Strings.ConfigModelMeta(
-						ConfigurationModels.Number(model, "contextWindow", 0),
-						ConfigurationModels.Number(model, "maxTokens", 0)))
+					.Text(metaText)
 					.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeMicro).FaintText();
 				var body = new StackPanel().Spacing(2).Children(heading, meta);
 				var ops = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
@@ -201,8 +208,57 @@ internal sealed partial class ConfigurationView
 		api.SelectionChanged += _ => SetDirty(true);
 		var context = Input(ConfigurationModels.Number(model, "contextWindow", 128000).ToString(CultureInfo.InvariantCulture)).Width(180);
 		var max = Input(ConfigurationModels.Number(model, "maxTokens", 8192).ToString(CultureInfo.InvariantCulture)).Width(180);
+		// 开关组要能整组跟着「推理」开关层叠启用/复原，程序化改动不能反过来改写映射。
+		var syncing = false;
+		var reasoningOn = ConfigurationModels.Flag(model, "reasoning");
+		var thinking = ConfigurationModels.ThinkingLevelMap(model);
+		var supported = ThinkingLevelResolver.GetSupported(reasoningOn, thinking);
+		var thinkingToggles = new List<(string Level, ToggleSwitch Toggle)>(ThinkingLevels.Model.Length);
+		var thinkingRows = new List<UIElement>(ThinkingLevels.Model.Length);
+		foreach (var level in ThinkingLevels.Model)
+		{
+			var wire = thinking is not null && thinking.TryGetValue(level, out var mapped) ? mapped : null;
+			var description = wire is { Length: > 0 } && !string.Equals(wire, level, StringComparison.Ordinal)
+				? Strings.ConfigThinkingSend(wire)
+				: null;
+			thinkingRows.Add(SettingsUi.SwitchRow(
+				$"{Strings.ThinkingLevelName(level)} · {level}",
+				description,
+				supported.Contains(level, StringComparer.Ordinal),
+				enabled =>
+				{
+					if (syncing) return;
+					thinking = ThinkingLevelResolver.WithLevel(thinking, level, enabled, wire);
+					SetDirty(true);
+				},
+				out var toggle,
+				// 未勾选的档位也要能点开（xhigh / max 靠勾选才存在），所以可点性只看「推理」。
+				enabled: reasoningOn));
+			thinkingToggles.Add((level, toggle));
+		}
+
 		var reasoning = SettingsUi.SwitchRow(Strings.ConfigReasoning, Strings.ConfigReasoningHint,
-			ConfigurationModels.Flag(model, "reasoning"), _ => SetDirty(true), out var reasoningToggle);
+			ConfigurationModels.Flag(model, "reasoning"),
+			on =>
+			{
+				// 推理关掉时档位只剩 off；映射本身保留，重新打开时按已存的映射复原。
+				syncing = true;
+				try
+				{
+					var levels = ThinkingLevelResolver.GetSupported(on, thinking);
+					foreach (var (level, toggle) in thinkingToggles)
+					{
+						toggle.IsEnabled(on);
+						toggle.IsChecked = levels.Contains(level, StringComparer.Ordinal);
+					}
+				}
+				finally
+				{
+					syncing = false;
+				}
+
+				SetDirty(true);
+			}, out var reasoningToggle);
 		var vision = SettingsUi.SwitchRow(Strings.ConfigVision, Strings.ConfigVisionHint,
 			model?["input"] is JsonArray input && input.Any(value => value is JsonValue v && v.TryGetValue<string>(out var text) && text == "image"),
 			_ => SetDirty(true), out var visionToggle);
@@ -231,6 +287,8 @@ internal sealed partial class ConfigurationView
 				reasoning,
 				vision,
 			]), description: $"{providerName} · {(index is null ? Strings.ConfigAddModel : Strings.ConfigEditModel)}"),
+			SettingsUi.Group("sparkles", Strings.ConfigThinkingLevels, SettingsUi.Rows(thinkingRows),
+				description: Strings.ConfigThinkingLevelsHint),
 			SettingsUi.Group("chart-column", Strings.ConfigPricing, SettingsUi.Rows([
 				SettingsUi.Row(Strings.ConfigCostInput, null, costInput),
 				SettingsUi.Row(Strings.ConfigCostOutput, null, costOutput),
@@ -247,7 +305,8 @@ internal sealed partial class ConfigurationView
 			var next = ConfigurationModels.UpsertModel(_root, providerName, index, id.Text, name.Text, contextNumber, maxNumber,
 				reasoningToggle.IsChecked == true, visionToggle.IsChecked == true,
 				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite),
-				api.SelectedIndex <= 0 ? null : apiOptions[api.SelectedIndex]);
+				api.SelectedIndex <= 0 ? null : apiOptions[api.SelectedIndex],
+				thinking);
 			Save(next);
 		};
 	}

@@ -2979,7 +2979,7 @@ public sealed partial class MainWindow : Window
 					if (view.StartsWith("config-form:", StringComparison.Ordinal)
 						&& view["config-form:".Length..] is { Length: > 0 } form)
 					{
-						if (form is not ("provider" or "model" or "mcp"))
+						if (form is not ("provider" or "model" or "model-edit" or "mcp"))
 						{
 							Console.Error.WriteLine($"PiWeft: 未知的配置表单：{form}");
 							Environment.ExitCode = 1;

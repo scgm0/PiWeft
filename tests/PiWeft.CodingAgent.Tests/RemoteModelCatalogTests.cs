@@ -132,6 +132,53 @@ public class RemoteModelCatalogTests
 	}
 
 	[Fact]
+	public async Task GoogleFollowsNextPageToken()
+	{
+		var handler = new StubHandler(
+			Json(HttpStatusCode.OK,
+				"""{"models":[{"name":"models/gemini-a","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"page-2"}"""),
+			Json(HttpStatusCode.OK,
+				"""{"models":[{"name":"models/gemini-b","supportedGenerationMethods":["generateContent"]}],"nextPageToken":""}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("google-generative-ai", "https://g.test", "key", handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal(["gemini-a", "gemini-b"], result.Models.Select(static model => model.Id));
+		Assert.Equal(2, handler.Requests.Count);
+		Assert.Equal("https://g.test/v1beta/models?pageSize=1000&pageToken=page-2", handler.Requests[1].RequestUri!.ToString());
+		Assert.Equal("https://g.test/v1beta", result.SuggestedBaseUrl);
+	}
+
+	[Fact]
+	public async Task AnthropicFollowsAfterIdCursor()
+	{
+		var handler = new StubHandler(
+			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-a"}],"has_more":true,"last_id":"claude-a"}"""),
+			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-b"}],"has_more":false}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://api.anthropic.com", "key", handler);
+
+		Assert.True(result.Ok);
+		Assert.Equal(["claude-a", "claude-b"], result.Models.Select(static model => model.Id));
+		Assert.Equal("https://api.anthropic.com/v1/models?limit=1000&after_id=claude-a", handler.Requests[1].RequestUri!.ToString());
+	}
+
+	[Fact]
+	public async Task RepeatedPageCursorFailsWithoutPartialList()
+	{
+		var handler = new StubHandler(
+			Json(HttpStatusCode.OK, """{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"""),
+			Json(HttpStatusCode.OK, """{"data":[{"id":"b"}],"has_more":true,"last_id":"a"}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://api.anthropic.com", "key", handler);
+
+		Assert.False(result.Ok);
+		Assert.Contains("游标", result.Error);
+		Assert.Empty(result.Models);
+		Assert.Equal(2, handler.Requests.Count);
+	}
+
+	[Fact]
 	public async Task AnthropicAuthHeaderAddsBearerAlongsideApiKey()
 	{
 		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[{"id":"claude"}]}"""));
@@ -225,6 +272,26 @@ public class RemoteModelCatalogTests
 		Assert.Equal("low", b.ThinkingLevelMap!["low"]);
 		Assert.Null(b.ThinkingLevelMap["medium"]);
 		Assert.False(b.ThinkingLevelMap.ContainsKey("bogus"));
+	}
+
+	[Fact]
+	public void ParseReadsModelsMapAndCapacityAliases()
+	{
+		const string body = """
+			{"models":{
+				"alias":{"id":"canonical","name":"Alias","limit":{"context":200000,"output":16000}},
+				"meta":"not a model",
+				"second":{"max_completion_tokens":8192,"contextWindow":100000}
+			}}
+			""";
+
+		var models = RemoteModelCatalog.Parse(body, "openai-completions");
+
+		Assert.Equal(["alias", "second"], models.Select(static model => model.Id));
+		Assert.Equal(200000, models[0].ContextWindow);
+		Assert.Equal(16000, models[0].MaxTokens);
+		Assert.Equal(100000, models[1].ContextWindow);
+		Assert.Equal(8192, models[1].MaxTokens);
 	}
 
 	[Fact]

@@ -49,15 +49,22 @@ public sealed record RemoteModelCatalogResult(
 /// 按 API 从供应商端点拉取模型目录（PiDeck 的「拉取远程模型」）。
 /// 只覆盖能安全探测的协议：OpenAI 兼容家族与 Anthropic 的 <c>/models</c>、Google Generative AI 的
 /// <c>/v1beta/models</c>；Azure/Vertex/Bedrock/Codex/pi-messages 需要各自的鉴权或专用端点，明确报告不支持。
+/// Google / Anthropic 按官方游标翻页；分页共享同一个字节预算与总时限，不返回半份目录。
 /// 请求形状与真实会话保持一致：同样的 provider headers 与 key 解析结果，UA 用本进程自己的值，
 /// 避免出现「探测通过、会话 403」的假阳性。
 public static class RemoteModelCatalog
 {
-	/// 成功响应的字节上限。模型清单可能很大，但不能无界读进内存。
+	/// 成功响应的字节上限。模型清单可能很大，但不能无界读进内存；分页共享这一个预算。
 	public const int MaxResponseBytes = 4 * 1024 * 1024;
 
 	/// 每个候选 URL 的超时。OpenAI 兼容协议最多尝试两个路径。
 	public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
+
+	/// 一次拉取的总时限（含所有候选与分页），防止分页把探测拖成几分钟。
+	public static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(30);
+
+	/// 单次拉取的页数上限；超过说明游标契约异常，不再追问。
+	public const int MaxPages = 20;
 
 	/// 端点偶尔回报荒唐容量（实测 max_output_tokens=32763840008），超过这个值当作没给。
 	private const int MaxPlausibleCapacity = 100_000_000;
@@ -110,94 +117,168 @@ public static class RemoteModelCatalog
 		using var client = handler is null ? null : new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
 		var http = client ?? SharedClient;
 		var lastError = "拉取失败";
+		var deadline = DateTime.UtcNow + TotalTimeout;
 		foreach (var candidate in BuildUrls(normalized, configured))
 		{
-			cancellationToken.ThrowIfCancellationRequested();
-			using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
-			try
+			var collected = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
+			var seenCursors = new HashSet<string>(StringComparer.Ordinal);
+			var pageUrl = candidate;
+			var totalBytes = 0;
+			var skipped = false;
+			for (var page = 0; ; page++)
 			{
-				ApplyHeaders(request, normalized, apiKey, headers, authHeader);
-			}
-			catch (FormatException)
-			{
-				// 同一组 headers 对每个候选都一样坏，不用换路径重试。
-				lastError = "供应商 headers 里有非法请求头";
-				break;
-			}
-
-			using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-			cancellation.CancelAfter(DefaultTimeout);
-			try
-			{
-				using var response = await http
-					.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token)
-					.ConfigureAwait(false);
-
-				if (!response.IsSuccessStatusCode)
+				cancellationToken.ThrowIfCancellationRequested();
+				if (page >= MaxPages)
 				{
-					var detail = await ReadPreviewAsync(response.Content, apiKey, cancellation.Token).ConfigureAwait(false);
-					lastError = detail.Length == 0
-						? $"HTTP {(int)response.StatusCode}（{HostOf(candidate)}）"
-						: $"HTTP {(int)response.StatusCode}（{HostOf(candidate)}）：{detail}";
-					// 鉴权、限流与服务端错误说明路径本身是通的，换候选没有意义。
-					if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests ||
-						(int)response.StatusCode >= 500)
+					lastError = $"模型目录超过 {MaxPages} 页上限";
+					skipped = true;
+					break;
+				}
+
+				var remaining = deadline - DateTime.UtcNow;
+				if (remaining <= TimeSpan.Zero)
+				{
+					lastError = "拉取模型目录超时";
+					skipped = true;
+					break;
+				}
+
+				using var request = new HttpRequestMessage(HttpMethod.Get, pageUrl);
+				try
+				{
+					ApplyHeaders(request, normalized, apiKey, headers, authHeader);
+				}
+				catch (FormatException)
+				{
+					// 同一组 headers 对每个候选都一样坏，不用换路径重试。
+					return Failed("供应商 headers 里有非法请求头");
+				}
+
+				using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+				cancellation.CancelAfter(remaining < DefaultTimeout ? remaining : DefaultTimeout);
+				try
+				{
+					using var response = await http
+						.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token)
+						.ConfigureAwait(false);
+
+					if (!response.IsSuccessStatusCode)
+					{
+						var detail = await ReadPreviewAsync(response.Content, apiKey, cancellation.Token).ConfigureAwait(false);
+						lastError = detail.Length == 0
+							? $"HTTP {(int)response.StatusCode}（{HostOf(pageUrl)}）"
+							: $"HTTP {(int)response.StatusCode}（{HostOf(pageUrl)}）：{detail}";
+						// 鉴权、限流与服务端错误说明路径本身是通的，换候选没有意义。
+						if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests ||
+							(int)response.StatusCode >= 500)
+						{
+							return Failed(lastError);
+						}
+
+						skipped = true;
+						break;
+					}
+
+					// 分页共享同一个字节预算：一页读完就少一页的余量，不能让多页合起来无界。
+					var room = MaxResponseBytes - totalBytes;
+					if (room <= 0)
+					{
+						lastError = $"响应超过 {MaxResponseBytes} 字节上限";
+						skipped = true;
+						break;
+					}
+
+					var (body, truncated) = await ReadBoundedAsync(response.Content, room, cancellation.Token).ConfigureAwait(false);
+					if (truncated)
+					{
+						lastError = $"响应超过 {MaxResponseBytes} 字节上限";
+						skipped = true;
+						break;
+					}
+
+					totalBytes += Encoding.UTF8.GetByteCount(body);
+					if (LooksLikeHtml(response, body))
+					{
+						lastError = "响应是 HTML 页面，可能被网关拦截";
+						skipped = true;
+						break;
+					}
+
+					JsonNode? root;
+					try
+					{
+						root = JsonNode.Parse(body.TrimStart('\uFEFF'));
+					}
+					catch (JsonException)
+					{
+						lastError = "响应不是 JSON，可能被网关拦截";
+						skipped = true;
+						break;
+					}
+
+					foreach (var model in Parse(root, normalized))
+					{
+						collected.TryAdd(model.Id, model);
+					}
+
+					var cursor = PageCursor(root, normalized);
+					if (cursor.Error is { Length: > 0 } error)
+					{
+						// 游标契约坏了意味着这组端点给不出完整目录，换路径也大概率同样坏；
+						// 直接收手，不让「连上就行」的半份列表遮盖问题。
+						return Failed(error);
+					}
+
+					if (cursor.Value is not { Length: > 0 } next)
 					{
 						break;
 					}
 
-					continue;
-				}
+					// 游标原地打转是协议错误，不是「下一页能好」；不返回半份目录。
+					if (!seenCursors.Add(next))
+					{
+						return Failed("模型目录分页游标重复");
+					}
 
-				var (body, truncated) = await ReadBoundedAsync(response.Content, MaxResponseBytes, cancellation.Token).ConfigureAwait(false);
-				if (truncated)
-				{
-					lastError = $"响应超过 {MaxResponseBytes} 字节上限";
-					continue;
+					pageUrl = NextPageUrl(pageUrl, normalized, next);
 				}
-
-				if (LooksLikeHtml(response, body))
+				catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
 				{
-					lastError = "响应是 HTML 页面，可能被网关拦截";
-					continue;
+					lastError = $"请求超时：{HostOf(pageUrl)}";
+					skipped = true;
+					break;
 				}
-
-				JsonNode? root;
-				try
+				catch (OperationCanceledException)
 				{
-					root = JsonNode.Parse(body.TrimStart('\uFEFF'));
+					return Failed("已取消");
 				}
-				catch (JsonException)
+				catch (HttpRequestException ex)
 				{
-					lastError = "响应不是 JSON，可能被网关拦截";
-					continue;
+					lastError = $"网络错误（{HostOf(pageUrl)}）：{ex.Message}";
+					skipped = true;
+					break;
 				}
-
-				var models = Parse(root, normalized);
-				if (models.Count == 0)
+				catch (IOException ex)
 				{
-					lastError = "端点没有返回可识别的模型";
-					continue;
+					lastError = $"读取模型目录失败（{HostOf(pageUrl)}）：{ex.Message}";
+					skipped = true;
+					break;
 				}
-
-				return new RemoteModelCatalogResult(true, models, null, SuggestBaseUrl(normalized, configured, new Uri(candidate)));
 			}
-			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+
+			if (skipped)
 			{
-				lastError = $"请求超时：{HostOf(candidate)}";
+				continue;
 			}
-			catch (OperationCanceledException)
+
+			if (collected.Count == 0)
 			{
-				return Failed("已取消");
+				lastError = "端点没有返回可识别的模型";
+				continue;
 			}
-			catch (HttpRequestException ex)
-			{
-				lastError = $"网络错误（{HostOf(candidate)}）：{ex.Message}";
-			}
-			catch (IOException ex)
-			{
-				lastError = $"读取模型目录失败（{HostOf(candidate)}）：{ex.Message}";
-			}
+
+			return new RemoteModelCatalogResult(
+				true, Sorted(collected.Values), null, SuggestBaseUrl(normalized, configured, new Uri(candidate)));
 		}
 
 		return Failed(lastError);
@@ -359,26 +440,16 @@ public static class RemoteModelCatalog
 
 	private static IReadOnlyList<RemoteModelInfo> Parse(JsonNode? root, string api)
 	{
-		var items = root switch
-		{
-			JsonArray array => array,
-			JsonObject obj => obj["data"] as JsonArray ?? obj["models"] as JsonArray,
-			_ => null,
-		};
+		var items = ListingItems(root);
 		if (items is null)
 		{
 			return [];
 		}
 
 		var byId = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
-		foreach (var node in items)
+		foreach (var (key, item) in items)
 		{
-			if (node is not JsonObject item)
-			{
-				continue;
-			}
-
-			var rawId = Text(item["id"]) ?? Text(item["name"]);
+			var rawId = key is { Length: > 0 } ? key : Text(item["id"]) ?? Text(item["name"]);
 			if (string.IsNullOrEmpty(rawId))
 			{
 				continue;
@@ -416,11 +487,16 @@ public static class RemoteModelCatalog
 				continue;
 			}
 
+			var limit = item["limit"] as JsonObject;
+			var topProvider = item["top_provider"] as JsonObject;
 			var name = Text(item["displayName"]) ?? Text(item["display_name"]) ?? StripModelsPrefix(Text(item["name"]), api);
 			var context = Capacity(item["context_window"], item["context_length"], item["inputTokenLimit"],
-				item["max_input_tokens"], item["max_context_length"], item["contextWindow"]);
-			var max = Capacity(item["max_output_tokens"], item["max_tokens"], item["outputTokenLimit"], item["maxTokens"]);
-			if (max is { } limit && context is { } window && limit > window)
+				item["input_token_limit"], item["max_input_tokens"], item["max_context_length"], item["contextWindow"],
+				limit?["context"]);
+			var max = Capacity(item["max_output_tokens"], item["max_completion_tokens"], item["maxCompletionTokens"],
+				item["max_tokens"], item["outputTokenLimit"], item["output_token_limit"], item["maxOutputTokens"],
+				item["maxTokens"], limit?["output"], topProvider?["max_completion_tokens"]);
+			if (max is { } output && context is { } window && output > window)
 			{
 				max = null;
 			}
@@ -464,14 +540,112 @@ public static class RemoteModelCatalog
 			};
 		}
 
-		var models = new List<RemoteModelInfo>(byId.Count);
-		models.AddRange(byId.Values);
-		models.Sort(static (left, right) =>
+		return Sorted(byId.Values);
+	}
+
+	/// <summary>按展示名（缺省时用 id）排序，名字相同的再按 id 稳定排序。</summary>
+	private static IReadOnlyList<RemoteModelInfo> Sorted(IEnumerable<RemoteModelInfo> models)
+	{
+		var list = new List<RemoteModelInfo>(models);
+		list.Sort(static (left, right) =>
 		{
 			var order = StringComparer.OrdinalIgnoreCase.Compare(left.Name ?? left.Id, right.Name ?? right.Id);
 			return order != 0 ? order : StringComparer.Ordinal.Compare(left.Id, right.Id);
 		});
-		return models;
+		return list;
+	}
+
+	/// <summary>
+	/// 取出模型条目：<c>data</c> 数组优先，其次 <c>models</c> 数组；<c>models</c> 是对象时
+	/// 按属性名当成端点认的 id（部分网关用它包一层映射，嵌套 <c>id</c> 只是后备）。
+	/// </summary>
+	private static List<(string? Key, JsonObject Item)>? ListingItems(JsonNode? root)
+	{
+		switch (root)
+		{
+			case JsonArray array:
+				return Objects(array);
+			case JsonObject obj when obj["data"] is JsonArray data:
+				return Objects(data);
+			case JsonObject obj when obj["models"] is JsonArray models:
+				return Objects(models);
+			case JsonObject obj when obj["models"] is JsonObject map:
+			{
+				var entries = new List<(string?, JsonObject)>(map.Count);
+				foreach (var (key, value) in map)
+				{
+					if (value is JsonObject item)
+					{
+						entries.Add((key, item));
+					}
+				}
+
+				return entries;
+			}
+			default:
+				return null;
+		}
+	}
+
+	private static List<(string? Key, JsonObject Item)> Objects(JsonArray array)
+	{
+		var entries = new List<(string?, JsonObject)>(array.Count);
+		foreach (var node in array)
+		{
+			if (node is JsonObject item)
+			{
+				entries.Add((null, item));
+			}
+		}
+
+		return entries;
+	}
+
+	/// <summary>一页响应里的下一页游标；官方只认 Google 的 <c>nextPageToken</c> 与 Anthropic 的 <c>last_id</c>。</summary>
+	private static (string? Value, string? Error) PageCursor(JsonNode? root, string api)
+	{
+		if (root is not JsonObject body)
+		{
+			return default;
+		}
+
+		if (api == "google-generative-ai" && body.TryGetPropertyValue("nextPageToken", out var token))
+		{
+			if (token is null)
+			{
+				return default;
+			}
+
+			return token is JsonValue value && value.TryGetValue<string>(out var text)
+				? (text.Length > 0 ? (text, null) : default)
+				: (null, "Google 模型目录分页游标无效");
+		}
+
+		if (api == "anthropic-messages" && body.TryGetPropertyValue("has_more", out var more))
+		{
+			if (more is not JsonValue flag || !flag.TryGetValue<bool>(out var hasMore))
+			{
+				return (null, "Anthropic 模型目录分页标记无效");
+			}
+
+			if (!hasMore)
+			{
+				return default;
+			}
+
+			return body["last_id"] is JsonValue last && last.TryGetValue<string>(out var id) && id.Length > 0
+				? (id, null)
+				: (null, "Anthropic 模型目录分页缺少 last_id");
+		}
+
+		return default;
+	}
+
+	private static string NextPageUrl(string url, string api, string cursor)
+	{
+		var separator = url.Contains('?') ? '&' : '?';
+		var name = api == "google-generative-ai" ? "pageToken" : "after_id";
+		return $"{url}{separator}{name}={Uri.EscapeDataString(cursor)}";
 	}
 
 	private static ModelType? ModelTypeOf(JsonObject item, JsonObject? architecture, string api, JsonObject? capabilities)

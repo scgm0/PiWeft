@@ -100,6 +100,36 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void ModelThinkingLevelsRoundTripThroughFormRules()
+	{
+		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"m","reasoning":true,"thinkingLevelMap":{"minimal":null,"high":"max_tokens","bogus":"x"}}]}}}""")!.AsObject();
+
+		var map = ConfigurationModels.ThinkingLevelMap(root["providers"]!["local"]!["models"]![0]);
+		Assert.NotNull(map);
+		Assert.Equal(new[] { "minimal", "high" }, map!.Keys);
+		Assert.Null(map["minimal"]);
+		Assert.Equal("max_tokens", map["high"]);
+
+		var next = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, true, false, thinkingLevelMap: map);
+		var saved = next["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]!.AsObject();
+		Assert.Null(saved["minimal"]);
+		Assert.Equal("max_tokens", saved["high"]!.GetValue<string>());
+		Assert.Null(saved["bogus"]);
+
+		var cleared = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, true, false, thinkingLevelMap: null);
+		Assert.Null(cleared["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]);
+	}
+
+	[Fact]
+	public void ThinkingLevelSummaryCollapsesContiguousRanges()
+	{
+		Assert.Equal("off → high", ConfigurationModels.ThinkingLevelsSummary(["off", "minimal", "low", "medium", "high"]));
+		Assert.Equal("off…max", ConfigurationModels.ThinkingLevelsSummary(["off", "max"]));
+		Assert.Equal("high", ConfigurationModels.ThinkingLevelsSummary(["high"]));
+		Assert.Equal(string.Empty, ConfigurationModels.ThinkingLevelsSummary([]));
+	}
+
+	[Fact]
 	public void ManualModelUnderImageProviderGetsImageType()
 	{
 		var root = JsonNode.Parse("""{"providers":{"images":{"api":"opendesign-images","models":[]}}}""")!.AsObject();

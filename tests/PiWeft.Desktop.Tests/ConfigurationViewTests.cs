@@ -51,6 +51,28 @@ public sealed class ConfigurationViewTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ModelFormEditsThinkingLevels()
+	{
+		Store.Save(Store.Read(ConfigFile.Models),
+			"""{"providers":{"local":{"baseUrl":"https://example.com/v1","api":"openai-completions","models":[{"id":"m","name":"M","contextWindow":1000,"maxTokens":100,"reasoning":true,"thinkingLevelMap":{"high":"32768"}}]}}}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		view.EditModel("local", 0);
+
+		Find<ToggleSwitch>(view.View).Single(toggle =>
+			AutomationProperties.GetName(toggle) == $"{Strings.ThinkingLevelName("xhigh")} · xhigh").IsChecked = true;
+		Find<ToggleSwitch>(view.View).Single(toggle =>
+			AutomationProperties.GetName(toggle) == $"{Strings.ThinkingLevelName("low")} · low").IsChecked = false;
+		view.SaveDraft();
+
+		var map = Store.Read(ConfigFile.Models).Parse()
+			["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]!.AsObject();
+		Assert.Equal("xhigh", map["xhigh"]!.GetValue<string>());
+		Assert.Null(map["low"]);
+		Assert.Equal("32768", map["high"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public async Task SourceDraftSurvivesThemeRefreshAndWritesOnlyAfterSave()
 	{
 		var view = new ConfigurationView(AgentDir, Cwd, _ => { });

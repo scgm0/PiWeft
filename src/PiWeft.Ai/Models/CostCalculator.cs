@@ -44,9 +44,14 @@ public static class CostCalculator
 
 public static class ThinkingLevelResolver
 {
-	public static IReadOnlyList<string> GetSupported(Model model)
+	/// <summary>按模型的推理开关与档位映射列出可用思考档位。</summary>
+	public static IReadOnlyList<string> GetSupported(Model model) =>
+		GetSupported(model.Reasoning, model.ThinkingLevelMap);
+
+	/// <summary>按推理开关与档位映射列出可用思考档位；配置页在模型入库前用它预演勾选态。</summary>
+	public static IReadOnlyList<string> GetSupported(bool reasoning, IReadOnlyDictionary<string, string?>? map)
 	{
-		if (!model.Reasoning)
+		if (!reasoning)
 		{
 			return [ThinkingLevels.Off];
 		}
@@ -55,7 +60,7 @@ public static class ThinkingLevelResolver
 		foreach (var level in ThinkingLevels.Model)
 		{
 			string? mapped = null;
-			var hasMapping = model.ThinkingLevelMap?.TryGetValue(level, out mapped) == true;
+			var hasMapping = map?.TryGetValue(level, out mapped) == true;
 
 			if (hasMapping && mapped is null)
 			{
@@ -74,6 +79,58 @@ public static class ThinkingLevelResolver
 		return supported;
 	}
 
+	/// <summary>勾选或取消一个档位后的新映射；返回 <see langword="null"/> 表示不必写 <c>thinkingLevelMap</c>。</summary>
+	/// <param name="map">当前映射。</param>
+	/// <param name="level">要改的档位。</param>
+	/// <param name="enabled">勾选为可用，取消为不可用。</param>
+	/// <param name="wire">重新勾选时想恢复的 wire 值；取消写 <c>null</c> 后原值就丢了，界面靠它把值带回来。</param>
+	/// <remarks>
+	/// 与 pi 的判定配套：off..high 缺条目即恒等映射，取消时写 <c>null</c>；xhigh/max 缺条目等于不存在，
+	/// 勾选时写同名值、取消时删条目。已有的非恒等 wire 值原样保留。
+	/// </remarks>
+	public static IReadOnlyDictionary<string, string?>? WithLevel(
+		IReadOnlyDictionary<string, string?>? map,
+		string level,
+		bool enabled,
+		string? wire = null)
+	{
+		var next = map is null
+			? new Dictionary<string, string?>(StringComparer.Ordinal)
+			: new Dictionary<string, string?>(map, StringComparer.Ordinal);
+		var explicitMapping = level is ThinkingLevels.XHigh or ThinkingLevels.Max;
+		if (enabled)
+		{
+			if (next.TryGetValue(level, out var existing) && existing is not null)
+			{
+				return next;
+			}
+
+			if (wire is { Length: > 0 })
+			{
+				next[level] = wire;
+			}
+			else if (explicitMapping)
+			{
+				next[level] = level;
+			}
+			else
+			{
+				next.Remove(level);
+			}
+		}
+		else if (explicitMapping)
+		{
+			next.Remove(level);
+		}
+		else
+		{
+			next[level] = null;
+		}
+
+		return next.Count > 0 ? next : null;
+	}
+
+	/// <summary>把请求的档位收敛到模型支持的范围：先升后降找最近的可用档位。</summary>
 	public static string Clamp(Model model, string level)
 	{
 		var available = GetSupported(model);

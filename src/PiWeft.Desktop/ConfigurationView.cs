@@ -152,6 +152,7 @@ internal sealed partial class ConfigurationView
 		{
 			case "provider": EditProvider(null); break;
 			case "model": AddModelForSmoke(); break;
+			case "model-edit": EditExistingModelForSmoke(); break;
 			case "mcp": EditMcp(null); break;
 		}
 	}
@@ -165,6 +166,24 @@ internal sealed partial class ConfigurationView
 		}
 
 		EditModel(providers.First().Key, null);
+	}
+
+	// 已有模型比新增多出映射值、推理开关与真实档位，截图验收要看这份状态。
+	private void EditExistingModelForSmoke()
+	{
+		if (_root["providers"] is JsonObject providers)
+		{
+			foreach (var (name, entry) in providers)
+			{
+				if (entry?["models"] is JsonArray { Count: > 0 })
+				{
+					EditModel(name, 0);
+					return;
+				}
+			}
+		}
+
+		EditProvider(null);
 	}
 
 	/// <summary>仅用于 <c>--ui-smoke config-dirty</c>：只标脏，不写盘。</summary>

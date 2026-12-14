@@ -450,6 +450,47 @@ public class RetryClassifierTests
 		Assert.Equal(0, RetryClassifier.DelayMs(new RetryPolicy(BaseDelayMs: 0), 3));
 
 	[Fact]
+	public void ThinkingLevelsFollowPiDefaultingRules()
+	{
+		Assert.Equal(["off"], ThinkingLevelResolver.GetSupported(false, null));
+		Assert.Equal(["off", "minimal", "low", "medium", "high"], ThinkingLevelResolver.GetSupported(true, null));
+
+		var mapped = new Dictionary<string, string?>(StringComparer.Ordinal)
+		{
+			["minimal"] = null,
+			["xhigh"] = "xhigh",
+			["max"] = null,
+		};
+
+		Assert.Equal(
+			["off", "low", "medium", "high", "xhigh"],
+			ThinkingLevelResolver.GetSupported(true, mapped));
+	}
+
+	[Fact]
+	public void ThinkingLevelEditsWritePiCompatibleMap()
+	{
+		Assert.Null(ThinkingLevelResolver.WithLevel(null, "low", true));
+
+		var disabled = ThinkingLevelResolver.WithLevel(null, "low", false);
+		Assert.NotNull(disabled);
+		Assert.Null(disabled!["low"]);
+		Assert.Equal(["off", "minimal", "medium", "high"], ThinkingLevelResolver.GetSupported(true, disabled));
+
+		var enabled = ThinkingLevelResolver.WithLevel(null, "xhigh", true);
+		Assert.Equal("xhigh", enabled!["xhigh"]);
+		Assert.Null(ThinkingLevelResolver.WithLevel(enabled, "xhigh", false));
+
+		var kept = ThinkingLevelResolver.WithLevel(
+			new Dictionary<string, string?>(StringComparer.Ordinal) { ["high"] = "32768" }, "high", true);
+		Assert.Equal("32768", kept!["high"]);
+
+		var roundTrip = ThinkingLevelResolver.WithLevel(kept, "high", false);
+		Assert.Null(roundTrip!["high"]);
+		Assert.Equal("32768", ThinkingLevelResolver.WithLevel(roundTrip, "high", true, "32768")!["high"]);
+	}
+
+	[Fact]
 	public void RegistryListCachesInvalidateOnAddAndRemove()
 	{
 		var registry = new ModelRegistry();

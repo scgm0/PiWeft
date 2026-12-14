@@ -45,6 +45,14 @@ public static partial class Strings
 
 	public const string ConfigVisionHint = "支持图片输入。";
 
+	public const string ConfigThinkingLevels = "思考级别";
+
+	public const string ConfigThinkingLevelsHint = "勾选该模型可用的档位。关闭的档位写 null；xhigh / max 只有勾选后才出现。「推理」关着时只能选 off。";
+
+	public static string ConfigThinkingSend(string wire) => $"发送 {wire}";
+
+	public static string ConfigThinkingSummary(string levels) => $"思考 {(levels.Length == 0 ? "无" : levels)}";
+
 	public const string ConfigPricing = "价格";
 
 	public const string ConfigPricingHint = "每百万 token 的美元价格；0 表示未提供。";
