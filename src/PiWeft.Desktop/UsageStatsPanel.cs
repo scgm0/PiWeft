@@ -124,6 +124,7 @@ internal sealed class UsageStatsPanel
 
 		var generation = ++_generation;
 		Cancellation.CancelQuietly(_abort);
+		_abort?.Dispose();
 		var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 		_abort = cancellation;
 		_busy = true;
@@ -191,7 +192,8 @@ internal sealed class UsageStatsPanel
 			var today = Today();
 			if (today != previousDay)
 			{
-				// 缓存命中但跨过了午夜：连续天数与周期边界必须按新的今天重算。
+				// 缓存命中但跨过了午夜：连续天数、峰值与区间边界都得按新的今天重算。
+				InvalidateSlices();
 				Render();
 			}
 			else
