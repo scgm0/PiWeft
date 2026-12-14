@@ -25,7 +25,7 @@ internal sealed class UsageStatsPanel
 	private readonly StackPanel _rangeBody = new();
 	// 日详情单独一格容器：点热力格只换这块，不重建 364 个格子与汇总条。
 	private readonly StackPanel _dayBody = new();
-	private readonly Dictionary<string, Border> _heatCells = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, Border> _heatCells = [with(StringComparer.Ordinal)];
 	private UsageStatsSlice? _previous;
 	private readonly TextBlock _source = new();
 	private readonly TextBlock _lastRefresh = new();

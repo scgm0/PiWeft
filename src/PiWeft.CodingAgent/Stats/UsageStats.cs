@@ -415,7 +415,7 @@ public static partial class UsageStats
 		var subagentDays = new Dictionary<DateOnly, Bucket>();
 		var dailySessions = new Dictionary<DateOnly, int>();
 		var dailyTurns = new Dictionary<DateOnly, int>();
-		var sessionDays = new List<SessionDays>(scans.Count);
+		List<SessionDays> sessionDays = [with(capacity: scans.Count)];
 		var undated = new Bucket();
 		var subagent = new Bucket();
 		var subagentSessions = 0;
@@ -606,7 +606,7 @@ public static partial class UsageStats
 			}
 		}
 
-		var series = new List<DailyStats>(Math.Max(0, end.DayNumber - start.DayNumber + 1));
+		List<DailyStats> series = [with(capacity: Math.Max(0, end.DayNumber - start.DayNumber + 1))];
 		for (var date = start; date <= end; date = date.AddDays(1))
 		{
 			series.Add(new DailyStats(FormatDate(date), byDate.TryGetValue(date, out var dayTotals)

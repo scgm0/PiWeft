@@ -61,7 +61,7 @@ internal static class UsageStatsCharts
 		monthly = slice.Days.Count > 92;
 		if (!monthly)
 		{
-			var buckets = new List<UsageTrendBucket>(slice.Days.Count);
+			List<UsageTrendBucket> buckets = [with(capacity: slice.Days.Count)];
 			foreach (var day in slice.Days)
 			{
 				daily.TryGetValue(day.Date, out var models);
