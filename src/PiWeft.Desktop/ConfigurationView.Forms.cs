@@ -119,6 +119,9 @@ internal sealed partial class ConfigurationView
 				.Header(new TextBlock().Text(Strings.ConfigModels).FontSize(AppTheme.FontSizeCaption).PrimaryText())
 				.IsExpanded(!_collapsedProviders.Contains(name))
 				.Content(modelList);
+			// 点标题或模型行文字会把焦点交给整张 Expander。展开后的卡片常高过视口，
+			// 焦点滚入会把视口推到卡片顶端或底端，表现成第一次点击就跳滚动。
+			_focusGuard.TrackFocus(expander);
 			expander.ExpandedChanged += expanded =>
 			{
 				if (expanded) _collapsedProviders.Remove(name);

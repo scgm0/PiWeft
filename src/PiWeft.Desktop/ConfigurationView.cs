@@ -14,6 +14,7 @@ internal sealed partial class ConfigurationView
 	private readonly bool _projectTrusted;
 	private readonly StackPanel _body = new();
 	private readonly ScrollViewer _scroll = new();
+	private readonly TextFocusScrollGuard _focusGuard;
 	private readonly TextBlock _notice = new();
 	private readonly TextBlock _path = new();
 	private readonly TextBlock _dirtyLabel = new TextBlock();
@@ -77,6 +78,7 @@ internal sealed partial class ConfigurationView
 		Func<IReadOnlyList<Model>>? models = null, bool projectTrusted = true)
 	{
 		_store = new(agentDir, cwd);
+		_focusGuard = new TextFocusScrollGuard(_scroll);
 		_saved = saved;
 		_models = models;
 		_projectTrusted = projectTrusted;

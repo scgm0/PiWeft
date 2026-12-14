@@ -12,6 +12,33 @@ namespace PiWeft.Desktop.Tests;
 public sealed class ConfigurationViewScrollTests
 {
 	[Fact]
+	public async Task FocusingExpandedProviderKeepsScrollPosition()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "scroll-probe-" + Guid.NewGuid().ToString("N"));
+		var agent = Path.Combine(root, "agent");
+		var cwd = Path.Combine(root, "project");
+		var store = new ConfigurationStore(agent, cwd);
+		// 展开后的模型列表比视口高：点击标题或行文字会把焦点交给整张 Expander。
+		var providers = string.Join(',', Enumerable.Range(0, 4).Select(i =>
+			$"\"p{i}\":{{\"baseUrl\":\"https://api.example.com\",\"api\":\"openai-completions\",\"models\":[{string.Join(',', Enumerable.Range(0, 12).Select(m => $"{{\"id\":\"m{i}-{m}\"}}"))}]}}"));
+		store.Save(store.Read(ConfigFile.Models), "{\"providers\":{" + providers + "}}");
+		var view = new ConfigurationView(agent, cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		using var window = new Window().Content(view.View);
+		ConversationPerformanceTests.Layout(view.View, 640, 360);
+		var scroll = Find<ScrollViewer>(view.View).First();
+		var expander = Find<Expander>(view.View).First();
+		Assert.True(expander.Bounds.Height > scroll.ViewportHeight, "the expanded provider must be taller than the viewport");
+
+		scroll.SetScrollOffsets(0, 0);
+		ConversationPerformanceTests.Layout(view.View, 640, 360);
+		expander.Focus();
+		ConversationPerformanceTests.Layout(view.View, 640, 360);
+		Assert.InRange(scroll.VerticalOffset, 0, 1.5);
+		Directory.Delete(root, true);
+	}
+
+	[Fact]
 	public async Task FetchAndSaveKeepScrollAnchorAndExpanderState()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "scroll-probe-" + Guid.NewGuid().ToString("N"));

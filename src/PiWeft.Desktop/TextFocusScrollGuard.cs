@@ -41,6 +41,9 @@ internal sealed class TextFocusScrollGuard : IDisposable
 		if (root is IVisualTreeHost tree) tree.VisitChildren(child => { TrackTree(child); return true; });
 	}
 
+	/// <summary>只保留焦点事务前的滚动位置，不接管滚轮；用于会聚焦的大容器。</summary>
+	public void TrackFocus(UIElement control) => ProtectFocus(control);
+
 	private void ProtectFocus(UIElement control)
 	{
 		if (_trackedFocus.TryGetValue(control, out _)) return;
