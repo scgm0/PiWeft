@@ -384,6 +384,8 @@ public static partial class UsageStats
 		}
 
 		// 根目录不存在时看到的不是“文件都删了”，跳过裁剪，免得临时不可用清掉整份缓存。
+		// 只按取消判断：MaxFiles 截断是稳定配置，按它保留缓存会让内存里堆着永远扫不到的文件；
+		// 取消则相反，seen 只是已枚举的前缀，裁剪会把没来得及枚举的全删掉。
 		if (rootExists)
 		{
 			state?.Trim(seen, options.Project, cancellationToken.IsCancellationRequested);
@@ -1385,6 +1387,25 @@ public static partial class UsageStats
 		public double Total => Recorded + Estimated;
 	}
 
+	/// <summary>中间态里的桶快照。字段顺序由类型固定，读写两端不再各自排一遍。</summary>
+	internal readonly record struct BucketState(
+		long Input,
+		long Output,
+		long CacheRead,
+		long CacheWrite,
+		long Reasoning,
+		long Turns,
+		long ReportedTokens,
+		long Messages,
+		double Cost,
+		double RecordedCost,
+		double EstimatedCost,
+		double CacheSaving,
+		long UnpricedInput,
+		long UnpricedOutput,
+		long UnpricedCacheRead,
+		long UnpricedCacheWrite);
+
 	internal sealed class Bucket
 	{
 		public long Input { get; private set; }
@@ -1502,28 +1523,25 @@ public static partial class UsageStats
 			UnpricedCacheWrite = UnpricedCacheWrite,
 		};
 
-		/// <summary>从中间态读回的桶直接落位；<paramref name="unpriced*"/> 必须一起还原，否则重算价格时会漏掉未定价的部分。</summary>
-		internal void Restore(long input, long output, long cacheRead, long cacheWrite, long reasoning,
-			long reportedTokens, long messages, long turns, double cost, double recordedCost,
-			double estimatedCost, double cacheSaving,
-			long unpricedInput, long unpricedOutput, long unpricedCacheRead, long unpricedCacheWrite)
+		/// <summary>从中间态读回的桶直接落位；未定价的四个桶必须一起还原，否则重算价格时会漏掉未定价的部分。</summary>
+		internal void Restore(BucketState state)
 		{
-			Input = input;
-			Output = output;
-			CacheRead = cacheRead;
-			CacheWrite = cacheWrite;
-			Reasoning = reasoning;
-			ReportedTokens = reportedTokens;
-			Messages = messages;
-			Turns = turns;
-			Cost = cost;
-			RecordedCost = recordedCost;
-			EstimatedCost = estimatedCost;
-			CacheSaving = cacheSaving;
-			UnpricedInput = unpricedInput;
-			UnpricedOutput = unpricedOutput;
-			UnpricedCacheRead = unpricedCacheRead;
-			UnpricedCacheWrite = unpricedCacheWrite;
+			Input = state.Input;
+			Output = state.Output;
+			CacheRead = state.CacheRead;
+			CacheWrite = state.CacheWrite;
+			Reasoning = state.Reasoning;
+			ReportedTokens = state.ReportedTokens;
+			Messages = state.Messages;
+			Turns = state.Turns;
+			Cost = state.Cost;
+			RecordedCost = state.RecordedCost;
+			EstimatedCost = state.EstimatedCost;
+			CacheSaving = state.CacheSaving;
+			UnpricedInput = state.UnpricedInput;
+			UnpricedOutput = state.UnpricedOutput;
+			UnpricedCacheRead = state.UnpricedCacheRead;
+			UnpricedCacheWrite = state.UnpricedCacheWrite;
 		}
 
 		/// <summary>合并已经定过价的总量；用于日期序列与区间累加，不再套第二遍价格。</summary>

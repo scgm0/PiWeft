@@ -12,11 +12,21 @@ internal readonly record struct UsageStatsCacheResult(UsageStatsReport Report, D
 internal sealed class UsageStatsCache
 {
 	private readonly SemaphoreSlim _gate = new(1, 1);
+
 	// 中间态落盘：跨进程首屏不必重扫几 GiB 会话。写失败不影响正确性，下次扫描照旧全量。
-	private readonly UsageStats.ScanState _state = new()
+	private readonly UsageStats.ScanState _state;
+
+	public UsageStatsCache()
+		: this(UsageStats.ScanState.DefaultStatePath())
 	{
-		StatePath = UsageStats.ScanState.DefaultStatePath(),
-	};
+	}
+
+	/// <summary><paramref name="statePath"/> 为 null 时不碰磁盘；测试用它避免写进真实的 agent 目录。</summary>
+	internal UsageStatsCache(string? statePath)
+	{
+		_state = new UsageStats.ScanState { StatePath = statePath };
+	}
+
 	private string? _root;
 	private UsageStatsReport? _report;
 	private DateTimeOffset _refreshedAt;

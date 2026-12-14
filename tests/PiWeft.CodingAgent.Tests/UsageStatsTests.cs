@@ -34,8 +34,8 @@ public class UsageStatsTests : IDisposable
 		File.WriteAllLines(Path.Combine(directory, fileName), lines);
 	}
 
-	private static string Header(string timestamp, string cwd) =>
-		$$"""{"type":"session","version":3,"id":"s1","timestamp":"{{timestamp}}","cwd":"{{cwd}}"}""";
+	private static string Header(string timestamp, string cwd, string? origin = null) =>
+		$$"""{"type":"session","version":3,"id":"s1","timestamp":"{{timestamp}}","cwd":"{{cwd}}"{{(origin is null ? string.Empty : $",\"origin\":\"{origin}\"")}}}""";
 
 	private static string User(string timestamp) =>
 		"{\"type\":\"message\",\"id\":\"u-" + timestamp + "\",\"timestamp\":\"" + timestamp +
@@ -540,6 +540,11 @@ public class UsageStatsTests : IDisposable
 		Assert.Equal(0, cells.Single(cell => cell.Date == "2026-06-06").Level);
 	}
 
+	/// <summary>没有时间戳的回复：只能落在未定日桶里，读回时最容易被漏掉。</summary>
+	private static string AssistantWithoutTimestamp(string provider, string model, long input, long output) =>
+		"{\"type\":\"message\",\"id\":\"m-undated\",\"message\":{\"role\":\"assistant\",\"provider\":\"" + provider +
+		"\",\"model\":\"" + model + "\",\"usage\":{\"input\":" + input + ",\"output\":" + output + "}}}";
+
 	[Fact]
 	public void IncrementalScanReusesUnchangedFilesAndReadsOnlyAppendedBytes()
 	{
@@ -984,38 +989,202 @@ public class UsageStatsTests : IDisposable
 	[Fact]
 	public void PersistedStateSkipsRescanningUnchangedSessions()
 	{
+		// 覆盖序列化里的每一类成员：两天、两个项目、两个模型、子代理、思考 token、无时间戳的桶。
 		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
 			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
 			User("2026-06-01T10:00:00.500Z"),
-			Assistant("2026-06-01T10:00:01.000Z", "openai", "priced", 1_000_000, 1_000_000, cacheRead: 1_000_000, cost: 2.0, durationMs: 60_000),
-			Assistant("2026-06-01T10:01:01.000Z", "openai", "priced", 1_000_000, 1_000_000, durationMs: 30_000));
+			Assistant("2026-06-01T10:00:01.000Z", "openai", "priced", 1_000_000, 1_000_000,
+				cacheRead: 1_000_000, cost: 2.0, durationMs: 60_000, totalTokens: 3_100_000, reasoning: 70),
+			Assistant("2026-06-02T09:00:00.000Z", "openai", "priced", 1_000_000, 1_000_000,
+				cacheWrite: 500, durationMs: 30_000),
+			AssistantWithoutTimestamp("openai", "priced", 100, 10));
+		Session("--b--", "2026-06-02T08-00-00-000Z_s2.jsonl",
+			Header("2026-06-02T08:00:00.000Z", "/work/beta", origin: "subagent"),
+			User("2026-06-02T08:00:00.100Z"),
+			Assistant("2026-06-02T08:00:05.000Z", "anthropic", "claude", 500, 50, cacheRead: 10));
 		var rates = new ModelCostRates { Input = 3, Output = 15, CacheRead = 0.3, CacheWrite = 3.75 };
 		var options = new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc, Rates = (_, _) => rates };
 		var path = Path.Combine(_root, "state.bin");
 
 		var first = UsageStats.Scan(_sessions, new UsageStats.ScanState { StatePath = path }, options);
 		Assert.True(File.Exists(path));
+		Assert.True(first.SubagentSessions > 0);
+		Assert.True(first.Days.Count >= 2);
+		Assert.True(first.Models.Count >= 2);
 
 		// 新进程：只剩 stat，不该重读一行。
 		var restarted = new UsageStats.ScanState { StatePath = path };
 		var second = UsageStats.Scan(_sessions, restarted, options);
 
 		Assert.Equal(0, restarted.ReparsedFiles);
-		Assert.Equal(first.Totals.Input, second.Totals.Input);
-		Assert.Equal(first.Totals.CacheRead, second.Totals.CacheRead);
-		Assert.Equal(first.Totals.Messages, second.Totals.Messages);
-		Assert.Equal(first.Totals.Turns, second.Totals.Turns);
-		Assert.Equal(first.Totals.Sessions, second.Totals.Sessions);
-		Assert.Equal(first.Totals.RecordedCost, second.Totals.RecordedCost, 9);
-		// 估算与缓存节省靠未定价的桶重算，读回时漏掉就会变成 0。
-		Assert.Equal(first.Totals.EstimatedCost, second.Totals.EstimatedCost, 9);
-		Assert.Equal(first.Totals.CacheSaving, second.Totals.CacheSaving, 9);
+		// 逐层比 record：Totals 含费用三态与思考 token，Days 带每日会话/轮次，其余是各维度投影。
+		Assert.Equal(first.Totals, second.Totals);
+		Assert.Equal(first.Days, second.Days);
+		Assert.Equal(first.Models, second.Models);
+		Assert.Equal(first.Projects, second.Projects);
+		Assert.Equal(first.Providers, second.Providers);
+		Assert.Equal(
+			first.SessionDays.Select(static entry => string.Join(",", entry.Dates)),
+			second.SessionDays.Select(static entry => string.Join(",", entry.Dates)));
+		Assert.Equal(first.SubagentTotals, second.SubagentTotals);
+		Assert.Equal(first.SubagentSessions, second.SubagentSessions);
+		Assert.Equal(first.Sessions, second.Sessions);
+		Assert.Equal(first.Turns, second.Turns);
 		Assert.Equal(first.LongestSessionMs, second.LongestSessionMs, 6);
-		Assert.Equal(first.Days.Count, second.Days.Count);
+	}
+
+	[Fact]
+	public void UnchangedRescanDoesNotRewriteTheStateFile()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		var state = new UsageStats.ScanState { StatePath = path };
+		var options = new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc };
+		UsageStats.Scan(_sessions, state, options);
+
+		// 把时间戳倒拨一小时：再扫一次后如果它还是这个值，说明确实没重写。
+		var stamp = File.GetLastWriteTimeUtc(path).AddHours(-1);
+		File.SetLastWriteTimeUtc(path, stamp);
+		UsageStats.Scan(_sessions, state, options);
+
+		Assert.Equal(stamp, File.GetLastWriteTimeUtc(path));
+	}
+
+	[Fact]
+	public void LeftoverTempFileDoesNotBreakLoading()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		// 上一个进程写完临时文件就被杀：残留文件不能被当成中间态，也不能挡下一次写入。
+		File.WriteAllText(path + ".99999.deadbeef.tmp", "half written");
+
+		var state = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, state, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(1, state.ReparsedFiles);
+		Assert.Equal(10, report.Totals.Input);
+		Assert.True(File.Exists(path));
+	}
+
+	[Fact]
+	public void ScanWithoutStatePathDoesNotTouchDisk()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+
+		var report = UsageStats.Scan(_sessions, options: new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(10, report.Totals.Input);
+		Assert.Empty(Directory.GetFiles(_root, "*.bin", SearchOption.AllDirectories));
 	}
 
 	[Fact]
 	public void PersistedStateIsIgnoredWhenScanParametersDiffer()
+	{
+		// 用量落在 UTC 20:05：+08 归到 6-02，UTC 归到 6-01，日期能直接看出有没有混用口径。
+		Session("--a--", "2026-06-01T20-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T20:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T20:05:00.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		var utc = new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc };
+		UsageStats.Scan(_sessions, new UsageStats.ScanState { StatePath = path }, utc);
+		Assert.True(File.Exists(path));
+
+		// 换时区口径：旧聚合不能混进来，日期必须按新口径重算。
+		var shanghai = TimeZoneInfo.CreateCustomTimeZone("stats-t8", TimeSpan.FromHours(8), "stats-t8", "stats-t8");
+		var options = new UsageStatsOptions { TimeZone = shanghai };
+		var other = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, other, options);
+
+		Assert.Equal(1, other.ReparsedFiles);
+		Assert.Equal(["2026-06-02"], report.Days.Select(static day => day.Date));
+
+		// 新口径已经落盘：同参数再开一个进程不该重扫。
+		var again = new UsageStats.ScanState { StatePath = path };
+		var second = UsageStats.Scan(_sessions, again, options);
+		Assert.Equal(0, again.ReparsedFiles);
+		Assert.Equal(report.Totals, second.Totals);
+	}
+
+	[Fact]
+	public void OutOfRangeCountInStateFileFallsBackToFullScan()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		// 头部全对、条目也是合法结构，只有嵌套计数越界：这条路径抛的是
+		// InvalidDataException，不是 IOException，漏接会让整页统计直接报错。
+		using (var stream = File.Create(path))
+		using (var writer = new BinaryWriter(stream, Encoding.UTF8))
+		{
+			WriteStateHeader(writer, _sessions, TimeZoneInfo.Utc.Id);
+			writer.Write(1);
+			writer.Write("broken.jsonl");
+			WriteEmptyFileScan(writer);
+			writer.Write(-1);
+		}
+
+		var state = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, state, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(1, state.ReparsedFiles);
+		Assert.Equal(10, report.Totals.Input);
+	}
+
+	[Fact]
+	public void OutOfRangeDayNumberInStateFileFallsBackToFullScan()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		// 计数合法、日号越界：BinaryReader 读得动，DateOnly.FromDayNumber 抛 ArgumentException。
+		using (var stream = File.Create(path))
+		using (var writer = new BinaryWriter(stream, Encoding.UTF8))
+		{
+			WriteStateHeader(writer, _sessions, TimeZoneInfo.Utc.Id);
+			writer.Write(1);
+			writer.Write("broken.jsonl");
+			WriteEmptyFileScan(writer);
+			writer.Write(1);
+			writer.Write(99_999_999);
+			writer.Write(1);
+		}
+
+		var state = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, state, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(1, state.ReparsedFiles);
+		Assert.Equal(10, report.Totals.Input);
+	}
+
+	[Fact]
+	public void TruncatedStateFileFallsBackToFullScan()
+	{
+		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
+			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
+			Assistant("2026-06-01T10:00:05.000Z", "openai", "gpt-a", 10, 1));
+		var path = Path.Combine(_root, "state.bin");
+		UsageStats.Scan(_sessions, new UsageStats.ScanState { StatePath = path },
+			new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+		var full = File.ReadAllBytes(path);
+		File.WriteAllBytes(path, full[..(full.Length - 3)]);
+
+		var state = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, state, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(1, state.ReparsedFiles);
+		Assert.Equal(10, report.Totals.Input);
+	}
+
+	[Fact]
+	public void StateFileWithTrailingBytesFallsBackToFullScan()
 	{
 		Session("--a--", "2026-06-01T10-00-00-000Z_s1.jsonl",
 			Header("2026-06-01T10:00:00.000Z", "/work/alpha"),
@@ -1024,10 +1193,15 @@ public class UsageStatsTests : IDisposable
 		UsageStats.Scan(_sessions, new UsageStats.ScanState { StatePath = path },
 			new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
 
-		// 换了时区口径，旧聚合不能混进来。
-		var other = new UsageStats.ScanState { StatePath = path };
-		UsageStats.Scan(_sessions, other, new UsageStatsOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai") });
-		Assert.Equal(1, other.ReparsedFiles);
+		// 版本没改却加了字段：旧读者会按旧尺寸读完、把余下的字节当合法数据。
+		// 文件尾校验能把这种「看起来读成功」的中间态变成回退全量。
+		File.AppendAllBytes(path, new byte[8]);
+
+		var state = new UsageStats.ScanState { StatePath = path };
+		var report = UsageStats.Scan(_sessions, state, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
+
+		Assert.Equal(1, state.ReparsedFiles);
+		Assert.Equal(10, report.Totals.Input);
 	}
 
 	[Fact]
@@ -1048,6 +1222,33 @@ public class UsageStatsTests : IDisposable
 		var again = new UsageStats.ScanState { StatePath = path };
 		UsageStats.Scan(_sessions, again, new UsageStatsOptions { TimeZone = TimeZoneInfo.Utc });
 		Assert.Equal(0, again.ReparsedFiles);
+	}
+
+	private static void WriteStateHeader(BinaryWriter writer, string root, string timeZoneId)
+	{
+		writer.Write("PWUS"u8);
+		writer.Write(1);
+		writer.Write(root);
+		writer.Write(timeZoneId);
+		writer.Write(string.Empty);
+		writer.Write(new UsageStatsOptions().MaxLineBytes);
+	}
+
+	/// <summary>写一个通过头部与前两段、但内容全 0 的文件条目，供后续故意写坏某个计数。</summary>
+	private static void WriteEmptyFileScan(BinaryWriter writer)
+	{
+		writer.Write(0L);
+		writer.Write(0L);
+		writer.Write(0L);
+		writer.Write(0UL);
+		writer.Write(0UL);
+		writer.Write("/work/alpha");
+		writer.Write(false);
+		writer.Write(0);
+		writer.Write(false);
+		writer.Write(false);
+		writer.Write(false);
+		writer.Write(0);
 	}
 
 }

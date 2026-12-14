@@ -151,7 +151,7 @@ public sealed class UsageStatsPanelTests
 		Directory.CreateDirectory(root);
 		try
 		{
-			var cache = new UsageStatsCache();
+			var cache = new UsageStatsCache(statePath: null);
 			var settings = new SettingsView(() => new SettingsSnapshot
 			{
 				AgentDir = root,
@@ -425,7 +425,7 @@ public sealed class UsageStatsCacheTests
 		try
 		{
 			WriteAssistant(root, 10);
-			var cache = new UsageStatsCache();
+			var cache = new UsageStatsCache(statePath: null);
 			var first = await cache.GetAsync(root, (_, _) => null, force: false, CancellationToken.None);
 			Assert.Equal(10, first.Report.Totals.Input);
 			Assert.Equal(1, cache.Scans);
@@ -460,7 +460,7 @@ public sealed class UsageStatsCacheTests
 		try
 		{
 			WriteAssistant(root, 10);
-			var cache = new UsageStatsCache();
+			var cache = new UsageStatsCache(statePath: null);
 			// 两个并发调用必须传同一个 rates 委托（面板在构造时只取一次快照）。
 			Func<string, string, PiWeft.Ai.ModelCostRates?> rates = (_, _) => null;
 			var first = cache.GetAsync(root, rates, force: false, CancellationToken.None);

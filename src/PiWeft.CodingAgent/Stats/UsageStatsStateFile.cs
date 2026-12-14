@@ -10,12 +10,21 @@ public static partial class UsageStats
 		/// <summary>落盘格式版本。字段增删必须 +1：旧文件直接作废，不要尝试迁移。</summary>
 		private const int StateVersion = 1;
 
+		/// <summary>外层文件数上限，必须不小于任何可能配给 <see cref="UsageStatsOptions.MaxFiles"/> 的值。</summary>
 		private const int MaxFilesOnDisk = 200_000;
+
+		/// <summary>单文件里任一类子记录的条数上限；与文件数上限分开，改一个不会顺带放开另一个。</summary>
+		private const int MaxEntriesPerFile = 10_000;
+
+		/// <summary>两次落盘的最小间隔。60 秒轮询下活跃会话每轮都会摘脏，不设闸就成分钟级重写。</summary>
+		private const long PersistIntervalMs = 300_000;
 
 		private static ReadOnlySpan<byte> StateMagic => "PWUS"u8;
 
 		private bool _dirty;
 		private bool _loaded;
+		/// <summary>-1 表示还没写过：这样开机 5 分钟内首扫也会落盘。</summary>
+		private long _lastPersistTicks = -1;
 
 		/// <summary>agent 目录下的默认中间态文件。</summary>
 		public static string DefaultStatePath() =>
@@ -40,13 +49,19 @@ public static partial class UsageStats
 				if (TryRead(path))
 				{
 					_dirty = false;
+					return;
 				}
 			}
-			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+			// InvalidDataException 不是 IOException；坏日期与坏时间戳抛的是 ArgumentException。
+			// 少接一类就等于让一份写坏的中间态把整页统计变成报错。
+			catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
 			{
-				_files.Clear();
-				_dirty = false;
+				// 落到下面统一清空。
 			}
+
+			// TryRead 可能在填了一半时才发现不对，残留的半份数据会被当成命中。
+			_files.Clear();
+			_dirty = false;
 		}
 
 		/// <summary>只有集合真的变过才写：轮询刷新时文件都没动，不该每分钟磨一次盘。</summary>
@@ -57,10 +72,17 @@ public static partial class UsageStats
 				return;
 			}
 
+			var now = Environment.TickCount64;
+			if (_lastPersistTicks >= 0 && now - _lastPersistTicks < PersistIntervalMs)
+			{
+				return;
+			}
+
 			try
 			{
 				Write(path);
 				_dirty = false;
+				_lastPersistTicks = now;
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
 			{
@@ -106,11 +128,19 @@ public static partial class UsageStats
 				_files[filePath] = ReadFileScan(reader);
 			}
 
-			return true;
+			// 漏改版本号加了字段时，旧读者会按旧尺寸读出一串「看起来合法」的数字。
+			// 卡在文件尾能把这种错变成回退全量。
+			return stream.Position == stream.Length;
 		}
 
 		private void Write(string path)
 		{
+			if (_files.Count > MaxFilesOnDisk)
+			{
+				// 读侧收不下这么多：写出去只会得到一份永远读不回来的缓存。
+				return;
+			}
+
 			var directory = Path.GetDirectoryName(path);
 			if (directory is { Length: > 0 })
 			{
@@ -118,7 +148,9 @@ public static partial class UsageStats
 			}
 
 			// 先写临时文件再换名：别的进程读到的要么是旧文件，要么是完整的新文件。
-			var temp = path + "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + ".tmp";
+			// 同进程可能有两个 ScanState 指向同一路径（桌面测试就是这样），只用进程号会互相截断。
+			var temp = path + "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "." +
+				Guid.NewGuid().ToString("N")[..8] + ".tmp";
 			try
 			{
 				using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write,
@@ -151,7 +183,7 @@ public static partial class UsageStats
 					}
 					catch (IOException)
 					{
-						// 临时文件清不掉不影响结果，下次写入会换一个进程号。
+						// 临时文件清不掉不影响结果，下次写入会用新的临时名。
 					}
 				}
 			}
@@ -179,12 +211,7 @@ public static partial class UsageStats
 				writer.Write(end);
 			}
 
-			writer.Write(scan.SessionDates.Count);
-			foreach (var date in scan.SessionDates)
-			{
-				writer.Write(date.DayNumber);
-			}
-
+			// SessionDates 与 Days 的键永远同时出现，写一份就够；读回时从 Days 补。
 			writer.Write(scan.TurnsByDay.Count);
 			foreach (var (date, turns) in scan.TurnsByDay)
 			{
@@ -237,12 +264,6 @@ public static partial class UsageStats
 				scan.Active.Add(reader.ReadDouble(), reader.ReadDouble());
 			}
 
-			var dateCount = ReadCount(reader);
-			for (var index = 0; index < dateCount; index++)
-			{
-				scan.SessionDates.Add(DateOnly.FromDayNumber(reader.ReadInt32()));
-			}
-
 			var turnDayCount = ReadCount(reader);
 			for (var index = 0; index < turnDayCount; index++)
 			{
@@ -263,6 +284,7 @@ public static partial class UsageStats
 				}
 
 				scan.Days[date] = byModel;
+				scan.SessionDates.Add(date);
 			}
 
 			var undatedCount = ReadCount(reader);
@@ -276,10 +298,10 @@ public static partial class UsageStats
 		}
 
 		/// <summary>读取前先卡上限：损坏的文件可能给出天文数字，别让它在循环里分配。</summary>
-		private static int ReadCount(BinaryReader reader)
+		private static int ReadCount(BinaryReader reader, int limit = MaxEntriesPerFile)
 		{
 			var count = reader.ReadInt32();
-			if (count is < 0 or > MaxFilesOnDisk)
+			if (count < 0 || count > limit)
 			{
 				throw new InvalidDataException("usage stats state count out of range");
 			}
@@ -324,25 +346,25 @@ public static partial class UsageStats
 
 		private static Bucket ReadBucket(BinaryReader reader)
 		{
-			// 读的顺序必须与 WriteBucket 一致：token 五桶 → 轮次 → 回报总数 → 消息数。
+			// 顺序与 WriteBucket 一致；改成具名实参，位置写错编译期看不出来、运行期只是数值颠倒。
 			var bucket = new Bucket();
-			bucket.Restore(
-				input: reader.ReadInt64(),
-				output: reader.ReadInt64(),
-				cacheRead: reader.ReadInt64(),
-				cacheWrite: reader.ReadInt64(),
-				reasoning: reader.ReadInt64(),
-				turns: reader.ReadInt64(),
-				reportedTokens: reader.ReadInt64(),
-				messages: reader.ReadInt64(),
-				cost: reader.ReadDouble(),
-				recordedCost: reader.ReadDouble(),
-				estimatedCost: reader.ReadDouble(),
-				cacheSaving: reader.ReadDouble(),
-				unpricedInput: reader.ReadInt64(),
-				unpricedOutput: reader.ReadInt64(),
-				unpricedCacheRead: reader.ReadInt64(),
-				unpricedCacheWrite: reader.ReadInt64());
+			bucket.Restore(new BucketState(
+				Input: reader.ReadInt64(),
+				Output: reader.ReadInt64(),
+				CacheRead: reader.ReadInt64(),
+				CacheWrite: reader.ReadInt64(),
+				Reasoning: reader.ReadInt64(),
+				Turns: reader.ReadInt64(),
+				ReportedTokens: reader.ReadInt64(),
+				Messages: reader.ReadInt64(),
+				Cost: reader.ReadDouble(),
+				RecordedCost: reader.ReadDouble(),
+				EstimatedCost: reader.ReadDouble(),
+				CacheSaving: reader.ReadDouble(),
+				UnpricedInput: reader.ReadInt64(),
+				UnpricedOutput: reader.ReadInt64(),
+				UnpricedCacheRead: reader.ReadInt64(),
+				UnpricedCacheWrite: reader.ReadInt64()));
 			return bucket;
 		}
 	}
