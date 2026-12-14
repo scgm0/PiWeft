@@ -47,11 +47,11 @@ public static partial class Strings
 
 	public const string ConfigThinkingLevels = "思考级别";
 
-	public const string ConfigThinkingLevelsHint = "勾选该模型可用的档位。关闭的档位写 null；xhigh / max 只有勾选后才出现。「推理」关着时只能选 off。";
+	public const string ConfigThinkingLevelsHint = "勾选该模型可用的档位。xhigh / max 勾选后才出现；「推理」关着时整组不可选。";
 
 	public static string ConfigThinkingSend(string wire) => $"发送 {wire}";
 
-	public static string ConfigThinkingSummary(string levels) => $"思考 {(levels.Length == 0 ? "无" : levels)}";
+	public static string ConfigThinkingSummary(string summary) => $"思考 {(summary.Length == 0 ? "无" : summary)}";
 
 	public const string ConfigPricing = "价格";
 

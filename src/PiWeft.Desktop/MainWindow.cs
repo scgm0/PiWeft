@@ -2975,7 +2975,7 @@ public sealed partial class MainWindow : Window
 						break;
 					}
 
-					// config-form:<kind> 打开配置页的新增/编辑表单（provider / model / mcp）。
+					// config-form:<kind> 打开配置页的新增/编辑表单（provider / model / model-edit / mcp）。
 					if (view.StartsWith("config-form:", StringComparison.Ordinal)
 						&& view["config-form:".Length..] is { Length: > 0 } form)
 					{

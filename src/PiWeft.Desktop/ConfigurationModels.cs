@@ -41,6 +41,7 @@ public static class ConfigurationModels
 		return root;
 	}
 
+	/// <summary>新增或替换供应商下的一个模型条目；未识别的字段原样保留。</summary>
 	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null, string? api = null, IReadOnlyDictionary<string, string?>? thinkingLevelMap = null)
 	{
 		ValidateId(id);
@@ -61,15 +62,25 @@ public static class ConfigurationModels
 		model["maxTokens"] = maxTokens;
 		model["reasoning"] = reasoning;
 		model["input"] = image ? new JsonArray("text", "image") : new JsonArray("text");
-		// 勾选态由表单的开关组决定；只写非空映射，取消全部档位时删键回到 pi 的默认规则。
-		if (thinkingLevelMap is { Count: > 0 } thinking)
+		// 只改本版认识的档位；未知键（未来版 pi 新增的档位）原样留着，整块重建会静默丢数据。
+		// 传 null 表示表单没提供映射，与 cost 一样保留已有值；传空映射才清掉已知档位。
+		if (thinkingLevelMap is not null)
 		{
-			model["thinkingLevelMap"] = new JsonObject(thinking.Select(static pair =>
-				new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value is null ? null : JsonValue.Create(pair.Value))));
-		}
-		else
-		{
-			model.Remove("thinkingLevelMap");
+			var merged = model["thinkingLevelMap"] as JsonObject ?? new JsonObject();
+			foreach (var level in ThinkingLevels.Model)
+			{
+				if (thinkingLevelMap.TryGetValue(level, out var wire))
+				{
+					merged[level] = wire is null ? null : JsonValue.Create(wire);
+				}
+				else
+				{
+					merged.Remove(level);
+				}
+			}
+
+			if (merged.Count > 0) model["thinkingLevelMap"] = merged;
+			else model.Remove("thinkingLevelMap");
 		}
 		// 供应商协议本身只做图像时，手工新增的模型也必须是 image，否则会落成聊天模型。
 		if (Text(entry, "api") is OpenDesignImagesProvider.ApiId)
@@ -593,6 +604,7 @@ public static class ConfigurationModels
 			? $"{levels[0]} → {levels[^1]}"
 			: $"{levels[0]}…{levels[^1]}";
 	}
+
 	public static int Number(JsonNode? node, string key, int fallback) => node?[key] is JsonValue value && value.TryGetValue<int>(out var number) ? number : fallback;
 	public static double Decimal(JsonNode? node, string key, double fallback = 0) => node?[key] is JsonValue value && value.TryGetValue<double>(out var number) ? number : fallback;
 	public static bool Flag(JsonNode? node, string key) => node?[key] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;

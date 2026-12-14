@@ -168,18 +168,41 @@ internal sealed partial class ConfigurationView
 		EditModel(providers.First().Key, null);
 	}
 
-	// 已有模型比新增多出映射值、推理开关与真实档位，截图验收要看这份状态。
+	// 优先挑带推理的模型：截图要看档位开关的真实状态，而不是一律关闭的新增表单。
 	private void EditExistingModelForSmoke()
 	{
 		if (_root["providers"] is JsonObject providers)
 		{
+			(string Name, int Index)? first = null;
 			foreach (var (name, entry) in providers)
 			{
-				if (entry?["models"] is JsonArray { Count: > 0 })
+				if (entry?["models"] is not JsonArray models)
 				{
-					EditModel(name, 0);
-					return;
+					continue;
 				}
+
+				for (var index = 0; index < models.Count; index++)
+				{
+					if (ConfigurationModels.Flag(models[index], "reasoning"))
+					{
+						EditModel(name, index);
+						return;
+					}
+
+					first ??= (name, index);
+				}
+			}
+
+			if (first is { } pick)
+			{
+				EditModel(pick.Name, pick.Index);
+				return;
+			}
+
+			foreach (var (name, _) in providers)
+			{
+				EditModel(name, null);
+				return;
 			}
 		}
 

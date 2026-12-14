@@ -138,14 +138,21 @@ public class RemoteModelCatalogTests
 			Json(HttpStatusCode.OK,
 				"""{"models":[{"name":"models/gemini-a","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"page-2"}"""),
 			Json(HttpStatusCode.OK,
-				"""{"models":[{"name":"models/gemini-b","supportedGenerationMethods":["generateContent"]}],"nextPageToken":""}"""));
+				"""{"models":[{"name":"models/gemini-b","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"page-3"}"""),
+			Json(HttpStatusCode.OK,
+				"""{"models":[{"name":"models/gemini-c","supportedGenerationMethods":["generateContent"]}]}"""));
 
 		var result = await RemoteModelCatalog.FetchAsync("google-generative-ai", "https://g.test", "key", handler);
 
 		Assert.True(result.Ok);
-		Assert.Equal(["gemini-a", "gemini-b"], result.Models.Select(static model => model.Id));
-		Assert.Equal(2, handler.Requests.Count);
-		Assert.Equal("https://g.test/v1beta/models?pageSize=1000&pageToken=page-2", handler.Requests[1].RequestUri!.ToString());
+		Assert.Equal(["gemini-a", "gemini-b", "gemini-c"], result.Models.Select(static model => model.Id));
+		Assert.Equal(
+			[
+				"https://g.test/v1beta/models?pageSize=1000",
+				"https://g.test/v1beta/models?pageSize=1000&pageToken=page-2",
+				"https://g.test/v1beta/models?pageSize=1000&pageToken=page-3",
+			],
+			handler.Requests.Select(static request => request.RequestUri!.ToString()));
 		Assert.Equal("https://g.test/v1beta", result.SuggestedBaseUrl);
 	}
 
@@ -154,13 +161,51 @@ public class RemoteModelCatalogTests
 	{
 		var handler = new StubHandler(
 			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-a"}],"has_more":true,"last_id":"claude-a"}"""),
-			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-b"}],"has_more":false}"""));
+			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-b"}],"has_more":true,"last_id":"claude-b"}"""),
+			Json(HttpStatusCode.OK, """{"data":[{"id":"claude-c"}],"has_more":false}"""));
 
 		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://api.anthropic.com", "key", handler);
 
 		Assert.True(result.Ok);
-		Assert.Equal(["claude-a", "claude-b"], result.Models.Select(static model => model.Id));
-		Assert.Equal("https://api.anthropic.com/v1/models?limit=1000&after_id=claude-a", handler.Requests[1].RequestUri!.ToString());
+		Assert.Equal(["claude-a", "claude-b", "claude-c"], result.Models.Select(static model => model.Id));
+		Assert.Equal(
+			[
+				"https://api.anthropic.com/v1/models?limit=1000",
+				"https://api.anthropic.com/v1/models?limit=1000&after_id=claude-a",
+				"https://api.anthropic.com/v1/models?limit=1000&after_id=claude-b",
+			],
+			handler.Requests.Select(static request => request.RequestUri!.ToString()));
+	}
+
+	[Fact]
+	public async Task PagingStopsAtPageLimit()
+	{
+		var responses = new List<Func<HttpRequestMessage, HttpResponseMessage>>();
+		for (var page = 0; page < RemoteModelCatalog.MaxPages; page++)
+		{
+			responses.Add(Json(HttpStatusCode.OK,
+				$$"""{"models":[{"name":"m{{page}}","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"c{{page}}"}"""));
+		}
+
+		var handler = new StubHandler([.. responses]);
+		var result = await RemoteModelCatalog.FetchAsync("google-generative-ai", "https://g.test", "key", handler);
+
+		Assert.False(result.Ok);
+		Assert.Contains($"{RemoteModelCatalog.MaxPages} 页上限", result.Error);
+		Assert.Empty(result.Models);
+		Assert.Equal(RemoteModelCatalog.MaxPages, handler.Requests.Count);
+	}
+
+	[Fact]
+	public async Task MalformedPagingMarkerFailsInsteadOfLooping()
+	{
+		var handler = new StubHandler(Json(HttpStatusCode.OK, """{"data":[],"has_more":"yes"}"""));
+
+		var result = await RemoteModelCatalog.FetchAsync("anthropic-messages", "https://api.anthropic.com", "key", handler);
+
+		Assert.False(result.Ok);
+		Assert.Contains("分页标记无效", result.Error);
+		Assert.Single(handler.Requests);
 	}
 
 	[Fact]
@@ -281,17 +326,22 @@ public class RemoteModelCatalogTests
 			{"models":{
 				"alias":{"id":"canonical","name":"Alias","limit":{"context":200000,"output":16000}},
 				"meta":"not a model",
-				"second":{"max_completion_tokens":8192,"contextWindow":100000}
+				"second":{"max_completion_tokens":8192,"contextWindow":100000},
+				"precedence":{"context_window":100000,"max_output_tokens":8192,"max_completion_tokens":16384,
+					"max_tokens":32768,"limit":{"output":65536},"top_provider":{"max_completion_tokens":131072}}
 			}}
 			""";
 
 		var models = RemoteModelCatalog.Parse(body, "openai-completions");
 
-		Assert.Equal(["alias", "second"], models.Select(static model => model.Id));
-		Assert.Equal(200000, models[0].ContextWindow);
-		Assert.Equal(16000, models[0].MaxTokens);
-		Assert.Equal(100000, models[1].ContextWindow);
-		Assert.Equal(8192, models[1].MaxTokens);
+		var byId = models.ToDictionary(static model => model.Id);
+		Assert.Equal(3, byId.Count);
+		Assert.Equal(200000, byId["alias"].ContextWindow);
+		Assert.Equal(16000, byId["alias"].MaxTokens);
+		Assert.Equal(100000, byId["second"].ContextWindow);
+		Assert.Equal(8192, byId["second"].MaxTokens);
+		// 同一份响应里几个别名都有值时，按固定顺序取第一个，不随网关拼写漂移。
+		Assert.Equal(8192, byId["precedence"].MaxTokens);
 	}
 
 	[Fact]

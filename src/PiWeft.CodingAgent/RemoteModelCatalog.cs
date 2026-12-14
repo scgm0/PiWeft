@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -117,17 +118,17 @@ public static class RemoteModelCatalog
 		using var client = handler is null ? null : new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
 		var http = client ?? SharedClient;
 		var lastError = "拉取失败";
-		var deadline = DateTime.UtcNow + TotalTimeout;
+		var started = Stopwatch.GetTimestamp();
+		// 分页共享一份字节预算，换候选也不重置：两个端点各读满 4 MiB 会把探测的内存和时间翻倍。
+		var totalBytes = 0;
 		foreach (var candidate in BuildUrls(normalized, configured))
 		{
 			var collected = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
 			var seenCursors = new HashSet<string>(StringComparer.Ordinal);
 			var pageUrl = candidate;
-			var totalBytes = 0;
 			var skipped = false;
 			for (var page = 0; ; page++)
 			{
-				cancellationToken.ThrowIfCancellationRequested();
 				if (page >= MaxPages)
 				{
 					lastError = $"模型目录超过 {MaxPages} 页上限";
@@ -135,7 +136,7 @@ public static class RemoteModelCatalog
 					break;
 				}
 
-				var remaining = deadline - DateTime.UtcNow;
+				var remaining = TotalTimeout - Stopwatch.GetElapsedTime(started);
 				if (remaining <= TimeSpan.Zero)
 				{
 					lastError = "拉取模型目录超时";
@@ -188,7 +189,7 @@ public static class RemoteModelCatalog
 						break;
 					}
 
-					var (body, truncated) = await ReadBoundedAsync(response.Content, room, cancellation.Token).ConfigureAwait(false);
+					var (body, bytes, truncated) = await ReadBoundedAsync(response.Content, room, cancellation.Token).ConfigureAwait(false);
 					if (truncated)
 					{
 						lastError = $"响应超过 {MaxResponseBytes} 字节上限";
@@ -196,7 +197,7 @@ public static class RemoteModelCatalog
 						break;
 					}
 
-					totalBytes += Encoding.UTF8.GetByteCount(body);
+					totalBytes += bytes;
 					if (LooksLikeHtml(response, body))
 					{
 						lastError = "响应是 HTML 页面，可能被网关拦截";
@@ -240,7 +241,8 @@ public static class RemoteModelCatalog
 						return Failed("模型目录分页游标重复");
 					}
 
-					pageUrl = NextPageUrl(pageUrl, normalized, next);
+					// 每页都从候选 URL 重新拼：在上一页 URL 上追加会叠出第二个同名游标。
+					pageUrl = NextPageUrl(candidate, normalized, next);
 				}
 				catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
 				{
@@ -449,6 +451,7 @@ public static class RemoteModelCatalog
 		var byId = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
 		foreach (var (key, item) in items)
 		{
+			// 按 id 键控的网关里，属性名才是请求要用的 id；嵌套 id 可能只是展示名，只在键为空时后备。
 			var rawId = key is { Length: > 0 } ? key : Text(item["id"]) ?? Text(item["name"]);
 			if (string.IsNullOrEmpty(rawId))
 			{
@@ -796,7 +799,7 @@ public static class RemoteModelCatalog
 		return start.Length > 0 && start[0] == '<';
 	}
 
-	private static async Task<(string Body, bool Truncated)> ReadBoundedAsync(
+	private static async Task<(string Body, int Bytes, bool Truncated)> ReadBoundedAsync(
 		HttpContent content,
 		int maxBytes,
 		CancellationToken cancellationToken)
@@ -825,12 +828,12 @@ public static class RemoteModelCatalog
 			buffer.Write(chunk, 0, read);
 		}
 
-		return (Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), truncated);
+		return (Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), (int)buffer.Length, truncated);
 	}
 
 	private static async Task<string> ReadPreviewAsync(HttpContent content, string? apiKey, CancellationToken cancellationToken)
 	{
-		var (body, truncated) = await ReadBoundedAsync(content, 2048, cancellationToken).ConfigureAwait(false);
+		var (body, _, truncated) = await ReadBoundedAsync(content, 2048, cancellationToken).ConfigureAwait(false);
 		var text = body.Trim();
 		if (apiKey is { Length: > 0 })
 		{

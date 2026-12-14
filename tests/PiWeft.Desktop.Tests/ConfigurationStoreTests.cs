@@ -107,17 +107,30 @@ public sealed class ConfigurationStoreTests : IDisposable
 		var map = ConfigurationModels.ThinkingLevelMap(root["providers"]!["local"]!["models"]![0]);
 		Assert.NotNull(map);
 		Assert.Equal(new[] { "minimal", "high" }, map!.Keys);
+		Assert.True(map.ContainsKey("minimal"));
 		Assert.Null(map["minimal"]);
 		Assert.Equal("max_tokens", map["high"]);
 
 		var next = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, true, false, thinkingLevelMap: map);
 		var saved = next["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]!.AsObject();
+		Assert.True(saved.ContainsKey("minimal"));
 		Assert.Null(saved["minimal"]);
 		Assert.Equal("max_tokens", saved["high"]!.GetValue<string>());
-		Assert.Null(saved["bogus"]);
+		// 表单不认识的键不能被保存流程抹掉。
+		Assert.Equal("x", saved["bogus"]!.GetValue<string>());
 
-		var cleared = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, true, false, thinkingLevelMap: null);
-		Assert.Null(cleared["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]);
+		// null 与 cost 同义：表单没提供映射，保留已有值。
+		var kept = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, true, false, thinkingLevelMap: null);
+		var keptMap = kept["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]!.AsObject();
+		Assert.Equal("max_tokens", keptMap["high"]!.GetValue<string>());
+
+		// 传空映射清掉已知档位，未知键仍留在原处。
+		var cleared = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, true, false,
+			thinkingLevelMap: new Dictionary<string, string?>());
+		var clearedMap = cleared["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]!.AsObject();
+		Assert.False(clearedMap.ContainsKey("minimal"));
+		Assert.False(clearedMap.ContainsKey("high"));
+		Assert.Equal("x", clearedMap["bogus"]!.GetValue<string>());
 	}
 
 	[Fact]

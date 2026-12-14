@@ -83,7 +83,7 @@ public static class ThinkingLevelResolver
 	/// <param name="map">当前映射。</param>
 	/// <param name="level">要改的档位。</param>
 	/// <param name="enabled">勾选为可用，取消为不可用。</param>
-	/// <param name="wire">重新勾选时想恢复的 wire 值；取消写 <c>null</c> 后原值就丢了，界面靠它把值带回来。</param>
+	/// <param name="restoreWire">重新勾选时恢复的 wire 值；取消写 <c>null</c> 后原值就丢了，界面靠它把值带回来。</param>
 	/// <remarks>
 	/// 与 pi 的判定配套：off..high 缺条目即恒等映射，取消时写 <c>null</c>；xhigh/max 缺条目等于不存在，
 	/// 勾选时写同名值、取消时删条目。已有的非恒等 wire 值原样保留。
@@ -92,7 +92,7 @@ public static class ThinkingLevelResolver
 		IReadOnlyDictionary<string, string?>? map,
 		string level,
 		bool enabled,
-		string? wire = null)
+		string? restoreWire = null)
 	{
 		var next = map is null
 			? new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -105,9 +105,9 @@ public static class ThinkingLevelResolver
 				return next;
 			}
 
-			if (wire is { Length: > 0 })
+			if (restoreWire is { Length: > 0 })
 			{
-				next[level] = wire;
+				next[level] = restoreWire;
 			}
 			else if (explicitMapping)
 			{

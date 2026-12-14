@@ -217,9 +217,9 @@ internal sealed partial class ConfigurationView
 		var thinkingRows = new List<UIElement>(ThinkingLevels.Model.Length);
 		foreach (var level in ThinkingLevels.Model)
 		{
-			var wire = thinking is not null && thinking.TryGetValue(level, out var mapped) ? mapped : null;
-			var description = wire is { Length: > 0 } && !string.Equals(wire, level, StringComparison.Ordinal)
-				? Strings.ConfigThinkingSend(wire)
+			var restoreWire = thinking is not null && thinking.TryGetValue(level, out var mapped) ? mapped : null;
+			var description = restoreWire is { Length: > 0 } && !string.Equals(restoreWire, level, StringComparison.Ordinal)
+				? Strings.ConfigThinkingSend(restoreWire)
 				: null;
 			thinkingRows.Add(SettingsUi.SwitchRow(
 				$"{Strings.ThinkingLevelName(level)} · {level}",
@@ -228,7 +228,7 @@ internal sealed partial class ConfigurationView
 				enabled =>
 				{
 					if (syncing) return;
-					thinking = ThinkingLevelResolver.WithLevel(thinking, level, enabled, wire);
+					thinking = ThinkingLevelResolver.WithLevel(thinking, level, enabled, restoreWire);
 					SetDirty(true);
 				},
 				out var toggle,
@@ -237,26 +237,30 @@ internal sealed partial class ConfigurationView
 			thinkingToggles.Add((level, toggle));
 		}
 
+		void SyncThinking(bool on)
+		{
+			// 推理关掉时档位只剩 off；映射本身保留，重新打开时按已存的映射复原。
+			syncing = true;
+			try
+			{
+				var levels = ThinkingLevelResolver.GetSupported(on, thinking);
+				foreach (var (level, toggle) in thinkingToggles)
+				{
+					toggle.IsEnabled(on);
+					toggle.IsChecked = levels.Contains(level, StringComparer.Ordinal);
+				}
+			}
+			finally
+			{
+				syncing = false;
+			}
+		}
+
 		var reasoning = SettingsUi.SwitchRow(Strings.ConfigReasoning, Strings.ConfigReasoningHint,
-			ConfigurationModels.Flag(model, "reasoning"),
+			reasoningOn,
 			on =>
 			{
-				// 推理关掉时档位只剩 off；映射本身保留，重新打开时按已存的映射复原。
-				syncing = true;
-				try
-				{
-					var levels = ThinkingLevelResolver.GetSupported(on, thinking);
-					foreach (var (level, toggle) in thinkingToggles)
-					{
-						toggle.IsEnabled(on);
-						toggle.IsChecked = levels.Contains(level, StringComparer.Ordinal);
-					}
-				}
-				finally
-				{
-					syncing = false;
-				}
-
+				SyncThinking(on);
 				SetDirty(true);
 			}, out var reasoningToggle);
 		var vision = SettingsUi.SwitchRow(Strings.ConfigVision, Strings.ConfigVisionHint,
@@ -306,7 +310,7 @@ internal sealed partial class ConfigurationView
 				reasoningToggle.IsChecked == true, visionToggle.IsChecked == true,
 				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite),
 				api.SelectedIndex <= 0 ? null : apiOptions[api.SelectedIndex],
-				thinking);
+				thinkingLevelMap: thinking);
 			Save(next);
 		};
 	}

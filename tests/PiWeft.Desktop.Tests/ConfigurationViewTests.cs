@@ -59,15 +59,18 @@ public sealed class ConfigurationViewTests : IDisposable
 		await view.OpenAsync(ConfigFile.Models);
 		view.EditModel("local", 0);
 
-		Find<ToggleSwitch>(view.View).Single(toggle =>
-			AutomationProperties.GetName(toggle) == $"{Strings.ThinkingLevelName("xhigh")} · xhigh").IsChecked = true;
-		Find<ToggleSwitch>(view.View).Single(toggle =>
-			AutomationProperties.GetName(toggle) == $"{Strings.ThinkingLevelName("low")} · low").IsChecked = false;
+		var toggles = Find<ToggleSwitch>(view.View).ToDictionary(toggle => AutomationProperties.GetName(toggle));
+		Assert.True(toggles[$"{Strings.ThinkingLevelName("off")} · off"].IsChecked is true);
+		Assert.True(toggles[$"{Strings.ThinkingLevelName("high")} · high"].IsChecked is true);
+		Assert.False(toggles[$"{Strings.ThinkingLevelName("xhigh")} · xhigh"].IsChecked is true);
+		toggles[$"{Strings.ThinkingLevelName("xhigh")} · xhigh"].IsChecked = true;
+		toggles[$"{Strings.ThinkingLevelName("low")} · low"].IsChecked = false;
 		view.SaveDraft();
 
 		var map = Store.Read(ConfigFile.Models).Parse()
 			["providers"]!["local"]!["models"]![0]!["thinkingLevelMap"]!.AsObject();
 		Assert.Equal("xhigh", map["xhigh"]!.GetValue<string>());
+		Assert.True(map.ContainsKey("low"));
 		Assert.Null(map["low"]);
 		Assert.Equal("32768", map["high"]!.GetValue<string>());
 	}

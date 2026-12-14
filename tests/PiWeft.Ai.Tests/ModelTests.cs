@@ -173,6 +173,54 @@ public class ModelTests
 		Assert.Equal(ThinkingLevels.High, ThinkingLevelResolver.Clamp(onlyHigh, ThinkingLevels.Low));
 		Assert.Equal(ThinkingLevels.Off, ThinkingLevelResolver.Clamp(onlyHigh, ThinkingLevels.Off));
 	}
+
+	[Fact]
+	public void ThinkingLevelsFollowPiDefaultingRules()
+	{
+		Assert.Equal(["off"], ThinkingLevelResolver.GetSupported(false, null));
+		Assert.Equal(["off", "minimal", "low", "medium", "high"], ThinkingLevelResolver.GetSupported(true, null));
+
+		var mapped = new Dictionary<string, string?>(StringComparer.Ordinal)
+		{
+			["minimal"] = null,
+			["xhigh"] = "xhigh",
+			["max"] = null,
+		};
+
+		Assert.Equal(
+			["off", "low", "medium", "high", "xhigh"],
+			ThinkingLevelResolver.GetSupported(true, mapped));
+
+		// 内置目录里最常见的形状：off 被显式关掉，收敛时升到下一个可用档位。
+		var noOff = new Dictionary<string, string?>(StringComparer.Ordinal) { ["off"] = null };
+		Assert.Equal(["minimal", "low", "medium", "high"], ThinkingLevelResolver.GetSupported(true, noOff));
+		Assert.Equal(
+			ThinkingLevels.Minimal,
+			ThinkingLevelResolver.Clamp(new Model { Reasoning = true, ThinkingLevelMap = noOff }, ThinkingLevels.Off));
+	}
+
+	[Fact]
+	public void ThinkingLevelEditsWritePiCompatibleMap()
+	{
+		Assert.Null(ThinkingLevelResolver.WithLevel(null, "low", true));
+
+		var disabled = ThinkingLevelResolver.WithLevel(null, "low", false);
+		Assert.NotNull(disabled);
+		Assert.Null(disabled!["low"]);
+		Assert.Equal(["off", "minimal", "medium", "high"], ThinkingLevelResolver.GetSupported(true, disabled));
+
+		var enabled = ThinkingLevelResolver.WithLevel(null, "xhigh", true);
+		Assert.Equal("xhigh", enabled!["xhigh"]);
+		Assert.Null(ThinkingLevelResolver.WithLevel(enabled, "xhigh", false));
+
+		var kept = ThinkingLevelResolver.WithLevel(
+			new Dictionary<string, string?>(StringComparer.Ordinal) { ["high"] = "32768" }, "high", true);
+		Assert.Equal("32768", kept!["high"]);
+
+		var roundTrip = ThinkingLevelResolver.WithLevel(kept, "high", false);
+		Assert.Null(roundTrip!["high"]);
+		Assert.Equal("32768", ThinkingLevelResolver.WithLevel(roundTrip, "high", true, "32768")!["high"]);
+	}
 }
 
 /// 价格的负占位值：OpenRouter 对路由模型（`openrouter/auto`）报 -1，pi 一律当 0。
@@ -448,47 +496,6 @@ public class RetryClassifierTests
 	[Fact]
 	public void ZeroBaseDelayMeansNoWait() =>
 		Assert.Equal(0, RetryClassifier.DelayMs(new RetryPolicy(BaseDelayMs: 0), 3));
-
-	[Fact]
-	public void ThinkingLevelsFollowPiDefaultingRules()
-	{
-		Assert.Equal(["off"], ThinkingLevelResolver.GetSupported(false, null));
-		Assert.Equal(["off", "minimal", "low", "medium", "high"], ThinkingLevelResolver.GetSupported(true, null));
-
-		var mapped = new Dictionary<string, string?>(StringComparer.Ordinal)
-		{
-			["minimal"] = null,
-			["xhigh"] = "xhigh",
-			["max"] = null,
-		};
-
-		Assert.Equal(
-			["off", "low", "medium", "high", "xhigh"],
-			ThinkingLevelResolver.GetSupported(true, mapped));
-	}
-
-	[Fact]
-	public void ThinkingLevelEditsWritePiCompatibleMap()
-	{
-		Assert.Null(ThinkingLevelResolver.WithLevel(null, "low", true));
-
-		var disabled = ThinkingLevelResolver.WithLevel(null, "low", false);
-		Assert.NotNull(disabled);
-		Assert.Null(disabled!["low"]);
-		Assert.Equal(["off", "minimal", "medium", "high"], ThinkingLevelResolver.GetSupported(true, disabled));
-
-		var enabled = ThinkingLevelResolver.WithLevel(null, "xhigh", true);
-		Assert.Equal("xhigh", enabled!["xhigh"]);
-		Assert.Null(ThinkingLevelResolver.WithLevel(enabled, "xhigh", false));
-
-		var kept = ThinkingLevelResolver.WithLevel(
-			new Dictionary<string, string?>(StringComparer.Ordinal) { ["high"] = "32768" }, "high", true);
-		Assert.Equal("32768", kept!["high"]);
-
-		var roundTrip = ThinkingLevelResolver.WithLevel(kept, "high", false);
-		Assert.Null(roundTrip!["high"]);
-		Assert.Equal("32768", ThinkingLevelResolver.WithLevel(roundTrip, "high", true, "32768")!["high"]);
-	}
 
 	[Fact]
 	public void RegistryListCachesInvalidateOnAddAndRemove()
