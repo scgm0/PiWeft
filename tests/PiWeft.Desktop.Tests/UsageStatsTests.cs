@@ -312,8 +312,12 @@ public sealed class UsageStatsPanelTests
 		Assert.Contains(Strings.UsageStatsDayDetailModels, texts);
 		Assert.Contains("/work/alpha", texts);
 
+		// 选中的格子加一圈边框，其余保持透明。
+		Assert.Equal(1, Find<Border>(panel.View).Count(border => border.Width == 11 && border.BorderThickness > 0));
+
 		panel.SelectDayForTest(null);
 		Assert.DoesNotContain(Strings.UsageStatsDayDetailModels, Texts(panel));
+		Assert.Equal(0, Find<Border>(panel.View).Count(border => border.Width == 11 && border.BorderThickness > 0));
 		UiLifetime.Release(panel.View);
 	}
 

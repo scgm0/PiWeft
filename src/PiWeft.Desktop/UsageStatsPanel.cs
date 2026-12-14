@@ -23,6 +23,10 @@ internal sealed class UsageStatsPanel
 	private readonly StackPanel _root = new();
 	private readonly StackPanel _staticBody = new();
 	private readonly StackPanel _rangeBody = new();
+	// 日详情单独一格容器：点热力格只换这块，不重建 364 个格子与汇总条。
+	private readonly StackPanel _dayBody = new();
+	private readonly Dictionary<string, Border> _heatCells = new(StringComparer.Ordinal);
+	private UsageStatsSlice? _previous;
 	private readonly TextBlock _source = new();
 	private readonly TextBlock _lastRefresh = new();
 	private readonly Button _refresh;
@@ -315,16 +319,26 @@ internal sealed class UsageStatsPanel
 	private void RenderStatic()
 	{
 		Clear(_staticBody);
+		_heatCells.Clear();
 		var today = Today();
 		var lifetime = Lifetime(today);
 		_staticBody.Children(SummaryStrip(lifetime, _report?.LongestSessionMs ?? 0));
 		if (_report is { } report && lifetime is { Totals.Tokens: > 0 })
 		{
 			_staticBody.Children(HeatmapCard(report, today));
-			if (_selectedDay is { Length: > 0 } day && UsageStats.DayUsage(report, day) is { } detail)
-			{
-				_staticBody.Children(DayDetailCard(detail));
-			}
+			_staticBody.Children(_dayBody);
+			RenderDayDetail();
+		}
+	}
+
+	/// <summary>只重建当天明细卡；选中态由热力格自己的边框表现。</summary>
+	private void RenderDayDetail()
+	{
+		Clear(_dayBody);
+		if (_report is { } report && _selectedDay is { Length: > 0 } day &&
+			UsageStats.DayUsage(report, day) is { } detail)
+		{
+			_dayBody.Children(DayDetailCard(detail));
 		}
 	}
 
@@ -431,6 +445,7 @@ internal sealed class UsageStatsPanel
 	{
 		_slice = null;
 		_lifetime = null;
+		_previous = null;
 	}
 
 	private static (DateOnly Start, DateOnly End) BoundsFor(Period period, DateOnly anchor)
@@ -582,6 +597,7 @@ internal sealed class UsageStatsPanel
 						args.Handled = true;
 						SelectDay(selected ? null : cell.Date);
 					});
+				_heatCells[cell.Date] = square;
 				row.Children(square);
 			}
 
@@ -623,8 +639,10 @@ internal sealed class UsageStatsPanel
 			return;
 		}
 
+		PaintSelected(_selectedDay, false);
 		_selectedDay = day;
-		RenderStatic();
+		PaintSelected(day, true);
+		RenderDayDetail();
 		if (day is not null)
 		{
 			// 详情卡插在热力图下方，视口常常卡在热力图底部，滚一点让卡片标题露出来。
@@ -636,6 +654,27 @@ internal sealed class UsageStatsPanel
 					break;
 				}
 			}
+		}
+	}
+
+	/// <summary>只改边框，不动布局：重建整张热力图要 7–14 ms，点一下等一帧不值得。</summary>
+	private void PaintSelected(string? day, bool selected)
+	{
+		if (day is null || !_heatCells.TryGetValue(day, out var square))
+		{
+			return;
+		}
+
+		if (!selected)
+		{
+			square.BorderThickness = 0;
+			return;
+		}
+
+		square.BorderThickness = 1;
+		if (Application.IsRunning)
+		{
+			square.BorderBrush = AppTheme.For(Application.Current.Theme).Accent;
 		}
 	}
 
@@ -1197,7 +1236,7 @@ internal sealed class UsageStatsPanel
 			.HoverTip(error);
 	}
 
-	/// <summary>同长度的前一段；「全部」没有前一段。</summary>
+	/// <summary>同长度的前一段；「全部」没有前一段。切片会遍历全部会话，渲染时只算一次。</summary>
 	private UsageStatsSlice? PreviousSlice()
 	{
 		if (_report is null || _period == Period.All)
@@ -1205,9 +1244,15 @@ internal sealed class UsageStatsPanel
 			return null;
 		}
 
+		if (_previous is not null)
+		{
+			return _previous;
+		}
+
 		var (start, end) = BoundsFor(_period, _anchor);
 		var length = end.DayNumber - start.DayNumber + 1;
-		return UsageStats.SliceRange(_report, start.AddDays(-length), start.AddDays(-1));
+		_previous = UsageStats.SliceRange(_report, start.AddDays(-length), start.AddDays(-1));
+		return _previous;
 	}
 
 	private Element EmptyState(string title, string description)

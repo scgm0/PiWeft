@@ -273,27 +273,6 @@ public class UsageStatsTests : IDisposable
 	}
 
 	[Fact]
-	public void StreaksCountConsecutiveActiveDaysAndGiveTodayGrace()
-	{
-		var days = new[]
-		{
-			new DailyStats("2026-06-01", new StatsTotals { Input = 10 }),
-			new DailyStats("2026-06-02", new StatsTotals { Input = 10 }),
-			new DailyStats("2026-06-03", new StatsTotals { Input = 10 }),
-			new DailyStats("2026-06-04", new StatsTotals { Input = 10 }),
-			new DailyStats("2026-06-05", new StatsTotals()),
-		};
-
-		// 今天还没用：从昨天继续算，连续 4 天不断。
-		Assert.Equal(new UsageStreak(4, 4), UsageStats.Streaks(days, new DateOnly(2026, 6, 5)));
-		// 今天用了：仍是 5 天。
-		days[4] = days[4] with { Totals = new StatsTotals { Input = 1 } };
-		Assert.Equal(new UsageStreak(5, 5), UsageStats.Streaks(days, new DateOnly(2026, 6, 5)));
-		// 昨天也没用：断在今天之前。
-		Assert.Equal(new UsageStreak(0, 5), UsageStats.Streaks(days, new DateOnly(2026, 6, 7)));
-	}
-
-	[Fact]
 	public void SliceFillsMissingDaysAndComputesPeakAndStreak()
 	{
 		var days = new[]
@@ -929,6 +908,44 @@ public class UsageStatsTests : IDisposable
 
 		Assert.Equal(["anthropic", "openai"], report.Providers.Select(static provider => provider.Provider).Order(StringComparer.Ordinal));
 		Assert.Equal(300, report.Providers.Single(static provider => provider.Provider == "openai").Totals.Input);
+	}
+
+	[Fact]
+	public void TimestampVariantsLandOnTheSameInstant()
+	{
+		// UTC+8：UTC 20:00 与 +08:00 的次日 04:00 是同一时刻，必须归到同一天。
+		var zone = TimeZoneInfo.CreateCustomTimeZone("bench-t8", TimeSpan.FromHours(8), "bench-t8", "bench-t8");
+		Session("p", "a.jsonl",
+			Header("2026-06-01T00:00:00Z", "/w/a"),
+			User("2026-06-01T20:00:00.123Z"),
+			Assistant("2026-06-01T20:30:00.1234567Z", "p", "m", 10, 1),
+			Assistant("2026-06-02T04:40:00+08:00", "p", "m", 10, 1),
+			Assistant("2026-06-02T05:00:00", "p", "m", 10, 1));
+
+		var report = UsageStats.Scan(_sessions, new UsageStatsOptions { TimeZone = zone }, default);
+		var days = report.Days.Select(static day => day.Date).ToList();
+
+		Assert.Contains("2026-06-02", days);
+		Assert.DoesNotContain("2026-06-01", days);
+		Assert.Equal(1, report.Turns);
+		Assert.Equal(3, report.Totals.Messages);
+	}
+
+	[Fact]
+	public void ImpossibleTimestampsAreDropped()
+	{
+		Session("p", "a.jsonl",
+			Header("2026-06-01T00:00:00Z", "/w/a"),
+			User("2026-13-01T10:00:00Z"),
+			Assistant("2026-06-31T10:00:00Z", "p", "m", 10, 1),
+			Assistant("2026-06-02T10:00:00Z", "p", "m", 20, 1));
+
+		var report = UsageStats.Scan(_sessions, new UsageStatsOptions(), default);
+
+		// 轮次按消息计、与时间戳无关；脏时间戳的行不进按日聚合，只落在「无日期」里。
+		Assert.Equal(1, report.Turns);
+		var day = Assert.Single(report.Days);
+		Assert.Equal(20, day.Totals.Input);
 	}
 
 	[Fact]

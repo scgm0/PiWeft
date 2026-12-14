@@ -127,9 +127,6 @@ public sealed record UsageStatsSlice(
 	public StatsTotals SubagentTotals { get; init; } = new();
 }
 
-/// <summary>连续活跃天数。</summary>
-public sealed record UsageStreak(int Current, int Longest);
-
 public sealed record UsageStatsReport(
 	IReadOnlyList<DailyStats> Days,
 	IReadOnlyList<ModelStats> Models,
@@ -206,6 +203,12 @@ public static partial class UsageStats
 	private static ReadOnlySpan<byte> MessageMarker => "\"message\""u8;
 
 	private static ReadOnlySpan<byte> RoleMarker => "\"role\""u8;
+
+	/// 顶层字段全在行首：几 MB 的工具结果正文没必要为了找 "message"/"timestamp" 整行扫一遍。
+	private const int HeadScanBytes = 512;
+
+	private static ReadOnlySpan<byte> Head(ReadOnlySpan<byte> line) =>
+		line.Length > HeadScanBytes ? line[..HeadScanBytes] : line;
 
 	private static ReadOnlySpan<byte> AssistantValue => "assistant"u8;
 
@@ -580,14 +583,14 @@ public static partial class UsageStats
 			start = first;
 		}
 
-		return SliceRange(report, start ?? today, today, historical: days > 0);
+		return SliceRange(report, start ?? today, today);
 	}
 
 	/// <summary>
 	/// 取 <paramref name="start"/> 到 <paramref name="end"/> 的闭区间切片。
-	/// 会话数按会话与区间求交去重；历史区间不重算「当前连续天数」，免得把旧周期读成今天。
+	/// 会话数按会话与区间求交去重；连续天数是「区间末尾往回数」，月末/周末都被算作当下。
 	/// </summary>
-	public static UsageStatsSlice SliceRange(UsageStatsReport report, DateOnly start, DateOnly end, bool historical = true)
+	public static UsageStatsSlice SliceRange(UsageStatsReport report, DateOnly start, DateOnly end)
 	{
 		if (end < start)
 		{
@@ -832,41 +835,6 @@ public static partial class UsageStats
 		return sum.ToTotals();
 	}
 
-	/// <summary>连续活跃天数：今天还没使用不算断，从昨天继续算。</summary>
-	public static UsageStreak Streaks(IReadOnlyList<DailyStats> days, DateOnly today)
-	{
-		var active = new HashSet<DateOnly>();
-		foreach (var day in days)
-		{
-			if (day.Totals.Tokens > 0 &&
-				DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-			{
-				active.Add(date);
-			}
-		}
-
-		var longest = 0;
-		var run = 0;
-		var ordered = active.Order().ToList();
-		DateOnly? previous = null;
-		foreach (var date in ordered)
-		{
-			run = previous is { } prior && date == prior.AddDays(1) ? run + 1 : 1;
-			longest = Math.Max(longest, run);
-			previous = date;
-		}
-
-		var current = 0;
-		var cursor = active.Contains(today) ? today : today.AddDays(-1);
-		while (active.Contains(cursor))
-		{
-			current++;
-			cursor = cursor.AddDays(-1);
-		}
-
-		return new UsageStreak(current, longest);
-	}
-
 	/// <summary>某一天的模型与项目拆解；那天没有任何用量时返回 null。</summary>
 	public static DailyUsage? DayUsage(UsageStatsReport report, string date)
 	{
@@ -1076,7 +1044,7 @@ public static partial class UsageStats
 				}
 
 				// 只看 message 条目：先取角色，工具结果/用户/系统正文都不必再扫一遍找 usage。
-				if (line.IndexOf(MessageMarker) >= 0)
+				if (Head(line).IndexOf(MessageMarker) >= 0)
 				{
 					var role = ReadRole(line);
 					if (role.Length > 0 && !role.SequenceEqual(AssistantValue))
@@ -1095,7 +1063,7 @@ public static partial class UsageStats
 					}
 				}
 
-				if (line.IndexOf(UsageMarker) < 0 || (!hasTimestamp && line.IndexOf(TimestampMarker) < 0))
+				if (line.IndexOf(UsageMarker) < 0 || (!hasTimestamp && Head(line).IndexOf(TimestampMarker) < 0))
 				{
 					continue;
 				}
@@ -1196,7 +1164,7 @@ public static partial class UsageStats
 
 	private static ReadOnlySpan<byte> ReadRole(ReadOnlySpan<byte> line)
 	{
-		var index = line.IndexOf(RoleMarker);
+		var index = Head(line).IndexOf(RoleMarker);
 		if (index < 0)
 		{
 			return default;
@@ -1221,7 +1189,7 @@ public static partial class UsageStats
 	private static bool TryReadTimestamp(ReadOnlySpan<byte> line, out DateTimeOffset timestamp)
 	{
 		timestamp = default;
-		var index = line.IndexOf(TimestampMarker);
+		var index = Head(line).IndexOf(TimestampMarker);
 		if (index < 0)
 		{
 			return false;
@@ -1246,6 +1214,13 @@ public static partial class UsageStats
 		}
 
 		var value = line.Slice(index, end);
+		// 会话文件里每行都有时间戳，几百万行乘以 DateTimeOffset.TryParse 的托管解析是很实的一笔。
+		// ISO 8601 的固定形态先走手写快速路径，形态不符再交给通用解析器。
+		if (TryParseIsoTimestamp(value, out timestamp))
+		{
+			return true;
+		}
+
 		Span<char> buffer = stackalloc char[64];
 		if (value.Length > buffer.Length)
 		{
@@ -1255,6 +1230,120 @@ public static partial class UsageStats
 		var length = Encoding.UTF8.GetChars(value, buffer);
 		return DateTimeOffset.TryParse(buffer[..length], CultureInfo.InvariantCulture,
 			DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out timestamp);
+	}
+
+	/// 解析 `yyyy-MM-ddTHH:mm:ss[.fffffff][Z|±hh:mm]`；形态不符返回 false 交给回退路径。
+	private static bool TryParseIsoTimestamp(ReadOnlySpan<byte> value, out DateTimeOffset timestamp)
+	{
+		timestamp = default;
+		if (value.Length < 19 ||
+			value[4] != (byte)'-' || value[7] != (byte)'-' ||
+			(value[10] != (byte)'T' && value[10] != (byte)'t' && value[10] != (byte)' ') ||
+			value[13] != (byte)':' || value[16] != (byte)':')
+		{
+			return false;
+		}
+
+		if (!TryDigits(value, 0, 4, out var year) || !TryDigits(value, 5, 2, out var month) ||
+			!TryDigits(value, 8, 2, out var day) || !TryDigits(value, 11, 2, out var hour) ||
+			!TryDigits(value, 14, 2, out var minute) || !TryDigits(value, 17, 2, out var second))
+		{
+			return false;
+		}
+
+		var index = 19;
+		long fraction = 0;
+		if (index < value.Length && value[index] == (byte)'.')
+		{
+			index++;
+			var digits = 0;
+			while (index < value.Length && digits < 7 && IsDigit(value[index]))
+			{
+				fraction = (fraction * 10) + (value[index] - (byte)'0');
+				digits++;
+				index++;
+			}
+
+			// 七位以后的精度丢掉：DateTimeOffset 的 tick 只到 100ns。
+			while (index < value.Length && IsDigit(value[index]))
+			{
+				index++;
+			}
+
+			while (digits < 7)
+			{
+				fraction *= 10;
+				digits++;
+			}
+		}
+
+		var offset = TimeSpan.Zero;
+		if (index < value.Length && value[index] is (byte)'Z' or (byte)'z')
+		{
+			index++;
+		}
+		else if (index < value.Length && value[index] is (byte)'+' or (byte)'-')
+		{
+			var negative = value[index] == (byte)'-';
+			index++;
+			if (index + 5 > value.Length ||
+				!TryDigits(value, index, 2, out var offsetHours) ||
+				value[index + 2] != (byte)':' ||
+				!TryDigits(value, index + 3, 2, out var offsetMinutes))
+			{
+				return false;
+			}
+
+			var span = new TimeSpan(offsetHours, offsetMinutes, 0);
+			offset = negative ? span.Negate() : span;
+			index += 5;
+		}
+
+		// 多种写法混着来时（无时区、尾随字符）交给通用解析器，别在这里猜。
+		if (index != value.Length)
+		{
+			return false;
+		}
+
+		if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 ||
+			hour > 23 || minute > 59 || second > 59 || offset.Duration() > TimeSpan.FromHours(14))
+		{
+			return false;
+		}
+
+		try
+		{
+			timestamp = new DateTimeOffset(year, month, day, hour, minute, second, offset).AddTicks(fraction);
+			return true;
+		}
+		catch (ArgumentOutOfRangeException)
+		{
+			return false;
+		}
+	}
+
+	private static bool IsDigit(byte value) => value is >= (byte)'0' and <= (byte)'9';
+
+	private static bool TryDigits(ReadOnlySpan<byte> value, int start, int count, out int result)
+	{
+		result = 0;
+		if (start < 0 || start + count > value.Length)
+		{
+			return false;
+		}
+
+		for (var index = 0; index < count; index++)
+		{
+			var digit = value[start + index];
+			if (!IsDigit(digit))
+			{
+				return false;
+			}
+
+			result = (result * 10) + (digit - (byte)'0');
+		}
+
+		return true;
 	}
 
 	private static string FormatDate(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
