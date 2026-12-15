@@ -5,10 +5,11 @@ namespace PiWeft.Desktop;
 
 /// 自定义窗框：PiDeck 式的连续标题栏，左段属于侧栏，右段属于主区。
 /// Windows 与 macOS 用 <see cref="Window.ExtendClientAreaTitleBarHeight"/> 把客户区延伸到原生标题栏：
-/// 系统继续负责圆角、阴影、缩放与 macOS 的红绿灯；X11 没有等价能力，只能改为无边框窗口，
-/// 于是移动、八向缩放与三个窗口按钮全部由应用绘制（<see cref="Window.DragMove"/> /
-/// <see cref="Window.DragResize"/>）。标题栏左段与侧栏同色，右段与主区同色；页签条和窗口按钮
-/// 都在右段，内容仍从标题栏下方开始。这样不新增全局工具栏，层次也贴近 PiDeck 的窗框。
+/// 系统继续负责圆角、阴影、缩放与 macOS 的红绿灯。X11 的扩展标题栏只关掉 WM 装饰并接管空白标题栏的
+/// 移动与双击，没有原生按钮；圆角与落影还要求 ARGB 透明窗，所以仍按无边框窗口自绘，移动、八向缩放与
+/// 三个窗口按钮全部由应用处理（<see cref="Window.DragMove"/> / <see cref="Window.DragResize"/>）。
+/// 标题栏左段与侧栏同色，右段与主区同色；页签条和窗口按钮都在右段，内容仍从标题栏下方开始。
+/// 这样不新增全局工具栏，层次也贴近 PiDeck 的窗框。
 public sealed partial class MainWindow
 {
 	private const double ShadowExtent = 12;
@@ -698,29 +699,116 @@ public sealed partial class MainWindow
 		_ => string.Empty,
 	};
 
-	/// 标题栏的空白处拖动窗口，双击最大化/还原。macOS 的原生拖动会进入 AppKit 的事件循环，
-	/// 第二次按下时不能再启动，否则双击事件收不到，因此只让单击启动拖动（与 MewUI 示例一致）。
+	/// 标题栏的空白处拖动窗口，双击最大化/还原。X11 上按下立刻发起 WM move 会把指针交给窗口管理器，
+	/// 双击的第二下落不到窗口；等指针离开按下点再启动拖动，与 MewUI 的 X11 标题栏同一套手势。
+	/// macOS 的原生拖动会进入 AppKit 的事件循环，第二次按下时不能再启动，否则双击事件收不到，
+	/// 因此只在原生窗框平台上让单击立刻启动拖动（与 MewUI 示例一致）。
 	private void AttachTitleBarDrag(UIElement zone)
 	{
-		zone.OnMouseDown(e =>
-		{
-			if (e.Button == MouseButton.Left && e.ClickCount == 1)
-			{
-				DragMove();
-				e.Handled = true;
-			}
-		});
+		const double dragThreshold = 4;
+		var pending = false;
+		Point press = default;
 
-		zone.OnMouseDoubleClick(e =>
+		void CancelPending()
 		{
-			if (e.Button != MouseButton.Left)
+			if (!pending)
 			{
 				return;
 			}
 
+			pending = false;
+			if (zone.FindVisualRoot() is Window window)
+			{
+				window.ReleaseMouseCapture();
+			}
+		}
+
+		zone.OnMouseDown(e =>
+		{
+			if (e.Button != MouseButton.Left || e.ClickCount != 1 || !IsCaptionPointerSource(zone, e.OriginalSource))
+			{
+				return;
+			}
+
+			e.Handled = true;
+			if (UsesNativeWindowFrame)
+			{
+				DragMove();
+				return;
+			}
+
+			if (zone.FindVisualRoot() is not Window window)
+			{
+				return;
+			}
+
+			press = e.GetPosition(window);
+			pending = true;
+			// 捕获被抢走时不会有那次抬起；回调就此清掉待拖动状态。
+			window.CaptureMouse(zone, () => pending = false);
+		});
+
+		zone.OnMouseMove(e =>
+		{
+			if (!pending)
+			{
+				return;
+			}
+
+			if (zone.FindVisualRoot() is not Window window)
+			{
+				pending = false;
+				return;
+			}
+
+			var point = e.GetPosition(window);
+			if (Math.Abs(point.X - press.X) <= dragThreshold && Math.Abs(point.Y - press.Y) <= dragThreshold)
+			{
+				return;
+			}
+
+			pending = false;
+			DragMove();
+			e.Handled = true;
+		});
+
+		zone.OnMouseUp(e =>
+		{
+			if (e.Button != MouseButton.Left || !pending)
+			{
+				return;
+			}
+
+			CancelPending();
+			e.Handled = true;
+		});
+
+		zone.OnMouseDoubleClick(e =>
+		{
+			if (e.Button != MouseButton.Left || !IsCaptionPointerSource(zone, e.OriginalSource))
+			{
+				return;
+			}
+
+			CancelPending();
 			ToggleMaximize();
 			e.Handled = true;
 		});
+	}
+
+	// 指针落在页签按钮等可聚焦控件上时不算标题栏空白：MouseDoubleClick 单独冒泡，不看 MouseDown 的 Handled，
+	// 而按钮自己不处理双击，不拦就会双击页签把窗口最大化。
+	internal static bool IsCaptionPointerSource(UIElement zone, UIElement? source)
+	{
+		for (var current = source; current is not null && !ReferenceEquals(current, zone); current = current.Parent as UIElement)
+		{
+			if (current.Focusable)
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private void ToggleMaximize()

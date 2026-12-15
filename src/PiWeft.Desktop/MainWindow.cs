@@ -2235,7 +2235,8 @@ public sealed partial class MainWindow : Window
 			OpenGitAssistantSettings,
 			openSessionIn: NewSessionIn,
 			quoteToComposer: tab.AppendToComposer,
-			worktreeInUse: IsWorktreeInUse);
+			worktreeInUse: IsWorktreeInUse,
+			attachTitleBarDrag: AttachTitleBarDrag);
 		panel.BindTrajectory(() => tab.TrajectorySnapshot());
 		panel.SetHeaderRightInset(_panelHeaderRightInset);
 		_sessionPanels[tab] = panel;

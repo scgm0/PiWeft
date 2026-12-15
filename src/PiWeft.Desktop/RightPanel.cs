@@ -51,7 +51,8 @@ public sealed class RightPanel : IDisposable
 		RightPanelSection section = RightPanelSection.Files,
 		Action<string>? openSessionIn = null,
 		Action<string>? quoteToComposer = null,
-		Func<string, bool>? worktreeInUse = null)
+		Func<string, bool>? worktreeInUse = null,
+		Action<UIElement>? attachTitleBarDrag = null)
 	{
 		_cwd = cwd;
 		_gitAssistant = gitAssistant;
@@ -106,6 +107,8 @@ public sealed class RightPanel : IDisposable
 			.Height(AppTheme.TitleBarHeight)
 			.Padding(new Thickness(AppTheme.Space2, 0, _headerRightInset, 0))
 			.Child(tabs);
+		// 面板页签条与左右两段标题栏拼成连续窗框：空白处同样拖动窗口，双击最大化/还原。
+		attachTitleBarDrag?.Invoke(_header);
 
 		_host.ClipToBounds = true;
 

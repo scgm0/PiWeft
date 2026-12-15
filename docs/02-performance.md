@@ -72,8 +72,9 @@
 | CLI NativeAOT 产物（linux-x64，Release） | 当前提交 31,671,672 B。runtime-async 的 A/B 在同一棵树上量：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
 | `SessionManager.Open` 46 MB / 26,984 行（只读+建索引，9 轮中位） | `List<object>` 管线 402 ms / 249.2 MiB → `List<SessionLine>` union 管线 403 ms / 249.2 MiB（各 5 次采样，无差异） |
 | SSE 事件解析 | 192 B/事件 → 72 B/事件，快 15–20% |
-| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 85.8 MiB（89,926,688 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
+| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 86.1 MiB（90,304,656 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
 | 桌面托盘驻留的产物体积代价 | 同一份代码只加托盘入口：86,539,488 B → 86,706,856 B，+167,368 B（+0.19%）。托盘后端此前已由 X11 宿主带进产物，增量是 `TrayIcon` 实例、菜单与设置项 |
+| MewUI 子模块更新（8dca070e → 5a7f5b7c）的产物体积代价 | 只换子模块 90,300,560 B，加上本轮项目改动为 90,304,656 B（+4,096 B）。上一条 MewUI 记录是 a53d98cd 的 89,926,688 B；之后 1d83759c 升到 0.23.0 没单记体积，累计 +377,968 B（+0.42%）。24 个提交里进产物的是 X11 扩展标题栏的命中判定与手势、窗口状态 atom 成对发送、非阻塞 wake pipe、MewVG 渐变 LUT 回收、Direct2D 渐变 stop 共享；GDI 修正、backdrop scope 判定与 Framebuffer 元包不在本项目路径 |
 | MewUI 子模块更新（84dd74c8 → a53d98cd）的产物体积代价 | 上一轮记录 88,814,384 B → 本次 89,926,688 B，+1,112,304 B（+1.25%，同一条 `dotnet publish` 命令，含本轮几处项目改动）。40 个提交里进产物的是样式层重写（`FrameworkElement.Styling`、`TemplatePart`、内置控件模板与 `StyleDeclarationOrder`）、`Popup`/`PopupManager` 的 `IsOpen` 化重写、`ScrollViewer`/`ToolBar`/`GridView`/`ComboBox` 的模板化，以及 `OuterBoxShadow` 与 backdrop pass；`ShaderFilter`、`SystemBackdropElement`、`ColorEditor` 本项目不引用，GL/Direct2D/Metal 三份 shader 后端里只有 Linux 的 GL 那份在可达范围 |
 | MewUI 子模块更新（2f6943d → 84dd74c8）的产物体积代价 | 88,255,824 B → 88,814,384 B，+558,560 B（+0.63%）。两份都是增量发布的产物（先用旧子模块量一次，换新子模块后连量两次一致），差额里同时含本轮几十行项目改动。45 个提交里进产物的主要是 MewVG 按最终缩放栅格化文字（`TextRasterScale`、字形图集分线性/非线性格）与 `ItemsLayout`、`TreeView` 行容器重写；DirectWrite 的字形提取只有 Windows 后端可达 |
 | MewUI 子模块更新（c2cd7ef → 2f6943d）的产物体积代价 | 86,926,312 B → 86,926,248 B，-64 B。6 个提交落在窗口后端（X11 撤销后重新映射、macOS orderOut 的状态记录）与 Direct2D 的裁剪读取、DWrite 字族回退，Linux 的 MewVG 产物没有新增符号；同期删掉的 `X11WindowMapping` 也在这一份差额里 |
@@ -171,6 +172,15 @@
 - `Tag` 换强类型字段只能省一次属性查找与一次转型，与分配无关；行控件已改用 `LedgerRowView.Row`（`TrajectoryView.cs`）就是这个微清理，不再扩。
 - 真要零分配，前提是把 MewUI 的条目管道泛型化（`IItemsView<T>`、模板只走强类型），那是改上游子模块。而账本按 `turnWindow` 分窗、行数几百、每秒重建一次，单行 32 B，收益 ~10 KB/s，不值。
 - 这一块真正值得做的是**行视图复用与增量 diff**（重建行表时复用未变的行），不涉及 MewUI 也不涉及 union。
+
+## MewUI 5a7f5b7c 升级记录
+
+- MewUI 子模块 8dca070e → 5a7f5b7c，24 个提交（原 v0.23.0）。不改代码就能构建（0 警告）；全量测试 4222 项通过；linux-x64 NativeAOT 自检通过。
+- 已改：标题栏在 X11 上按下只记起点并捕获鼠标，指针离开 4 DIP 后才调 `DragMove()`。按下立刻发起 WM move 会让窗口管理器拿走指针，双击的第二下落不到窗口，MewUI 的 X11 标题栏也改成同一套阈值手势。Win32/macOS 保留单击立即拖动，macOS 的 AppKit 拖动要 mouse-down 事件。
+- 已补：右侧面板页签条接入同一套拖动与双击，三段标题栏的空白处都能拖窗（原来只有左段与中段）。`RightPanel` 增加可选构造参数 `attachTitleBarDrag`，`MainWindow` 传入 `AttachTitleBarDrag`；指针来源判定跳过按钮等可聚焦控件，因为 `MouseDoubleClick` 单独冒泡且按钮不处理它，否则双击页签会最大化窗口。`RightPanelChromeTests` 守着接线与判定。
+- 已核对不改代码：`9b546db5` 把 `_NET_WM_STATE` 的 MAXIMIZED_HORZ / VERT 放在同一条消息里，xfwm4 下最大化/还原才生效；`966e12e5` 把 X11 wake pipe 改成非阻塞并每轮排空，渲染慢于帧上限时不再写满管道后卡住 UI 线程；`53622f01` 让子元素持有捕获时祖先保持 Hot，内置 Slider 拖动圆钮离开控件不再丢悬停态；`e72da9ae` 把 MewVG 渐变 LUT 上限从 128 提到 1024 并回收闲置 120 帧的项；`ad9a8cc5` 让 Direct2D 渐变 stop 按值共享；`ca4d3c25` 的 opaque scope 与 `e389ad93` / `5a7f5b7c` 的 GDI 修正不在本项目路径。
+- 未采纳：X11 的 `ExtendClientAreaTitleBarHeight` 会去掉全部 WM 装饰并接管空白标题栏的移动、双击与触摸，但 `Window.IsExtendedTitleBarCaption` 只把非焦点 `Panel` 当空白。PiWeft 的三段标题栏空格子命中的是 `Border` / `TextBlock`，页签按钮内容又是 `StackPanel`，它的间隙会被当成 caption，点页签空隙会变成拖窗。圆角与 `ShadowDecorator` 落影还要 `AllowsTransparency`，继续用应用侧拖动。
+- 仍保留：`MainWindow.Startup` 的 X11 图标重设规避。`X11WindowBackend.CreateWindow` 里 `ApplyIcon()` 仍早于 `_cardinalAtom` 初始化，首次设图标仍被跳过。`MewUI.Framebuffer` 元包、样例与文档改动不涉及本项目。
 
 ## MewUI a53d98cd 升级记录
 
