@@ -1343,6 +1343,12 @@ public sealed class ChatViewModel : IDisposable
 			{
 				// 终态标记只用于驱动目标状态，不当作正文展示。
 				var text = FoldText.StripTags(GoalMode.StripTerminal(TextOfBlocks(assistant.Content)));
+				if (DsmlMarkup.IsTarget(assistant.Model, assistant.Provider))
+				{
+					// 旧会话里落过 DSML 残片；重新打开或继续时不再把残片铺在界面上。
+					text = DsmlMarkup.Strip(text);
+				}
+
 				var thinking = ThinkingOf(assistant.Content);
 				var calls = CallsOf(assistant.Content);
 				var images = ImagesOfBlocks(assistant.Content);

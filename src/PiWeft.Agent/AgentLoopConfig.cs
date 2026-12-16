@@ -15,6 +15,9 @@ public sealed record AgentTurnContext
 	public required AgentContext Context { get; init; }
 
 	public required IReadOnlyList<Message> NewMessages { get; init; }
+
+	/// 本轮助手正文里的 DeepSeek DSML 工具标记在流里被剥掉了。没有工具调用时由上层提示模型重发。
+	public bool DsmlMarkupStripped { get; init; }
 }
 
 public enum AgentTurnAction

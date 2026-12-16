@@ -249,6 +249,8 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private int _retryAttempt;
 	private AssistantMessage? _routeFailed;
+	private int _dsmlLeakNudges;
+	private string? _dsmlNudgeEntryId;
 
 	private CancellationTokenSource? _retryAbort;
 
@@ -878,6 +880,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			// 工具结果的图片也要过一遍限制（MCP/扩展/截图工具）；用户钩子先跑，再归一化它的输出。
 			AfterToolCall = NormalizeToolResultImagesAsync,
 			PrepareNextTurn = PrepareNextTurnAsync,
+			FinishTurn = FinishTurnAsync,
 			WillRetry = ShouldRetryAssistant,
 			NormalizeQueuedMessage = NormalizeQueuedMessageAsync,
 			Options = _streamOptions,
@@ -4312,6 +4315,11 @@ public sealed partial class CodingAgentSession : IDisposable
 				var inner = _streamFn(route.Model, messages, routedOptions);
 				await foreach (var @event in inner.WithCancellation(cancellationToken).ConfigureAwait(false))
 				{
+					if ((@event is DoneEvent or ErrorEvent) && inner.DsmlMarkupStripped)
+					{
+						stream.MarkDsmlMarkupStripped();
+					}
+
 					stream.Push(@event switch
 					{
 						DoneEvent done => done with { Partial = done.Partial with { ThinkingLevel = route.ThinkingLevel } },
@@ -4323,6 +4331,11 @@ public sealed partial class CodingAgentSession : IDisposable
 				if (!stream.IsDone)
 				{
 					var result = await inner.Result.ConfigureAwait(false);
+					if (inner.DsmlMarkupStripped)
+					{
+						stream.MarkDsmlMarkupStripped();
+					}
+
 					stream.End(result with { ThinkingLevel = route.ThinkingLevel });
 				}
 			}
@@ -4655,6 +4668,96 @@ public sealed partial class CodingAgentSession : IDisposable
 		catch (Exception)
 		{
 			// 保温是尽力而为，不影响会话。
+		}
+	}
+
+	// 连续剥离 DSML 残片后最多催两次；再多通常是模型或网关持续异常，继续续轮只会空转。
+	private const int MaxDsmlLeakNudges = 2;
+
+	// 模型吐出 DSML 残片后注入的隐藏提示（与 oh-my-pi 的 dsml-tool-call-leak prompt 同义）。
+	private const string DsmlLeakPrompt = """
+		Tool call failed: your previous response tried to invoke a tool, but the tool-call markup was malformed, so it arrived as plain text, no tool was executed, and the broken markup was removed from your response. Usually the opening `<｜DSML｜tool_calls>` and/or `<｜DSML｜invoke name="…">` tags are missing, the tool name was written as a plain line, or the chat template's tool-call special tokens were typed out as text.
+
+		A tool call must be one complete envelope:
+
+		```
+		<｜DSML｜tool_calls>
+		<｜DSML｜invoke name="TOOL_NAME">
+		<｜DSML｜parameter name="ARG_NAME" string="true">text value</｜DSML｜parameter>
+		<｜DSML｜parameter name="OTHER_ARG" string="false">{"json": "value"}</｜DSML｜parameter>
+		</｜DSML｜invoke>
+		</｜DSML｜tool_calls>
+		```
+
+		- `<｜DSML｜tool_calls>` wraps every call; put one `<｜DSML｜invoke>` per call inside it.
+		- The tool name goes in the `name` attribute of `<｜DSML｜invoke>`, never on its own line.
+		- Use `string="true"` for raw text values and `string="false"` for numbers, booleans, arrays, and objects (JSON).
+		- Close every tag.
+
+		Re-issue the intended call now in this shape, or reply in plain prose if no tool is needed.
+		""";
+
+	private const string DsmlLeakFinishedText = "[Malformed DeepSeek DSML tool-call markup was removed from the previous reply.]";
+
+	private ValueTask<AgentTurnAction> FinishTurnAsync(AgentTurnContext turn, CancellationToken cancellationToken)
+	{
+		var assistant = turn.Message;
+		if (assistant.StopReason != StopReason.Stop || !turn.DsmlMarkupStripped || HasToolCall(assistant))
+		{
+			_dsmlLeakNudges = 0;
+			RetireDsmlNudge();
+			return ValueTask.FromResult(AgentTurnAction.Normal);
+		}
+
+		if (_dsmlLeakNudges >= MaxDsmlLeakNudges)
+		{
+			_dsmlLeakNudges = 0;
+			RetireDsmlNudge();
+			UiHost?.Notify(new UiNotifyRequest(
+				"模型连续输出残缺的 DSML 工具调用标记，已停止自动重试。请检查模型或网关输出，或手动继续。",
+				"warning"));
+			return ValueTask.FromResult(AgentTurnAction.Normal);
+		}
+
+		_dsmlLeakNudges++;
+		RetireDsmlNudge();
+		_dsmlNudgeEntryId = Session.AppendCustomMessage(
+			PiWeftProtocol.DsmlLeakContinueRole,
+			MessageContent.FromText(DsmlLeakPrompt),
+			display: false);
+		return ValueTask.FromResult(AgentTurnAction.Continue);
+	}
+
+	private static bool HasToolCall(AssistantMessage message)
+	{
+		for (var index = 0; index < message.Content.Count; index++)
+		{
+			if (message.Content[index] is ToolCall)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// 把上一条续轮提示缩成一句收尾，保留 user/assistant 角色交替，又不让长提示反复占用上下文。
+	private void RetireDsmlNudge()
+	{
+		var id = _dsmlNudgeEntryId;
+		_dsmlNudgeEntryId = null;
+		if (id is not { Length: > 0 })
+		{
+			return;
+		}
+
+		try
+		{
+			Session.AppendContextEdit(id, MessageContent.FromText(DsmlLeakFinishedText));
+		}
+		catch (InvalidOperationException)
+		{
+			// 条目已不在当前分支（切会话或回退）：没有可替换的投影。
 		}
 	}
 
@@ -5579,6 +5682,10 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			request = fold.Transform(projection.Messages, projection.EntryIds, out _);
 		}
+
+		// 旧会话里可能还留着模型吐出的 DSML 残片；按每条消息记录的模型判断再清理，
+		// 这样虚拟模型路由或中途换过模型时也能清掉 DeepSeek 留下的历史。
+		request = DsmlMarkup.CleanMessages(request);
 
 		var images = LimitRequestImages(BlockRequestImages(request));
 		return ValueTask.FromResult(

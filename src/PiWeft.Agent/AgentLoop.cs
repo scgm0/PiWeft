@@ -158,7 +158,7 @@ public static class AgentLoop
 						}
 					}
 
-					var message = await StreamAssistantResponseAsync(context, config, streamFn, emit, cancellationToken);
+					var (message, markupStripped) = await StreamAssistantResponseAsync(context, config, streamFn, emit, cancellationToken);
 					newMessages.Add(message);
 
 					if (message.StopReason is StopReason.Error or StopReason.Aborted)
@@ -201,7 +201,7 @@ public static class AgentLoop
 						}
 					}
 
-					lastCompletedTurn = Turn(message, toolResults, context, newMessages);
+					lastCompletedTurn = Turn(message, toolResults, context, newMessages, markupStripped);
 					var action = config.FinishTurn is { } finishTurn
 						? await finishTurn(lastCompletedTurn, cancellationToken)
 						: AgentTurnAction.Normal;
@@ -269,7 +269,7 @@ public static class AgentLoop
 		}
 	}
 
-	private static async Task<AssistantMessage> StreamAssistantResponseAsync(
+	private static async Task<(AssistantMessage Message, bool MarkupStripped)> StreamAssistantResponseAsync(
 		AgentContext context,
 		AgentLoopConfig config,
 		StreamFn streamFn,
@@ -299,7 +299,7 @@ public static class AgentLoop
 			context.Messages.Add(abortedBeforeStart);
 			await emit(new MessageStartEvent { Message = abortedBeforeStart });
 			await emit(new MessageEndEvent { Message = abortedBeforeStart });
-			return abortedBeforeStart;
+			return (abortedBeforeStart, false);
 		}
 
 		var response = streamFn(config.Model, llmMessages, options);
@@ -336,7 +336,7 @@ public static class AgentLoop
 						}
 
 						await emit(new MessageEndEvent { Message = final });
-						return final;
+						return (final, response.DsmlMarkupStripped);
 					}
 
 					default:
@@ -368,7 +368,7 @@ public static class AgentLoop
 			}
 
 			await emit(new MessageEndEvent { Message = aborted });
-			return aborted;
+			return (aborted, false);
 		}
 
 		// provider 没发终止事件就结束了流时，仍然要给出一个结果。
@@ -385,7 +385,7 @@ public static class AgentLoop
 		}
 
 		await emit(new MessageEndEvent { Message = fallback });
-		return fallback;
+		return (fallback, response.DsmlMarkupStripped);
 	}
 
 	private sealed record ExecutedToolCallBatch(List<ToolResultMessage> Messages, bool Terminate)
@@ -810,12 +810,14 @@ public static class AgentLoop
 		AssistantMessage message,
 		IReadOnlyList<ToolResultMessage> toolResults,
 		AgentContext context,
-		IReadOnlyList<Message> newMessages) => new()
+		IReadOnlyList<Message> newMessages,
+		bool markupStripped = false) => new()
 		{
 			Message = message,
 			ToolResults = toolResults,
 			Context = context,
 			NewMessages = newMessages,
+			DsmlMarkupStripped = markupStripped,
 		};
 
 	private static AgentLoopConfig ApplyUpdate(AgentLoopConfig config, Model? model, string? thinkingLevel) =>

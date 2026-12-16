@@ -1,0 +1,156 @@
+using PiWeft.Ai;
+using Xunit;
+
+namespace PiWeft.Ai.Tests;
+
+public sealed class DsmlTagStreamFilterTests
+{
+	private const string Residue = "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+
+	[Fact]
+	public void SplitResidueNeverLeaksAcrossChunks()
+	{
+		var full = "前文 </｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls> 后文";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == "前文 \n 后文", $"split={split} text={text}");
+		}
+	}
+
+	[Fact]
+	public void CompleteEnvelopeIsSuppressedAcrossChunks()
+	{
+		var full = "before <｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n"
+			+ "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">ls</｜｜DSML｜｜ parameter>\n"
+			+ "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls> after";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == "before  after", $"split={split} text={text}");
+		}
+	}
+
+	[Fact]
+	public void LeadingResidueKeepsFollowingTextAndPendingPrefix()
+	{
+		var full = "</｜｜DSML｜｜ calls>后文<";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var first = filter.Push(full[..split]);
+			var second = filter.Push(full[split..]);
+			// 末尾的 "<" 扣在 pending 里等下一段，已经可见的只剩「后文」。
+			Assert.True(first + second == "后文", $"split={split} text={first + second}");
+		}
+	}
+
+	[Fact]
+	public void PlainTextAndLessThanSignsAreNotStripped()
+	{
+		var filter = new DsmlTagStreamFilter();
+		Assert.Equal("1 < 2 and x<y<z", filter.Push("1 < 2 and x<y<z"));
+
+		var split = new DsmlTagStreamFilter();
+		Assert.Equal("a", split.Push("a<"));
+		Assert.Equal("< b", split.Push(" b"));
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_CleansDeepSeekResidueAndDropsEmptyTextBlock()
+	{
+		var (final, deltas, stripped) = await RunStream(
+			"deepseek-v4.1-flash-1214",
+			"分析",
+			Residue);
+
+		Assert.True(stripped);
+		Assert.DoesNotContain("DSML", string.Concat(deltas));
+		var block = Assert.Single(final.Content);
+		Assert.Equal("分析", Assert.IsType<ThinkingContent>(block).Thinking);
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_CleansDoneOnlyMessages()
+	{
+		var message = BuildMessage("deepseek-v4.1-flash-1214", "分析", Residue);
+		var stream = new AssistantMessageEventStream();
+		stream.Push(new DoneEvent { Partial = message, Reason = StopReason.Stop });
+
+		var final = await stream.Result;
+
+		Assert.True(stream.DsmlMarkupStripped);
+		Assert.Empty(final.Content.OfType<TextContent>());
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_LeavesOtherModelsAlone()
+	{
+		var (final, deltas, stripped) = await RunStream("test-model", thinking: null, text: Residue);
+
+		Assert.False(stripped);
+		Assert.Equal(Residue, string.Concat(deltas));
+		Assert.Equal(Residue, Assert.IsType<TextContent>(Assert.Single(final.Content)).Text);
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_KeepsDsmlInsideCodeFenceAndDoesNotFlagLeak()
+	{
+		var text = "示例：\n```\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>\n```\n完毕";
+		var (final, _, stripped) = await RunStream("deepseek-v4.1-flash-1214", thinking: null, text);
+
+		Assert.False(stripped);
+		Assert.Equal(text, Assert.IsType<TextContent>(Assert.Single(final.Content)).Text);
+	}
+
+	private static async Task<(AssistantMessage Final, List<string> Deltas, bool Stripped)> RunStream(
+		string modelId,
+		string? thinking,
+		string text)
+	{
+		var message = BuildMessage(modelId, thinking, text);
+		var stream = new AssistantMessageEventStream();
+		var deltas = new List<string>();
+		var reading = Task.Run(async () =>
+		{
+			await foreach (var @event in stream)
+			{
+				if (@event is TextDeltaEvent delta)
+				{
+					deltas.Add(delta.Delta);
+				}
+			}
+		});
+
+		stream.Push(new StartEvent { Partial = message });
+		stream.Push(new TextStartEvent { Partial = message, ContentIndex = thinking is null ? 0 : 1 });
+		stream.Push(new TextDeltaEvent { Partial = message, ContentIndex = thinking is null ? 0 : 1, Delta = text });
+		stream.Push(new TextEndEvent { Partial = message, ContentIndex = thinking is null ? 0 : 1, Content = text });
+		stream.Push(new DoneEvent { Partial = message, Reason = StopReason.Stop });
+		var final = await stream.Result;
+		await reading;
+		return (final, deltas, stream.DsmlMarkupStripped);
+	}
+
+	private static AssistantMessage BuildMessage(string modelId, string? thinking, string text)
+	{
+		List<ContentBlock> content = [];
+		if (thinking is not null)
+		{
+			content.Add(new ThinkingContent { Thinking = thinking });
+		}
+
+		content.Add(new TextContent { Text = text });
+		return new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = modelId,
+			Content = content,
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+	}
+}

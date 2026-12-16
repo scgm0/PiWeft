@@ -99,6 +99,11 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 	private long _firstText;
 	private readonly AcpTagStreamFilter _textTags = new();
 	private readonly AcpTagStreamFilter _thinkingTags = new();
+	private readonly DsmlTagStreamFilter _dsmlTags = new();
+	private bool _dsmlChecked;
+	private bool _dsmlEnabled;
+	// 虚拟模型包装流在后台任务里登记标记，AgentLoop 在消费端读取。
+	private volatile bool _dsmlStripped;
 
 	public AssistantMessageEventStream()
 		: base(
@@ -112,6 +117,12 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 	{
 	}
 
+	/// 流式阶段或最终消息里剥掉过 DeepSeek 的 DSML 工具标记；上层据此提示模型重发调用。
+	public bool DsmlMarkupStripped => _dsmlStripped;
+
+	/// 让包装流把内层流的清理结果登记到外层。
+	public void MarkDsmlMarkupStripped() => _dsmlStripped = true;
+
 	public new void Push(AssistantMessageEvent @event)
 	{
 		if (IsDone) return;
@@ -119,6 +130,9 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 		{
 			case TextStartEvent:
 				_textTags.Reset();
+				_dsmlTags.Reset();
+				_dsmlChecked = false;
+				_dsmlEnabled = false;
 				break;
 			case TextDeltaEvent { Delta.Length: > 0 } delta:
 			{
@@ -126,6 +140,23 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 				if (text.Length == 0)
 				{
 					return;
+				}
+
+				if (!_dsmlChecked)
+				{
+					_dsmlEnabled = DsmlMarkup.IsTarget(delta.Partial.Model, delta.Partial.Provider);
+					_dsmlChecked = true;
+				}
+
+				if (_dsmlEnabled)
+				{
+					// 流式过滤只负责不让残片闪现；是否算作泄漏以最终消息清理结果为准，
+					// 避免把正文里代码块示例的 DSML 误判成残片。
+					text = _dsmlTags.Push(text);
+					if (text.Length == 0)
+					{
+						return;
+					}
 				}
 
 				if (!ReferenceEquals(text, delta.Delta))
@@ -139,7 +170,18 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 			}
 			case TextEndEvent end:
 				_textTags.Reset();
+				_dsmlTags.Reset();
 				var textContent = AcpTags.Strip(end.Content);
+				if (DsmlMarkup.IsTarget(end.Partial.Model, end.Partial.Provider))
+				{
+					var strippedContent = DsmlMarkup.Strip(textContent);
+					if (!ReferenceEquals(strippedContent, textContent))
+					{
+						_dsmlStripped = true;
+						textContent = strippedContent;
+					}
+				}
+
 				if (!ReferenceEquals(textContent, end.Content))
 				{
 					@event = end with { Content = textContent };
@@ -175,7 +217,15 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 			case DoneEvent done:
 				_textTags.Reset();
 				_thinkingTags.Reset();
+				_dsmlTags.Reset();
 				var doneMessage = AcpTags.Clean(done.Partial);
+				var dsmlDone = DsmlMarkup.Clean(doneMessage);
+				if (!ReferenceEquals(dsmlDone, doneMessage))
+				{
+					doneMessage = dsmlDone;
+					_dsmlStripped = true;
+				}
+
 				if (!ReferenceEquals(doneMessage, done.Partial))
 				{
 					@event = done with { Partial = doneMessage };
@@ -186,7 +236,15 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 			case ErrorEvent error:
 				_textTags.Reset();
 				_thinkingTags.Reset();
+				_dsmlTags.Reset();
 				var errorMessage = AcpTags.Clean(error.Partial);
+				var dsmlError = DsmlMarkup.Clean(errorMessage);
+				if (!ReferenceEquals(dsmlError, errorMessage))
+				{
+					errorMessage = dsmlError;
+					_dsmlStripped = true;
+				}
+
 				if (!ReferenceEquals(errorMessage, error.Partial))
 				{
 					@event = error with { Partial = errorMessage };
@@ -203,9 +261,17 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 	{
 		_textTags.Reset();
 		_thinkingTags.Reset();
+		_dsmlTags.Reset();
 		if (!IsDone)
 		{
 			result = AcpTags.Clean(result);
+			var dsmlResult = DsmlMarkup.Clean(result);
+			if (!ReferenceEquals(dsmlResult, result))
+			{
+				result = dsmlResult;
+				_dsmlStripped = true;
+			}
+
 			Time(result);
 		}
 

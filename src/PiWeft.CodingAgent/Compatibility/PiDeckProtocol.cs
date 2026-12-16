@@ -81,6 +81,9 @@ public static class PiWeftProtocol
 	/// 手动继续生成的空标记：内容为空、<c>display:false</c>，只用来开一轮新的请求。
 	public const string ContinueGenerationRole = "piweft-continue";
 
+	/// DSML 残片后的自动续轮提示：<c>display:false</c>，提示模型重发完整工具调用。
+	public const string DsmlLeakContinueRole = "piweft-dsml-leak";
+
 	/// 关联会话的消息类型：子会话首轮与互相转发的消息都带上它，与用户自己发的消息区分。
 	public const string LinkedMessageType = "piweft-linked-session-message";
 

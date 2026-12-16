@@ -58,6 +58,22 @@ public sealed class MessageTransformTests
 	}
 
 	[Fact]
+	public void EmptyAssistantMessagesAreNotReplayed()
+	{
+		var messages = new List<Message>
+		{
+			new UserMessage { Content = MessageContent.FromText("q") },
+			new AssistantMessage { StopReason = StopReason.Stop, Content = [] },
+			new UserMessage { Content = MessageContent.FromText("again") },
+		};
+
+		var transformed = MessageTransform.Transform(messages, TextModel());
+
+		Assert.Equal(2, transformed.Count);
+		Assert.All(transformed, static message => Assert.IsType<UserMessage>(message));
+	}
+
+	[Fact]
 	public void AbortedAssistantReplaysTextAndThinkingWithoutToolCalls()
 	{
 		var messages = new List<Message>

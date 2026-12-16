@@ -288,6 +288,12 @@ public static class MessageTransform
 						continue;
 					}
 
+					// 空助手回合没有可回放的内容；Anthropic / Google / Bedrock 会拒绝空 content。
+					if (assistant.Content.Count == 0)
+					{
+						continue;
+					}
+
 					// 手写循环：OfType().ToList() 对每个助手回合都建一份列表，长会话每请求几千次。
 					foreach (var block in assistant.Content)
 					{
