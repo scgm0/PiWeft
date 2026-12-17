@@ -1,6 +1,7 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
+using Aprillz.MewUI.Text;
 using PiWeft.Markdown;
 using Xunit;
 using Xunit.Abstractions;
@@ -127,9 +128,64 @@ public sealed class MarkdownViewTests
 		Pump(view);
 
 		var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
-		_output.WriteLine($"source={builder.Length}, blockText={paragraph.Text.Length}, chunks={paragraph.ChunkCount}, height={view.TotalHeight:F2}, blocks={view.BlockCount}");
+		_output.WriteLine($"source={builder.Length}, blockText={paragraph.Text.Length}, chunks={paragraph.ChunkCount}, maxChunk={paragraph.MaxChunkLengthForTest}, height={view.TotalHeight:F2}, blocks={view.BlockCount}");
 		Assert.True(paragraph.ChunkCount > 1, "a 12 K paragraph must be frozen into chunks");
 		Assert.True(paragraph.ChunkCount < 24, "chunk count must stay bounded");
+		// 首版只切下最后一行：冻结块仍可无限长（12 K 只裂成 2 块也能过上面两条）。
+		Assert.True(paragraph.ChunkCount >= 6, $"chunks={paragraph.ChunkCount}");
+		Assert.InRange(paragraph.MaxChunkLengthForTest, 1, 2048);
+	}
+
+	[Fact]
+	public void HugeSoftBreakParagraphIsBoundedAndMatchesFullLayout()
+	{
+		// 与线上出事的回复同形：每行一个软换行 + 字面 </br>，解析后是一整段、几千个普通 run。
+		var builder = new System.Text.StringBuilder();
+		while (builder.Length < 60_000)
+		{
+			builder.Append("现在完整构建项目并运行全量测试，确认所有行为变更没有回归。\n</br>\n</br>");
+		}
+		var view = new MarkdownView { FontSize = 14 };
+		view.Source = builder.ToString();
+		Pump(view, 900, 700);
+
+		Assert.Equal(1, view.BlockCount);
+		var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
+		var fullHeight = paragraph.FullLayoutHeightForTest();
+		_output.WriteLine($"source={builder.Length}, chunks={paragraph.ChunkCount}, maxChunk={paragraph.MaxChunkLengthForTest}, height={view.TotalHeight:F2}, full={fullHeight:F2}");
+		Assert.True(paragraph.ChunkCount > 10, $"chunks={paragraph.ChunkCount}");
+		Assert.InRange(paragraph.MaxChunkLengthForTest, 1, 2048);
+		Assert.InRange(view.TotalHeight, fullHeight - 1, fullHeight + 1);
+
+		// 纯文本块不应该给文本引擎塞默认样式的 style run，也不应生成空 paint span。
+		Assert.Equal(0, paragraph.StyleRunCountForChunkForTest(0));
+		Assert.Empty(paragraph.PaintsForChunkForTest(0));
+
+		// 绘制只取窗口里相交的几块，而不是整段所有 chunk。
+		double bottom = paragraph.ChunkTopForTest(paragraph.ChunkCount - 1) + paragraph.ChunkHeightForTest(paragraph.ChunkCount - 1);
+		var firstWindow = paragraph.VisibleChunksForWindowForTest(0, 700);
+		var lastWindow = paragraph.VisibleChunksForWindowForTest(bottom - 700, bottom);
+		var middleWindow = paragraph.VisibleChunksForWindowForTest(bottom / 2 - 350, bottom / 2 + 350);
+		Assert.Equal(0, firstWindow.First);
+		Assert.Equal(paragraph.ChunkCount - 1, lastWindow.Last);
+		Assert.True(firstWindow.Last - firstWindow.First + 1 < paragraph.ChunkCount / 2);
+		Assert.True(lastWindow.Last - lastWindow.First + 1 < paragraph.ChunkCount / 2);
+		Assert.InRange(middleWindow.First, 1, paragraph.ChunkCount - 2);
+		Assert.InRange(middleWindow.Last, 1, paragraph.ChunkCount - 2);
+	}
+
+	[Fact]
+	public void PaintSpansKeepOnlyLinksAndMarkedRuns()
+	{
+		var view = new MarkdownView { FontSize = 14 };
+		view.Source = "plain words and [a link](https://example.com) plus ==marked text==";
+		Pump(view, 520, 400);
+		var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
+		var paints = paragraph.PaintsForChunkForTest(0);
+		_output.WriteLine($"spans={paints.Length}");
+		Assert.Contains(paints, span => span.Foreground is not null && span.Decoration == TextDecoration.Underline);
+		Assert.Contains(paints, span => span.Background is not null);
+		Assert.DoesNotContain(paints, span => span.Foreground is null && span.Background is null && span.Decoration == TextDecoration.None);
 	}
 
 	[Fact]

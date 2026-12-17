@@ -673,11 +673,25 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		for (int index = 0; index < _chunks.Count; index++)
 		{
 			Chunk chunk = _chunks[index];
-			if (chunk.Layout is null)
+			if (chunk.Layout is not null)
 			{
-				chunk.Text ??= _text.Substring(chunk.Start, chunk.End - chunk.Start);
-				chunk.Layout = CreateLayout(chunk, engine, style, dpi, targetWidth);
+				continue;
 			}
+			// 一次性载入的超长段落（或一次大块追加）先按真实行起点切成预算内的 chunk，再逐个建版面。
+			// 直接给整段建版面在样式 run 多时是平方级（文本引擎逐字线性查样式），而且会留下一个
+			// 无法被视口裁剪跳过的巨型块。
+			if (chunk.End - chunk.Start > MaxOpenChars)
+			{
+				List<Chunk>? pieces = SplitOversizedChunk(chunk, engine, style, dpi, targetWidth);
+				if (pieces is not null)
+				{
+					_chunks.RemoveAt(index);
+					_chunks.InsertRange(index, pieces);
+					continue;
+				}
+			}
+			chunk.Text ??= _text.Substring(chunk.Start, chunk.End - chunk.Start);
+			chunk.Layout = CreateLayout(chunk, engine, style, dpi, targetWidth);
 		}
 
 		// Freeze closed lines when the open chunk grows past the budget. Splitting at the last
@@ -703,31 +717,14 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		}
 	}
 
-	private ITextLayout CreateLayout(Chunk chunk, ITextEngine engine, TextRunStyle style, uint dpi, double width)
+	private ITextLayout CreateLayout(Chunk chunk, ITextEngine engine, TextRunStyle style, uint dpi, double width, bool cache = true)
 	{
-		List<GeometryStyleRun> runs = [];
-		for (int index = 0; index < _runs.Length; index++)
-		{
-			int runStart = _runStarts[index];
-			int runLength = VisualText(_runs[index]).Length;
-			int runEnd = runStart + runLength;
-			int from = Math.Max(runStart, chunk.Start);
-			int to = Math.Min(runEnd, chunk.End);
-			if (to > from)
-			{
-				runs.Add(new GeometryStyleRun(
-					from - chunk.Start,
-					to - from,
-					ResolveStyle(style, _runs[index])));
-			}
-		}
-
-		return engine.GetOrCreateLayout(new TextLayoutRequest
+		var request = new TextLayoutRequest
 		{
 			Text = chunk.Text.AsMemory(),
 			DefaultStyle = style,
 			Dpi = dpi,
-			Runs = runs,
+			Runs = (IReadOnlyList<GeometryStyleRun>?)BuildStyleRuns(chunk, style) ?? Array.Empty<GeometryStyleRun>(),
 			Paragraph = new TextParagraphStyle
 			{
 				MaxWidth = width,
@@ -735,7 +732,172 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 				Alignment = _block.Alignment,
 				LineSpacing = _lineSpacing
 			}
-		}, TextLayoutCachePolicy.Owner, chunk);
+		};
+		return cache
+			? engine.GetOrCreateLayout(request, TextLayoutCachePolicy.Owner, chunk)
+			: engine.CreateLayout(request);
+	}
+
+	/// 只保留与默认样式不同的连续区段。纯文本段落因此一个 span 都不用给：文本引擎按整段同款排，
+	/// 逐字的样式查找也从「对每个 run 线性扫一遍」降到零；相邻同款的 style run 合并成一个。
+	private List<GeometryStyleRun>? BuildStyleRuns(Chunk chunk, TextRunStyle style)
+	{
+		List<GeometryStyleRun>? runs = null;
+		(int firstRun, int lastRun) = RunsInChunk(chunk);
+		for (int index = firstRun; index < lastRun; index++)
+		{
+			int runStart = _runStarts[index];
+			int runEnd = RunEnd(index);
+			int from = Math.Max(runStart, chunk.Start);
+			int to = Math.Min(runEnd, chunk.End);
+			if (to <= from)
+			{
+				continue;
+			}
+			TextRunStyle resolved = ResolveStyle(style, _runs[index]);
+			if (resolved == style)
+			{
+				continue;
+			}
+			int start = from - chunk.Start;
+			int length = to - from;
+			if (runs is { Count: > 0 })
+			{
+				GeometryStyleRun previous = runs[^1];
+				if (previous.Style == resolved && previous.Start + previous.Length == start)
+				{
+					runs[^1] = new GeometryStyleRun(previous.Start, previous.Length + length, resolved);
+					continue;
+				}
+			}
+			(runs ??= []).Add(new GeometryStyleRun(start, length, resolved));
+		}
+		return runs;
+	}
+
+	/// 这个 chunk 覆盖的 run 下标区间 [First, Last)，按起始偏移二分；避免每块扫全段所有 run。
+	private (int First, int Last) RunsInChunk(Chunk chunk)
+	{
+		int count = _runs.Length;
+		if (count == 0 || chunk.End <= chunk.Start)
+		{
+			return (0, 0);
+		}
+		int low = 0;
+		int high = count;
+		while (low < high)
+		{
+			int middle = (low + high) >> 1;
+			if (RunEnd(middle) <= chunk.Start)
+			{
+				low = middle + 1;
+			}
+			else
+			{
+				high = middle;
+			}
+		}
+		int first = low;
+		low = first;
+		high = count;
+		while (low < high)
+		{
+			int middle = (low + high) >> 1;
+			if (_runStarts[middle] < chunk.End)
+			{
+				low = middle + 1;
+			}
+			else
+			{
+				high = middle;
+			}
+		}
+		return (first, low);
+	}
+
+	private int RunEnd(int index)
+		=> index + 1 < _runStarts.Length ? _runStarts[index + 1] : _text.Length;
+
+	/// 把超出开放块预算的 chunk 按行起点切成多个有版面的块；最后一块仍是开放块。
+	/// 先给 2 K 的切片建一份非缓存版面找出安全行起点，切下的冻结块再各自建缓存版面。
+	private List<Chunk>? SplitOversizedChunk(Chunk chunk, ITextEngine engine, TextRunStyle style, uint dpi, double width)
+	{
+		int start = chunk.Start;
+		int end = chunk.End;
+		List<Chunk>? pieces = null;
+		while (start < end)
+		{
+			bool remainingFits = end - start <= MaxOpenChars;
+			Chunk probe;
+			ITextLayout layout;
+			if (remainingFits)
+			{
+				probe = new Chunk(start, end);
+				probe.Text = _text.Substring(start, end - start);
+				layout = CreateLayout(probe, engine, style, dpi, width, cache: false);
+				if (layout.Lines.Count <= MaxOpenLines)
+				{
+					probe.Layout = CreateLayout(probe, engine, style, dpi, width);
+					(pieces ??= []).Add(probe);
+					start = end;
+					break;
+				}
+			}
+			else
+			{
+				int sliceEnd = Math.Min(end, start + MaxOpenChars);
+				probe = new Chunk(start, sliceEnd);
+				probe.Text = _text.Substring(start, sliceEnd - start);
+				layout = CreateLayout(probe, engine, style, dpi, width, cache: false);
+				if (layout.Lines.Count <= 1)
+				{
+					// 一行都没折（极宽宽度）：切不动，剩下的留给普通路径。
+					break;
+				}
+			}
+
+			int splitLineIndex = Math.Min(MaxOpenLines, layout.Lines.Count - 1);
+			if (splitLineIndex < 1)
+			{
+				break;
+			}
+			TextLayoutLineMetrics splitLine = layout.Lines[splitLineIndex];
+			int frozenEnd;
+			int openStart;
+			if (splitLine.TextLength == 0)
+			{
+				TextLayoutLineMetrics previous = layout.Lines[splitLineIndex - 1];
+				frozenEnd = start + previous.TextEnd;
+				openStart = frozenEnd + previous.NewLineLength;
+			}
+			else
+			{
+				frozenEnd = start + splitLine.TextStart;
+				openStart = frozenEnd;
+			}
+			if (frozenEnd <= start || openStart >= end)
+			{
+				break;
+			}
+			Chunk frozen = new(start, frozenEnd);
+			frozen.Text = _text.Substring(start, frozenEnd - start);
+			frozen.Layout = CreateLayout(frozen, engine, style, dpi, width);
+			(pieces ??= []).Add(frozen);
+			start = openStart;
+		}
+		if (pieces is null)
+		{
+			return null;
+		}
+		if (start < end)
+		{
+			// 切分在中途保护性退出：剩余部分照常建一个版面，避免外层再进来死循环。
+			Chunk rest = new(start, end);
+			rest.Text = _text.Substring(start, end - start);
+			rest.Layout = CreateLayout(rest, engine, style, dpi, width);
+			pieces.Add(rest);
+		}
+		return pieces;
 	}
 
 	/// Extra leading between the lines of this block, in DIPs, from <see cref="MarkdownMetrics"/>:
@@ -760,7 +922,9 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		}
 		Chunk last = _chunks[^1];
 		ITextLayout layout = last.Layout!;
-		if (last.End - last.Start <= MaxOpenChars && layout.Lines.Count <= MaxOpenLines)
+		bool tooManyChars = last.End - last.Start > MaxOpenChars;
+		bool tooManyLines = layout.Lines.Count > MaxOpenLines;
+		if (!tooManyChars && !tooManyLines)
 		{
 			return false;
 		}
@@ -768,15 +932,20 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		{
 			return false;
 		}
-		TextLayoutLineMetrics lastLine = layout.Lines[^1];
+		// 超字符预算时只切最后一行之前（开放块保持一行可改写）；超行预算时一次冻
+		// MaxOpenLines 行，剩下的继续留在开放块里由循环再切，别冻出几百行的高块。
+		int splitLineIndex = tooManyLines && layout.Lines.Count - 1 > MaxOpenLines
+			? MaxOpenLines
+			: layout.Lines.Count - 1;
+		TextLayoutLineMetrics lastLine = layout.Lines[splitLineIndex];
 		int frozenEnd;
 		int openStart;
-		if (lastLine.TextLength == 0 && layout.Lines.Count >= 2)
+		if (lastLine.TextLength == 0 && splitLineIndex >= 1)
 		{
 			// The open chunk is the empty line after a trailing newline. Freeze the previous
 			// line without its newline, and start the open chunk after it, so neither chunk
 			// grows a synthetic empty line.
-			TextLayoutLineMetrics previous = layout.Lines[^2];
+			TextLayoutLineMetrics previous = layout.Lines[splitLineIndex - 1];
 			frozenEnd = last.Start + previous.TextEnd;
 			openStart = frozenEnd + previous.NewLineLength;
 		}
@@ -949,7 +1118,23 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			return;
 		}
 
-		for (int index = 0; index < _chunks.Count; index++)
+		// 按当前裁剪框只画与视口相交的 chunk。保留渲染会重放录下的 DrawText 命令，而文本引擎
+		// 每次重放都会遍历整份 layout 的每一行、每个 run：长段落整段录进去就是每帧上万次 run 绘制。
+		// 裁剪框在录制时由外层 composition clip 设到上下文上，与 Bounds 同一坐标系。
+		int firstChunk = 0;
+		int lastChunk = _chunks.Count - 1;
+		if (context.GetClipBoundsLocal() is Rect clip)
+		{
+			double localTop = clip.Top - Bounds.Y;
+			double localBottom = clip.Bottom - Bounds.Y;
+			double totalHeight = TextHeight();
+			if (localBottom < 0 || localTop > totalHeight)
+			{
+				return;
+			}
+			(firstChunk, lastChunk) = ChunkWindow(localTop, localBottom);
+		}
+		for (int index = firstChunk; index <= lastChunk; index++)
 		{
 			Chunk chunk = _chunks[index];
 			ITextLayout layout = chunk.Layout!;
@@ -1001,6 +1186,17 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		{
 			slot.Element?.Render(context);
 		}
+	}
+
+	/// 行框外的字形墨迹与选区底色会略微越出，边界块多给一字一行余量。
+	private (int First, int Last) ChunkWindow(double localTop, double localBottom)
+	{
+		if (_chunks.Count == 0)
+		{
+			return (0, -1);
+		}
+		double margin = Math.Max(_lineSpacing, FontSize * _fontScale) + _paintInflation + 2;
+		return (FirstChunkAtOrAfter(localTop - margin), LastChunkAtOrBefore(localBottom + margin));
 	}
 
 	/// 选区底色按「行框」铺，不按「字形带」铺：MewUI 的行范围矩形只有一行的自然高度，
@@ -1061,6 +1257,45 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			? line
 			: new Rect(line.X, line.Y - inflate, line.Width, line.Height + inflate * 2);
 
+	private int FirstChunkAtOrAfter(double localTop)
+	{
+		int low = 0;
+		int high = _chunks.Count;
+		while (low < high)
+		{
+			int middle = (low + high) >> 1;
+			Chunk chunk = _chunks[middle];
+			if (chunk.Top + chunk.Layout!.ContentHeight < localTop)
+			{
+				low = middle + 1;
+			}
+			else
+			{
+				high = middle;
+			}
+		}
+		return low;
+	}
+
+	private int LastChunkAtOrBefore(double localBottom)
+	{
+		int low = 0;
+		int high = _chunks.Count;
+		while (low < high)
+		{
+			int middle = (low + high) >> 1;
+			if (_chunks[middle].Top <= localBottom)
+			{
+				low = middle + 1;
+			}
+			else
+			{
+				high = middle;
+			}
+		}
+		return Math.Max(-1, low - 1);
+	}
+
 	private void DrawInlineCodeChips(IGraphicsContext context, Chunk chunk)
 	{
 		if (_runs.Length == 0)
@@ -1074,7 +1309,8 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		double padY = Math.Max(0, _theme.InlineCodeVerticalPadding);
 		double radius = Math.Max(0, _theme.InlineCodeCornerRadius);
 		double thickness = LayoutRounding.SnapThicknessToPixels(1, context.DpiScale, 1);
-		for (int runIndex = 0; runIndex < _runs.Length; runIndex++)
+		(int firstRun, int lastRun) = RunsInChunk(chunk);
+		for (int runIndex = firstRun; runIndex < lastRun; runIndex++)
 		{
 			MarkdownRun run = _runs[runIndex];
 			if ((run.Style & MarkdownRunStyle.Code) == 0)
@@ -1329,16 +1565,56 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 
 	private int _paintsVersion;
 
+	internal int MaxChunkLengthForTest
+	{
+		get
+		{
+			int max = 0;
+			foreach (Chunk chunk in _chunks)
+			{
+				max = Math.Max(max, chunk.End - chunk.Start);
+			}
+			return max;
+		}
+	}
+
+	internal double ChunkTopForTest(int index)
+		=> index >= 0 && index < _chunks.Count ? _chunks[index].Top : -1;
+
+	internal double ChunkHeightForTest(int index)
+		=> index >= 0 && index < _chunks.Count && _chunks[index].Layout is { } layout ? layout.ContentHeight : -1;
+
+	internal (int First, int Last) VisibleChunksForWindowForTest(double localTop, double localBottom)
+		=> ChunkWindow(localTop, localBottom);
+
+	internal int StyleRunCountForChunkForTest(int index)
+		=> index >= 0 && index < _chunks.Count ? BuildStyleRuns(_chunks[index], _style)?.Count ?? 0 : -1;
+
+	internal TextPaintSpan[] PaintsForChunkForTest(int index)
+		=> index >= 0 && index < _chunks.Count ? BuildPaints(_chunks[index], default, default) : [];
+
+	internal double FullLayoutHeightForTest()
+	{
+		if (_engine is null)
+		{
+			return -1;
+		}
+		Chunk whole = new(0, _text.Length);
+		whole.Text = _text;
+		return CreateLayout(whole, _engine, _style, _dpi, _width, cache: false).ContentHeight;
+	}
+
 	private TextPaintSpan[] BuildPaints(Chunk chunk, Color linkColor, Color markedBackground)
 	{
 		List<TextPaintSpan>? paints = null;
-		for (int runIndex = 0; runIndex < _runs.Length; runIndex++)
+		(int firstRun, int lastRun) = RunsInChunk(chunk);
+		for (int runIndex = firstRun; runIndex < lastRun; runIndex++)
 		{
 			MarkdownRun run = _runs[runIndex];
 			int runStart = _runStarts[runIndex];
-			int runLength = VisualText(run).Length;
+			int runEnd = RunEnd(runIndex);
 			int from = Math.Max(runStart, chunk.Start);
-			int to = Math.Min(runStart + runLength, chunk.End);
+			int to = Math.Min(runEnd, chunk.End);
 			if (to <= from)
 			{
 				continue;
@@ -1348,11 +1624,29 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			// Inline code gets a padded, rounded chip drawn behind the text instead of a
 			// per-glyph rectangular background.
 			Color? background = (run.Style & MarkdownRunStyle.Marked) != 0 ? markedBackground : null;
+			Color? foreground = link ? linkColor : null;
+			TextDecoration decoration = link ? TextDecoration.Underline : TextDecoration.None;
+			// 没有前景/底色/下划线的纯文本 run 不生成 span：以前每个 run 都塞一个空 span，
+			// 文本引擎逐字扫描整张 span 表来决定颜色，长段落里变成平方级开销。
+			if (foreground is null && background is null && decoration == TextDecoration.None)
+			{
+				continue;
+			}
+			int start = from - chunk.Start;
+			int length = to - from;
+			if (paints is { Count: > 0 })
+			{
+				TextPaintSpan previous = paints[^1];
+				if (previous.Foreground == foreground && previous.Background == background &&
+					previous.Decoration == decoration && previous.Range.Start + previous.Range.Length == start)
+				{
+					paints[^1] = new TextPaintSpan(
+						new TextRange(previous.Range.Start, previous.Range.Length + length), foreground, background, decoration);
+					continue;
+				}
+			}
 			(paints ??= new List<TextPaintSpan>(4)).Add(new TextPaintSpan(
-				new TextRange(from - chunk.Start, to - from),
-				link ? linkColor : null,
-				background,
-				link ? TextDecoration.Underline : TextDecoration.None));
+				new TextRange(start, length), foreground, background, decoration));
 		}
 
 		return paints is null ? [] : paints.ToArray();

@@ -60,9 +60,12 @@ Markdig 1.x 不识别 `> [!NOTE]`：解析 QuoteBlock 时识别 `NOTE`/`TIP`/`IM
 `MarkdownParagraphView` 把段落切成 `Chunk`：
 
 - 每个 chunk 是独立 `ITextLayout`，在已闭合行边界结束；最后一个是开放行。
-- 开放 chunk 超过 2 K 字符或 64 行时，在最后一个已闭合行处切出冻结 chunk。
+- 开放 chunk 超过 2 K 字符或 64 行时切出冻结 chunk：超行数时冻结前 64 行继续循环，超字符时冻结到最后一行之前（开放块保持一行可改写）。
+- 单个 chunk 本身超过 2 K 字符（整段载入或一次大块追加）时，先用 2 K 切片版面找出真实行起点，再切成多个预算内的冻结 chunk。只切最后一行会把整段留成无法裁剪的巨型块，且样式 run 多时一次整段排版是平方级。
 - 尾部改写从第一个变化偏移所在 chunk 重排，前面冻结 chunk 保留。
 - 冻结 chunk 用 `TextLayoutCachePolicy.Owner` 缓存，绘制按 `chunk.Top` 堆叠。
+- `TextLayoutRequest.Runs` 只留与默认样式不同的连续区段（相邻同款合并）；纯文本段落 Runs 为空。paint span 同样只为链接/标记/下划线生成并合并相邻同款：空 span 会让文本引擎逐字形线性扫描整张表。
+- 绘制按裁剪框（`context.GetClipBoundsLocal()`）只画相交的 chunk（边界多留一字一行余量），录制内容也只含可见 chunk。视口相对内容移动（滚动、行搬家、视口变高）时 `MarkdownView` 在 arrange 里把已挂载段落标脏重录，否则旧录制滚动后会缺块。
 - 选区、链接命中、行内代码背景按 chunk 求交，全局偏移 = `chunk.Start + localOffset`。
 - 堆叠时除最后一个 chunk 外补一份行间距，否则流式段落会比一次成型矮一截。
 

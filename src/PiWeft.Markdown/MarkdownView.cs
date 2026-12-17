@@ -1739,6 +1739,9 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 
 	protected override void ArrangeContent(Rect bounds)
 	{
+		// 段落按绘制时的裁剪框做视口裁剪，录下的内容只包含录制当时的可见 chunk。
+		// 视口相对内容移动（滚动、行搬家、窗口变高）后旧录制会缺块，得让段落重录一次。
+		InvalidateParagraphsForViewportChange(bounds);
 		double beforeHeight = TotalHeight;
 		int previousFirst = _visibleFirst;
 		int previousLast = _visibleLast;
@@ -1904,6 +1907,58 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		return null;
 	}
 
+	private double _paintViewportX = double.NaN;
+	private double _paintViewportY = double.NaN;
+	private double _paintViewportHeight = double.NaN;
+	private uint _paintViewportDpi;
+
+	/// 视口矩形（窗口坐标）与内容位置的关系变了，就重录已挂载的段落：
+	/// 像素级滚动与祖先搬家都会改 Bounds 的 X/Y，视口高变化改 ScrollViewer.ViewportHeight。
+	private void InvalidateParagraphsForViewportChange(Rect bounds)
+	{
+		double height = _scroll?.ViewportHeight ?? double.NaN;
+		uint dpi = GetDpi();
+		if (bounds.X == _paintViewportX && bounds.Y == _paintViewportY && height == _paintViewportHeight && dpi == _paintViewportDpi)
+		{
+			return;
+		}
+		_paintViewportX = bounds.X;
+		_paintViewportY = bounds.Y;
+		_paintViewportHeight = height;
+		_paintViewportDpi = dpi;
+		InvalidatePaintedParagraphs();
+	}
+
+	private void InvalidatePaintedParagraphs()
+	{
+		foreach (BlockSlot slot in _slots)
+		{
+			if (slot.Attached && slot.Element is not null)
+			{
+				InvalidateParagraphPaint(slot.Element);
+			}
+		}
+	}
+
+	private static void InvalidateParagraphPaint(Element element)
+	{
+		// 录制内容只含录制时与裁剪框相交的 chunk；段落被完全裁掉时录的是空内容，
+		// 所以所有段落都标脏，不能只挑多 chunk 的。记录只写命令，重建成本很低。
+		if (element is MarkdownParagraphView paragraph)
+		{
+			paragraph.InvalidateVisual();
+			return;
+		}
+		if (element is IVisualTreeHost host)
+		{
+			host.VisitChildren(child =>
+			{
+				InvalidateParagraphPaint(child);
+				return true;
+			});
+		}
+	}
+
 	private void OnScrollChanged()
 	{
 		if (_disposed)
@@ -1976,6 +2031,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 		// skip the realize pass and paint an empty Markdown surface until the next scroll.
 		InvalidateMeasure();
 		InvalidateVisual();
+		InvalidatePaintedParagraphs();
 	}
 
 	protected override void OnDispose()
