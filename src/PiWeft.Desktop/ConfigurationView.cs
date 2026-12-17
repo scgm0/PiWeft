@@ -11,6 +11,7 @@ internal sealed partial class ConfigurationView
 	private readonly ConfigurationStore _store;
 	private readonly Action<ConfigFile> _saved;
 	private readonly Func<IReadOnlyList<Model>>? _models;
+	private readonly Func<IReadOnlyList<Model>>? _catalog;
 	private readonly bool _projectTrusted;
 	private readonly StackPanel _body = new();
 	private readonly ScrollViewer _scroll = new();
@@ -45,6 +46,20 @@ internal sealed partial class ConfigurationView
 	/// 最近一次待应用的锚点恢复；无窗口测试布局完成后由 <see cref="RestoreScrollAfterLayoutForSmoke"/> 重放。
 	private Action? _pendingScrollRestore;
 	private int _scrollRestoreGeneration;
+	/// 处于模型批量删除模式的供应商名；切换页面或重读时清空。
+	private string? _batchProvider;
+	/// 批量模式下勾选的模型索引；勾选只改计数不重建列表，增删排序或离开页面时清空。
+	private readonly HashSet<int> _batchSelected = new();
+	/// 供应商表单里连接测试的取消源与代次；表单重建或离开时作废迟到的结果。
+	private CancellationTokenSource? _probeCts;
+	private int _probeGeneration;
+	private bool _probeRunning;
+	private ProviderTestResult? _probeResult;
+	private string? _probeModel;
+	/// 测试结果区域；表单重建后指向新的宿主，离页时置空。
+	private StackPanel? _probeHost;
+	/// 清掉在途测试时恢复按钮与标签的动作；表单离开时置空。
+	private Action? _probeResetUi;
 
 	/// 重建前的视口锚点：记录顶部可见供应商卡片及其视口位置，重建后把同一张卡片放回原处。
 	private readonly record struct ScrollAnchor(string Provider, double ViewportY, double Offset);
@@ -75,12 +90,14 @@ internal sealed partial class ConfigurationView
 	}
 
 	public ConfigurationView(string agentDir, string cwd, Action<ConfigFile> saved,
-		Func<IReadOnlyList<Model>>? models = null, bool projectTrusted = true)
+		Func<IReadOnlyList<Model>>? models = null, bool projectTrusted = true,
+		Func<IReadOnlyList<Model>>? catalog = null)
 	{
 		_store = new(agentDir, cwd);
 		_focusGuard = new TextFocusScrollGuard(_scroll);
 		_saved = saved;
 		_models = models;
+		_catalog = catalog;
 		_projectTrusted = projectTrusted;
 		_scope.ItemsSource(ItemsView.Create(new[] { Strings.ConfigGlobal, Strings.ConfigProject })).Width(150).SelectedIndex(0);
 		_scope.SelectionChanged += _ =>
@@ -336,6 +353,9 @@ internal sealed partial class ConfigurationView
 		// 换文件/换范围要回到顶部；同页重建才保留阅读位置。
 		var anchor = preserveScroll ? CaptureScrollAnchor() : null;
 		CloseTransientPanels();
+		CancelProbe();
+		_batchProvider = null;
+		_batchSelected.Clear();
 		_sourceReveal = null;
 		_saveForm = null;
 		_showToolMenu = null;
@@ -450,8 +470,8 @@ internal sealed partial class ConfigurationView
 	private void Save(JsonObject next, bool notify = true)
 	{
 		if (_document is null) return;
-		_document = _store.Save(_document, next.ToJsonString(ConfigurationStore.WriteOptions));
-		_root = _document.Parse();
+		_document = _store.Save(_document, next);
+		_root = next;
 		PruneRemoteModelFetches();
 		SetDirty(false);
 		Build();
@@ -481,9 +501,19 @@ internal sealed partial class ConfigurationView
 		}
 	}
 
-	/// 配置里省略的 api / baseUrl 按内置目录补全；会话加载的也是同一份目录。
-	private Model? ResolvedModel(string provider) =>
-		_models?.Invoke().FirstOrDefault(model => string.Equals(model.Provider, provider, StringComparison.Ordinal));
+	/// 配置里省略的 api / baseUrl 按目录补全；优先使用未按凭据过滤的完整目录。
+	private IReadOnlyList<Model> KnownCatalog() =>
+		_catalog?.Invoke() is { Count: > 0 } catalog ? catalog : _models?.Invoke() ?? [];
+
+	private Model? ResolvedModel(string provider)
+	{
+		foreach (var model in KnownCatalog())
+		{
+			if (string.Equals(model.Provider, provider, StringComparison.Ordinal)) return model;
+		}
+
+		return null;
+	}
 
 	private string ProviderApi(string provider)
 	{

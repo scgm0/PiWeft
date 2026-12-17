@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using PiWeft.Ai.Providers;
 
 namespace PiWeft.Ai;
 
@@ -400,30 +401,13 @@ internal static class ImageJson
 			? (long)number
 			: 0;
 
-	public static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
-	{
-		foreach (var (name, value) in headers ?? new Dictionary<string, string>())
-		{
-			request.Headers.TryAddWithoutValidation(name, value);
-		}
-	}
+	public static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers) =>
+		ProviderHttp.ApplyHeaders(request, headers);
 
 	public static void ApplyNullableHeaders(
 		HttpRequestMessage request,
-		IReadOnlyDictionary<string, string?>? headers)
-	{
-		foreach (var (name, value) in headers ?? new Dictionary<string, string?>())
-		{
-			if (value is null)
-			{
-				request.Headers.Remove(name);
-			}
-			else
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
-	}
+		IReadOnlyDictionary<string, string?>? headers) =>
+		ProviderHttp.ApplyNullableHeaders(request, headers);
 
 	/// <summary>构造 OpenAI 兼容 JSON 请求头：bearer、accept、user-agent、模型头与会话头。</summary>
 	public static void ApplyJsonRequestHeaders(

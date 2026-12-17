@@ -41,7 +41,7 @@ internal static class ContextFoldSettingsWriter
 
 			var root = document.Parse();
 			root.Remove("contextFold");
-			store.Save(document, root.ToJsonString(ConfigurationStore.WriteOptions));
+			store.Save(document, root);
 			return true;
 		}
 		catch (Exception exception) when (exception is ConfigurationConflictException
@@ -78,7 +78,7 @@ internal static class ContextFoldSettingsWriter
 				root.Remove("contextFold");
 			}
 
-			store.Save(document, root.ToJsonString(ConfigurationStore.WriteOptions));
+			store.Save(document, root);
 			return true;
 		}
 		catch (Exception exception) when (exception is ConfigurationConflictException

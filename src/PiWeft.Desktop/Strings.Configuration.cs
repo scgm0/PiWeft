@@ -123,6 +123,8 @@ public static partial class Strings
 	public const string ConfigMcpRequired = "mcpServers 必须是对象。";
 	public const string ConfigNameRequired = "名称不能为空或含控制字符。";
 	public const string ConfigUnsupportedApi = "请选择已支持的 API 协议。";
+
+	public const string ConfigTestApiUnsupported = "该协议不支持测试连接。";
 	public const string ConfigUrlRequired = "请输入不含用户名密码的 HTTP 或 HTTPS API 地址。";
 	public const string ConfigNameExists = "名称或模型 ID 已存在。";
 	public const string ConfigKeyRequired = "请输入 API Key。";
@@ -250,4 +252,150 @@ public static partial class Strings
 	public static string ConfigProviderCount(int count) => $"{count} 个自定义供应商";
 	public static string ConfigModelCount(int count) => $"{count} 个模型";
 	public static string ConfigCredentialType(string name, string type) => $"{name} · {type}";
+
+	// 供应商连接选项（对齐 PiDeck 的 Base URL / API Key / User-Agent 说明）
+
+	public const string ConfigBaseUrlHint = "获取/测试会兼容尝试 / 与 /v1；会话会原样使用此处地址。建议填写到 /v1（或 /v1beta）。";
+
+	public const string ConfigUserAgent = "User-Agent";
+
+	public const string ConfigUserAgentPlaceholder = "不写入（使用运行时默认）";
+
+	public const string ConfigUserAgentHint = "留空则不写入 headers，使用 Pi / SDK 运行时默认值。";
+
+	public const string ConfigUserAgentInvalid = "User-Agent 不能包含换行等控制字符。";
+
+	public const string ConfigKeyShow = "显示密钥";
+
+	public const string ConfigKeyHide = "隐藏密钥";
+
+	public const string ConfigKeyCopy = "复制密钥";
+
+	public const string ConfigKeyCopied = "密钥已复制";
+
+	public const string ConfigKeyMissing = "未设置密钥";
+
+	public const string ConfigKeyInline = "密钥在 models.json";
+
+	public const string ConfigKeyInlineSaved = "密钥已保存在 models.json；留空保留已有密钥。";
+
+	public const string ConfigKeyFromAuthShort = "密钥在 auth.json";
+
+	public static string ConfigKeyFromAuth(string tail, int length) => $"该供应商的凭据已在 auth.json 中（末 {tail}，长度 {length}）：留空即沿用，不需要再填一遍；填了会以 models.json 的值覆盖。";
+
+	public const string ConfigKeyFromAuthOpaque = "该供应商的凭据已在 auth.json 中（命令型或环境变量）：此处留空即沿用，不需要再填一遍；填了会以 models.json 的值覆盖。";
+
+	public const string ConfigKeyEmptyHint = "未设置密钥；没有鉴权的本地端点可以留空，其他供应商留空将无法解析凭据。";
+
+	// 测试连接
+
+	public const string ConfigTestModel = "测试模型";
+
+	public const string ConfigTestModelPlaceholder = "输入模型 ID 进行测试";
+
+	public const string ConfigTestButton = "测试连接";
+
+	public const string ConfigTesting = "测试中…";
+
+	public const string ConfigTestModelField = "模型";
+
+	public const string ConfigTestResponseField = "响应";
+
+	public const string ConfigTestTokensField = "Token";
+
+	public const string ConfigTestLatencyField = "延迟";
+
+	public const string ConfigTestElapsedField = "耗时";
+
+	public const string ConfigTestReasonField = "原因";
+
+	public const string ConfigTestNoModel = "请先填写测试模型 ID。";
+
+	public const string ConfigTestConnectionOk = "连接正常";
+
+	public const string ConfigTestConnectionFailed = "连接失败";
+
+	public const string ConfigTestProjectUntrusted = "项目配置未受信任，不能执行命令型凭据。";
+
+	public const string ConfigNoModelsHint = "还没有模型。点「添加模型」，或先拉取模型列表。";
+
+	public const string ConfigBatchSelect = "选择模型";
+
+	public const string ConfigTestClear = "清除测试结果";
+
+	public static string ConfigTestInputTokens(long count) => $"输入 {count}";
+
+	public static string ConfigTestOutputTokens(long count) => $"输出 {count}";
+
+	// 兼容性（供应商级与模型级共用三态：未写 / 开 / 关）
+
+	public const string ConfigCompat = "兼容性";
+
+	public const string ConfigCompatHint = "这里是供应商默认值，不显示单个模型的生效值；模型行里的同名开关优先，未单独设置时继承这里。";
+
+	public const string ConfigCompatFollow = "跟随 Pi 默认";
+
+	public const string ConfigCompatOn = "开启";
+
+	public const string ConfigCompatOff = "关闭";
+
+	public const string ConfigModelCompatFollow = "跟随供应商";
+
+	public const string ConfigModelCompatHint = "未设置 = 继承供应商级同名设置，供应商也没设时交给 pi 判定；开 / 关只影响当前模型（覆盖供应商级）。";
+
+	public const string ConfigCompatAdaptiveThinking = "自适应思考协议";
+
+	public const string ConfigCompatAdaptiveThinkingHint = "Claude Opus 4.7+ / Sonnet 5+ 等新一代模型只接受自适应思考协议；经中转站用这些模型时打开。";
+
+	public const string ConfigCompatTemperature = "允许自定义温度";
+
+	public const string ConfigCompatTemperatureHint = "关闭后不再发送非默认 temperature；只接受默认温度的模型关掉它。";
+
+	public const string ConfigCompatReasoningEffort = "推理强度";
+
+	public const string ConfigCompatReasoningEffortHint = "API 不支持 reasoning_effort 参数时关闭，避免请求被拒绝。";
+
+	public const string ConfigCompatDeveloperRole = "developer 角色";
+
+	public const string ConfigCompatDeveloperRoleHint = "API 不支持 developer role 时关闭，pi 将改用 system role 发送系统提示。";
+
+	public const string ConfigCompatReasoningContent = "回传思考内容";
+
+	public const string ConfigCompatReasoningContentHint = "DeepSeek 系接口要求带工具调用的历史回合回传 reasoning_content，缺字段会报 400。经中转站用 DeepSeek 模型时建议开启。";
+
+	public const string ConfigCompatStrictMode = "严格工具采样";
+
+	public const string ConfigCompatStrictModeHint = "中转站不认 strict JSON-schema 工具定义时关闭，避免工具调用漏成纯文本标记。";
+
+	public const string ConfigCompatStore = "发送 store 参数";
+
+	public const string ConfigCompatStoreHint = "OpenAI 系接口的 store 参数（compat.supportsStore）；中转站不认时关闭。";
+
+	// 模型表单与列表操作
+
+	public const string ConfigModelUserAgentPlaceholder = "继承供应商";
+
+	public const string ConfigModelUserAgentHint = "留空继承供应商的 User-Agent；填写后只覆盖当前模型。";
+
+	public const string ConfigMoveUp = "上移";
+
+	public const string ConfigMoveDown = "下移";
+
+	public const string ConfigDuplicateModel = "复制模型";
+
+	public const string ConfigBatchDelete = "批量删除";
+
+	public const string ConfigBatchCancel = "取消批量";
+
+	public const string ConfigBatchSelectAll = "全选";
+
+	public const string ConfigBatchSelectNone = "取消全选";
+
+	public static string ConfigBatchSelected(int selected, int total) => $"已选 {selected} / {total}";
+
+	public static string ConfigBatchDeleteSelected(int count) => $"删除所选（{count}）";
+
+	public static string ConfigDeleteModels(int count) => $"删除 {count} 个模型？";
+
+	public const string ConfigAdvancedPreserved = "这些字段不在表单里展示，保存时原样保留：";
 }

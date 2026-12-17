@@ -23,6 +23,7 @@ internal sealed partial class ConfigurationView
 		_providerAnchors.Clear();
 		_saveForm = () => Save(_root);
 		var providers = _root["providers"] as JsonObject ?? new JsonObject();
+		if (_batchProvider is not null && !providers.ContainsKey(_batchProvider)) _batchProvider = null;
 
 		var add = AppIcons.PrimaryButton("plus", Strings.ConfigAddProvider, () => EditProvider(null));
 		var import = AppIcons.TextButton("folder-open", Strings.ConfigImport, () => _ = ImportAsync(), strong: false);
@@ -46,145 +47,745 @@ internal sealed partial class ConfigurationView
 				.FontSize(AppTheme.FontSizeCaption).MutedText().VerticalAlignment(VerticalAlignment.Center));
 		_body.Children(toolbar);
 
+		var storedKeys = AuthStore.ReadAllStoredApiKeys(_store.AgentDir);
 		foreach (var (name, value) in providers)
 		{
 			if (value is not JsonObject provider) continue;
-			var models = provider["models"] as JsonArray ?? new JsonArray();
-			var api = ConfigurationModels.Text(provider, "api");
-			var url = SafeUrl(ConfigurationModels.Text(provider, "baseUrl"));
-
-			var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
-				.VerticalAlignment(VerticalAlignment.Center)
-				.Children(
-					SettingsUi.IconAction("pencil", Strings.ConfigEditProvider, () => EditProvider(name)),
-					SettingsUi.IconAction("download", Strings.ConfigFetchModels, () => _ = FetchRemoteModelsAsync(name)),
-					SettingsUi.IconAction("copy", Strings.ConfigDuplicate, () => Guard(() => DuplicateProvider(name))),
-					SettingsUi.IconAction("trash", Strings.Delete, () => _ = DeleteAsync(name, () =>
-					{
-						_root["providers"]!.AsObject().Remove(name);
-						_remoteModelFetches.Remove(name);
-						_collapsedProviders.Remove(name);
-						SetDirty(true);
-						BuildProviders();
-					})));
-
-			var modelRows = new List<UIElement>();
-			for (var index = 0; index < models.Count; index++)
-			{
-				var at = index;
-				var model = models[index];
-				var id = ConfigurationModels.Text(model, "id");
-				var heading = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
-					.VerticalAlignment(VerticalAlignment.Center)
-					.Children(new TextBlock().Text(id).FontFamily(AppTheme.MonoFont)
-						.FontSize(AppTheme.FontSizeCaption).PrimaryText());
-				if (ConfigurationModels.Text(model, "type") == "image") heading.Children(SettingsUi.Badge(Strings.ConfigImageModel));
-				if (ConfigurationModels.Flag(model, "reasoning")) heading.Children(SettingsUi.Badge(Strings.ConfigReasoning));
-				if (model?["input"] is JsonArray input && input.Any(value => value is JsonValue v && v.TryGetValue<string>(out var text) && text == "image"))
-				{
-					heading.Children(SettingsUi.Badge(Strings.ConfigVision));
-				}
-
-				var metaText = Strings.ConfigModelMeta(
-					ConfigurationModels.Number(model, "contextWindow", 0),
-					ConfigurationModels.Number(model, "maxTokens", 0));
-				if (ConfigurationModels.Flag(model, "reasoning"))
-				{
-					metaText += " · " + Strings.ConfigThinkingSummary(ConfigurationModels.ThinkingLevelsSummary(
-						ThinkingLevelResolver.GetSupported(true, ConfigurationModels.ThinkingLevelMap(model))));
-				}
-
-				var meta = new TextBlock()
-					.Text(metaText)
-					.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeMicro).FaintText();
-				var body = new StackPanel().Spacing(2).Children(heading, meta);
-				var ops = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
-					.VerticalAlignment(VerticalAlignment.Center)
-					.Children(
-						SettingsUi.IconAction("pencil", Strings.ConfigEditModel, () => EditModel(name, at)),
-						SettingsUi.IconAction("trash", Strings.Delete, () => _ = DeleteAsync(id, () =>
-						{
-							models.RemoveAt(at); SetDirty(true); BuildProviders();
-						})));
-				modelRows.Add(new Grid().Columns("*,auto").Spacing(AppTheme.Space3)
-					.Padding(new Thickness(0, AppTheme.Space2, 0, AppTheme.Space2))
-					.Children(body.Column(0), ops.Column(1)));
-			}
-
-			modelRows.Add(AppIcons.TextButton("plus", Strings.ConfigAddModel,
-				() => EditModel(name, null), strong: false));
-
-			var modelList = SettingsUi.Rows(modelRows);
-			var expander = new Expander()
-				.Header(new TextBlock().Text(Strings.ConfigModels).FontSize(AppTheme.FontSizeCaption).PrimaryText())
-				.IsExpanded(!_collapsedProviders.Contains(name))
-				.Content(modelList);
-			// 点标题或模型行文字会把焦点交给整张 Expander。展开后的卡片常高过视口，
-			// 焦点滚入会把视口推到卡片顶端或底端，表现成第一次点击就跳滚动。
-			_focusGuard.TrackFocus(expander);
-			expander.ExpandedChanged += expanded =>
-			{
-				if (expanded) _collapsedProviders.Remove(name);
-				else _collapsedProviders.Add(name);
-			};
-			var content = new StackPanel().Spacing(AppTheme.Space2);
-			if (_remoteModelFetches.TryGetValue(name, out var fetch))
-			{
-				content.Children(RemoteModelPicker(name, fetch));
-			}
-
-			content.Children(expander);
-			var card = SettingsUi.Group("package", name, content,
-				description: url.Length == 0 ? api : $"{api} · {url}",
-				action: actions,
-				meta: Strings.ConfigModelCount(models.Count));
+			var card = ProviderCard(name, provider, storedKeys);
 			_providerAnchors[name] = card;
 			_body.Children(card);
 		}
 		RestoreScrollAnchor(anchor);
 	}
 
+	private UIElement ProviderCard(string name, JsonObject provider, IReadOnlyDictionary<string, AuthStore.StoredApiKey> storedKeys)
+	{
+		var models = provider["models"] as JsonArray ?? new JsonArray();
+		var api = ConfigurationModels.Text(provider, "api");
+		var url = SafeUrl(ConfigurationModels.Text(provider, "baseUrl"));
+		var inlineKey = ConfigurationModels.HasInlineKey(provider);
+		storedKeys.TryGetValue(name, out var storedKey);
+		var hasStoredKey = !inlineKey && ConfigurationModels.HasStoredKey(storedKey);
+		// 只有检测到密钥才挂状态：缺失时保持卡片标题安静，具体提示放在编辑表单里。
+		UIElement? keyStatus = inlineKey || hasStoredKey
+			? SettingsUi.Status(inlineKey ? Strings.ConfigKeyInline : Strings.ConfigKeyFromAuthShort, AppStyles.RoleSuccess)
+			: null;
+
+		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Children(
+				SettingsUi.IconAction("pencil", Strings.ConfigEditProvider, () => EditProvider(name)),
+				SettingsUi.IconAction("copy", Strings.ConfigDuplicate, () => Guard(() => DuplicateProvider(name))),
+				SettingsUi.IconAction("trash", Strings.Delete, () => _ = DeleteAsync(name, () =>
+				{
+					_root["providers"]!.AsObject().Remove(name);
+					_remoteModelFetches.Remove(name);
+					_collapsedProviders.Remove(name);
+					if (string.Equals(_batchProvider, name, StringComparison.Ordinal))
+					{
+						_batchProvider = null;
+						_batchSelected.Clear();
+					}
+					SetDirty(true);
+					BuildProviders();
+				})));
+
+		var content = new StackPanel().Spacing(AppTheme.Space2);
+		if (_remoteModelFetches.TryGetValue(name, out var fetch)) content.Children(RemoteModelPicker(name, fetch));
+		content.Children(ModelListExpander(name, models));
+
+		return SettingsUi.Group("package", name, content,
+			description: url.Length == 0 ? api : $"{api} · {url}",
+			action: actions,
+			meta: Strings.ConfigModelCount(models.Count),
+			extra: keyStatus);
+	}
+
+	private UIElement ModelListExpander(string provider, JsonArray models)
+	{
+		var isBatch = string.Equals(_batchProvider, provider, StringComparison.Ordinal);
+		if (isBatch) _batchSelected.RemoveWhere(index => index < 0 || index >= models.Count);
+
+		var toolbarLeft = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.VerticalAlignment(VerticalAlignment.Center);
+		var toolbarRight = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.VerticalAlignment(VerticalAlignment.Center);
+		Action? refreshBatch = null;
+
+		Button LabelButton(string icon, TextBlock label, Action onClick) =>
+			new Button().Ghost()
+				.Content(new StackPanel().Orientation(Orientation.Horizontal).Spacing(6)
+					.VerticalAlignment(VerticalAlignment.Center)
+					.Children(AppIcons.Icon(icon, AppStyles.RoleSubtle, 14), label))
+				.OnClick(onClick);
+
+		if (isBatch)
+		{
+			var countText = new TextBlock().FontSize(AppTheme.FontSizeMicro).AccentText()
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Text(Strings.ConfigBatchSelected(_batchSelected.Count, models.Count));
+			var selectAllLabel = new TextBlock().FontSize(AppTheme.FontSizeControl).PrimaryText()
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Text(models.Count > 0 && _batchSelected.Count >= models.Count
+					? Strings.ConfigBatchSelectNone : Strings.ConfigBatchSelectAll);
+			var deleteSelectedLabel = new TextBlock().FontSize(AppTheme.FontSizeControl).PrimaryText()
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Text(Strings.ConfigBatchDeleteSelected(_batchSelected.Count));
+			var selectAll = LabelButton("list-checks", selectAllLabel, () =>
+			{
+				if (_batchSelected.Count >= models.Count && models.Count > 0) _batchSelected.Clear();
+				else for (var index = 0; index < models.Count; index++) _batchSelected.Add(index);
+				BuildProviders();
+			});
+			var cancel = LabelButton("x", new TextBlock().FontSize(AppTheme.FontSizeControl).PrimaryText()
+				.VerticalAlignment(VerticalAlignment.Center).Text(Strings.ConfigBatchCancel), () =>
+			{
+				_batchProvider = null;
+				_batchSelected.Clear();
+				BuildProviders();
+			});
+			var deleteSelected = LabelButton("trash", deleteSelectedLabel, () => _ = DeleteSelectedModelsAsync(provider));
+			deleteSelected.IsEnabled(_batchSelected.Count > 0);
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(selectAll, selectAllLabel.Text);
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(cancel, Strings.ConfigBatchCancel);
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(deleteSelected, deleteSelectedLabel.Text);
+			toolbarLeft.Children(countText);
+			toolbarRight.Children(selectAll, cancel, deleteSelected);
+			refreshBatch = () =>
+			{
+				var selected = _batchSelected.Count;
+				countText.Text = Strings.ConfigBatchSelected(selected, models.Count);
+				selectAllLabel.Text = models.Count > 0 && selected >= models.Count
+					? Strings.ConfigBatchSelectNone : Strings.ConfigBatchSelectAll;
+				deleteSelectedLabel.Text = Strings.ConfigBatchDeleteSelected(selected);
+				deleteSelected.IsEnabled(selected > 0);
+				Aprillz.MewUI.Automation.AutomationProperties.SetName(selectAll, selectAllLabel.Text);
+				Aprillz.MewUI.Automation.AutomationProperties.SetName(deleteSelected, deleteSelectedLabel.Text);
+			};
+		}
+		else
+		{
+			var fetch = AppIcons.TextButton("download", Strings.ConfigFetchModels, () => _ = FetchRemoteModelsAsync(provider));
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(fetch, Strings.ConfigFetchModels);
+			var addModel = AppIcons.TextButton("plus", Strings.ConfigAddModel, () => EditModel(provider, null));
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(addModel, Strings.ConfigAddModel);
+			var batch = AppIcons.TextButton("trash", Strings.ConfigBatchDelete, () =>
+			{
+				_batchProvider = provider;
+				_batchSelected.Clear();
+				BuildProviders();
+			});
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(batch, Strings.ConfigBatchDelete);
+			toolbarRight.Children(fetch, addModel, batch);
+		}
+
+		List<UIElement> rows = [with(capacity: models.Count)];
+		for (var index = 0; index < models.Count; index++)
+		{
+			rows.Add(ModelRow(provider, models[index], index, models.Count, isBatch, refreshBatch));
+		}
+
+		var toolbar = new Grid().Columns("*,auto").Spacing(AppTheme.Space2)
+			.Children(toolbarLeft.Column(0), toolbarRight.Column(1));
+		UIElement list = rows.Count == 0 ? SettingsUi.Hint(Strings.ConfigNoModelsHint) : SettingsUi.Rows(rows);
+		var content = new StackPanel().Spacing(AppTheme.Space2).Children(toolbar, list);
+
+		var header = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Children(
+				new TextBlock().Text(Strings.ConfigModels).FontSize(AppTheme.FontSizeCaption).PrimaryText()
+					.VerticalAlignment(VerticalAlignment.Center),
+				SettingsUi.Badge(models.Count.ToString(CultureInfo.InvariantCulture)));
+		var expander = new Expander().Header(header).IsExpanded(!_collapsedProviders.Contains(provider)).Content(content);
+		// 点标题或模型行文字会把焦点交给整张 Expander。展开后的卡片常高过视口，
+		// 焦点滚入会把视口推到卡片顶端或底端，表现成第一次点击就跳滚动。
+		_focusGuard.TrackFocus(expander);
+		expander.ExpandedChanged += expanded =>
+		{
+			if (expanded) _collapsedProviders.Remove(provider);
+			else _collapsedProviders.Add(provider);
+		};
+		return expander;
+	}
+
+	private UIElement ModelRow(string provider, JsonNode? model, int index, int count, bool isBatch, Action? refreshBatch)
+	{
+		var id = ConfigurationModels.Text(model, "id");
+		var displayName = ConfigurationModels.Text(model, "name");
+		var heading = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Children(new TextBlock().Text(id).FontFamily(AppTheme.MonoFont)
+				.FontSize(AppTheme.FontSizeCaption).PrimaryText());
+		if (ConfigurationModels.Text(model, "type") == "image") heading.Children(SettingsUi.Badge(Strings.ConfigImageModel));
+		if (ConfigurationModels.Flag(model, "reasoning")) heading.Children(SettingsUi.Badge(Strings.ConfigReasoning));
+		if (ConfigurationModels.HasImageInput(model?["input"]))
+		{
+			heading.Children(SettingsUi.Badge(Strings.ConfigVision));
+		}
+
+		List<string> metaParts = [with(capacity: 3)];
+		if (displayName.Length > 0 && !string.Equals(displayName, id, StringComparison.Ordinal)) metaParts.Add(displayName);
+		metaParts.Add(Strings.ConfigModelMeta(
+			ConfigurationModels.Number(model, "contextWindow", 0),
+			ConfigurationModels.Number(model, "maxTokens", 0)));
+		if (ConfigurationModels.Flag(model, "reasoning"))
+		{
+			metaParts.Add(Strings.ConfigThinkingSummary(ConfigurationModels.ThinkingLevelsSummary(
+				ThinkingLevelResolver.GetSupported(true, ConfigurationModels.ThinkingLevelMap(model)))));
+		}
+		var meta = new TextBlock().Text(string.Join(" · ", metaParts))
+			.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeMicro).FaintText();
+		var body = new StackPanel().Spacing(2).Children(heading, meta);
+		var ops = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
+			.VerticalAlignment(VerticalAlignment.Center);
+		if (!isBatch)
+		{
+			var up = SettingsUi.IconAction("arrow-up", Strings.ConfigMoveUp, () => MoveModel(provider, index, -1));
+			up.IsEnabled(index > 0);
+			var down = SettingsUi.IconAction("arrow-down", Strings.ConfigMoveDown, () => MoveModel(provider, index, 1));
+			down.IsEnabled(index < count - 1);
+			ops.Children(
+				up,
+				down,
+				SettingsUi.IconAction("copy", Strings.ConfigDuplicateModel, () => DuplicateModel(provider, index)),
+				SettingsUi.IconAction("pencil", Strings.ConfigEditModel, () => EditModel(provider, index)),
+				SettingsUi.IconAction("trash", Strings.Delete, () => _ = DeleteAsync(id, () => DeleteModel(provider, index))));
+		}
+		if (!isBatch)
+		{
+			return new Grid().Columns("*,auto").Spacing(AppTheme.Space3)
+				.Padding(new Thickness(0, AppTheme.Space2, 0, AppTheme.Space2))
+				.Children(body.Column(0), ops.Column(1));
+		}
+
+		// 批量模式把勾选框放成独立列：模型标题与元信息一起右移，不会让元信息落在勾选框下方。
+		var check = new CheckBox().IsChecked(_batchSelected.Contains(index));
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(check, $"{Strings.ConfigBatchSelect} {id}");
+		check.CheckedChanged += on =>
+		{
+			if (on == true) _batchSelected.Add(index);
+			else _batchSelected.Remove(index);
+			refreshBatch?.Invoke();
+		};
+		return new Grid().Columns("auto,*").Spacing(AppTheme.Space3)
+			.Padding(new Thickness(0, AppTheme.Space2, 0, AppTheme.Space2))
+			.Children(check.Column(0).VerticalAlignment(VerticalAlignment.Center), body.Column(1));
+	}
+
+	private void DeleteModel(string provider, int index)
+	{
+		_root = ConfigurationModels.RemoveModels(_root, provider, [index]);
+		_batchSelected.Clear();
+		SetDirty(true);
+		BuildProviders();
+	}
+
+	private void MoveModel(string provider, int index, int delta)
+	{
+		Guard(() =>
+		{
+			_root = ConfigurationModels.MoveModel(_root, provider, index, delta);
+			_batchSelected.Clear();
+			SetDirty(true);
+			BuildProviders();
+		});
+	}
+
+	private void DuplicateModel(string provider, int index)
+	{
+		Guard(() =>
+		{
+			_root = ConfigurationModels.DuplicateModel(_root, provider, index);
+			_batchSelected.Clear();
+			SetDirty(true);
+			BuildProviders();
+		});
+	}
+
+	private async Task DeleteSelectedModelsAsync(string provider)
+	{
+		if (_batchSelected.Count == 0) return;
+		var indexes = _batchSelected.Order().ToArray();
+		if (!await MessageBox.ConfirmAsync(Strings.ConfigDeleteModels(indexes.Length))) return;
+		Guard(() =>
+		{
+			_root = ConfigurationModels.RemoveModels(_root, provider, indexes);
+			_batchProvider = null;
+			_batchSelected.Clear();
+			SetDirty(true);
+			BuildProviders();
+		});
+	}
+
 	internal void EditProvider(string? oldName)
 	{
 		_formOpen = true;
-		var provider = oldName is not null ? _root["providers"]?[oldName] : null;
+		CancelProbe();
+		var provider = oldName is not null ? _root["providers"]?[oldName] as JsonObject : null;
 		var name = Input(oldName ?? "").IsReadOnly(oldName is not null).Width(360)
 			.Placeholder(Strings.ConfigProviderNamePlaceholder);
+		name.TextChanged += _ => ClearProbeResult();
 		var url = Input(ConfigurationModels.Text(provider, "baseUrl")).Width(360)
 			.Placeholder(Strings.ConfigBaseUrlPlaceholder);
+		url.TextChanged += _ => ClearProbeResult();
 		// 旧配置里的 api 可能不在当前列表（例如更早的 pi-image 条目）；把它追加进去，
 		// 否则下拉会落到第一项，用户只改别的字段也会把 api 静默改掉。
 		var currentApi = ConfigurationModels.Text(provider, "api");
 		var apiOptions = currentApi is { Length: > 0 } && !CliEnvironment.ProviderApis.Contains(currentApi, StringComparer.Ordinal)
 			? [.. CliEnvironment.ProviderApis, currentApi]
 			: CliEnvironment.ProviderApis;
-		var api = new ComboBox().ItemsSource(ItemsView.Create(apiOptions)).Width(240);
+		var api = new ComboBox().ItemsSource(ItemsView.Create(apiOptions)).Width(360);
 		var selected = Array.IndexOf(apiOptions, currentApi);
 		api.SelectedIndex = Math.Max(0, selected);
-		api.SelectionChanged += _ => SetDirty(true);
-		var key = new PasswordBox().Width(360).Placeholder(Strings.ConfigKeyPlaceholder);
-		key.PasswordChanged += () => SetDirty(true);
+		api.SelectionChanged += _ =>
+		{
+			SetDirty(true);
+			ClearProbeResult();
+		};
+
+		var (keyField, readKey, clearKey) = SecretInput(() =>
+		{
+			SetDirty(true);
+			ClearProbeResult();
+		}, ConfigurationModels.Text(provider, "apiKey"));
+		var keyHint = Strings.ConfigNewKeyHint;
+		if (oldName is not null)
+		{
+			var storedKey = AuthStore.ReadStoredApiKey(oldName, _store.AgentDir);
+			keyHint = ConfigurationModels.HasInlineKey(provider) ? Strings.ConfigKeyInlineSaved
+				: ConfigurationModels.AuthKeyHint(storedKey) is { } auth ? Strings.ConfigKeyFromAuth(auth.Tail, auth.Length)
+				: ConfigurationModels.HasStoredKey(storedKey) ? Strings.ConfigKeyFromAuthOpaque
+				: Strings.ConfigKeyEmptyHint;
+		}
+
+		var userAgent = Input(ConfigurationModels.ProviderUserAgent(provider)).Width(360)
+			.Placeholder(Strings.ConfigUserAgentPlaceholder);
+		userAgent.TextChanged += _ => ClearProbeResult();
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(userAgent, Strings.ConfigUserAgent);
+
+		var compat = ConfigurationModels.ReadCompat(provider);
+		List<(string Key, Func<bool?> Read)> compatSelects = [with(capacity: CompatFieldDefs.Length)];
+		List<UIElement> compatRows = [with(capacity: CompatFieldDefs.Length)];
+		foreach (var (key, title, hint) in CompatFieldDefs)
+		{
+			var (combo, read) = CompatSelect(title, Strings.ConfigCompatFollow, compat[key], () =>
+			{
+				SetDirty(true);
+				ClearProbeResult();
+			});
+			compatSelects.Add((key, read));
+			compatRows.Add(SettingsUi.Row(title, hint, combo));
+		}
+		Dictionary<string, bool?> CompatValues()
+		{
+			Dictionary<string, bool?> values = [with(CompatFieldDefs.Length, StringComparer.Ordinal)];
+			foreach (var (key, read) in compatSelects) values[key] = read();
+			return values;
+		}
+
+		var models = provider?["models"] as JsonArray;
+		List<string> testModelIds = [with(capacity: models?.Count ?? 0)];
+		HashSet<string> testModelSet = [with(StringComparer.Ordinal)];
+		if (models is not null)
+		{
+			foreach (var entry in models)
+			{
+				if (entry is not JsonObject modelEntry) continue;
+				var modelId = ConfigurationModels.Text(modelEntry, "id");
+				if (!string.IsNullOrWhiteSpace(modelId) && testModelSet.Add(modelId))
+				{
+					testModelIds.Add(modelId);
+				}
+			}
+		}
+		UIElement testModel;
+		Func<string> readTestModel;
+		if (testModelIds.Count > 0)
+		{
+			// 有已配置模型时用下拉选择，默认选第一个，免得把模型 ID 写错才发现。
+			var picker = new ComboBox().ItemsSource(ItemsView.Create(testModelIds)).Width(220);
+			picker.SelectedIndex = 0;
+			picker.SelectionChanged += _ => ClearProbeResult();
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(picker, Strings.ConfigTestModel);
+			testModel = picker;
+			readTestModel = () =>
+			{
+				var index = picker.SelectedIndex;
+				return index >= 0 && index < testModelIds.Count ? testModelIds[index] : string.Empty;
+			};
+		}
+		else
+		{
+			// 新供应商或还没配模型时没有可选项，保留手输模型 ID 的入口。
+			var input = Input("").Width(220).Placeholder(Strings.ConfigTestModelPlaceholder);
+			input.TextChanged += _ => ClearProbeResult();
+			Aprillz.MewUI.Automation.AutomationProperties.SetName(input, Strings.ConfigTestModel);
+			testModel = input;
+			readTestModel = () => input.Text.Trim();
+		}
+		var testLabel = new TextBlock().Text(Strings.ConfigTestButton)
+			.FontSize(AppTheme.FontSizeCaption).VerticalAlignment(VerticalAlignment.Center);
+		var testButton = new Button().StyleName(AppStyles.PrimaryButton)
+			.Padding(new Thickness(12, 4, 12, 4)).MinHeight(AppTheme.ControlHeightSm)
+			.Content(testLabel);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(testButton, Strings.ConfigTestButton);
+		var testRow = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Children(testModel, testButton);
+		_probeHost = new StackPanel().Spacing(AppTheme.Space2).IsVisible(false);
+		_probeResetUi = () =>
+		{
+			testButton.IsEnabled(true);
+			testLabel.Text(Strings.ConfigTestButton);
+		};
+
+		List<string> preserved = [];
+		if (provider is not null)
+		{
+			foreach (var (key, _) in provider)
+			{
+				if (key is "baseUrl" or "api" or "apiKey" or "headers" or "models" or "compat" or "modelOverrides") continue;
+				preserved.Add(key);
+			}
+			if (provider["headers"] is JsonObject headers &&
+				headers.Any(pair => !string.Equals(pair.Key, "User-Agent", StringComparison.OrdinalIgnoreCase))) preserved.Add("headers");
+			if (provider["modelOverrides"] is JsonObject overrides && overrides.Count > 0) preserved.Add("modelOverrides");
+		}
+
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(name, Strings.ConfigName);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(url, Strings.ConfigBaseUrl);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(api, Strings.ConfigApi);
-		Aprillz.MewUI.Automation.AutomationProperties.SetName(key, Strings.ConfigKey);
+
+		JsonObject BuildDraft()
+		{
+			var draft = provider?.DeepClone().AsObject() ?? new JsonObject();
+			draft["baseUrl"] = url.Text.Trim();
+			draft["api"] = apiOptions[Math.Max(0, api.SelectedIndex)];
+			var typedKey = readKey();
+			if (typedKey.Length > 0) draft["apiKey"] = typedKey;
+			ConfigurationModels.SetHeader(draft, "User-Agent", userAgent.Text);
+			ConfigurationModels.ApplyCompat(draft, CompatValues());
+			return draft;
+		}
+
+		async Task RunProbeAsync()
+		{
+			if (_probeRunning) return;
+			var modelId = readTestModel();
+			if (modelId.Length == 0)
+			{
+				Toasts.Error(View, Strings.ConfigTestNoModel);
+				return;
+			}
+			if (_project && !_projectTrusted)
+			{
+				Toasts.Error(View, Strings.ConfigTestProjectUntrusted);
+				return;
+			}
+			var providerName = name.Text.Trim();
+			if (providerName.Length == 0) providerName = oldName ?? string.Empty;
+			var draft = BuildDraft();
+			var generation = ++_probeGeneration;
+			_probeCts?.Cancel();
+			_probeCts?.Dispose();
+			var cts = new CancellationTokenSource();
+			_probeCts = cts;
+			_probeRunning = true;
+			_probeResult = null;
+			_probeModel = modelId;
+			testButton.IsEnabled(false);
+			testLabel.Text(Strings.ConfigTesting);
+			RenderProbe();
+			ProviderTestResult result;
+			try
+			{
+				result = await ProviderConnectionTester.TestAsync(draft, providerName, modelId, _store.AgentDir, cts.Token,
+					globalOverrides: _root["modelOverrides"] as JsonObject).ConfigureAwait(true);
+			}
+			catch (Exception ex)
+			{
+				result = new ProviderTestResult(false, 0, null, null, ex.Message);
+			}
+			if (generation != _probeGeneration) return;
+			_probeRunning = false;
+			_probeCts?.Dispose();
+			_probeCts = null;
+			testButton.IsEnabled(true);
+			testLabel.Text(Strings.ConfigTestButton);
+			_probeResult = result;
+			RenderProbe();
+			RevealProbeResult();
+		}
+
+		testButton.OnClick(() => _ = RunProbeAsync());
+
 		_body.Clear();
-		_body.Children(
-			SettingsUi.Group("package", Strings.ConfigProviderInfo, SettingsUi.Rows([
-				SettingsUi.Row(Strings.ConfigName, null, name),
-				SettingsUi.Row(Strings.ConfigBaseUrl, null, url),
-				SettingsUi.Row(Strings.ConfigApi, null, api),
-				SettingsUi.Row(Strings.ConfigKey, oldName is null ? Strings.ConfigNewKeyHint : Strings.ConfigKeepKey, key),
-			]), description: oldName is null ? Strings.ConfigAddProvider : Strings.ConfigEditProvider),
-			FormFooter());
+		var infoRows = SettingsUi.Rows([
+			SettingsUi.Row(Strings.ConfigName, null, name),
+			SettingsUi.Row(Strings.ConfigBaseUrl, Strings.ConfigBaseUrlHint, url),
+			SettingsUi.Row(Strings.ConfigApi, null, api),
+			SettingsUi.Row(Strings.ConfigKey, keyHint, keyField),
+			SettingsUi.Row(Strings.ConfigUserAgent, Strings.ConfigUserAgentHint, userAgent),
+			SettingsUi.Row(Strings.ConfigTestModel, null, testRow),
+		]);
+		List<UIElement> body =
+		[
+			SettingsUi.Group("package", Strings.ConfigProviderInfo,
+				new StackPanel().Spacing(AppTheme.Space2).Children(infoRows, _probeHost),
+				description: oldName is null ? Strings.ConfigAddProvider : Strings.ConfigEditProvider),
+		];
+		if (preserved.Count > 0)
+		{
+			body.Add(SettingsUi.Alert($"{Strings.ConfigAdvancedPreserved} {string.Join(", ", preserved)}", AppStyles.RoleInfo));
+		}
+		body.Add(SettingsUi.Group("sliders-horizontal", Strings.ConfigCompat, SettingsUi.Rows(compatRows),
+			description: Strings.ConfigCompatHint));
+		body.Add(FormFooter());
+		_body.Children(body.ToArray());
+
 		_saveForm = () =>
 		{
-			var next = ConfigurationModels.UpsertProvider(_root, oldName, name.Text.Trim(), url.Text, apiOptions[Math.Max(0, api.SelectedIndex)], key.Password);
+			var next = ConfigurationModels.UpsertProvider(_root, oldName, name.Text.Trim(), url.Text,
+				apiOptions[Math.Max(0, api.SelectedIndex)], readKey(), userAgent.Text, CompatValues());
 			Save(next);
-			key.Password = string.Empty;
-			SetDirty(false);
+			clearKey();
 		};
 	}
+
+	/// <summary>兼容性三态开关的定义顺序，与 <see cref="ConfigurationModels.CompatKeys"/> 对齐。</summary>
+	private static readonly (string Key, string Title, string Hint)[] CompatFieldDefs =
+	[
+		("forceAdaptiveThinking", Strings.ConfigCompatAdaptiveThinking, Strings.ConfigCompatAdaptiveThinkingHint),
+		("supportsTemperature", Strings.ConfigCompatTemperature, Strings.ConfigCompatTemperatureHint),
+		("supportsReasoningEffort", Strings.ConfigCompatReasoningEffort, Strings.ConfigCompatReasoningEffortHint),
+		("supportsDeveloperRole", Strings.ConfigCompatDeveloperRole, Strings.ConfigCompatDeveloperRoleHint),
+		("requiresReasoningContentOnAssistantMessages", Strings.ConfigCompatReasoningContent, Strings.ConfigCompatReasoningContentHint),
+		("supportsStrictMode", Strings.ConfigCompatStrictMode, Strings.ConfigCompatStrictModeHint),
+		("supportsStore", Strings.ConfigCompatStore, Strings.ConfigCompatStoreHint),
+	];
+
+	// 兼容性下拉：第一项「跟随」= 不写这个键，后两项显式写 true / false。
+	private static (ComboBox Combo, Func<bool?> Read) CompatSelect(string title, string followLabel, bool? value, Action onChanged)
+	{
+		var combo = new ComboBox()
+			.ItemsSource(ItemsView.Create(new[] { followLabel, Strings.ConfigCompatOn, Strings.ConfigCompatOff }))
+			.Width(150)
+			.SelectedIndex(value is null ? 0 : value.Value ? 1 : 2);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(combo, title);
+		combo.SelectionChanged += _ => onChanged();
+		bool? Read() => combo.SelectedIndex switch { 1 => true, 2 => false, _ => null };
+		return (combo, Read);
+	}
+
+	/// <summary>密钥输入：掩码框与明文框叠在同一格，旁边带显隐与复制；值改动时通知调用方。</summary>
+	private (UIElement Field, Func<string> Read, Action Clear) SecretInput(Action onChanged, string initialValue = "")
+	{
+		var syncing = false;
+		var visible = false;
+		var password = new PasswordBox().Width(320).Placeholder(Strings.ConfigKeyPlaceholder);
+		var plain = new TextBox().Width(320).Placeholder(Strings.ConfigKeyPlaceholder).IsVisible(false);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(password, Strings.ConfigKey);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(plain, Strings.ConfigKey);
+
+		void Assign(string value)
+		{
+			password.Password = value;
+			plain.Text = value;
+		}
+
+		// 编辑已有供应商时带上已存的内联密钥，显隐与复制才有内容可用；留空仍沿用旧值。
+		Assign(initialValue);
+
+		void Sync()
+		{
+			if (syncing) return;
+			syncing = true;
+			try
+			{
+				Assign(visible ? plain.Text : password.Password);
+			}
+			finally
+			{
+				syncing = false;
+			}
+			onChanged();
+		}
+
+		password.PasswordChanged += Sync;
+		plain.TextChanged += _ => Sync();
+
+		Button? toggle = null;
+		toggle = AppIcons.Button("eye", Strings.ConfigKeyShow, () =>
+		{
+			visible = !visible;
+			password.IsVisible(!visible);
+			plain.IsVisible(visible);
+			syncing = true;
+			try
+			{
+				Assign(visible ? password.Password : plain.Text);
+			}
+			finally
+			{
+				syncing = false;
+			}
+			if (toggle is not null)
+			{
+				AppIcons.SetIcon((Image)toggle.Content!, visible ? "eye-off" : "eye");
+				toggle.HoverTip(visible ? Strings.ConfigKeyHide : Strings.ConfigKeyShow);
+			}
+		});
+
+		string Read() => visible ? plain.Text : password.Password;
+
+		var copy = SettingsUi.IconAction("copy", Strings.ConfigKeyCopy, () =>
+		{
+			var value = Read();
+			if (value.Length == 0)
+			{
+				Toasts.Show(View, Strings.ConfigKeyMissing);
+				return;
+			}
+			var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
+			if (clipboard?.TrySetText(value) == true) Toasts.Success(View, Strings.ConfigKeyCopied);
+			else Toasts.Error(View, Strings.ClipboardUnavailable);
+		});
+
+		void Clear()
+		{
+			syncing = true;
+			try
+			{
+				Assign(string.Empty);
+			}
+			finally
+			{
+				syncing = false;
+			}
+		}
+
+		var field = new Grid().Columns("auto").Rows("auto")
+			.Children(password.Column(0).Row(0), plain.Column(0).Row(0));
+		var box = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Children(field, toggle!, copy);
+		return (box, Read, Clear);
+	}
+
+	/// <summary>离开或重建供应商表单时作废仍在进行的连接测试。</summary>
+	private void CancelProbe()
+	{
+		_probeGeneration++;
+		_probeCts?.Cancel();
+		_probeCts?.Dispose();
+		_probeCts = null;
+		_probeRunning = false;
+		_probeResult = null;
+		_probeModel = null;
+		_probeHost = null;
+		_probeResetUi = null;
+	}
+
+	/// <summary>任一表单字段变动时清掉旧测试结果，避免用户对着已经改过的配置看上次的结论。</summary>
+	private void ClearProbeResult()
+	{
+		if (_probeResult is null && !_probeRunning && _probeCts is null) return;
+		_probeGeneration++;
+		_probeCts?.Cancel();
+		_probeCts?.Dispose();
+		_probeCts = null;
+		_probeRunning = false;
+		_probeResult = null;
+		_probeModel = null;
+		_probeResetUi?.Invoke();
+		RenderProbe();
+	}
+
+	/// <summary>把最近一次测试结果画进表单里的结果区。</summary>
+	private void RenderProbe()
+	{
+		if (_probeHost is not { } host) return;
+		host.Clear();
+		if (_probeResult is not { } result)
+		{
+			host.IsVisible(false);
+			return;
+		}
+
+		var ok = result.Ok;
+		var header = new DockPanel().LastChildFill().Children(
+			SettingsUi.IconAction("x", Strings.ConfigTestClear, () =>
+			{
+				_probeResult = null;
+				RenderProbe();
+			}).DockRight(),
+			SettingsUi.Status(ok ? Strings.ConfigTestConnectionOk : Strings.ConfigTestConnectionFailed,
+				ok ? AppStyles.RoleSuccess : AppStyles.RoleError));
+		List<UIElement> rows = [with(capacity: 5), header];
+		if (ok)
+		{
+			if (_probeModel is { Length: > 0 } model) rows.Add(ProbeRow(Strings.ConfigTestModelField, model, mono: true));
+			if (!string.IsNullOrWhiteSpace(result.Text))
+			{
+				rows.Add(ProbeRow(Strings.ConfigTestResponseField, result.Text.Trim(), mono: false));
+			}
+			if (result.Usage is { } usage)
+			{
+				rows.Add(ProbeRow(Strings.ConfigTestTokensField,
+					$"{Strings.ConfigTestInputTokens(usage.Input)} · {Strings.ConfigTestOutputTokens(usage.Output)}", mono: true));
+			}
+			rows.Add(ProbeRow(Strings.ConfigTestLatencyField, FormatElapsed(result.LatencyMs), mono: true));
+		}
+		else
+		{
+			rows.Add(ProbeRow(Strings.ConfigTestReasonField, result.Error ?? Strings.ConfigTestConnectionFailed,
+				mono: false, error: true));
+			if (result.LatencyMs > 0)
+			{
+				rows.Add(ProbeRow(Strings.ConfigTestElapsedField, FormatElapsed(result.LatencyMs), mono: true));
+			}
+		}
+
+		host.Children(new Border().StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
+			.Padding(new Thickness(AppTheme.Space3, AppTheme.Space2, AppTheme.Space3, AppTheme.Space2))
+			.Child(SettingsUi.Rows(rows)));
+		host.IsVisible(true);
+	}
+
+	private static UIElement ProbeRow(string label, string value, bool mono, bool error = false)
+	{
+		var valueText = new TextBlock().Text(value).FontSize(AppTheme.FontSizeCaption)
+			.TextWrapping(TextWrapping.Wrap).VerticalAlignment(VerticalAlignment.Top);
+		if (mono) valueText.FontFamily(AppTheme.MonoFont);
+		if (error) valueText.ErrorText();
+		else valueText.PrimaryText();
+		return new Grid().Columns("auto,*").Spacing(AppTheme.Space3)
+			.Children(
+				new TextBlock().Text(label).Width(48).FontSize(AppTheme.FontSizeMicro)
+					.SubtleText().VerticalAlignment(VerticalAlignment.Top).Column(0),
+				valueText.Column(1));
+	}
+
+	/// <summary>测试结果落在视口下方时，等布局完成后把结果卡滚进可见范围。</summary>
+	private void RevealProbeResult()
+	{
+		if (!Application.IsRunning || Application.Current.Dispatcher is not { } dispatcher) return;
+		dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+		{
+			if (_probeHost is not { IsVisible: true } host) return;
+			var viewport = _scroll.ViewportHeight > 0 ? _scroll.ViewportHeight : _scroll.Bounds.Height;
+			if (viewport <= 0) return;
+			// Bounds 是窗口坐标：视口下缘取滚动区窗口顶 + 视口高，和宿主底边直接相减。
+			var viewportBottom = _scroll.Bounds.Y + viewport;
+			var overflow = host.Bounds.Y + host.Bounds.Height - viewportBottom;
+			if (overflow <= 0) return;
+			var target = Math.Clamp(_scroll.VerticalOffset + overflow + AppTheme.Space3, 0, VerticalMaximum());
+			_scroll.SetScrollOffsets(0, target);
+		});
+	}
+
+	private static string FormatElapsed(long ms) =>
+		ms < 1000 ? $"{ms} ms" : string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:F1} s");
 
 	/// <summary>表单底部的返回动作：保存仍在弹窗标题栏，取消只负责回到列表。</summary>
 	private UIElement FormFooter() =>
@@ -199,7 +800,10 @@ internal sealed partial class ConfigurationView
 	internal void EditModel(string providerName, int? index)
 	{
 		_formOpen = true;
+		CancelProbe();
+		var providerEntry = _root["providers"]?[providerName] as JsonObject;
 		var model = index is { } at ? _root["providers"]?[providerName]?["models"]?[at] : null;
+		var previousId = ConfigurationModels.Text(model, "id");
 		var id = Input(ConfigurationModels.Text(model, "id")).Width(360).Placeholder(Strings.ConfigModelIdPlaceholder);
 		var name = Input(ConfigurationModels.Text(model, "name")).Width(360).Placeholder(Strings.ConfigModelNamePlaceholder);
 		var currentApi = ConfigurationModels.Text(model, "api");
@@ -211,6 +815,32 @@ internal sealed partial class ConfigurationView
 		api.SelectionChanged += _ => SetDirty(true);
 		var context = Input(ConfigurationModels.Number(model, "contextWindow", 128000).ToString(CultureInfo.InvariantCulture)).Width(180);
 		var max = Input(ConfigurationModels.Number(model, "maxTokens", 8192).ToString(CultureInfo.InvariantCulture)).Width(180);
+		var userAgent = Input(ConfigurationModels.ModelUserAgent(providerEntry, previousId)).Width(360)
+			.Placeholder(Strings.ConfigModelUserAgentPlaceholder);
+		var compat = ConfigurationModels.ReadCompat(model);
+		List<(string Key, Func<bool?> Read)> compatSelects = [with(capacity: CompatFieldDefs.Length)];
+		List<UIElement> compatRows = [with(capacity: CompatFieldDefs.Length)];
+		foreach (var (key, title, hint) in CompatFieldDefs)
+		{
+			var (combo, read) = CompatSelect(title, Strings.ConfigModelCompatFollow, compat[key], () => SetDirty(true));
+			compatSelects.Add((key, read));
+			compatRows.Add(SettingsUi.Row(title, hint, combo));
+		}
+		Dictionary<string, bool?> CompatValues()
+		{
+			Dictionary<string, bool?> values = [with(CompatFieldDefs.Length, StringComparer.Ordinal)];
+			foreach (var (key, read) in compatSelects) values[key] = read();
+			return values;
+		}
+		List<string> preservedModel = [];
+		if (model is JsonObject modelObject)
+		{
+			foreach (var (key, _) in modelObject)
+			{
+				if (key is "id" or "name" or "api" or "reasoning" or "input" or "contextWindow" or "maxTokens" or "thinkingLevelMap" or "cost" or "compat") continue;
+				preservedModel.Add(key);
+			}
+		}
 		// 开关组要能整组跟着「推理」开关层叠启用/复原，程序化改动不能反过来改写映射。
 		var syncing = false;
 		var reasoningOn = ConfigurationModels.Flag(model, "reasoning");
@@ -267,7 +897,7 @@ internal sealed partial class ConfigurationView
 				SetDirty(true);
 			}, out var reasoningToggle);
 		var vision = SettingsUi.SwitchRow(Strings.ConfigVision, Strings.ConfigVisionHint,
-			model?["input"] is JsonArray input && input.Any(value => value is JsonValue v && v.TryGetValue<string>(out var text) && text == "image"),
+			ConfigurationModels.HasImageInput(model?["input"]),
 			_ => SetDirty(true), out var visionToggle);
 		var cost = model?["cost"] as JsonObject;
 		var costInput = Input(ConfigurationModels.Decimal(cost, "input").ToString(CultureInfo.InvariantCulture)).Width(180);
@@ -279,30 +909,41 @@ internal sealed partial class ConfigurationView
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(api, Strings.ConfigModelApi);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(context, Strings.ConfigContext);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(max, Strings.ConfigMaxTokens);
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(userAgent, Strings.ConfigUserAgent);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(costInput, Strings.ConfigCostInput);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(costOutput, Strings.ConfigCostOutput);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(costRead, Strings.ConfigCostCacheRead);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(costWrite, Strings.ConfigCostCacheWrite);
 		_body.Clear();
-		_body.Children(
+		List<UIElement> groups =
+		[
 			SettingsUi.Group("wrench", Strings.ConfigModelInfo, SettingsUi.Rows([
 				SettingsUi.Row(Strings.ConfigModelId, Strings.ConfigModelInfoHint, id),
 				SettingsUi.Row(Strings.ConfigName, Strings.ConfigModelNameHint, name),
 				SettingsUi.Row(Strings.ConfigModelApi, Strings.ConfigModelApiHint, api),
 				SettingsUi.Row(Strings.ConfigContext, Strings.ConfigContextHint, context),
 				SettingsUi.Row(Strings.ConfigMaxTokens, Strings.ConfigMaxTokensHint, max),
+				SettingsUi.Row(Strings.ConfigUserAgent, Strings.ConfigModelUserAgentHint, userAgent),
 				reasoning,
 				vision,
 			]), description: $"{providerName} · {(index is null ? Strings.ConfigAddModel : Strings.ConfigEditModel)}"),
 			SettingsUi.Group("sparkles", Strings.ConfigThinkingLevels, SettingsUi.Rows(thinkingRows),
 				description: Strings.ConfigThinkingLevelsHint),
+			SettingsUi.Group("sliders-horizontal", Strings.ConfigCompat, SettingsUi.Rows(compatRows),
+				description: Strings.ConfigModelCompatHint),
 			SettingsUi.Group("chart-column", Strings.ConfigPricing, SettingsUi.Rows([
 				SettingsUi.Row(Strings.ConfigCostInput, null, costInput),
 				SettingsUi.Row(Strings.ConfigCostOutput, null, costOutput),
 				SettingsUi.Row(Strings.ConfigCostCacheRead, null, costRead),
 				SettingsUi.Row(Strings.ConfigCostCacheWrite, null, costWrite),
 			]), description: Strings.ConfigPricingHint),
-			FormFooter());
+		];
+		if (preservedModel.Count > 0)
+		{
+			groups.Insert(1, SettingsUi.Alert($"{Strings.ConfigAdvancedPreserved} {string.Join(", ", preservedModel)}", AppStyles.RoleInfo));
+		}
+		groups.Add(FormFooter());
+		_body.Children(groups.ToArray());
 		_saveForm = () =>
 		{
 			if (!int.TryParse(context.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var contextNumber) ||
@@ -313,7 +954,9 @@ internal sealed partial class ConfigurationView
 				reasoningToggle.IsChecked == true, visionToggle.IsChecked == true,
 				new ModelCostValues(costIn, costOut, costCacheRead, costCacheWrite),
 				api.SelectedIndex <= 0 ? null : apiOptions[api.SelectedIndex],
-				thinkingLevelMap: thinking);
+				thinkingLevelMap: thinking,
+				userAgent: userAgent.Text,
+				compat: CompatValues());
 			Save(next);
 		};
 	}
@@ -353,7 +996,6 @@ internal sealed partial class ConfigurationView
 		var baseUrl = ProviderBaseUrl(provider);
 		var projectAtStart = _project;
 		var resolved = ResolvedModel(provider);
-		var knownHeaders = resolved?.Headers;
 		var knownAuthHeader = resolved?.AuthHeader == true || ConfigurationModels.Flag(entry, "authHeader");
 		Toasts.Show(View, Strings.ConfigFetchingModels);
 		try
@@ -363,17 +1005,8 @@ internal sealed partial class ConfigurationView
 			{
 				var requestUrl = ProviderEnvironment.ExpandBaseUrl(provider, baseUrl, _store.AgentDir);
 				var apiKey = await ConfigurationModels.ProviderApiKeyAsync(entry, provider, _store.AgentDir).ConfigureAwait(false);
-				var headers = ConfigurationModels.ProviderHeaders(entry);
-				if (knownHeaders is { Count: > 0 })
-				{
-					var merged = new Dictionary<string, string>(knownHeaders, StringComparer.OrdinalIgnoreCase);
-					if (headers is not null)
-					{
-						foreach (var (name, value) in headers) merged[name] = value;
-					}
-
-					headers = merged;
-				}
+				// 会话加载后的模型头已是生效结果（供应商 → 模型 → 覆盖）；没有已加载模型时才退回供应商级头。
+				var headers = resolved?.Headers ?? ConfigurationModels.ProviderHeaders(entry);
 
 				return await RemoteModelCatalog.FetchAsync(
 					api, requestUrl, apiKey, headers: headers, authHeader: knownAuthHeader).ConfigureAwait(false);
@@ -396,7 +1029,7 @@ internal sealed partial class ConfigurationView
 			}
 
 			// 端点没声明的能力用内置目录补；只填空字段，实报值优先。
-			var fetchedModels = ConfigurationModels.EnrichRemoteModels(_models?.Invoke() ?? [], provider, result.Models);
+			var fetchedModels = ConfigurationModels.EnrichRemoteModels(KnownCatalog(), provider, result.Models);
 			_remoteModelFetches[provider] = new RemoteModelFetch(
 				fetchedModels, baseUrl, api, projectAtStart, result.SuggestedBaseUrl?.TrimEnd('/'));
 			// 旧版本把输出图像模型写成了聊天模型；端点现在有 architecture 声明，顺手补回 type。
@@ -427,7 +1060,7 @@ internal sealed partial class ConfigurationView
 		var limit = PageSize;
 		var configured = ConfiguredModelIds(provider);
 		// 端点报的模态和实际能力对不上时，把差异摆出来让用户逐条确认，不自动改配置。
-		var suggestions = ConfigurationModels.InputSuggestions(_root, provider, _models?.Invoke() ?? [], fetch.Models);
+		var suggestions = ConfigurationModels.InputSuggestions(_root, provider, KnownCatalog(), fetch.Models);
 		var suggested = suggestions.ToDictionary(static item => item.Id, StringComparer.Ordinal);
 		var matching = new List<RemoteModelInfo>();
 		// 每个已挂到界面上的 chip 都能原地换选中态：点一下不必重建整页 chip。

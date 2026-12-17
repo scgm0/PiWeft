@@ -4249,6 +4249,7 @@ public sealed partial class MainWindow : Window
 		ProjectTrusted = CurrentSession()?.ProjectTrusted ?? _environment?.ProjectTrusted ?? true,
 		ModelCount = _models.Count,
 		Models = _models,
+		CatalogModels = _environment?.Registry.List() ?? [],
 		Tools = [.. CurrentSession()?.Tools.Select(static tool => tool.Name) ?? []],
 		Skills = [.. CurrentSession()?.DiscoveredSkills.Select(static skill => skill.Name) ?? []],
 		Resources = CurrentSession()?.Resources ?? ResourceResolver.Resolve(

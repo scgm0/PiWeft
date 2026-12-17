@@ -357,6 +357,58 @@ public class ModelsFileTests : IDisposable
 	}
 
 	[Fact]
+	public void ProviderLevelModelOverridesDoNotLeakAcrossProviders()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "p1": {
+			      "models": [{ "id": "shared", "name": "P1" }],
+			      "modelOverrides": { "shared": { "name": "P1 override" } }
+			    },
+			    "p2": {
+			      "models": [{ "id": "shared", "name": "P2" }]
+			    }
+			  }
+			}
+			""");
+
+		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir))!;
+		var registry = ModelRegistry.LoadDefault();
+		foreach (var model in ModelsFileLoader.Load(file, null).Models) registry.Add(model);
+
+		Assert.Equal(1, ModelsFileLoader.ApplyOverrides(registry, file, null));
+		Assert.Equal("P1 override", registry.Resolve("p1", "shared")!.Name);
+		Assert.Equal("P2", registry.Resolve("p2", "shared")!.Name);
+	}
+
+	[Fact]
+	public void ProviderLevelModelOverridesAreAppliedWithoutRootOverrides()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "p1": {
+			      "models": [{ "id": "shared", "name": "P1" }],
+			      "modelOverrides": { "shared": { "name": "P1 override" } }
+			    }
+			  }
+			}
+			""");
+
+		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir))!;
+		var registry = ModelRegistry.LoadDefault();
+		var applied = ModelsFileLoader.Load(file, null);
+		Assert.True(applied.OverrideCount > 0);
+		foreach (var model in applied.Models) registry.Add(model);
+
+		Assert.Equal(1, ModelsFileLoader.ApplyOverrides(registry, file, null));
+		Assert.Equal("P1 override", registry.Resolve("p1", "shared")!.Name);
+	}
+
+	[Fact]
 	public void ProviderBaseUrlAppliesToBuiltInModels()
 	{
 		WriteUser("""{"providers":{"anthropic":{"baseUrl":"https://proxy.example.test/v1"}}}""");

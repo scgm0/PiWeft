@@ -1,5 +1,7 @@
+using System.Collections.Frozen;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
+using PiWeft.Ai.Auth;
 using PiWeft.Ai.Providers;
 using PiWeft.Ai.Providers.OpenDesign;
 using PiWeft.Cli;
@@ -12,12 +14,188 @@ public static class ConfigurationModels
 {
 	public static void ValidateId(string id)
 	{
-		if (string.IsNullOrWhiteSpace(id) || id.Length > 256 || id.Any(char.IsControl)) throw new ArgumentException(Strings.ConfigNameRequired);
+		if (string.IsNullOrWhiteSpace(id) || id.Length > 256 || HasControl(id)) throw new ArgumentException(Strings.ConfigNameRequired);
 	}
 
-	public static JsonObject UpsertProvider(JsonObject source, string? oldName, string name, string baseUrl, string api, string? key)
+	private static bool HasControl(ReadOnlySpan<char> value)
+	{
+		foreach (var ch in value)
+		{
+			if (char.IsControl(ch)) return true;
+		}
+
+		return false;
+	}
+
+	/// 界面管理的 compat 布尔键；顺序即表单显示顺序。未写入的键交给运行时判定。
+	public static readonly string[] CompatKeys =
+	[
+		"forceAdaptiveThinking",
+		"supportsTemperature",
+		"supportsReasoningEffort",
+		"supportsDeveloperRole",
+		"requiresReasoningContentOnAssistantMessages",
+		"supportsStrictMode",
+		"supportsStore",
+	];
+
+	private static readonly FrozenSet<string> ManagedCompatKeys = [with(StringComparer.Ordinal), .. CompatKeys];
+
+	/// 读一个 compat 布尔开关；缺失或不是布尔时返回 null（交给运行时判定）。
+	public static bool? CompatFlag(JsonNode? owner, string key) =>
+		owner?["compat"]?[key] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : null;
+
+	/// 读全部界面管理的 compat 键；未写入的键为 null。
+	public static Dictionary<string, bool?> ReadCompat(JsonNode? owner)
+	{
+		var compat = owner?["compat"] as JsonObject;
+		Dictionary<string, bool?> values = [with(CompatKeys.Length, StringComparer.Ordinal)];
+		foreach (var key in CompatKeys)
+		{
+			values[key] = compat?[key] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : null;
+		}
+
+		return values;
+	}
+
+	/// 写界面管理的 compat 键：null 删除（跟随默认），true/false 显式写入；未知键原样保留。
+	public static void ApplyCompat(JsonObject owner, IReadOnlyDictionary<string, bool?> compat)
+	{
+		foreach (var (key, value) in compat)
+		{
+			if (!ManagedCompatKeys.Contains(key)) continue;
+			if (value is null)
+			{
+				if (owner["compat"] is not JsonObject existing) continue;
+				existing.Remove(key);
+				if (existing.Count == 0) owner.Remove("compat");
+				continue;
+			}
+
+			if (owner["compat"] is not JsonObject target)
+			{
+				target = new JsonObject();
+				owner["compat"] = target;
+			}
+
+			target[key] = value.Value;
+		}
+	}
+
+	/// 读 headers 里的某个头（大小写不敏感）；不存在或不是字符串时返回空串。
+	public static string Header(JsonNode? owner, string name)
+	{
+		if (owner?["headers"] is not JsonObject headers) return string.Empty;
+		foreach (var (key, value) in headers)
+		{
+			if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase) &&
+				value is JsonValue node && node.TryGetValue<string>(out var text))
+			{
+				return text;
+			}
+		}
+
+		return string.Empty;
+	}
+
+	/// 写一个请求头：空值删除该头；headers 为空时删键；同名头先移除再写入（覆盖语义）。
+	public static void SetHeader(JsonObject owner, string name, string value)
+	{
+		var headers = owner["headers"] as JsonObject;
+		List<string>? matches = null;
+		if (headers is not null)
+		{
+			foreach (var (key, _) in headers)
+			{
+				if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) continue;
+				matches ??= [with(capacity: 2)];
+				matches.Add(key);
+			}
+		}
+
+		if (string.IsNullOrWhiteSpace(value))
+		{
+			if (headers is null || matches is null) return;
+			foreach (var key in matches) headers.Remove(key);
+			if (headers.Count == 0) owner.Remove("headers");
+			return;
+		}
+
+		if (headers is null)
+		{
+			headers = new JsonObject();
+			owner["headers"] = headers;
+		}
+
+		if (matches is not null)
+		{
+			foreach (var key in matches) headers.Remove(key);
+		}
+
+		headers[name] = value.Trim();
+	}
+
+	/// 供应商级 User-Agent（headers 里的 User-Agent；没写就是空串，由运行时决定）。
+	public static string ProviderUserAgent(JsonNode? provider) => Header(provider, "User-Agent");
+
+	/// 逐模型 User-Agent 覆盖（provider.modelOverrides[modelId].headers）。
+	public static string ModelUserAgent(JsonNode? provider, string modelId) =>
+		modelId.Length == 0 ? string.Empty : Header(provider?["modelOverrides"]?[modelId], "User-Agent");
+
+	/// 写/清除逐模型 User-Agent 覆盖；保留 modelOverrides 里的其它字段，清空后不留空对象。
+	public static void SetModelUserAgent(JsonObject provider, string modelId, string value)
+	{
+		if (modelId.Length == 0) return;
+		if (string.IsNullOrWhiteSpace(value))
+		{
+			if (provider["modelOverrides"]?[modelId] is not JsonObject existing) return;
+			SetHeader(existing, "User-Agent", string.Empty);
+			TryPruneModelOverride(provider, modelId);
+			return;
+		}
+
+		if (provider["modelOverrides"] is not JsonObject overrides)
+		{
+			overrides = new JsonObject();
+			provider["modelOverrides"] = overrides;
+		}
+
+		if (overrides[modelId] is not JsonObject entry)
+		{
+			entry = new JsonObject();
+			overrides[modelId] = entry;
+		}
+
+		SetHeader(entry, "User-Agent", value);
+	}
+
+	private static void TryPruneModelOverride(JsonObject provider, string modelId)
+	{
+		if (provider["modelOverrides"] is not JsonObject overrides) return;
+		if (overrides[modelId] is JsonObject entry && entry.Count == 0) overrides.Remove(modelId);
+		if (overrides.Count == 0) provider.Remove("modelOverrides");
+	}
+
+	/// 配置本身是否带内联 apiKey（不含 auth.json / 环境变量）。
+	public static bool HasInlineKey(JsonNode? provider) => Text(provider, "apiKey").Trim().Length > 0;
+
+	/// auth.json 里明文 api_key 的摘要（长度、末 4 位），供表单提示「留空沿用」；
+	/// 命令型与模板变量拿不到实际值，此时返回 null 不下断言。
+	public static (int Length, string Tail)? AuthKeyHint(AuthStore.StoredApiKey? stored)
+	{
+		if (stored is not { HasKey: true, Key: { } key }) return null;
+		if (stored.IsCommand || stored.IsTemplate) return null;
+		return (key.Length, key.Length <= 4 ? key : key[^4..]);
+	}
+
+	/// auth.json 条目是否已为该供应商配置凭据（含命令、模板、环境变量与外部凭据标记）。
+	public static bool HasStoredKey(AuthStore.StoredApiKey? stored) => stored is { IsConfigured: true };
+
+	public static JsonObject UpsertProvider(JsonObject source, string? oldName, string name, string baseUrl, string api, string? key,
+		string? userAgent = null, IReadOnlyDictionary<string, bool?>? compat = null)
 	{
 		ValidateId(name);
+		if (userAgent is not null && HasControl(userAgent)) throw new ArgumentException(Strings.ConfigUserAgentInvalid);
 		// 旧配置里的 api 可能已不在当前列表；只要没改动就允许原样保存，避免编辑别的字段时被拒。
 		var existingApi = oldName is not null ? Text(source["providers"]?[oldName], "api") : null;
 		if (!CliEnvironment.SupportsProviderApi(api) && !string.Equals(api, existingApi, StringComparison.Ordinal))
@@ -31,30 +209,47 @@ public static class ConfigurationModels
 		var providers = root["providers"] as JsonObject ?? new JsonObject();
 		if (root["providers"] is null) root["providers"] = providers;
 		if (oldName != name && providers.ContainsKey(name)) throw new ArgumentException(Strings.ConfigNameExists);
-		var provider = oldName is not null && providers[oldName] is JsonObject existing ? existing.DeepClone().AsObject() : new JsonObject();
+		var provider = oldName is not null && providers[oldName] is JsonObject existing ? existing : new JsonObject();
 		provider["baseUrl"] = baseUrl.Trim();
 		provider["api"] = api;
 		if (!string.IsNullOrEmpty(key)) provider["apiKey"] = key;
+		if (userAgent is not null) SetHeader(provider, "User-Agent", userAgent);
+		if (compat is not null) ApplyCompat(provider, compat);
 		provider["models"] ??= new JsonArray();
-		if (oldName is not null && oldName != name) providers.Remove(oldName);
-		providers[name] = provider;
+		if (oldName is null)
+		{
+			providers[name] = provider;
+		}
+		else if (oldName != name)
+		{
+			providers.Remove(oldName);
+			providers[name] = provider;
+		}
+
 		return root;
 	}
 
 	/// <summary>新增或替换供应商下的一个模型条目；未识别的字段原样保留。</summary>
-	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null, string? api = null, IReadOnlyDictionary<string, string?>? thinkingLevelMap = null)
+	public static JsonObject UpsertModel(JsonObject source, string provider, int? index, string id, string name, int context, int maxTokens, bool reasoning, bool image, ModelCostValues? cost = null, string? api = null, IReadOnlyDictionary<string, string?>? thinkingLevelMap = null, string? userAgent = null, IReadOnlyDictionary<string, bool?>? compat = null)
 	{
 		ValidateId(id);
+		var modelId = id.Trim();
 		if (context <= 0 || maxTokens <= 0 || maxTokens > context) throw new ArgumentException(Strings.ConfigPositiveNumber);
+		if (userAgent is not null && HasControl(userAgent)) throw new ArgumentException(Strings.ConfigUserAgentInvalid);
 		var root = source.DeepClone().AsObject();
 		var entry = root["providers"]?[provider] as JsonObject ?? throw new ArgumentException(Strings.ConfigNameRequired);
 		var models = entry["models"] as JsonArray ?? new JsonArray();
 		if (entry["models"] is null) entry["models"] = models;
 		if (index is { } at && (at < 0 || at >= models.Count)) throw new ArgumentException(Strings.ConfigModelIdRequired);
-		if (models.Where((_, at) => at != index).Any(model => Text(model, "id") == id)) throw new ArgumentException(Strings.ConfigNameExists);
-		var model = index is { } position && models[position] is JsonObject existing ? existing.DeepClone().AsObject() : new JsonObject();
-		model["id"] = id.Trim();
-		model["name"] = string.IsNullOrWhiteSpace(name) ? id.Trim() : name.Trim();
+		for (var slot = 0; slot < models.Count; slot++)
+		{
+			if (index is { } current && slot == current) continue;
+			if (Text(models[slot], "id") == modelId) throw new ArgumentException(Strings.ConfigNameExists);
+		}
+		var previousId = index is { } previous && models[previous] is JsonObject oldModel ? Text(oldModel, "id") : string.Empty;
+		var model = index is { } position && models[position] is JsonObject existing ? existing : new JsonObject();
+		model["id"] = modelId;
+		model["name"] = string.IsNullOrWhiteSpace(name) ? modelId : name.Trim();
 		// 空值删键即继承供应商的 api；写空串会让 ModelsFileLoader 当成显式空协议。
 		if (string.IsNullOrWhiteSpace(api)) model.Remove("api");
 		else model["api"] = api.Trim();
@@ -94,19 +289,126 @@ public static class ConfigurationModels
 				throw new ArgumentException(Strings.ConfigCostInvalid);
 			}
 
-			// 只有表单确实提供了价格才写入，避免把已有 cost 覆盖成 0。
-			model["cost"] = new JsonObject
-			{
-				["input"] = values.Input,
-				["output"] = values.Output,
-				["cacheRead"] = values.CacheRead,
-				["cacheWrite"] = values.CacheWrite,
-			};
+			// 只有表单确实提供了价格才写入，避免把已有 cost 覆盖成 0；
+			// 在已有 cost 上只改四项，tiers 等未建模字段原样保留。
+			var costNode = model["cost"] as JsonObject ?? new JsonObject();
+			costNode["input"] = values.Input;
+			costNode["output"] = values.Output;
+			costNode["cacheRead"] = values.CacheRead;
+			costNode["cacheWrite"] = values.CacheWrite;
+			model["cost"] = costNode;
 		}
 
-		if (index is { } replace) models[replace] = model;
-		else models.Add((JsonNode)model);
+		if (compat is not null) ApplyCompat(model, compat);
+		if (index is { } replace)
+		{
+			if (!ReferenceEquals(models[replace], model)) models[replace] = model;
+		}
+		else
+		{
+			models.Add((JsonNode)model);
+		}
+		// 改 ID 时把逐模型覆盖（modelOverrides）跟过去，否则用户配的 UA/兼容覆盖静默丢失。
+		if (previousId.Length > 0 && !string.Equals(previousId, modelId, StringComparison.Ordinal))
+		{
+			MoveModelOverride(entry, previousId, modelId);
+		}
+		if (userAgent is not null) SetModelUserAgent(entry, modelId, userAgent);
 		return root;
+	}
+
+	/// 把模型挪一格（delta = -1 上移 / +1 下移）；越界时原样返回。
+	public static JsonObject MoveModel(JsonObject source, string provider, int index, int delta)
+	{
+		if (delta == 0) return source;
+		var sourceEntry = source["providers"]?[provider] as JsonObject ?? throw new ArgumentException(Strings.ConfigNameRequired);
+		if (sourceEntry["models"] is not JsonArray sourceModels || index < 0 || index >= sourceModels.Count) throw new ArgumentException(Strings.ConfigModelIdRequired);
+		var target = index + delta;
+		if (target < 0 || target >= sourceModels.Count) return source;
+		var root = source.DeepClone().AsObject();
+		var models = root["providers"]![provider]!["models"]!.AsArray();
+		var node = models[index]!;
+		models.RemoveAt(index);
+		models.Insert(target, node);
+		return root;
+	}
+
+	/// 复制一个模型条目：新 ID 用 -copy 后缀避开重名；名称与 ID 相同时一起改，逐模型覆盖也一并复制。
+	public static JsonObject DuplicateModel(JsonObject source, string provider, int index)
+	{
+		var sourceEntry = source["providers"]?[provider] as JsonObject ?? throw new ArgumentException(Strings.ConfigNameRequired);
+		if (sourceEntry["models"] is not JsonArray sourceModels || index < 0 || index >= sourceModels.Count || sourceModels[index] is not JsonObject original)
+			throw new ArgumentException(Strings.ConfigModelIdRequired);
+		var root = source.DeepClone().AsObject();
+		var entry = root["providers"]![provider]!.AsObject();
+		var models = entry["models"]!.AsArray();
+		var clone = original.DeepClone().AsObject();
+		var baseId = Text(clone, "id");
+		if (baseId.Length == 0) baseId = "model";
+		HashSet<string> taken = [with(StringComparer.Ordinal)];
+		foreach (var model in models)
+		{
+			if (model is JsonObject existingModel) taken.Add(Text(existingModel, "id"));
+		}
+		var id = baseId + "-copy";
+		for (var suffix = 2; taken.Contains(id); suffix++) id = $"{baseId}-copy-{suffix}";
+		clone["id"] = id;
+		if (string.Equals(Text(clone, "name"), baseId, StringComparison.Ordinal)) clone["name"] = id;
+		models.Insert(index + 1, clone);
+		if (entry["modelOverrides"] is JsonObject overrides && overrides[baseId] is JsonObject overrideNode)
+		{
+			overrides[id] = overrideNode.DeepClone();
+		}
+
+		return root;
+	}
+
+	/// 按索引批量删除模型，并清掉对应的逐模型覆盖。
+	public static JsonObject RemoveModels(JsonObject source, string provider, IReadOnlyCollection<int> indexes)
+	{
+		var sourceEntry = source["providers"]?[provider] as JsonObject ?? throw new ArgumentException(Strings.ConfigNameRequired);
+		if (indexes.Count == 0 || sourceEntry["models"] is not JsonArray sourceModels) return source;
+		var count = sourceModels.Count;
+		var anyValid = false;
+		foreach (var index in indexes)
+		{
+			if (index >= 0 && index < count) { anyValid = true; break; }
+		}
+		if (!anyValid) return source;
+
+		var root = source.DeepClone().AsObject();
+		var entry = root["providers"]![provider]!.AsObject();
+		var models = entry["models"]!.AsArray();
+		List<int> positions = [with(capacity: indexes.Count), .. indexes];
+		positions.Sort();
+		HashSet<string> removed = [with(StringComparer.Ordinal)];
+		var last = int.MaxValue;
+		for (var at = positions.Count - 1; at >= 0; at--)
+		{
+			var index = positions[at];
+			if (index == last) continue;
+			last = index;
+			if (index < 0 || index >= count) continue;
+			if (Text(models[index], "id") is { Length: > 0 } id) removed.Add(id);
+			models.RemoveAt(index);
+		}
+
+		if (removed.Count > 0 && entry["modelOverrides"] is JsonObject overrides)
+		{
+			foreach (var id in removed) overrides.Remove(id);
+			if (overrides.Count == 0) entry.Remove("modelOverrides");
+		}
+
+		return root;
+	}
+
+	private static void MoveModelOverride(JsonObject provider, string oldId, string newId)
+	{
+		if (provider["modelOverrides"] is not JsonObject overrides) return;
+		if (oldId.Length == 0 || !overrides.TryGetPropertyValue(oldId, out var node) || node is null) return;
+		overrides.Remove(oldId);
+		if (!overrides.ContainsKey(newId)) overrides[newId] = node;
+		if (overrides.Count == 0) provider.Remove("modelOverrides");
 	}
 
 	/// 把远程目录合并进供应商：已存在的 id 跳过，新条目带上端点实报的参数；
@@ -121,31 +423,41 @@ public static class ConfigurationModels
 		IReadOnlySet<string>? imageInput = null)
 	{
 		ValidateId(provider);
-		var root = source.DeepClone().AsObject();
-		var entry = root["providers"]?[provider] as JsonObject ?? throw new ArgumentException(Strings.ConfigNameRequired);
-
-		var nodes = new List<JsonNode?>(entry["models"] is JsonArray existing ? existing.Count : 0);
-		var known = new HashSet<string>(StringComparer.Ordinal);
-		if (entry["models"] is JsonArray current)
+		if (source["providers"]?[provider] is not JsonObject sourceEntry)
 		{
-			foreach (var model in current)
+			throw new ArgumentException(Strings.ConfigNameRequired);
+		}
+
+		var known = new HashSet<string>(StringComparer.Ordinal);
+		if (sourceEntry["models"] is JsonArray existing)
+		{
+			foreach (var model in existing)
 			{
-				nodes.Add(model?.DeepClone());
-				if (Text(model, "id") is { Length: > 0 } id)
-				{
-					known.Add(id);
-				}
+				if (Text(model, "id") is { Length: > 0 } id) known.Add(id);
 			}
 		}
 
-		var added = 0;
+		var pending = new List<RemoteModelInfo>(models.Count);
 		foreach (var model in models)
 		{
-			if (model.Id.Length == 0 || !known.Add(model.Id))
-			{
-				continue;
-			}
+			if (model.Id.Length > 0 && known.Add(model.Id)) pending.Add(model);
+		}
+		if (pending.Count == 0)
+		{
+			return (source, 0);
+		}
 
+		var root = source.DeepClone().AsObject();
+		var entry = root["providers"]![provider]!.AsObject();
+		var target = entry["models"] as JsonArray;
+		if (target is null)
+		{
+			target = new JsonArray();
+			entry["models"] = target;
+		}
+		var providerIsImage = Text(entry, "api") is OpenDesignImagesProvider.ApiId;
+		foreach (var model in pending)
+		{
 			var context = model.ContextWindow is > 0 ? model.ContextWindow.Value : contextWindow;
 			var output = model.MaxTokens is > 0 ? model.MaxTokens.Value : maxTokens;
 			if (output > context)
@@ -167,7 +479,11 @@ public static class ConfigurationModels
 			{
 				node["api"] = model.Api.Trim();
 			}
-			if (model.Type is ModelType.Image or ModelType.Classifier)
+			if (providerIsImage)
+			{
+				node["type"] = "image";
+			}
+			else if (model.Type is ModelType.Image or ModelType.Classifier)
 			{
 				node["type"] = model.Type == ModelType.Image ? "image" : "classifier";
 			}
@@ -177,12 +493,10 @@ public static class ConfigurationModels
 					new KeyValuePair<string, JsonNode?>(pair.Key, pair.Value is null ? null : JsonValue.Create(pair.Value))));
 			}
 
-			nodes.Add(node);
-			added++;
+			target.Add((JsonNode)node);
 		}
 
-		entry["models"] = new JsonArray([.. nodes]);
-		return (root, added);
+		return (root, pending.Count);
 	}
 
 	// 端点声明的输入模态优先；只有用户勾选了「这条其实能读图」才补 image，且只增不减。
@@ -374,9 +688,9 @@ public static class ConfigurationModels
 		}
 
 		var updated = 0;
-		foreach (var node in models.OfType<JsonObject>())
+		foreach (var node in models)
 		{
-			if (Text(node, "id") is { Length: > 0 } id && ids.Contains(id) && !HasImageInput(node["input"]))
+			if (node is JsonObject entry && Text(entry, "id") is { Length: > 0 } id && ids.Contains(id) && !HasImageInput(entry["input"]))
 			{
 				updated++;
 			}
@@ -388,33 +702,32 @@ public static class ConfigurationModels
 		}
 
 		var root = source.DeepClone().AsObject();
-		foreach (var node in root["providers"]![provider]!["models"]!.AsArray().OfType<JsonObject>())
+		foreach (var node in root["providers"]![provider]!["models"]!.AsArray())
 		{
-			if (Text(node, "id") is { Length: > 0 } id && ids.Contains(id) && !HasImageInput(node["input"]))
+			if (node is JsonObject entry && Text(entry, "id") is { Length: > 0 } id && ids.Contains(id) && !HasImageInput(entry["input"]))
 			{
-				node["input"] = new JsonArray("text", "image");
+				entry["input"] = new JsonArray("text", "image");
 			}
 		}
 
 		return (root, updated);
 	}
 
-	private static bool HasImageInput(JsonNode? node) =>
+	internal static bool HasImageInput(JsonNode? node) =>
 		node is JsonArray array && array.Any(static item =>
 			item is JsonValue value && value.TryGetValue<string>(out var text) && text == "image");
 
 	/// 修正旧版本拉取留下的缺省类型：端点已声明为图像模型、配置里没有 type 的条目补上 image。
-	/// 只动没有 type 的旧条目；用户显式写成 chat/classifier 的不覆盖。
+	/// 只动没有 type 的旧条目；用户显式写成 chat/classifier 的不覆盖；显式 image 缺 api/input 也补齐。
 	public static (JsonObject Root, int Repaired) RepairFetchedImageModels(
 		JsonObject source,
 		string provider,
 		IReadOnlyList<RemoteModelInfo> fetched)
 	{
 		ValidateId(provider);
-		var root = source.DeepClone().AsObject();
-		if (root["providers"]?[provider]?["models"] is not JsonArray models)
+		if (fetched.Count == 0 || source["providers"]?[provider]?["models"] is not JsonArray sourceModels)
 		{
-			return (root, 0);
+			return (source, 0);
 		}
 
 		var byId = new Dictionary<string, RemoteModelInfo>(StringComparer.Ordinal);
@@ -425,15 +738,35 @@ public static class ConfigurationModels
 				byId[model.Id] = model;
 			}
 		}
-
-		var repaired = 0;
-		foreach (var node in models.OfType<JsonObject>())
+		if (byId.Count == 0)
 		{
-			var id = Text(node, "id");
+			return (source, 0);
+		}
+
+		var needsRepair = false;
+		foreach (var node in sourceModels)
+		{
+			if (node is JsonObject entry && NeedsImageRepair(entry, byId))
+			{
+				needsRepair = true;
+				break;
+			}
+		}
+		if (!needsRepair)
+		{
+			return (source, 0);
+		}
+
+		var root = source.DeepClone().AsObject();
+		var repaired = 0;
+		foreach (var node in root["providers"]![provider]!["models"]!.AsArray())
+		{
+			if (node is not JsonObject entry) continue;
+			var id = Text(entry, "id");
 			if (id is null || !byId.TryGetValue(id, out var fetchedModel)) continue;
 			// 有字符串 type 就视为用户/新版配置：显式 chat/classifier 不碰；
 			// 显式 image 仍要补 api/input，这类条目是上一版拉取留下的。
-			var declared = node["type"] is JsonValue existing && existing.TryGetValue<string>(out var text) && text.Length > 0
+			var declared = entry["type"] is JsonValue existing && existing.TryGetValue<string>(out var text) && text.Length > 0
 				? text
 				: null;
 			if (declared is not null && !string.Equals(declared, "image", StringComparison.Ordinal))
@@ -441,25 +774,41 @@ public static class ConfigurationModels
 				continue;
 			}
 
+			var changed = false;
 			if (declared is null)
 			{
-				node["type"] = "image";
-				repaired++;
+				entry["type"] = "image";
+				changed = true;
 			}
-
 			// 旧条目也可能没有模型级 api，继续继承 provider 的聊天协议；端点/目录能确定时补上。
-			if (fetchedModel.Api is { Length: > 0 } api && string.IsNullOrWhiteSpace(Text(node, "api")))
+			if (fetchedModel.Api is { Length: > 0 } api && string.IsNullOrWhiteSpace(Text(entry, "api")))
 			{
-				node["api"] = api;
+				entry["api"] = api;
+				changed = true;
 			}
 			// 旧条目默认只写了 text；端点声明了图片输入时一并补上，否则图像生成收不到参考图。
-			if (fetchedModel.Input is { Count: > 0 } input && IsLegacyTextInput(node["input"]))
+			if (fetchedModel.Input is { Count: > 0 } input && IsLegacyTextInput(entry["input"]))
 			{
-				node["input"] = new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))]);
+				entry["input"] = new JsonArray([.. input.Select(static value => (JsonNode?)JsonValue.Create(value))]);
+				changed = true;
 			}
+			if (changed) repaired++;
 		}
 
 		return (root, repaired);
+	}
+
+	private static bool NeedsImageRepair(JsonObject entry, Dictionary<string, RemoteModelInfo> byId)
+	{
+		var id = Text(entry, "id");
+		if (id is null || !byId.TryGetValue(id, out var fetchedModel)) return false;
+		var declared = entry["type"] is JsonValue existing && existing.TryGetValue<string>(out var text) && text.Length > 0
+			? text
+			: null;
+		if (declared is not null && !string.Equals(declared, "image", StringComparison.Ordinal)) return false;
+		if (declared is null) return true;
+		if (fetchedModel.Api is { Length: > 0 } && string.IsNullOrWhiteSpace(Text(entry, "api"))) return true;
+		return fetchedModel.Input is { Count: > 0 } && IsLegacyTextInput(entry["input"]);
 	}
 
 	private static bool IsLegacyTextInput(JsonNode? node) =>

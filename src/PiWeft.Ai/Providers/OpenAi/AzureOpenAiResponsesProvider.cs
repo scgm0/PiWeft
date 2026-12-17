@@ -181,27 +181,8 @@ public sealed class AzureOpenAiResponsesProvider : IApiProvider
 		// Azure 用 api-key 头鉴权，不用 bearer 令牌。
 		request.Headers.TryAddWithoutValidation("api-key", apiKey);
 
-		if (model.Headers is { Count: > 0 } modelHeaders)
-		{
-			foreach (var (name, value) in modelHeaders)
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
-
-		if (options.Headers is { Count: > 0 } extra)
-		{
-			foreach (var (name, value) in extra)
-			{
-				if (value is null)
-				{
-					request.Headers.Remove(name);
-					continue;
-				}
-
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
+		ProviderHttp.ApplyHeaders(request, model.Headers);
+		ProviderHttp.ApplyNullableHeaders(request, options.Headers);
 
 		ProviderAuthHeader.Apply(model, apiKey, request);
 		return request;

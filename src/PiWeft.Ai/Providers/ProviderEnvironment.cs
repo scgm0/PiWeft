@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Net;
@@ -23,6 +24,31 @@ internal static class SharedHttpClient
 
 internal static class ProviderHttp
 {
+	/// 应用自定义请求头：同名头先移除再写入，语义是覆盖默认头。
+	/// 直接 TryAddWithoutValidation 会追加成多值，User-Agent 这类按单值解析的头会被改坏。
+	public static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
+	{
+		if (headers is null) return;
+		foreach (var (name, value) in headers)
+		{
+			if (string.IsNullOrWhiteSpace(name)) continue;
+			request.Headers.Remove(name);
+			request.Headers.TryAddWithoutValidation(name, value);
+		}
+	}
+
+	/// 同 <see cref="ApplyHeaders"/>；null 值表示显式移除该头。
+	public static void ApplyNullableHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string?>? headers)
+	{
+		if (headers is null) return;
+		foreach (var (name, value) in headers)
+		{
+			if (string.IsNullOrWhiteSpace(name)) continue;
+			request.Headers.Remove(name);
+			if (value is not null) request.Headers.TryAddWithoutValidation(name, value);
+		}
+	}
+
 	/// 读取响应体，按 <see cref="StreamOptions.IdleTimeoutMs"/> 包一层空闲超时。
 	/// provider 的流式读取统一走这里：直接 <c>ReadAsStreamAsync</c>，供应商挂住连接时整轮会无限等待。
 	public static async Task<Stream> ReadBodyAsync(
@@ -55,19 +81,26 @@ internal static class ProviderHttp
 
 		await using var stream = raw;
 		using var buffer = new MemoryStream();
-		var chunk = new byte[16 * 1024];
-		while (buffer.Length < MaxErrorBodyBytes)
+		var chunk = ArrayPool<byte>.Shared.Rent(16 * 1024);
+		try
 		{
-			cancellationToken.ThrowIfCancellationRequested();
-			var count = await stream
-				.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, MaxErrorBodyBytes - (int)buffer.Length)), cancellationToken)
-				.ConfigureAwait(false);
-			if (count == 0)
+			while (buffer.Length < MaxErrorBodyBytes)
 			{
-				break;
-			}
+				cancellationToken.ThrowIfCancellationRequested();
+				var count = await stream
+					.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, MaxErrorBodyBytes - (int)buffer.Length)), cancellationToken)
+					.ConfigureAwait(false);
+				if (count == 0)
+				{
+					break;
+				}
 
-			buffer.Write(chunk, 0, count);
+				buffer.Write(chunk, 0, count);
+			}
+		}
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(chunk);
 		}
 
 		var length = (int)buffer.Length;
@@ -306,26 +339,28 @@ public static partial class ProviderEnvironment
 	private static Task<Auth.OAuthCredential?> RefreshProviderAsync(
 		string provider,
 		Auth.OAuthCredential credential,
+		string? agentDir,
 		CancellationToken cancellationToken) =>
 		provider switch
 		{
-			Auth.AnthropicOAuth.ProviderKey => Auth.AnthropicOAuth.RefreshAsync(credential, cancellationToken),
-			Auth.XaiOAuth.ProviderKey => Auth.XaiOAuth.RefreshAsync(credential, cancellationToken),
-			Auth.KimiOAuth.ProviderKey => Auth.KimiOAuth.RefreshAsync(credential, cancellationToken),
-			Auth.OpenAiChatGptOAuth.ProviderKey => Auth.OpenAiChatGptOAuth.RefreshAsync(credential, cancellationToken: cancellationToken),
-			Auth.GitHubCopilotOAuth.ProviderKey => Auth.GitHubCopilotOAuth.RefreshAsync(credential, cancellationToken: cancellationToken),
-			Auth.MetaOAuth.ProviderKey => Auth.MetaOAuth.RefreshAsync(credential, cancellationToken: cancellationToken),
-			Auth.RadiusOAuth.ProviderKey => Auth.RadiusOAuth.RefreshAsync(credential, cancellationToken: cancellationToken),
+			Auth.AnthropicOAuth.ProviderKey => Auth.AnthropicOAuth.RefreshAsync(credential, cancellationToken, agentDir),
+			Auth.XaiOAuth.ProviderKey => Auth.XaiOAuth.RefreshAsync(credential, cancellationToken, agentDir),
+			Auth.KimiOAuth.ProviderKey => Auth.KimiOAuth.RefreshAsync(credential, cancellationToken, agentDir),
+			Auth.OpenAiChatGptOAuth.ProviderKey => Auth.OpenAiChatGptOAuth.RefreshAsync(credential, agentDir, cancellationToken),
+			Auth.GitHubCopilotOAuth.ProviderKey => Auth.GitHubCopilotOAuth.RefreshAsync(credential, agentDir, cancellationToken),
+			Auth.MetaOAuth.ProviderKey => Auth.MetaOAuth.RefreshAsync(credential, agentDir, cancellationToken),
+			Auth.RadiusOAuth.ProviderKey => Auth.RadiusOAuth.RefreshAsync(credential, agentDir, cancellationToken),
 			_ => Task.FromResult<Auth.OAuthCredential?>(null),
 		};
 
 	private static Task<Auth.OAuthCredential?> RefreshOAuthAsync(
 		string provider,
 		Auth.OAuthCredential credential,
+		string? agentDir,
 		CancellationToken cancellationToken)
 	{
 		// 退出时要等这次刷新写完 auth.json（见 CredentialWrites），这里在发起处注册。
-		var task = RefreshOAuthCoreAsync(provider, credential, cancellationToken);
+		var task = RefreshOAuthCoreAsync(provider, credential, agentDir, cancellationToken);
 		Auth.CredentialWrites.Track(task);
 		return task;
 	}
@@ -333,6 +368,7 @@ public static partial class ProviderEnvironment
 	private static async Task<Auth.OAuthCredential?> RefreshOAuthCoreAsync(
 		string provider,
 		Auth.OAuthCredential credential,
+		string? agentDir,
 		CancellationToken cancellationToken)
 	{
 		var gate = OAuthRefreshGates.GetOrAdd(provider, static _ => new SemaphoreSlim(1, 1));
@@ -343,7 +379,7 @@ public static partial class ProviderEnvironment
 
 			// 等锁期间可能已被别的请求刷新：重新读盘，未过期就直接用。
 			var current = await Auth.OAuthStore
-				.ReadAsync(provider, agentDir: null, cancellationToken)
+				.ReadAsync(provider, agentDir, cancellationToken)
 				.ConfigureAwait(false);
 			if (current is { } refreshed && refreshed.ExpiresAt > DateTimeOffset.UtcNow)
 			{
@@ -353,7 +389,7 @@ public static partial class ProviderEnvironment
 			var toRefresh = current ?? credential;
 			// 刷新开始后不跟随请求取消：供应商可能已轮换 refresh token，中途取消会丢掉新令牌。
 			// 网络等待由各家 HttpClient 的 30 秒超时兜底。
-			return await RefreshProviderAsync(provider, toRefresh, CancellationToken.None).ConfigureAwait(false);
+			return await RefreshProviderAsync(provider, toRefresh, agentDir, CancellationToken.None).ConfigureAwait(false);
 		}
 		catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException or Auth.CodexAuthException)
 		{
@@ -443,7 +479,7 @@ public static partial class ProviderEnvironment
 		{
 			if (oauth.ExpiresAt <= DateTimeOffset.UtcNow && oauth.Refresh.Length > 0)
 			{
-				var refreshed = await RefreshOAuthAsync(provider, oauth, cancellationToken).ConfigureAwait(false);
+				var refreshed = await RefreshOAuthAsync(provider, oauth, agentDir, cancellationToken).ConfigureAwait(false);
 				if (refreshed is { Access.Length: > 0 } updated)
 				{
 					return updated.Access;

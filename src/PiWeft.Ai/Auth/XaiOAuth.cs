@@ -86,7 +86,8 @@ public static class XaiOAuth
 
 	public static async Task<OAuthCredential?> RefreshAsync(
 		OAuthCredential credential,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		string? agentDir = null)
 	{
 		if (credential.Refresh.Length == 0)
 		{
@@ -112,7 +113,7 @@ public static class XaiOAuth
 			}
 
 			var token = ParseToken(JsonNode.Parse(body) as JsonObject, credential);
-			OAuthStore.Save(ProviderKey, token);
+			OAuthStore.Save(ProviderKey, token, agentDir);
 			return token;
 		}
 		catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException)

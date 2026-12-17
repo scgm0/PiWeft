@@ -154,19 +154,7 @@ public sealed class BedrockConverseProvider : IApiProvider
 			request.Headers.TryAddWithoutValidation("x-amz-security-token", token);
 		}
 
-		if (options.Headers is { Count: > 0 } extra)
-		{
-			foreach (var (name, value) in extra)
-			{
-				if (value is null)
-				{
-					request.Headers.Remove(name);
-					continue;
-				}
-
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
+		ProviderHttp.ApplyNullableHeaders(request, options.Headers);
 
 		return request;
 	}

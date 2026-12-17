@@ -51,6 +51,204 @@ public sealed class ConfigurationViewTests : IDisposable
 	}
 
 	[Fact]
+	public void ProviderFormSavesUserAgentAndCompat()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		view.EditProvider(null);
+		var fields = Find<TextBox>(view.View).ToArray();
+		fields[0].Text = "local";
+		fields[1].Text = "http://localhost:8080/v1";
+		Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigUserAgent)
+			.Text = "CustomUA/1.0";
+		var combos = Find<ComboBox>(view.View)
+			.ToDictionary(combo => AutomationProperties.GetName(combo));
+		combos[Strings.ConfigCompatDeveloperRole].SelectedIndex = 2;
+		combos[Strings.ConfigCompatStore].SelectedIndex = 1;
+		view.SaveDraft();
+
+		var provider = Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!.AsObject();
+		Assert.Equal("CustomUA/1.0", provider["headers"]!["User-Agent"]!.GetValue<string>());
+		var compat = provider["compat"]!.AsObject();
+		Assert.False(compat["supportsDeveloperRole"]!.GetValue<bool>());
+		Assert.True(compat["supportsStore"]!.GetValue<bool>());
+		Assert.Equal(2, compat.Count);
+
+		// 再打开表单时三态回显，未设置的项保持「跟随」。
+		view.EditProvider("local");
+		var reopened = Find<ComboBox>(view.View)
+			.ToDictionary(combo => AutomationProperties.GetName(combo));
+		Assert.Equal(2, reopened[Strings.ConfigCompatDeveloperRole].SelectedIndex);
+		Assert.Equal(1, reopened[Strings.ConfigCompatStore].SelectedIndex);
+		Assert.Equal(0, reopened[Strings.ConfigCompatStrictMode].SelectedIndex);
+		Assert.Equal("CustomUA/1.0", Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigUserAgent).Text);
+	}
+
+	[Fact]
+	public async Task ModelFormSavesUserAgentAndCompat()
+	{
+		Store.Save(Store.Read(ConfigFile.Models),
+			"""{"providers":{"local":{"baseUrl":"https://example.com/v1","api":"openai-completions","models":[{"id":"m","name":"M","contextWindow":1000,"maxTokens":100,"compat":{"customFlag":"keep"}}]}}}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		view.EditModel("local", 0);
+		Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigUserAgent)
+			.Text = "ModelUA/2.0";
+		var combos = Find<ComboBox>(view.View)
+			.ToDictionary(combo => AutomationProperties.GetName(combo));
+		combos[Strings.ConfigCompatTemperature].SelectedIndex = 2;
+		combos[Strings.ConfigCompatStrictMode].SelectedIndex = 1;
+		view.SaveDraft();
+
+		var provider = Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!.AsObject();
+		Assert.Equal("ModelUA/2.0", provider["modelOverrides"]!["m"]!["headers"]!["User-Agent"]!.GetValue<string>());
+		var compat = provider["models"]![0]!["compat"]!.AsObject();
+		Assert.False(compat["supportsTemperature"]!.GetValue<bool>());
+		Assert.True(compat["supportsStrictMode"]!.GetValue<bool>());
+		Assert.Equal("keep", compat["customFlag"]!.GetValue<string>());
+
+		// 清空模型级 User-Agent 后，只剩它一个的覆盖对象也应当被清掉。
+		view.EditModel("local", 0);
+		Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigUserAgent)
+			.Text = string.Empty;
+		view.SaveDraft();
+		Assert.False(Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!.AsObject().ContainsKey("modelOverrides"));
+	}
+
+	[Fact]
+	public void CompatFieldDefinitionsMatchCompatKeys()
+	{
+		var field = typeof(ConfigurationView).GetField("CompatFieldDefs", BindingFlags.NonPublic | BindingFlags.Static)!;
+		var defs = ((string Key, string Title, string Hint)[])field.GetValue(null)!;
+		Assert.Equal(ConfigurationModels.CompatKeys, defs.Select(def => def.Key).ToArray());
+	}
+
+	[Fact]
+	public async Task ProviderFormPrefillsInlineKeyForReveal()
+	{
+		Store.Save(Store.Read(ConfigFile.Models),
+			"""{"providers":{"local":{"baseUrl":"http://localhost:8080/v1","api":"openai-completions","apiKey":"sk-saved","models":[{"id":"m"}]}}}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		view.EditProvider("local");
+		var password = Find<PasswordBox>(view.View).Single();
+		Assert.Equal("sk-saved", password.Password);
+
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.Single(button => HoverHints.Text(button) == Strings.ConfigKeyShow));
+		var plain = Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigKey && box.IsVisible);
+		Assert.Equal("sk-saved", plain.Text);
+		view.SaveDraft();
+		Assert.Equal("sk-saved", Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!["apiKey"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task ProviderFormTestModelDropdownListsConfiguredModels()
+	{
+		Store.Save(Store.Read(ConfigFile.Models),
+			"""{"providers":{"local":{"baseUrl":"http://localhost:8080/v1","api":"openai-completions","models":[{"id":"alpha"},{"id":"beta"}]}}}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		view.EditProvider("local");
+		var picker = Find<ComboBox>(view.View)
+			.Single(combo => AutomationProperties.GetName(combo) == Strings.ConfigTestModel);
+		Assert.Equal(2, picker.ItemsSource.Count);
+		Assert.Equal(0, picker.SelectedIndex);
+		Assert.Equal("alpha", picker.SelectedText);
+		picker.SelectedIndex = 1;
+		Assert.Equal("beta", picker.SelectedText);
+
+		// 新供应商还没有模型可选项，保留手动输入模型 ID。
+		view.EditProvider(null);
+		Assert.DoesNotContain(Find<ComboBox>(view.View),
+			combo => AutomationProperties.GetName(combo) == Strings.ConfigTestModel);
+		var input = Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigTestModel);
+		Assert.Equal(Strings.ConfigTestModelPlaceholder, input.Placeholder);
+	}
+
+	[Fact]
+	public void ProviderFormSecretToggleRevealsTypedKey()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		view.EditProvider(null);
+		var password = Find<PasswordBox>(view.View).Single();
+		password.Password = "sk-secret";
+		var plain = Find<TextBox>(view.View)
+			.Single(box => AutomationProperties.GetName(box) == Strings.ConfigKey && !box.IsVisible);
+		Assert.Equal("sk-secret", plain.Text);
+
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.Single(button => HoverHints.Text(button) == Strings.ConfigKeyShow));
+		Assert.True(plain.IsVisible);
+		Assert.False(password.IsVisible);
+		Assert.Equal("sk-secret", plain.Text);
+		Assert.Single(Find<Button>(view.View), button => HoverHints.Text(button) == Strings.ConfigKeyHide);
+
+		plain.Text = "sk-updated";
+		var fields = Find<TextBox>(view.View).ToArray();
+		fields[0].Text = "local";
+		fields[1].Text = "http://localhost:8080/v1";
+		view.SaveDraft();
+		Assert.Equal("sk-updated", Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!["apiKey"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task ModelToolbarBatchSelectionUpdatesCountsAndSelection()
+	{
+		Store.Save(Store.Read(ConfigFile.Models),
+			"""{"providers":{"local":{"baseUrl":"https://example.com/v1","api":"openai-completions","models":[{"id":"a"},{"id":"b"}]}}}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.Single(button => AutomationProperties.GetName(button) == Strings.ConfigBatchDelete));
+
+		var checks = Find<CheckBox>(view.View).ToArray();
+		Assert.Equal(2, checks.Length);
+		checks[0].IsChecked = true;
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.ConfigBatchSelected(1, 2));
+		var deleteSelected = Find<Button>(view.View)
+			.Single(button => AutomationProperties.GetName(button) == Strings.ConfigBatchDeleteSelected(1));
+		Assert.True(deleteSelected.IsEnabled);
+
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.Single(button => AutomationProperties.GetName(button) == Strings.ConfigBatchSelectAll));
+		Assert.Equal(2, Find<CheckBox>(view.View).Count(check => check.IsChecked == true));
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.ConfigBatchSelected(2, 2));
+
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.Single(button => AutomationProperties.GetName(button) == Strings.ConfigBatchCancel));
+		Assert.Empty(Find<CheckBox>(view.View));
+	}
+
+	[Fact]
+	public async Task ModelRowButtonsReorderAndDuplicate()
+	{
+		Store.Save(Store.Read(ConfigFile.Models),
+			"""{"providers":{"local":{"baseUrl":"https://example.com/v1","api":"openai-completions","models":[{"id":"a","name":"a"},{"id":"b","name":"B"}]}}}""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.First(button => AutomationProperties.GetName(button) == Strings.ConfigMoveDown));
+		view.SaveDraft();
+		Assert.Equal(["b", "a"], StoreModelIds());
+
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.First(button => AutomationProperties.GetName(button) == Strings.ConfigDuplicateModel));
+		view.SaveDraft();
+		Assert.Equal(["b", "b-copy", "a"], StoreModelIds());
+	}
+
+	private string[] StoreModelIds() =>
+		[.. Store.Read(ConfigFile.Models).Parse()["providers"]!["local"]!["models"]!.AsArray()
+			.Select(model => model!["id"]!.GetValue<string>())];
+
+	[Fact]
 	public async Task ModelFormEditsThinkingLevels()
 	{
 		Store.Save(Store.Read(ConfigFile.Models),

@@ -326,7 +326,7 @@ internal sealed class ProviderUsagePanel(Func<Model> current, Func<string> cwd)
 			var providers = root["providers"] as JsonObject ?? new JsonObject();
 			if (root["providers"] is null) root["providers"] = providers;
 			providers[model.Provider] = UsageProbeStore.ToJson(config);
-			_document = _store.Save(_document, root.ToJsonString(ConfigurationStore.WriteOptions));
+			_document = _store.Save(_document, root);
 			_config = config;
 			// 刚写出的 root 就是最新内容，直接读它，避免在 UI 线程再读盘解析一遍。
 			_loaded = UsageProbeStore.Read(root, _document.Path);

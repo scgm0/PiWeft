@@ -11,6 +11,22 @@ public sealed class ConfigurationStoreTests : IDisposable
 	private ConfigurationStore Store => new(Path.Combine(_root, "agent"), Path.Combine(_root, "project"));
 
 	[Fact]
+	public void SavingParsedObjectMatchesWhatReadReturns()
+	{
+		var store = Store;
+		var file = store.Read(ConfigFile.Settings);
+		var root = file.Parse();
+		root["unknown"] = 1;
+		var saved = store.Save(file, root);
+		Assert.Null(saved.Error);
+		var reread = store.Read(ConfigFile.Settings);
+		Assert.Equal(reread.Raw, saved.Raw);
+		Assert.Equal(reread.Revision, saved.Revision);
+		Assert.Equal(1, saved.Parse()["unknown"]!.GetValue<int>());
+		Assert.Equal(1, root["unknown"]!.GetValue<int>());
+	}
+
+	[Fact]
 	public void EmptyConfigFileIsTreatedAsEmptyObject()
 	{
 		var store = Store;
@@ -62,12 +78,30 @@ public sealed class ConfigurationStoreTests : IDisposable
 	[InlineData("{\"providers\":[]}")]
 	[InlineData("{\"providers\":{\"local\":{\"models\":[{}]}}}")]
 	[InlineData("{\"providers\":{\"local\":{\"models\":[{\"id\":\"x\"},{\"id\":\"x\"}]}}}")]
+	[InlineData("{\"providers\":{\"local\":{\"modelOverrides\":[]}}}")]
+	[InlineData("{\"providers\":{\"local\":{\"compat\":\"x\"}}}")]
+	[InlineData("{\"providers\":{\"local\":{\"authHeader\":\"yes\"}}}")]
+	[InlineData("{\"modelOverrides\":{\"m\":\"bad\"}}")]
+	[InlineData("{\"providers\":{\"local\":{\"modelOverrides\":{\"m\":{\"contextWindow\":\"x\"}}}}}")]
 	public void InvalidModelsNeverTouchDisk(string raw)
 	{
 		var store = Store;
 		var file = store.Read(ConfigFile.Models);
 		Assert.ThrowsAny<ArgumentException>(() => store.Save(file, raw));
 		Assert.False(File.Exists(file.Path));
+	}
+
+	[Fact]
+	public void ValidModelOverridesPayloadSaves()
+	{
+		var store = Store;
+		var file = store.Read(ConfigFile.Models);
+		var saved = store.Save(file,
+			"""{"providers":{"local":{"api":"openai-completions","modelOverrides":{"m":{"contextWindow":1000,"headers":{"X":"y"},"compat":{"supportsStore":true}}}}}}""");
+		Assert.Null(saved.Error);
+		var modelOverrides = saved.Parse()["providers"]!["local"]!["modelOverrides"]!;
+		Assert.Equal(1000, modelOverrides["m"]!["contextWindow"]!.GetValue<int>());
+		Assert.Equal("y", modelOverrides["m"]!["headers"]!["X"]!.GetValue<string>());
 	}
 
 	[Fact]
@@ -179,7 +213,7 @@ public sealed class ConfigurationStoreTests : IDisposable
 	[Fact]
 	public void ModelCostIsWrittenOnlyWhenProvided()
 	{
-		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"m","cost":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4},"headers":{"X":"y"}}]}}}""")!.AsObject();
+		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"m","cost":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4,"tiers":[{"inputTokensAbove":128000,"input":2,"output":4}]},"headers":{"X":"y"}}]}}}""")!.AsObject();
 
 		// 不带 cost：保留原有价格与未建模字段。
 		var preserved = ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, false, false);
@@ -192,6 +226,9 @@ public sealed class ConfigurationStoreTests : IDisposable
 		var cost = replaced["providers"]!["local"]!["models"]![0]!["cost"]!;
 		Assert.Equal(10, ConfigurationModels.Decimal(cost, "input"));
 		Assert.Equal(40, ConfigurationModels.Decimal(cost, "cacheWrite"));
+		// tiers 等未建模字段不能在保存时丢。
+		Assert.Single(cost["tiers"]!.AsArray());
+		Assert.Equal(128000, cost["tiers"]![0]!["inputTokensAbove"]!.GetValue<int>());
 
 		// 负价格或非有限值被拒绝。
 		Assert.Throws<ArgumentException>(() => ConfigurationModels.UpsertModel(root, "local", 0, "m", "M", 1000, 100, false, false, new ModelCostValues(-1, 0, 0, 0)));
@@ -271,6 +308,45 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void RepairFetchedImageModelsAppliesPatchWhenOnlyExplicitImageNeedsMetadata()
+	{
+		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"legacy-image","type":"image","input":["text"]}]}}}""")!.AsObject();
+
+		var (next, repaired) = ConfigurationModels.RepairFetchedImageModels(root, "local",
+		[
+			new RemoteModelInfo { Id = "legacy-image", Type = ModelType.Image, Api = "custom-image-api", Input = ["text", "image"] },
+		]);
+
+		Assert.Equal(1, repaired);
+		Assert.Equal("custom-image-api", next["providers"]!["local"]!["models"]![0]!["api"]!.GetValue<string>());
+		Assert.Equal(["text", "image"], next["providers"]!["local"]!["models"]![0]!["input"]!.AsArray().Select(static item => item!.GetValue<string>()));
+	}
+
+	[Fact]
+	public void AddMissingModelsMarksOpenDesignModelsAsImage()
+	{
+		var root = JsonNode.Parse("""{"providers":{"images":{"api":"opendesign-images"}}}""")!.AsObject();
+
+		var (next, added) = ConfigurationModels.AddMissingModels(root, "images",
+		[new RemoteModelInfo { Id = "img-1", Type = ModelType.Chat }]);
+
+		Assert.Equal(1, added);
+		Assert.Equal("image", next["providers"]!["images"]!["models"]![0]!["type"]!.GetValue<string>());
+		Assert.False(root["providers"]!["images"]!.AsObject().ContainsKey("models"));
+	}
+
+	[Fact]
+	public void AddMissingModelsReturnsSameObjectWhenNothingIsNew()
+	{
+		var root = JsonNode.Parse("""{"providers":{"local":{"models":[{"id":"keep"}]}}}""")!.AsObject();
+
+		var (next, added) = ConfigurationModels.AddMissingModels(root, "local", [new RemoteModelInfo { Id = "keep" }]);
+
+		Assert.Equal(0, added);
+		Assert.Same(root, next);
+	}
+
+	[Fact]
 	public void RepairFetchedImageModelsOnlyFixesLegacyEntriesWithoutType()
 	{
 		var root = JsonNode.Parse("""
@@ -290,7 +366,7 @@ public sealed class ConfigurationStoreTests : IDisposable
 			new RemoteModelInfo { Id = "legacy-image", Type = ModelType.Image, Api = "custom-image-api", Input = ["text", "image"] },
 		]);
 
-		Assert.Equal(1, repaired);
+		Assert.Equal(2, repaired);
 		var models = next["providers"]!["local"]!["models"]!.AsArray();
 		Assert.Equal("image", models[0]!["type"]!.GetValue<string>());
 		Assert.Equal("custom-image-api", models[0]!["api"]!.GetValue<string>());

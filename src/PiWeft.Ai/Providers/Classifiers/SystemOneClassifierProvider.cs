@@ -87,10 +87,7 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 			request.Headers.TryAddWithoutValidation("accept", "application/json");
 			request.Headers.TryAddWithoutValidation("user-agent", SharedHttpClient.UserAgent);
 			ApplyHeaders(request, model.Headers);
-			foreach (var (name, value) in headers)
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
+			ProviderHttp.ApplyHeaders(request, headers);
 
 			using var timeout = options.TimeoutMs is > 0
 				? new CancellationTokenSource(TimeSpan.FromMilliseconds(options.TimeoutMs.Value))
@@ -483,18 +480,8 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 		throw new InvalidOperationException($"System One returned invalid number for {label}");
 	}
 
-	private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
-	{
-		if (headers is null)
-		{
-			return;
-		}
-
-		foreach (var (name, value) in headers)
-		{
-			request.Headers.TryAddWithoutValidation(name, value);
-		}
-	}
+	private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers) =>
+		ProviderHttp.ApplyHeaders(request, headers);
 
 	private static string Truncate(string value, int max) =>
 		value.Length <= max ? value : string.Concat(value.AsSpan(0, max), "…");

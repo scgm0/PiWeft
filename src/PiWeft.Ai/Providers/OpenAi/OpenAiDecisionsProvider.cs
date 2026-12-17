@@ -286,26 +286,9 @@ public sealed class OpenAiDecisionsProvider : IClassifierApiProvider
 		});
 	}
 
-	private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
-	{
-		foreach (var (name, value) in headers ?? new Dictionary<string, string>())
-		{
-			request.Headers.TryAddWithoutValidation(name, value);
-		}
-	}
+	private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers) =>
+		ProviderHttp.ApplyHeaders(request, headers);
 
-	private static void ApplyNullableHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string?>? headers)
-	{
-		foreach (var (name, value) in headers ?? new Dictionary<string, string?>())
-		{
-			if (value is null)
-			{
-				request.Headers.Remove(name);
-			}
-			else
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
-	}
+	private static void ApplyNullableHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string?>? headers) =>
+		ProviderHttp.ApplyNullableHeaders(request, headers);
 }

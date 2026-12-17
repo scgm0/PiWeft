@@ -28,6 +28,9 @@ public sealed record SettingsSnapshot
 
 	public IReadOnlyList<Model> Models { get; init; } = [];
 
+	/// 未按凭据过滤的完整模型目录；解析配置里省略的 api/baseUrl 与补全能力时用它。
+	public IReadOnlyList<Model> CatalogModels { get; init; } = [];
+
 	public required IReadOnlyList<string> Tools { get; init; }
 
 	public required IReadOnlyList<string> Skills { get; init; }
@@ -91,6 +94,7 @@ public sealed class SettingsView
 
 	private ShortcutMap _shortcuts = new(DesktopPreference.Load().Shortcuts);
 	private IReadOnlyList<Model> _models = [];
+	private IReadOnlyList<Model> _catalog = [];
 
 	public event Action? StateChanged;
 	public event Action? AuthChanged;
@@ -117,13 +121,16 @@ public sealed class SettingsView
 		_usageStatsCache = usageStatsCache;
 		var initial = snapshot();
 		_models = initial.Models;
+		_catalog = initial.CatalogModels;
 		_saved = saved is null
 			? static _ => { }
 			: file =>
 			{
 				saved(file);
 				// 保存模型/认证后宿主会重建模型环境；配置页的模型快捷选择读这份缓存。
-				_models = _snapshot().Models;
+				var next = _snapshot();
+				_models = next.Models;
+				_catalog = next.CatalogModels;
 			};
 		_reconnectMcp = reconnectMcp;
 		_reloadResources = reloadResources;
@@ -131,12 +138,14 @@ public sealed class SettingsView
 		{
 			modelsChanged();
 			// 在线目录覆盖层写入或还原后，配置页的模型选择器也要读新目录。
-			_models = _snapshot().Models;
+			var next = _snapshot();
+			_models = next.Models;
+			_catalog = next.CatalogModels;
 		};
 		_configuration = new(() =>
 		{
 			var view = new ConfigurationView(
-				initial.AgentDir, initial.Cwd, _saved, () => _models, initial.ProjectTrusted);
+				initial.AgentDir, initial.Cwd, _saved, () => _models, initial.ProjectTrusted, () => _catalog);
 			view.StateChanged += () =>
 			{
 				UpdateDirtyIndicator();
@@ -146,7 +155,9 @@ public sealed class SettingsView
 			{
 				// 先让宿主同步重建模型目录，再刷新配置页选择器读的缓存。
 				AuthChanged?.Invoke();
-				_models = _snapshot().Models;
+				var next = _snapshot();
+				_models = next.Models;
+				_catalog = next.CatalogModels;
 			};
 			return view;
 		});
@@ -577,6 +588,7 @@ public sealed class SettingsView
 		_diagnosticsLive = null;
 		var snapshot = _snapshot();
 		_models = snapshot.Models;
+		_catalog = snapshot.CatalogModels;
 		if (_section != "usage")
 		{
 			_usageStats?.Cancel();
@@ -2618,7 +2630,7 @@ public sealed class SettingsView
 				var root = document.Parse();
 				root["defaultProvider"] = session.Model.Provider;
 				root["defaultModel"] = session.Model.Id;
-				store.Save(document, root.ToJsonString());
+				store.Save(document, root);
 				_saved(ConfigFile.Settings);
 				Toast(Strings.DefaultModelSaved(session.Model.Provider, session.Model.Id), ToastKind.Success);
 			}

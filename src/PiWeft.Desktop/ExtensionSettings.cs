@@ -66,7 +66,7 @@ internal static class ExtensionSettings
 				root["extensions"] = new JsonArray(nodes);
 			}
 
-			store.Save(document, root.ToJsonString(ConfigurationStore.WriteOptions));
+			store.Save(document, root);
 			return true;
 		}
 		catch (Exception exception) when (exception is ConfigurationConflictException

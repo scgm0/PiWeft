@@ -119,8 +119,15 @@ public static partial class ModelsFileLoader
 		var diagnostics = new List<string>();
 		var user = Read(UserPath(agentDir), diagnostics);
 		var project = includeProject ? Read(ProjectPath(cwd), diagnostics) : null;
-		var applied = user is null && project is null ? new Applied() : Apply(user, project, diagnostics);
-		return applied with { Diagnostics = diagnostics };
+		return Load(user, project, diagnostics);
+	}
+
+	/// 复用调用方已经读好的两个文件，避免同一份 models.json 在一次装配里读两遍。
+	public static Applied Load(ModelsFile? user, ModelsFile? project, IList<string>? diagnostics = null)
+	{
+		var collected = diagnostics ?? new List<string>();
+		var applied = user is null && project is null ? new Applied() : Apply(user, project, collected);
+		return applied with { Diagnostics = collected as IReadOnlyList<string> ?? [.. collected] };
 	}
 
 	public static ModelsFile? Read(string path) => Read(path, diagnostics: null);
@@ -200,15 +207,20 @@ public static partial class ModelsFileLoader
 			}
 		}
 
-		var overrides = new Dictionary<string, ModelsOverrideEntry>(StringComparer.Ordinal);
-		foreach (var (id, entry) in user?.ModelOverrides ?? new Dictionary<string, ModelsOverrideEntry>())
+		var overrideCount = 0;
+		foreach (var (_, entry) in user?.ModelOverrides ?? new Dictionary<string, ModelsOverrideEntry>())
 		{
-			overrides[id] = entry;
+			overrideCount++;
 		}
 
-		foreach (var (id, entry) in project?.ModelOverrides ?? new Dictionary<string, ModelsOverrideEntry>())
+		foreach (var (_, entry) in project?.ModelOverrides ?? new Dictionary<string, ModelsOverrideEntry>())
 		{
-			overrides[id] = entry;
+			overrideCount++;
+		}
+
+		foreach (var (_, provider) in providers)
+		{
+			if (provider.ModelOverrides is { Count: > 0 } providerOverrides) overrideCount += providerOverrides.Count;
 		}
 
 		return new Applied
@@ -216,51 +228,76 @@ public static partial class ModelsFileLoader
 			Models = models,
 			VirtualModels = virtualModels,
 			ApiKeys = apiKeys,
-			OverrideCount = overrides.Count,
+			OverrideCount = overrideCount,
 			ProviderEntries = providers,
 		};
 	}
 
 	public static int ApplyOverrides(ModelRegistry registry, ModelsFile? user, ModelsFile? project)
 	{
-		var overrides = new Dictionary<string, ModelsOverrideEntry>(StringComparer.Ordinal);
-		CollectOverrides(overrides, user);
-		CollectOverrides(overrides, project);
+		if (!HasOverrides(user) && !HasOverrides(project))
+		{
+			return 0;
+		}
 
 		var applied = 0;
-		// 一次建 id 索引：每个 override 都 List() 一遍会复制整张目录。
-		var byId = registry.List().ToLookup(static model => model.Id, StringComparer.Ordinal);
-		foreach (var (id, entry) in overrides)
+		foreach (var existing in registry.List())
 		{
-			// 同一个 id 可能出现在多个 provider 上，因此每个匹配都会被覆盖；未知 id 按 pi 的做法忽略。
-			foreach (var existing in byId[id])
+			if (ResolveOverride(user, project, existing.Provider, existing.Id) is not { } entry)
 			{
-				registry.Add(existing with
-				{
-					Name = entry.Name ?? existing.Name,
-					Api = string.IsNullOrWhiteSpace(entry.Api) ? existing.Api : entry.Api.Trim(),
-					BaseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl.Trim(),
-					Type = entry.Type ?? existing.Type,
-					Input = entry.Input ?? existing.Input,
-					Reasoning = entry.Reasoning ?? existing.Reasoning,
-					ContextWindow = entry.ContextWindow ?? existing.ContextWindow,
-					MaxTokens = entry.MaxTokens ?? existing.MaxTokens,
-					Cost = MergeCost(existing.Cost, entry.Cost),
-					ThinkingLevelMap = entry.ThinkingLevelMap is { Count: > 0 } map
-						? new Dictionary<string, string?>(map)
-						: existing.ThinkingLevelMap,
-					Headers = MergeHeaders(existing.Headers, entry.Headers),
-					Compat = MergeNodes(existing.Compat, entry.Compat),
-					InputLimits = entry.InputLimits ?? existing.InputLimits,
-					PromptCache = entry.PromptCache ?? existing.PromptCache,
-					SamplingParams = entry.SamplingParams ?? existing.SamplingParams,
-				});
-
-				applied++;
+				continue;
 			}
+
+			registry.Add(existing with
+			{
+				Name = entry.Name ?? existing.Name,
+				Api = string.IsNullOrWhiteSpace(entry.Api) ? existing.Api : entry.Api.Trim(),
+				BaseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl.Trim(),
+				Type = entry.Type ?? existing.Type,
+				Input = entry.Input ?? existing.Input,
+				Reasoning = entry.Reasoning ?? existing.Reasoning,
+				ContextWindow = entry.ContextWindow ?? existing.ContextWindow,
+				MaxTokens = entry.MaxTokens ?? existing.MaxTokens,
+				Cost = MergeCost(existing.Cost, entry.Cost),
+				ThinkingLevelMap = entry.ThinkingLevelMap is { Count: > 0 } map
+					? new Dictionary<string, string?>(map)
+					: existing.ThinkingLevelMap,
+				Headers = MergeHeaders(existing.Headers, entry.Headers),
+				Compat = MergeNodes(existing.Compat, entry.Compat),
+				InputLimits = entry.InputLimits ?? existing.InputLimits,
+				PromptCache = entry.PromptCache ?? existing.PromptCache,
+				SamplingParams = entry.SamplingParams ?? existing.SamplingParams,
+			});
+
+			applied++;
 		}
 
 		return applied;
+	}
+
+	private static bool HasOverrides(ModelsFile? file)
+	{
+		if (file?.ModelOverrides is { Count: > 0 }) return true;
+		if (file?.Providers is null) return false;
+		foreach (var (_, provider) in file.Providers)
+		{
+			if (provider.ModelOverrides is { Count: > 0 }) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>根级 modelOverrides 按模型 id 作用于所有供应商；供应商内的 modelOverrides 只作用于该供应商。</summary>
+	private static ModelsOverrideEntry? ResolveOverride(ModelsFile? user, ModelsFile? project, string providerId, string id)
+	{
+		ModelsOverrideEntry? entry = null;
+		if (user?.ModelOverrides is { } userRoot && userRoot.TryGetValue(id, out var rootEntry)) entry = rootEntry;
+		if (user?.Providers is { } userProviders && userProviders.TryGetValue(providerId, out var userProvider) &&
+			userProvider.ModelOverrides is { } userOverrides && userOverrides.TryGetValue(id, out var providerEntry)) entry = providerEntry;
+		if (project?.ModelOverrides is { } projectRoot && projectRoot.TryGetValue(id, out var projectRootEntry)) entry = projectRootEntry;
+		if (project?.Providers is { } projectProviders && projectProviders.TryGetValue(providerId, out var projectProvider) &&
+			projectProvider.ModelOverrides is { } projectOverrides && projectOverrides.TryGetValue(id, out var projectProviderEntry)) entry = projectProviderEntry;
+		return entry;
 	}
 
 	public static int ApplyProviderSettings(ModelRegistry registry, ModelsFile? user, ModelsFile? project)
@@ -301,22 +338,6 @@ public static partial class ModelsFileLoader
 		}
 
 		return applied;
-	}
-
-	private static void CollectOverrides(Dictionary<string, ModelsOverrideEntry> overrides, ModelsFile? file)
-	{
-		foreach (var (id, entry) in file?.ModelOverrides ?? new Dictionary<string, ModelsOverrideEntry>())
-		{
-			overrides[id] = entry;
-		}
-
-		foreach (var (_, provider) in file?.Providers ?? new Dictionary<string, ModelsProviderEntry>())
-		{
-			foreach (var (id, entry) in provider.ModelOverrides ?? new Dictionary<string, ModelsOverrideEntry>())
-			{
-				overrides[id] = entry;
-			}
-		}
 	}
 
 	private static ModelCost MergeCost(ModelCost existing, ModelCostPatch? patch) =>

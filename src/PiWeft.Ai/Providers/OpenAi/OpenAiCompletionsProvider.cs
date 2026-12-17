@@ -186,27 +186,8 @@ public sealed class OpenAiCompletionsProvider : IApiProvider
 			}
 		}
 
-		if (model.Headers is { Count: > 0 } modelHeaders)
-		{
-			foreach (var (name, value) in modelHeaders)
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
-
-		if (options.Headers is { Count: > 0 } extra)
-		{
-			foreach (var (name, value) in extra)
-			{
-				if (value is null)
-				{
-					request.Headers.Remove(name);
-					continue;
-				}
-
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
+		ProviderHttp.ApplyHeaders(request, model.Headers);
+		ProviderHttp.ApplyNullableHeaders(request, options.Headers);
 
 		ProviderSessionHeaders.ApplyCompletions(model, options, request);
 		CopilotHeaders.Apply(model, messages, request);

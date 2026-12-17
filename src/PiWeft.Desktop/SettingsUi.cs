@@ -22,6 +22,7 @@ internal static class SettingsUi
 	/// <param name="action">组头右端的动作（按钮/文本链接）。</param>
 	/// <param name="meta">标题后的弱化计数，例如「24 项」。</param>
 	/// <param name="bodyPadding">组内容的内边距；需要让行内按钮的悬停底与卡片边留出空隙时传入。</param>
+	/// <param name="extra">标题行里的附加元素（状态徽标等），排在计数之后。</param>
 	public static UIElement Group(
 		string icon,
 		string title,
@@ -29,7 +30,8 @@ internal static class SettingsUi
 		string? description = null,
 		UIElement? action = null,
 		string? meta = null,
-		Thickness? bodyPadding = null)
+		Thickness? bodyPadding = null,
+		UIElement? extra = null)
 	{
 		var titleRow = new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
 			.VerticalAlignment(VerticalAlignment.Center)
@@ -42,6 +44,12 @@ internal static class SettingsUi
 		{
 			titleRow.Children(new TextBlock().Text(meta).FontSize(11).SubtleText()
 				.VerticalAlignment(VerticalAlignment.Center));
+		}
+
+		if (extra is not null)
+		{
+			if (extra is FrameworkElement aligned) aligned.VerticalAlignment = VerticalAlignment.Center;
+			titleRow.Children(extra);
 		}
 
 		var heading = new StackPanel().Spacing(2).Children(titleRow);

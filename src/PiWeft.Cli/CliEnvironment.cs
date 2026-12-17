@@ -156,9 +156,10 @@ public sealed class CliEnvironment
 
 		// models.json 会新增或替换目录条目，兼容端点就是靠它注册进来的。
 		// 项目级文件能改写端点与请求头，必须跟 settings 用同一套信任门控。
-		var userModels = ModelsFileLoader.Read(ModelsFileLoader.UserPath());
-		var projectModels = projectTrusted ? ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(cwd)) : null;
-		var customModels = ModelsFileLoader.Load(cwd, agentDir: null, includeProject: projectTrusted);
+		var modelDiagnostics = new List<string>();
+		var userModels = ModelsFileLoader.Read(ModelsFileLoader.UserPath(), modelDiagnostics);
+		var projectModels = projectTrusted ? ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(cwd), modelDiagnostics) : null;
+		var customModels = ModelsFileLoader.Load(userModels, projectModels, modelDiagnostics);
 
 		// 远程目录缓存覆盖内置条目；provider 级 baseUrl/compat 再统一作用于所有条目。
 		ModelCatalogStore.LoadCached(registry);
@@ -174,25 +175,13 @@ public sealed class CliEnvironment
 			registry.AddVirtual(virtualModel);
 		}
 
-		if (customModels.OverrideCount > 0)
-		{
-			ModelsFileLoader.ApplyOverrides(registry, userModels, projectModels);
-		}
+		ModelsFileLoader.ApplyOverrides(registry, userModels, projectModels);
 
 		var gateway = new ModelsGateway(registry);
 
 		// 共享客户端让连接池在进程内共用；覆盖 handler 则用于测试。
 		var httpClient = handler is null ? null : new HttpClient(handler);
-		gateway.Register(new AnthropicProvider(httpClient));
-		gateway.Register(new OpenAiCompletionsProvider(httpClient));
-		gateway.Register(new OpenAiResponsesProvider(httpClient));
-		gateway.Register(new GoogleGenerativeAiProvider(httpClient));
-		gateway.Register(new GoogleVertexProvider(httpClient));
-		gateway.Register(new AzureOpenAiResponsesProvider(httpClient));
-		gateway.Register(new BedrockConverseProvider(httpClient));
-		gateway.Register(new PiMessagesProvider(httpClient));
-		gateway.Register(new MistralConversationsProvider(httpClient));
-		gateway.Register(new OpenAiCodexResponsesProvider(httpClient));
+		ProviderDefaults.RegisterChatProviders(gateway, httpClient);
 
 		var images = new ImagesGateway();
 		images.Register(new OpenRouterChatImagesProvider(httpClient));
@@ -547,8 +536,9 @@ public sealed class CliEnvironment
 		var projectTrusted = ProjectTrust.Resolve(
 			cwd, trustOverride, CodingAgentSettings.GlobalDefaultProjectTrust());
 		var registry = ModelCatalogOverlay.CreateRegistry();
-		var userModels = ModelsFileLoader.Read(ModelsFileLoader.UserPath());
-		var projectModels = projectTrusted ? ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(cwd)) : null;
+		var modelDiagnostics = new List<string>();
+		var userModels = ModelsFileLoader.Read(ModelsFileLoader.UserPath(), modelDiagnostics);
+		var projectModels = projectTrusted ? ModelsFileLoader.Read(ModelsFileLoader.ProjectPath(cwd), modelDiagnostics) : null;
 		// 先叠加远程缓存与自定义模型，再应用 provider 级设置：否则缓存目录里已有 headers 的模型
 		// 会漏掉 provider 级补头/端点覆盖（Copilot 代理、TokenDance 归因、自建网关等）。
 		ModelCatalogStore.LoadCached(registry);
@@ -558,7 +548,7 @@ public sealed class CliEnvironment
 		// 与 CliEnvironment.Create 的装配顺序一致：Copilot proxy / 自定义 Radius 端点也要作用于缓存模型。
 		ApplyOAuthProviderEndpoints(registry);
 
-		var customModels = ModelsFileLoader.Load(cwd, agentDir: null, includeProject: projectTrusted);
+		var customModels = ModelsFileLoader.Load(userModels, projectModels, modelDiagnostics);
 		foreach (var custom in customModels.Models)
 		{
 			registry.Add(custom);

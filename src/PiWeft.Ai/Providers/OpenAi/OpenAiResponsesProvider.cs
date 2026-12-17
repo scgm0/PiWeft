@@ -145,7 +145,8 @@ public sealed class OpenAiResponsesProvider : IApiProvider
 				promptCacheRetention: promptCacheRetention,
 				promptCacheOptions: promptCacheOptions,
 				supportsStrictMode: ModelCompat.Flag(model, "supportsStrictMode") ?? false,
-				configurationUpdateEffort: configurationUpdateEffort),
+				configurationUpdateEffort: configurationUpdateEffort,
+				store: ModelCompat.Flag(model, "supportsStore") == true),
 			Transcript.EstimateRequestBytes(messages, tools));
 
 		if (options.OnPayload is { } onPayload)
@@ -173,27 +174,8 @@ public sealed class OpenAiResponsesProvider : IApiProvider
 			request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 		}
 
-		if (model.Headers is { Count: > 0 } modelHeaders)
-		{
-			foreach (var (name, value) in modelHeaders)
-			{
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
-
-		if (options.Headers is { Count: > 0 } extra)
-		{
-			foreach (var (name, value) in extra)
-			{
-				if (value is null)
-				{
-					request.Headers.Remove(name);
-					continue;
-				}
-
-				request.Headers.TryAddWithoutValidation(name, value);
-			}
-		}
+		ProviderHttp.ApplyHeaders(request, model.Headers);
+		ProviderHttp.ApplyNullableHeaders(request, options.Headers);
 
 		ProviderSessionHeaders.ApplyResponses(model, options, request);
 		CopilotHeaders.Apply(model, messages, request);

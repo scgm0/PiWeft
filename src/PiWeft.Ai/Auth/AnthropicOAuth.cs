@@ -101,7 +101,8 @@ public static class AnthropicOAuth
 
 	public static async Task<OAuthCredential?> RefreshAsync(
 		OAuthCredential credential,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		string? agentDir = null)
 	{
 		if (credential.Refresh.Length == 0)
 		{
@@ -117,7 +118,7 @@ public static class AnthropicOAuth
 				["client_id"] = ClientId,
 				["refresh_token"] = credential.Refresh,
 			}, cancellationToken).ConfigureAwait(false);
-			OAuthStore.Save(ProviderKey, refreshed);
+			OAuthStore.Save(ProviderKey, refreshed, agentDir);
 			return refreshed;
 		}
 		catch (CodexAuthException)
