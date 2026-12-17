@@ -49,10 +49,36 @@ public class AnthropicProviderTests
 		Cost = new ModelCost { Input = 3, Output = 15, CacheRead = 0.3, CacheWrite = 3.75 },
 	};
 
-	private static HttpResponseMessage Sse(string body) => new(HttpStatusCode.OK)
+	private static Model DeepSeekFlash() => Sonnet() with
 	{
-		Content = new StringContent(body, Encoding.UTF8, "text/event-stream"),
+		Id = "deepseek-v4.1-flash-1214",
+		Provider = "OpenDesign",
+		BaseUrl = "https://amr-link.open-design.ai/v1",
+		ContextWindow = 1_048_000,
+		MaxTokens = 32000,
+		ThinkingLevelMap = new Dictionary<string, string?>
+		{
+			["minimal"] = null,
+			["low"] = "low",
+			["medium"] = null,
+			["high"] = "high",
+			["xhigh"] = null,
+			["max"] = "max",
+		},
 	};
+
+	private static HttpResponseMessage Sse(string body)
+	{
+		// SSE 事件以空行结束；原始字符串字面量会吃掉末尾换行，这里补回来，
+		// 否则最后一个 message_stop 帧不会被 SseParser 派发。
+		var terminated = body.EndsWith("\n\n", StringComparison.Ordinal)
+			? body
+			: body.TrimEnd('\n') + "\n\n";
+		return new HttpResponseMessage(HttpStatusCode.OK)
+		{
+			Content = new StringContent(terminated, Encoding.UTF8, "text/event-stream"),
+		};
+	}
 
 	private const string StreamBody = """
 		event: message_start
@@ -1081,6 +1107,343 @@ public class AnthropicProviderTests
 		Assert.False(second.RootElement.GetProperty("tools")[0]
 			.GetProperty("input_schema").TryGetProperty("additionalProperties", out _));
 	}
+
+	[Fact]
+	public async Task DeepSeekMessagesUsesEnabledEffortAndOmitsAnthropicOnlyFields()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			SystemPrompt = "be terse",
+			Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }],
+			Tools = [StrictReadTool()],
+		};
+
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			context,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Max, Temperature = 0.4 });
+		await foreach (var _ in stream)
+		{
+		}
+
+		var request = handler.LastRequest!;
+		// OpenDesign 的 provider baseUrl 带 /v1，Anthropic 适配器不能再拼出一段 /v1。
+		Assert.Equal("https://amr-link.open-design.ai/v1/messages", request.RequestUri!.ToString());
+		Assert.True(request.Headers.Contains("x-api-key"));
+		Assert.False(request.Headers.Contains("anthropic-beta"));
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var root = document.RootElement;
+		Assert.Equal(32000, root.GetProperty("max_tokens").GetInt32());
+		var thinking = root.GetProperty("thinking");
+		Assert.Equal("enabled", thinking.GetProperty("type").GetString());
+		Assert.False(thinking.TryGetProperty("budget_tokens", out _));
+		Assert.False(thinking.TryGetProperty("display", out _));
+		Assert.Equal("max", root.GetProperty("output_config").GetProperty("effort").GetString());
+		Assert.False(root.TryGetProperty("temperature", out _));
+		Assert.False(root.GetProperty("system")[0].TryGetProperty("cache_control", out _));
+		Assert.False(root.GetProperty("messages")[0].TryGetProperty("content", out var content) &&
+			content.ValueKind == JsonValueKind.Array && content[0].TryGetProperty("cache_control", out _));
+		var tool = root.GetProperty("tools")[0];
+		Assert.False(tool.TryGetProperty("eager_input_streaming", out _));
+		Assert.False(tool.TryGetProperty("strict", out _));
+		Assert.False(tool.TryGetProperty("cache_control", out _));
+		Assert.False(tool.TryGetProperty("type", out _));
+	}
+
+	[Theory]
+	[InlineData(ThinkingLevels.Off, "Disabled", null)]
+	[InlineData(ThinkingLevels.Minimal, "EnabledEffort", "low")]
+	[InlineData(ThinkingLevels.Low, "EnabledEffort", "low")]
+	[InlineData(ThinkingLevels.Medium, "EnabledEffort", "high")]
+	[InlineData(ThinkingLevels.High, "EnabledEffort", "high")]
+	[InlineData(ThinkingLevels.XHigh, "EnabledEffort", "max")]
+	[InlineData(ThinkingLevels.Max, "EnabledEffort", "max")]
+	public void DeepSeekThinkingMapsToEnabledEffort(string level, string mode, string? effort)
+	{
+		var thinking = AnthropicProvider.ResolveThinking(
+			DeepSeekFlash(),
+			new StreamOptions { ThinkingLevel = level });
+
+		Assert.Equal(mode, thinking.Mode.ToString());
+		Assert.Equal(effort, thinking.Effort);
+		Assert.Equal(0, thinking.BudgetTokens);
+	}
+
+	[Fact]
+	public async Task DeepSeekThinkingFormatCompatOptsCustomModelIntoEffortMode()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var model = Sonnet() with
+		{
+			Id = "custom-model",
+			Provider = "custom",
+			Compat = new JsonObject { ["thinkingFormat"] = "deepseek" },
+		};
+
+		var stream = provider.Stream(
+			model,
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Low });
+		await foreach (var _ in stream)
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var root = document.RootElement;
+		Assert.Equal("enabled", root.GetProperty("thinking").GetProperty("type").GetString());
+		Assert.Equal("low", root.GetProperty("output_config").GetProperty("effort").GetString());
+	}
+
+	[Fact]
+	public async Task DeepSeekReplaysUnsignedThinkingWithoutSignatureAndSkipsRedacted()
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var model = DeepSeekFlash();
+		var context = new Context
+		{
+			Messages =
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				new AssistantMessage
+				{
+					Provider = model.Provider,
+					Api = model.Api,
+					Model = model.Id,
+					Content =
+					[
+						new ThinkingContent { Thinking = "reason", ThinkingSignature = "" },
+						new ThinkingContent { ThinkingSignature = "opaque", Redacted = true },
+						new TextContent { Text = "answer" },
+					],
+					Timestamp = 2,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 3 },
+			],
+		};
+
+		var stream = provider.Stream(model, context, new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var _ in stream)
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var blocks = document.RootElement.GetProperty("messages")[1].GetProperty("content").EnumerateArray().ToList();
+		Assert.Equal(2, blocks.Count);
+		Assert.Equal("thinking", blocks[0].GetProperty("type").GetString());
+		Assert.Equal("reason", blocks[0].GetProperty("thinking").GetString());
+		Assert.False(blocks[0].TryGetProperty("signature", out _));
+		Assert.Equal("text", blocks[1].GetProperty("type").GetString());
+		Assert.Equal("answer", blocks[1].GetProperty("text").GetString());
+	}
+
+	[Fact]
+	public async Task DeepSeekToolUseKeepsInitialInputAndNonContiguousWireIndexes()
+	{
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"call_1","name":"read","input":{"path":"a.txt"}}}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":4}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":9,"content_block":{"type":"text","text":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":9,"delta":{"type":"text_delta","text":"done"}}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":9}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+
+		var events = new List<string>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event switch
+			{
+				ToolCallStartEvent start => $"tool_start:{start.ContentIndex}",
+				ToolCallEndEvent end => $"tool_end:{end.ContentIndex}:{end.ToolCall.Name}",
+				TextStartEvent start => $"text_start:{start.ContentIndex}",
+				TextDeltaEvent delta => $"text_delta:{delta.ContentIndex}:{delta.Delta}",
+				_ => string.Empty,
+			});
+		}
+
+		var message = await stream.Result;
+		Assert.Equal(StopReason.ToolUse, message.StopReason);
+		Assert.Collection(
+			message.Content,
+			block =>
+			{
+				var call = Assert.IsType<ToolCall>(block);
+				Assert.Equal("call_1", call.Id);
+				Assert.Null(call.ArgumentsError);
+				Assert.Equal("a.txt", call.Arguments["path"]!.GetValue<string>());
+			},
+			block => Assert.Equal("done", Assert.IsType<TextContent>(block).Text));
+		Assert.Contains("tool_start:0", events);
+		Assert.Contains("tool_end:0:read", events);
+		Assert.Contains("text_start:1", events);
+		Assert.Contains("text_delta:1:done", events);
+	}
+
+	[Fact]
+	public async Task DeepSeekUsageUsesFinalMessageDeltaAndPreservesOmittedFields()
+	{
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":7}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":0}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var _ in stream)
+		{
+		}
+
+		var message = await stream.Result;
+		Assert.Equal(12, message.Usage.Input);
+		Assert.Equal(5, message.Usage.Output);
+		Assert.Equal(30, message.Usage.CacheRead);
+		Assert.Equal(7, message.Usage.CacheWrite);
+		Assert.Equal(54, message.Usage.TotalTokens);
+	}
+
+	[Fact]
+	public async Task DeepSeekRefusalBecomesErrorWithExplanation()
+	{
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","explanation":"blocked: messages.1.content.0"}},"usage":{"output_tokens":1}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Contains("blocked: messages.1.content.0", error.Error.ErrorMessage);
+		Assert.Equal(StopReason.Error, (await stream.Result).StopReason);
+	}
+
+	[Fact]
+	public async Task DeepSeekUnnamedErrorFrameBecomesErrorEvent()
+	{
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => Sse("data: {\"error\":{\"message\":\"generation start timed out\"}}\n\n"),
+		};
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Equal("generation start timed out", error.Error.ErrorMessage);
+	}
+
+	[Fact]
+	public async Task AnthropicStreamEndingBeforeStopReasonReportsRetryableError()
+	{
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":10}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			Sonnet(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key" });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Equal("Anthropic stream ended before message_stop", error.Error.ErrorMessage);
+		Assert.Equal("partial", Assert.IsType<TextContent>(Assert.Single(error.Error.Content)).Text);
+	}
+
+	[Theory]
+	[InlineData("https://api.anthropic.com", "https://api.anthropic.com/v1/messages")]
+	[InlineData("https://api.anthropic.com/v1", "https://api.anthropic.com/v1/messages")]
+	[InlineData("https://amr-link.open-design.ai/v1/", "https://amr-link.open-design.ai/v1/messages")]
+	[InlineData("https://api.deepseek.com/anthropic", "https://api.deepseek.com/anthropic/v1/messages")]
+	[InlineData("https://api.deepseek.com/anthropic/v1", "https://api.deepseek.com/anthropic/v1/messages")]
+	public void AnthropicEndpointReusesTrailingV1(string baseUrl, string expected) =>
+		Assert.Equal(expected, AnthropicProvider.MessagesEndpoint(baseUrl));
 }
 
 [Collection("process-environment")]

@@ -182,7 +182,7 @@ public sealed class AnthropicProvider : IApiProvider
 	/// 本次请求里是否有「希望严格」且真的能发严格 schema 的工具：只有它们值得为额度超限重试。
 	private static bool HasPreferredStrictTools(Model model, IReadOnlyList<Tool> tools)
 	{
-		if (!ModelCompat.FlagOr(model, "supportsStrictTools", false))
+		if (!AnthropicWire.SupportsStrictTools(model))
 		{
 			return false;
 		}
@@ -303,7 +303,7 @@ public sealed class AnthropicProvider : IApiProvider
 		// Copilot 的 Anthropic 代理还要求浏览器直连标记；它不接受 x-api-key 形式的 Copilot token。
 		var isCopilot = string.Equals(model.Provider, "github-copilot", StringComparison.Ordinal);
 
-		var request = new HttpRequestMessage(HttpMethod.Post, baseUrl.TrimEnd('/') + "/v1/messages")
+		var request = new HttpRequestMessage(HttpMethod.Post, MessagesEndpoint(baseUrl))
 		{
 			Content = new ReadOnlyMemoryContent(bytes),
 		};
@@ -362,7 +362,8 @@ public sealed class AnthropicProvider : IApiProvider
 		}
 
 		if (hasTools &&
-			!ModelCompat.FlagOr(model, "supportsEagerToolInputStreaming", true))
+			!DeepSeekCompat.IsDeepSeek(model) &&
+			!AnthropicWire.SupportsEagerToolInputStreaming(model))
 		{
 			// 不支持逐工具 eager_input_streaming 的端点退回旧版细化工具流式 beta。
 			betas.Add(FineGrainedToolStreamingBeta);
@@ -414,7 +415,7 @@ public sealed class AnthropicProvider : IApiProvider
 	{
 		var state = new AnthropicStreamState(model, stream, startedAt, tools, claudeCodeToolNames);
 		var sse = new SseJsonReader();
-		var parser = SseParser.Create<bool>(body, (eventType, span) =>
+		var parser = SseParser.Create<bool>(new TrailingNewlineStream(body), (eventType, span) =>
 		{
 			if (span.SequenceEqual(DoneMarker))
 			{
@@ -435,7 +436,18 @@ public sealed class AnthropicProvider : IApiProvider
 			}
 		}
 
-		state.Finish();
+		state.FinishStream();
+	}
+
+	/// Anthropic SDK 会自己拼 <c>/v1/messages</c>；兼容端点常把 <c>/v1</c> 写在 baseUrl 里，
+	/// 直接再拼会得到 <c>/v1/v1/messages</c>。与 deepseek-harness 的 messagesApiRoot 一致，
+	/// 末尾正好是 <c>/v1</c> 时复用它。
+	internal static string MessagesEndpoint(string baseUrl)
+	{
+		var root = baseUrl.TrimEnd('/');
+		return root.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+			? root + "/messages"
+			: root + "/v1/messages";
 	}
 
 	internal static ThinkingConfig ResolveThinking(Model model, StreamOptions options)
@@ -449,6 +461,11 @@ public sealed class AnthropicProvider : IApiProvider
 		if (level == ThinkingLevels.Off)
 		{
 			return ThinkingConfig.Disabled;
+		}
+
+		if (DeepSeekCompat.IsDeepSeek(model))
+		{
+			return ThinkingConfig.EnabledEffort(DeepSeekCompat.EffortFor(model, level));
 		}
 
 		// Opus 5.5 / Fable 这类模型只接受 adaptive thinking；发 budget_tokens 会 400。

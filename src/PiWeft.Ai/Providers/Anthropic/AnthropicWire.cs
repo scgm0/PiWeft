@@ -25,6 +25,7 @@ internal static class AnthropicWire
 		writer.WriteBoolean("stream", true);
 
 		var systemText = Transcript.GetInitialSystemText(messages);
+		var cache = CacheEnabled(model, options);
 		// Claude OAuth（sk-ant-oat）要带 Claude Code 身份提示词；官方 API key 不需要。
 		if (oauth || !string.IsNullOrWhiteSpace(systemText))
 		{
@@ -35,7 +36,11 @@ internal static class AnthropicWire
 				writer.WriteStartObject();
 				writer.WriteString("type", "text");
 				writer.WriteString("text", "You are Claude Code, Anthropic's official CLI for Claude.");
-				WriteCacheControl(writer, options);
+				if (cache)
+				{
+					WriteCacheControl(writer, options);
+				}
+
 				writer.WriteEndObject();
 			}
 			if (!string.IsNullOrWhiteSpace(systemText))
@@ -43,7 +48,11 @@ internal static class AnthropicWire
 				writer.WriteStartObject();
 				writer.WriteString("type", "text");
 				writer.WriteString("text", TextSanitizer.SanitizeSurrogates(systemText));
-				WriteCacheControl(writer, options);
+				if (cache)
+				{
+					WriteCacheControl(writer, options);
+				}
+
 				writer.WriteEndObject();
 			}
 			writer.WriteEndArray();
@@ -68,8 +77,7 @@ internal static class AnthropicWire
 
 		if (declaredTools.Count > 0)
 		{
-			var cacheTools = ModelCompat.FlagOr(model, "supportsCacheControlOnTools", true) &&
-				CacheEnabled(options);
+			var cacheTools = cache && ModelCompat.FlagOr(model, "supportsCacheControlOnTools", true);
 			writer.WritePropertyName("tools");
 			writer.WriteStartArray();
 			for (var index = 0; index < declaredTools.Count; index++)
@@ -108,11 +116,15 @@ internal static class AnthropicWire
 			}
 
 			writer.WriteEndObject();
-
-			writer.WritePropertyName("output_config");
+			WriteEffort(writer, thinking.Effort);
+		}
+		else if (thinking.Mode == ThinkingMode.EnabledEffort)
+		{
+			writer.WritePropertyName("thinking");
 			writer.WriteStartObject();
-			writer.WriteString("effort", thinking.Effort ?? "high");
+			writer.WriteString("type", "enabled");
 			writer.WriteEndObject();
+			WriteEffort(writer, thinking.Effort);
 		}
 		else if (thinking.Enabled)
 		{
@@ -201,8 +213,17 @@ internal static class AnthropicWire
 		writer.WriteEndObject();
 	}
 
-	private static bool CacheEnabled(StreamOptions options) =>
+	private static bool CacheEnabled(Model model, StreamOptions options) =>
+		!DeepSeekCompat.IsDeepSeek(model) &&
 		(options.CacheRetention ?? CacheRetentions.Short) != CacheRetentions.None;
+
+	private static void WriteEffort(Utf8JsonWriter writer, string? effort)
+	{
+		writer.WritePropertyName("output_config");
+		writer.WriteStartObject();
+		writer.WriteString("effort", effort ?? "high");
+		writer.WriteEndObject();
+	}
 
 	private static void WriteMessages(
 		Utf8JsonWriter writer,
@@ -214,7 +235,7 @@ internal static class AnthropicWire
 		bool claudeCodeToolNames)
 	{
 		// 会话历史的缓存断点要落在最后一条 user 消息上，否则每轮都把整段历史重算一遍。
-		var cacheLast = CacheEnabled(options);
+		var cacheLast = CacheEnabled(model, options);
 		var anchor = LastCacheAnchor(messages);
 		var leadingSystemSeen = false;
 		writer.WriteStartArray();
@@ -291,8 +312,17 @@ internal static class AnthropicWire
 	/// 该模型是否用原生中段工具块声明工具变化。provider 也据此发 inline-tools beta，两处判定必须一致。
 	public static bool NativeToolChanges(Model model, IReadOnlyList<Message> messages) =>
 		Transcript.GetInitialTools(messages) is { Count: > 0 }
+		&& !DeepSeekCompat.IsDeepSeek(model)
 		&& ModelCompat.FlagOr(model, "supportsMidConvoSystemMessages", false)
 		&& ModelCompat.FlagOr(model, "supportsMidConvoToolChanges", false);
+
+	public static bool SupportsStrictTools(Model model) =>
+		!DeepSeekCompat.IsDeepSeek(model) &&
+		ModelCompat.FlagOr(model, "supportsStrictTools", false);
+
+	public static bool SupportsEagerToolInputStreaming(Model model) =>
+		!DeepSeekCompat.IsDeepSeek(model) &&
+		ModelCompat.FlagOr(model, "supportsEagerToolInputStreaming", true);
 
 	private static void WriteMidConversationSystem(
 		Utf8JsonWriter writer,
@@ -378,7 +408,7 @@ internal static class AnthropicWire
 	{
 		// Claude 的严格工具要模型目录显式声明（compat.supportsStrictTools），
 		// 且只接受 JSON Schema 的一个子集；不满足的工具仍按普通 schema 发。
-		var supportsStrictTools = ModelCompat.FlagOr(model, "supportsStrictTools", false);
+		var supportsStrictTools = SupportsStrictTools(model);
 		var strict =
 			disablePreferredStrictTools && ConstrainedSampling.PrefersStrictJsonSchema(tool)
 				? null
@@ -396,7 +426,7 @@ internal static class AnthropicWire
 		}
 
 		// 工具参数一有 delta 就能流出来；不支持的端点由 provider 改发旧版 beta。
-		if (ModelCompat.FlagOr(model, "supportsEagerToolInputStreaming", true))
+		if (SupportsEagerToolInputStreaming(model))
 		{
 			writer.WriteBoolean("eager_input_streaming", true);
 		}
@@ -534,6 +564,7 @@ internal static class AnthropicWire
 
 	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message, Model? model = null, bool claudeCodeToolNames = false)
 	{
+		var deepSeek = model is not null && DeepSeekCompat.IsDeepSeek(model);
 		writer.WriteStartObject();
 		writer.WriteString("role", "assistant");
 		writer.WritePropertyName("content");
@@ -551,6 +582,12 @@ internal static class AnthropicWire
 					break;
 
 				case ThinkingContent { Redacted: true } redacted:
+					if (deepSeek)
+					{
+						// DeepSeek 明确不支持 redacted_thinking；跨模型切换时不能把它发回去。
+						break;
+					}
+
 					writer.WriteStartObject();
 					writer.WriteString("type", "redacted_thinking");
 					writer.WriteString("data", redacted.ThinkingSignature ?? string.Empty);
@@ -571,6 +608,12 @@ internal static class AnthropicWire
 						writer.WriteString("type", "thinking");
 						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
 						writer.WriteString("signature", thinking.ThinkingSignature);
+					}
+					else if (deepSeek)
+					{
+						// DeepSeek 的 thinking 历史没有签名，省略字段即可；不能降级成 text。
+						writer.WriteString("type", "thinking");
+						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
 					}
 					else if (model is not null && ModelCompat.FlagOr(model, "allowEmptySignature", false))
 					{

@@ -14,6 +14,7 @@ internal sealed class AnthropicStreamState
 	private readonly IReadOnlyList<Tool>? _tools;
 	private readonly bool _claudeCodeToolNames;
 	private readonly List<ContentBlock> _content = [];
+	private readonly Dictionary<int, int> _wireToContent = [];
 
 	private readonly StringBuilder _text = new();
 	private readonly StringBuilder _thinking = new();
@@ -21,6 +22,7 @@ internal sealed class AnthropicStreamState
 
 	private AssistantMessage _partial;
 	private string _signature = string.Empty;
+	private int _wireIndex = -1;
 	private int _index = -1;
 	private string _blockKind = string.Empty;
 	private long _input;
@@ -37,6 +39,8 @@ internal sealed class AnthropicStreamState
 	private static readonly string[] TransformationKeys = ["type", "path", "reason"];
 	private bool _started;
 	private bool _finished;
+	private bool _messageStarted;
+	private bool _messageStopped;
 
 	public AnthropicStreamState(
 		Model model,
@@ -66,10 +70,30 @@ internal sealed class AnthropicStreamState
 			return;
 		}
 
-		var type = GetString(root, "type") ?? eventType;
+		var type = GetString(root, "type");
+		if (string.IsNullOrEmpty(type) &&
+			!string.IsNullOrEmpty(eventType) &&
+			!string.Equals(eventType, "message", StringComparison.Ordinal))
+		{
+			type = eventType;
+		}
+
+		if (string.IsNullOrEmpty(type))
+		{
+			// DeepSeek 等待生成开始超时时会发没有事件名、没有顶层 type 的 error 帧；
+			// SseParser 把无名事件名报成默认的 "message"，所以这里靠 error 字段识别。
+			if (root.TryGetProperty("error", out _))
+			{
+				OnError(root);
+			}
+
+			return;
+		}
+
 		switch (type)
 		{
 			case "message_start":
+				_messageStarted = true;
 				OnMessageStart(root);
 				break;
 			case "content_block_start":
@@ -85,15 +109,27 @@ internal sealed class AnthropicStreamState
 				OnMessageDelta(root);
 				break;
 			case "message_stop":
+				_messageStopped = true;
 				Finish();
 				break;
 			case "error":
 				OnError(root);
 				break;
 			case "ping":
-			case null:
 				break;
 		}
+	}
+
+	/// 流在 message_stop 之前 EOF 视为截断：保留半截内容，但报告可重试的错误。
+	public void FinishStream()
+	{
+		if (!_finished && _messageStarted && !_messageStopped && _stopReason is not (StopReason.Error or StopReason.Aborted))
+		{
+			_stopReason = StopReason.Error;
+			_partial = _partial with { ErrorMessage = "Anthropic stream ended before message_stop" };
+		}
+
+		Finish();
 	}
 
 	public void Finish()
@@ -132,7 +168,7 @@ internal sealed class AnthropicStreamState
 		{
 			_responseId = GetString(message, "id");
 			_responseModel = GetString(message, "model");
-			ReadUsage(message, isDelta: false);
+			ReadUsage(message);
 			ReadInputTransformations(message);
 		}
 
@@ -142,7 +178,9 @@ internal sealed class AnthropicStreamState
 	private void OnContentBlockStart(JsonElement root)
 	{
 		EnsureStarted();
-		_index = GetInt(root, "index") ?? _content.Count;
+		_wireIndex = GetInt(root, "index") ?? _content.Count;
+		_index = _content.Count;
+		_wireToContent[_wireIndex] = _index;
 		// 缓冲按块复用：换块前先把上一块落成字符串，清缓冲才不会把它的正文一起抹掉。
 		MaterializeStreamingBlocks();
 		ResetBuffers();
@@ -156,7 +194,9 @@ internal sealed class AnthropicStreamState
 		{
 			case "text":
 				_blockKind = "text";
-				_content.Add(new TextContent { Text = GetString(block, "text") ?? string.Empty });
+				// 与 thinking 一样保留起始块里的正文，后续 delta 不能把它覆盖掉。
+				_text.Append(GetString(block, "text") ?? string.Empty);
+				_content.Add(new TextContent { Text = _text.ToString() });
 				Push(new TextStartEvent { ContentIndex = _index, Partial = Snapshot() });
 				break;
 
@@ -204,7 +244,12 @@ internal sealed class AnthropicStreamState
 
 	private void OnContentBlockDelta(JsonElement root)
 	{
-		var index = GetInt(root, "index") ?? _index;
+		var wireIndex = GetInt(root, "index") ?? _wireIndex;
+		if (!_wireToContent.TryGetValue(wireIndex, out var index) || index < 0 || index >= _content.Count)
+		{
+			return;
+		}
+
 		if (!root.TryGetProperty("delta", out var delta))
 		{
 			return;
@@ -215,7 +260,7 @@ internal sealed class AnthropicStreamState
 			case "text_delta":
 			{
 				var text = GetString(delta, "text");
-				if (string.IsNullOrEmpty(text) || index < 0 || index >= _content.Count)
+				if (string.IsNullOrEmpty(text))
 				{
 					return;
 				}
@@ -230,7 +275,7 @@ internal sealed class AnthropicStreamState
 			case "thinking_delta":
 			{
 				var text = GetString(delta, "thinking");
-				if (string.IsNullOrEmpty(text) || index < 0 || index >= _content.Count)
+				if (string.IsNullOrEmpty(text))
 				{
 					return;
 				}
@@ -250,7 +295,7 @@ internal sealed class AnthropicStreamState
 				}
 
 				_signature += signature;
-				if (index >= 0 && index < _content.Count && _content[index] is ThinkingContent thinking)
+				if (_content[index] is ThinkingContent thinking)
 				{
 					_content[index] = thinking with { ThinkingSignature = _signature };
 				}
@@ -305,9 +350,14 @@ internal sealed class AnthropicStreamState
 			{
 				if (_index >= 0 && _index < _content.Count && _content[_index] is ToolCall call)
 				{
-					var (arguments, argumentsError) = JsonRepair.ParseObject(_toolJson.ToString());
-					call = call with { Arguments = arguments ?? new(), ArgumentsError = argumentsError };
-					_content[_index] = call;
+					if (_toolJson.Length > 0)
+					{
+						var (arguments, argumentsError) = JsonRepair.ParseObject(_toolJson.ToString());
+						call = call with { Arguments = arguments ?? new(), ArgumentsError = argumentsError };
+						_content[_index] = call;
+					}
+
+					// 没有 input_json_delta 时保留 content_block_start 里的初始 input（DeepSeek 可能直接给完整参数）。
 					Push(new ToolCallEndEvent { ContentIndex = _index, ToolCall = call, Partial = Snapshot() });
 				}
 
@@ -316,6 +366,7 @@ internal sealed class AnthropicStreamState
 		}
 
 		_blockKind = string.Empty;
+		_wireIndex = -1;
 	}
 
 	private void OnMessageDelta(JsonElement root)
@@ -324,7 +375,7 @@ internal sealed class AnthropicStreamState
 
 		if (root.TryGetProperty("usage", out _))
 		{
-			ReadUsage(root, isDelta: true);
+			ReadUsage(root);
 		}
 
 		if (root.TryGetProperty("delta", out var delta))
@@ -332,7 +383,7 @@ internal sealed class AnthropicStreamState
 			if (GetString(delta, "stop_reason") is { } stopReason)
 			{
 				_rawStopReason = stopReason;
-				_stopReason = MapStopReason(stopReason);
+				ApplyStopReason(stopReason, delta);
 			}
 		}
 	}
@@ -340,22 +391,26 @@ internal sealed class AnthropicStreamState
 	private void OnError(JsonElement root)
 	{
 		var message = root.TryGetProperty("error", out var error)
-			? GetString(error, "message") ?? "Anthropic stream error"
-			: "Anthropic stream error";
+			? error.ValueKind == JsonValueKind.String
+				? error.GetString()
+				: GetString(error, "message")
+			: null;
 
 		_stopReason = StopReason.Error;
-		_partial = _partial with { ErrorMessage = message };
+		_partial = _partial with { ErrorMessage = message ?? "Anthropic stream error" };
 		Finish();
 	}
 
-	private void ReadUsage(JsonElement element, bool isDelta)
+	private void ReadUsage(JsonElement element)
 	{
 		if (!element.TryGetProperty("usage", out var usage))
 		{
 			return;
 		}
 
-		if (GetLong(usage, "input_tokens") is { } input && input > 0)
+		// message_delta.usage 是累计值而不是增量：DeepSeek 文档明确要求以它为准，
+		// Anthropic 也同样是覆盖语义；只有字段缺失时才保留 message_start 的值。
+		if (GetLong(usage, "input_tokens") is { } input)
 		{
 			_input = input;
 		}
@@ -372,7 +427,7 @@ internal sealed class AnthropicStreamState
 
 		if (GetLong(usage, "output_tokens") is { } output)
 		{
-			_output = isDelta ? _output + output : output;
+			_output = output;
 		}
 	}
 
@@ -493,13 +548,45 @@ internal sealed class AnthropicStreamState
 		_signature = string.Empty;
 	}
 
-	private static StopReason MapStopReason(string? value) => value switch
+	private void ApplyStopReason(string stopReason, JsonElement delta)
 	{
-		"end_turn" or "stop_sequence" or "refusal" or "pause_turn" or "sensitive" => StopReason.Stop,
-		"max_tokens" => StopReason.Length,
-		"tool_use" => StopReason.ToolUse,
-		_ => StopReason.Stop,
-	};
+		switch (stopReason)
+		{
+			case "end_turn":
+			case "stop_sequence":
+			case "pause_turn":
+				_stopReason = StopReason.Stop;
+				break;
+			case "max_tokens":
+				_stopReason = StopReason.Length;
+				break;
+			case "tool_use":
+				_stopReason = StopReason.ToolUse;
+				break;
+			case "refusal":
+				_stopReason = StopReason.Error;
+				_partial = _partial with { ErrorMessage = RefusalMessage(delta) };
+				break;
+			case "sensitive":
+				_stopReason = StopReason.Error;
+				_partial = _partial with { ErrorMessage = "Provider stopped with: sensitive" };
+				break;
+			default:
+				_stopReason = StopReason.Stop;
+				break;
+		}
+	}
+
+	private static string RefusalMessage(JsonElement delta)
+	{
+		var explanation = delta.TryGetProperty("stop_details", out var details) &&
+			details.ValueKind == JsonValueKind.Object
+				? GetString(details, "explanation")
+				: null;
+		return string.IsNullOrWhiteSpace(explanation)
+			? "The model refused to complete the request"
+			: $"The model refused to complete the request: {explanation}";
+	}
 
 	private static string? GetString(JsonElement element, string name) =>
 		element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

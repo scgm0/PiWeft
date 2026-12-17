@@ -6,9 +6,11 @@ internal enum ThinkingMode
 	Disabled,
 	Budget,
 	Adaptive,
+	EnabledEffort,
 }
 
-/// Claude 的思考请求形态：旧模型用预算，Opus 5.5 / Fable 这类模型只接受 adaptive effort。
+/// Claude 的思考请求形态：旧模型用预算，Opus 5.5 / Fable 用 adaptive effort，
+/// DeepSeek 用 enabled 加 <c>output_config.effort</c>。
 internal readonly record struct ThinkingConfig(ThinkingMode Mode, int BudgetTokens = 0, string? Effort = null)
 {
 	public static ThinkingConfig None => new(ThinkingMode.None);
@@ -19,7 +21,9 @@ internal readonly record struct ThinkingConfig(ThinkingMode Mode, int BudgetToke
 
 	public static ThinkingConfig Adaptive(string effort) => new(ThinkingMode.Adaptive, Effort: effort);
 
-	public bool Enabled => Mode is ThinkingMode.Budget or ThinkingMode.Adaptive;
+	public static ThinkingConfig EnabledEffort(string effort) => new(ThinkingMode.EnabledEffort, Effort: effort);
+
+	public bool Enabled => Mode is ThinkingMode.Budget or ThinkingMode.Adaptive or ThinkingMode.EnabledEffort;
 
 	public bool IsAdaptive => Mode == ThinkingMode.Adaptive;
 
