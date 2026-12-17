@@ -310,6 +310,13 @@ public sealed class CodeModeSandbox
 		using var engine = new Engine(engineOptions);
 		string? finishedJson = null;
 		var pendingCalls = 0;
+		// 工具落定会先 Post 续体再走 finally 减计数：worker 可能恰好在 finally 之前
+		// 看到计数仍大于 0 并睡下，信号已被 Drain 消费。减计数后主动唤醒，避免漏掉下一轮 ProcessTasks。
+		void SettlePendingCall()
+		{
+			Interlocked.Decrement(ref pendingCalls);
+			worker.Wake();
+		}
 		// 宿主桥一律用 ClrFunction 注册：回调存成 JsCallDelegate 字段，调用时直接执行，
 		// 不经 DelegateWrapper 的反射包装（Delegate.CreateDelegate / DynamicInvoke），
 		// NativeAOT 与裁剪分析不会报 IL2026/IL2111。参数在回调里显式转换；
@@ -341,7 +348,7 @@ public sealed class CodeModeSandbox
 				var call = new CallRecord(tool.Name);
 				calls.Add(call);
 				Interlocked.Increment(ref pendingCalls);
-				_ = InvokeToolAsync(tool, argumentsJson, call, manual, token, worker, () => Interlocked.Decrement(ref pendingCalls));
+				_ = InvokeToolAsync(tool, argumentsJson, call, manual, token, worker, SettlePendingCall);
 				return manual.Promise;
 			}
 
@@ -385,7 +392,7 @@ public sealed class CodeModeSandbox
 							manual,
 							token,
 							worker,
-							() => Interlocked.Decrement(ref pendingCalls)).ConfigureAwait(false);
+							SettlePendingCall).ConfigureAwait(false);
 						return;
 					}
 
@@ -416,7 +423,7 @@ public sealed class CodeModeSandbox
 				call.DurationMs += Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
 				if (!handedOff)
 				{
-					Interlocked.Decrement(ref pendingCalls);
+					SettlePendingCall();
 				}
 			}
 		}
@@ -471,7 +478,7 @@ public sealed class CodeModeSandbox
 				}
 				finally
 				{
-					Interlocked.Decrement(ref pendingCalls);
+					SettlePendingCall();
 				}
 			});
 		}
@@ -580,7 +587,7 @@ public sealed class CodeModeSandbox
 			finally
 			{
 				record.DurationMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
-				Interlocked.Decrement(ref pendingCalls);
+				SettlePendingCall();
 			}
 		}
 

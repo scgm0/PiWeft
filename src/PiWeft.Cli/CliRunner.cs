@@ -1373,7 +1373,8 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 				}
 
 				case "bash":
-					await HandleRpcBashAsync(session, id, command, cancellationToken).ConfigureAwait(false);
+					// bash 可能跑很久：主循环不能被它占住，否则 abort_bash、abort 与 steer 都读不到。
+					StartRpcBash(session, id, command, cancellationToken);
 					break;
 
 				case "abort_bash":
@@ -1451,7 +1452,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		_ => string.Empty,
 	};
 
-	private async Task HandleRpcBashAsync(
+	private void StartRpcBash(
 		CodingAgentSession session,
 		string? id,
 		JsonObject command,
@@ -1460,12 +1461,43 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		var shellCommand = command["command"]?.GetValueKind() == JsonValueKind.String
 			? command["command"]!.GetValue<string>()
 			: throw new InvalidOperationException("command is required");
-
 		var excludeFromContext = command["excludeFromContext"]?.GetValue<bool>() ?? false;
 
-		using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		// 同步登记取消令牌：紧随其后的 abort_bash 不必等后台任务真正排到线程池才生效。
+		var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		_bashCancellation = cancellation;
+		var run = Task.Run(
+			async () =>
+			{
+				try
+				{
+					await RunRpcBashAsync(session, id, shellCommand, excludeFromContext, cancellation.Token)
+						.ConfigureAwait(false);
+				}
+				catch (Exception ex)
+				{
+					WriteRecord(Response(id, "bash", false, null, ex.Message));
+				}
+				finally
+				{
+					if (ReferenceEquals(_bashCancellation, cancellation))
+					{
+						_bashCancellation = null;
+					}
+					cancellation.Dispose();
+				}
+			},
+			CancellationToken.None);
+		TrackBackgroundRun(run);
+	}
 
+	private async Task RunRpcBashAsync(
+		CodingAgentSession session,
+		string? id,
+		string shellCommand,
+		bool excludeFromContext,
+		CancellationToken cancellationToken)
+	{
 		void OnOutput(string delta)
 		{
 			// 与 pi 的 bash_execution_update 对齐：delta 是清洗后的文本块，不是按行拆分。
@@ -1483,34 +1515,27 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 			WriteRecord(CliJson.Serialize(update));
 		}
 
-		try
+		var result = await session
+			.RunBashAsync(shellCommand, excludeFromContext, OnOutput, cancellationToken)
+			.ConfigureAwait(false);
+
+		var data = new JsonObject
 		{
-			var result = await session
-				.RunBashAsync(shellCommand, excludeFromContext, OnOutput, cancellation.Token)
-				.ConfigureAwait(false);
-
-			var data = new JsonObject
-			{
-				["output"] = result.Output,
-				["cancelled"] = result.Cancelled,
-				["truncated"] = result.Truncated,
-			};
-			if (result.ExitCode is { } exitCode)
-			{
-				data["exitCode"] = exitCode;
-			}
-
-			if (result.FullOutputPath is { Length: > 0 } path)
-			{
-				data["fullOutputPath"] = path;
-			}
-
-			WriteRecord(Response(id, "bash", true, data, null));
-		}
-		finally
+			["output"] = result.Output,
+			["cancelled"] = result.Cancelled,
+			["truncated"] = result.Truncated,
+		};
+		if (result.ExitCode is { } exitCode)
 		{
-			_bashCancellation = null;
+			data["exitCode"] = exitCode;
 		}
+
+		if (result.FullOutputPath is { Length: > 0 } path)
+		{
+			data["fullOutputPath"] = path;
+		}
+
+		WriteRecord(Response(id, "bash", true, data, null));
 	}
 
 	private async Task HandlePromptAsync(
@@ -1583,6 +1608,11 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 			},
 			CancellationToken.None);
 
+		TrackBackgroundRun(run);
+	}
+
+	private void TrackBackgroundRun(Task run)
+	{
 		lock (_backgroundRuns)
 		{
 			_backgroundRuns.Add(run);
@@ -1791,12 +1821,14 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 				continue;
 			}
 
-			if (trimmed == "/plan")
+			if (trimmed == "/plan" || trimmed.StartsWith("/plan ", StringComparison.Ordinal))
 			{
-				session.SetPlanMode(!session.PlanModeEnabled);
-				error.WriteLine(session.PlanModeEnabled
-					? "计划模式已开启：只读探索，edit / write 已停用。用 /plan 再次关闭。"
-					: "计划模式已关闭。");
+				// 与会话命令同一条实现：/plan on/off 显式切换，进入计划模式前暂停目标。
+				if (session.TryExecuteSystemCommand(trimmed, cancellationToken, out var planMessage))
+				{
+					error.WriteLine(planMessage ?? string.Empty);
+				}
+
 				continue;
 			}
 
@@ -1811,43 +1843,35 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 				continue;
 			}
 
-			if (trimmed.StartsWith("/goal", StringComparison.Ordinal))
+			if (trimmed == "/goal" || trimmed.StartsWith("/goal ", StringComparison.Ordinal))
 			{
-				// 与 PiDeck 的 /goal 同义：/goal <目标> 进入目标模式，pause/clear 退出，
-				// 无参数查看进度。自动续轮由会话在回合结束时完成。
+				// 与 PiDeck 的 /goal 同义：/goal resume 要等整轮输出，单独走流式执行；
+				// 其余子命令复用会话命令，保证计划/目标互斥与状态文案只有一份。
 				var argument = trimmed.Length > "/goal".Length ? trimmed["/goal".Length..].Trim() : string.Empty;
-				switch (argument.ToLowerInvariant())
+				var normalized = argument.ToLowerInvariant();
+				if (normalized is "resume" or "on" or "enable")
 				{
-					case "pause" or "off" or "disable":
-						session.PauseGoal();
-						error.WriteLine("目标模式已暂停。");
-						break;
-					case "clear" or "reset":
-						session.ClearGoal();
-						error.WriteLine("目标已清除。");
-						break;
-					case "resume" or "on" or "enable":
-						if (session.Goal.Objective.Length == 0)
-						{
-							error.WriteLine("没有可恢复的目标，请先输入目标。");
-						}
-						else
-						{
-							error.WriteLine($"目标已恢复：{session.Goal.Objective}");
-							// 恢复必须真的跑一轮：只把 phase 标回 active，空闲的代理不会动。
-							await RunAndPrintAsync(session, token => session.ResumeGoalAsync(token), cancellationToken).ConfigureAwait(false);
-						}
+					if (session.Goal.Objective.Length == 0)
+					{
+						error.WriteLine("没有可恢复的目标，请先输入目标。");
+					}
+					else
+					{
+						error.WriteLine($"目标已恢复：{session.Goal.Objective}");
+						// 恢复必须真的跑一轮：只把 phase 标回 active，空闲的代理不会动。
+						await RunAndPrintAsync(session, token => session.ResumeGoalAsync(token), cancellationToken).ConfigureAwait(false);
+					}
 
-						break;
-					case "":
-						error.WriteLine(session.Goal.Objective.Length == 0
-							? "当前没有目标。发送一条目标，或使用 /goal <目标>。"
-							: $"目标（{session.Goal.Phase}）{session.Goal.RoundsStarted}/{session.Goal.MaxRounds}\n{session.Goal.Objective}");
-						break;
-					default:
-						session.SetGoal(argument);
-						error.WriteLine($"目标模式已开启：{session.Goal.Objective}");
-						break;
+					continue;
+				}
+
+				if (session.TryExecuteSystemCommand(trimmed, cancellationToken, out var goalMessage, out var kickGoal))
+				{
+					error.WriteLine(goalMessage ?? string.Empty);
+					if (kickGoal)
+					{
+						await RunAndPrintAsync(session, token => session.ResumeGoalAsync(token), cancellationToken).ConfigureAwait(false);
+					}
 				}
 
 				continue;

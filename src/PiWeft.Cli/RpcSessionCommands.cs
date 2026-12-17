@@ -30,6 +30,7 @@ public sealed partial class CliRunner
 		["sessionName"] = session.SessionName,
 		["autoCompactionEnabled"] = session.AutoCompactionEnabled,
 		["planMode"] = session.PlanModeEnabled,
+		["goal"] = GoalRecord(session),
 		["projectTrusted"] = session.ProjectTrusted,
 		// pi 的 messageCount 是对话消息数，不含运行时注入的系统提示词。
 		["messageCount"] = session.Messages.Count(static message => message is not SystemMessage),
@@ -42,6 +43,29 @@ public sealed partial class CliRunner
 		["errorMessage"] = session.ErrorMessage,
 		["cacheWarming"] = session.CacheWarmingStatus is { } warming ? CacheWarmingRecord(warming) : null,
 	};
+
+	private static JsonObject? GoalRecord(CodingAgentSession session)
+	{
+		var goal = session.Goal;
+		if (goal.Objective.Length == 0)
+		{
+			return null;
+		}
+
+		return new JsonObject
+		{
+			["phase"] = goal.Phase,
+			["objective"] = goal.Objective,
+			["roundsStarted"] = goal.RoundsStarted,
+			["maxRounds"] = goal.MaxRounds,
+			["running"] = goal.Running,
+			["blockReason"] = goal.BlockReason,
+			["blockCode"] = goal.BlockCode,
+			["elapsedMs"] = session.GoalElapsedMs(),
+			["maxTokens"] = goal.MaxTokens,
+			["tokensUsed"] = session.GoalTokensUsed(),
+		};
+	}
 
 	private static JsonObject CacheWarmingRecord(PiWeft.CodingAgent.Compaction.CacheWarmingStatus status)
 	{

@@ -190,6 +190,31 @@ public class RpcCommandTests : IDisposable
 	}
 
 	[Fact]
+	public async Task BashCanBeAbortedWithoutBlockingTheCommandLoop()
+	{
+		if (OperatingSystem.IsWindows())
+		{
+			return;
+		}
+
+		var (environment, output) = Setup();
+		var runner = new CliRunner(environment, output, new StringWriter());
+		var commands = string.Join(
+			'\n',
+			"""{"id":"1","type":"bash","command":"sleep 30"}""",
+			"""{"id":"2","type":"abort_bash"}""",
+			"""{"id":"3","type":"exit"}""");
+
+		var records = await RunAsync(runner, Arguments("--no-session"), commands, output)
+			.WaitAsync(TimeSpan.FromSeconds(10));
+
+		Assert.True(ResponseFor(records, "abort_bash")["success"]!.GetValue<bool>());
+		var bash = ResponseFor(records, "bash");
+		Assert.True(bash["success"]!.GetValue<bool>());
+		Assert.True(bash["data"]!["cancelled"]!.GetValue<bool>());
+	}
+
+	[Fact]
 	public async Task NewSessionStartsAFreshFileAndKeepsServing()
 	{
 		var (environment, output) = Setup();

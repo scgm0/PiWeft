@@ -177,6 +177,15 @@ public sealed class Agent
 		}
 	}
 
+	/// <summary>替换后续请求使用的流选项（扩展重载后更新请求体/响应钩子）。</summary>
+	public void SetStreamOptions(StreamOptions options)
+	{
+		lock (_gate)
+		{
+			_options = _options with { Options = options };
+		}
+	}
+
 	public void SetTools(IReadOnlyList<AgentTool> tools) => SetTools(tools, tools);
 
 	/// 分别设置可执行与声明给模型的工具集。codemode/deferred 工具留在可执行集合里，

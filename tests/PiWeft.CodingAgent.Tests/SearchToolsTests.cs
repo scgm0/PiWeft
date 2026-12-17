@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
@@ -447,6 +448,58 @@ public sealed class SearchToolsTests : IDisposable
 		Assert.Contains("keep/a.txt", text);
 		Assert.DoesNotContain("skip/b.txt", text);
 	}
+
+	[Fact]
+	public async Task Grep_LargeFileKeepsLineNumbersAcrossChunks()
+	{
+		const int fillerLines = 300_000;
+		var builder = new StringBuilder(fillerLines * 2 + 32);
+		for (var i = 0; i < fillerLines; i++)
+		{
+			builder.Append("x\n");
+		}
+		// 末尾无换行：EOF 残行也必须被扫描到，行号仍要跨块算对。
+		builder.Append("needle tail");
+		File.WriteAllText(Path.Combine(_root, "large.txt"), builder.ToString());
+
+		var literal = Text(await SearchTools.Grep(_root).Execute(Invoke("grep", new JsonObject
+		{
+			["pattern"] = "needle",
+			["path"] = "large.txt",
+		})));
+		Assert.Contains($"large.txt:{fillerLines + 1}: needle tail", literal);
+
+		var regex = Text(await SearchTools.Grep(_root).Execute(Invoke("grep", new JsonObject
+		{
+			["pattern"] = "needle.*tail",
+			["path"] = "large.txt",
+		})));
+		Assert.Contains($"large.txt:{fillerLines + 1}: needle tail", regex);
+	}
+
+	[Fact]
+	public async Task Grep_LargeRegexSearchKeepsContextAndTrailingLine()
+	{
+		var builder = new StringBuilder();
+		for (var i = 0; i < 300_000; i++)
+		{
+			builder.Append("x\n");
+		}
+		builder.Append("before\nneedle tail\nafter");
+		File.WriteAllText(Path.Combine(_root, "ctx-large.txt"), builder.ToString());
+
+		var text = Text(await SearchTools.Grep(_root).Execute(Invoke("grep", new JsonObject
+		{
+			["pattern"] = "need.*tail",
+			["path"] = "ctx-large.txt",
+			["context"] = 1,
+		})));
+
+		Assert.Contains("ctx-large.txt-300001- before", text);
+		Assert.Contains("ctx-large.txt:300002: needle tail", text);
+		Assert.Contains("ctx-large.txt-300003- after", text);
+	}
+
 }
 
 /// 全局忽略（<c>$XDG_CONFIG_HOME/git/ignore</c> 与 <c>core.excludesFile</c>）是 ripgrep/fd 的

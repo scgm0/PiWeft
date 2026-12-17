@@ -826,7 +826,8 @@ public sealed partial class MainWindow : Window
 	/// 等它结果的调用方（加项目、打开关联会话）就什么也不做了。
 	private async Task<bool> RefreshSessionsAsync()
 	{
-		if (_refreshInFlight is { IsCompleted: false } running)
+		// 恢复后要重新检查：多个调用方可能同时被旧扫描放行，不能各自再起一份。
+		while (_refreshInFlight is { IsCompleted: false } running)
 		{
 			await running.ConfigureAwait(true);
 		}

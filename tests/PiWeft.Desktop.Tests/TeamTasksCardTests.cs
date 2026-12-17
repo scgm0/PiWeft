@@ -162,6 +162,11 @@ public sealed class TeamTasksCardTests : IDisposable
 		{
 			Assert.True(card.IsShown);
 			Assert.True(Assert.Single(Find<ToggleSwitch>(card.View)).IsChecked);
+
+			// 展开任务会内部重绘，开关回调不能在这一步丢掉。
+			card.ToggleForTests("task-1");
+			ConversationPerformanceTests.Layout(card.View, 800, 600);
+			Assert.True(Assert.Single(Find<ToggleSwitch>(card.View)).IsChecked);
 		}
 		finally
 		{

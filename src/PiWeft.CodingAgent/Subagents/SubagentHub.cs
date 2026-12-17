@@ -4954,6 +4954,19 @@ public sealed class SubagentHub : IDisposable
 			{
 				FailureCode = failed ? FailureCodeOf(errorMessage, stopReason) : string.Empty,
 			});
+			return;
+		}
+
+		// 停止与被读过正文的结果不再投递：父目标若正等这批子代理，最后一个收工时把它接起来。
+		var quiet = false;
+		lock (_gate)
+		{
+			quiet = !_disposed && _pending.Count == 0;
+		}
+
+		if (quiet && ActiveRunCount() == 0)
+		{
+			_owner.ContinueGoalAfterSubagentsSettle();
 		}
 	}
 
@@ -5198,6 +5211,13 @@ public sealed class SubagentHub : IDisposable
 			}
 
 			Changed?.Invoke();
+			// 自动投递到上限后不再有人把回报送进父会话：子代理都静下来时
+			// 父目标不能还停在「等子代理回报」，否则它会一直挂到用户插手。
+			if (ActiveRunCount() == 0)
+			{
+				_owner.ContinueGoalAfterSubagentsSettle();
+			}
+
 			return;
 		}
 

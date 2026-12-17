@@ -1127,6 +1127,8 @@ public static class SearchTools
 				var hit = data[position..].IndexOf(needle);
 				if (hit < 0)
 				{
+					// 本块剩余行没有命中，但换行计数仍要推进，否则下一块的行号会偏小。
+					line += CountNewlines(data[position..]);
 					return;
 				}
 
@@ -1263,7 +1265,8 @@ public static class SearchTools
 
 				var data = bytes.AsSpan(0, total);
 				var cut = data.LastIndexOf((byte)'\n');
-				var processed = cut < 0 ? (eof ? total : -1) : cut + 1;
+				// EOF 时把末尾无换行的残行一起交给解码器，不能留在 carry 里丢掉。
+				var processed = eof ? total : cut < 0 ? -1 : cut + 1;
 				if (processed < 0)
 				{
 					if (bytes.Length < 8 * ScanChunkSize)
@@ -1280,8 +1283,12 @@ public static class SearchTools
 				}
 
 				// 预筛：这一块里连必需的片段都没有，就没必要解码，也不可能命中。
-				if (prefilter is not null && cut >= 0 && bytes.AsSpan(0, processed).IndexOf(prefilter) < 0)
+				// 需要上下文时不能跳，否则命中行前面的上下文会被整块丢掉。
+				if (prefilter is not null && !scan.NeedsContext && cut >= 0 &&
+					bytes.AsSpan(0, processed).IndexOf(prefilter) < 0)
 				{
+					// 跳过的行仍要计入行号，否则下一块命中的行号会偏小。
+					lineNumber += bytes.AsSpan(0, processed).Count((byte)'\n');
 					carry = total - processed;
 					if (carry > 0)
 					{
@@ -1307,7 +1314,9 @@ public static class SearchTools
 				var charCount = decoder.GetChars(bytes.AsSpan(0, processed), chars, flush: eof && processed == total);
 				var span = chars.AsSpan(0, charCount);
 				var lineStart = 0;
-				while (true)
+				// 块以换行结尾时 lineStart 会正好等于 span.Length：不能再补一行空行，
+				// 否则每个块边界都会多推进一行，后面所有命中行号与上下文都错位。
+				while (lineStart < span.Length)
 				{
 					if (scan.Stopped || cancellationToken.IsCancellationRequested)
 					{

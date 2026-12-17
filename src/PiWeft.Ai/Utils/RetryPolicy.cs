@@ -287,6 +287,12 @@ public static class RetryClassifier
 		return Retryable.IsMatch(errorMessage) || Queued.IsMatch(errorMessage);
 	}
 
+	/// <summary>已知不该自动重试的错误（账号/配额/凭据、证书、模型不存在或上下文超限）。</summary>
+	public static bool IsKnownPermanentErrorMessage(string? errorMessage) =>
+		!string.IsNullOrEmpty(errorMessage) &&
+		(AccountOrCredential.IsMatch(errorMessage) || Certificate.IsMatch(errorMessage) ||
+		 ModelOrContext.IsMatch(errorMessage));
+
 	/// <summary>
 	/// 手动继续生成：这次失败是否值得在（可能换过模型后）再发一次。比自动重试宽：
 	/// 配额/余额、凭据、模型不存在、上下文超限不会自动重试，但用户换模型后重发能接上；

@@ -18,6 +18,7 @@ internal sealed class TeamTasksCard
 	private TeamBoard? _board;
 	private SubagentHub? _hub;
 	private Action<TeamTask>? _openOwner;
+	private Action<bool>? _toggle;
 	private bool _showAll;
 	private string? _ownerFilter;
 
@@ -47,6 +48,7 @@ internal sealed class TeamTasksCard
 		_board = board;
 		_openOwner = openOwner;
 		_hub = hub;
+		_toggle = toggle;
 		if (board is null)
 		{
 			// 板子关着也要能开：开关放在卡片里，否则这个功能只能靠设置页与命令找到。
@@ -139,7 +141,7 @@ internal sealed class TeamTasksCard
 				() =>
 				{
 					_showAll = !_showAll;
-					Render(_board, _openOwner, _hub);
+					Render(_board, _openOwner, _hub, _toggle);
 				}));
 		}
 
@@ -162,14 +164,14 @@ internal sealed class TeamTasksCard
 	private void ClearFilter()
 	{
 		_ownerFilter = null;
-		Render(_board, _openOwner, _hub);
+		Render(_board, _openOwner, _hub, _toggle);
 	}
 
 	/// 测试用：只看某个 owner 的任务；传 null 清除。
 	internal void FilterOwnerForTests(string? owner)
 	{
 		_ownerFilter = owner;
-		Render(_board, _openOwner, _hub);
+		Render(_board, _openOwner, _hub, _toggle);
 	}
 
 	/// 任务板开关：与 /team on|off 同一入口（CodingAgentSession.SetTeamMode），落盘后重开按会话恢复。
@@ -211,7 +213,7 @@ internal sealed class TeamTasksCard
 			_expanded.Remove(id);
 		}
 
-		Render(_board, _openOwner, _hub);
+		Render(_board, _openOwner, _hub, _toggle);
 	}
 
 	private UIElement Row(TeamTask task, IReadOnlyList<SubagentRun>? runs)
@@ -331,7 +333,7 @@ internal sealed class TeamTasksCard
 				() =>
 				{
 					_ownerFilter = owner;
-					Render(_board, _openOwner, _hub);
+					Render(_board, _openOwner, _hub, _toggle);
 				}));
 		}
 

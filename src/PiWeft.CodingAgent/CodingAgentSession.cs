@@ -272,10 +272,14 @@ public sealed partial class CodingAgentSession : IDisposable
 	private readonly Func<string, string?>? _apiKeyForProvider;
 	private readonly ImagesGateway? _images;
 	private readonly ClassifiersGateway? _classifiers;
-	private readonly StreamOptions _streamOptions;
+	private StreamOptions _streamOptions;
 	private readonly PiDeckModelTrace? _modelTrace;
 	private bool _disposed;
 	private readonly Lock _statisticsGate = new();
+	private readonly Lock _goalTokensGate = new();
+	private long _goalTokensRevision = -1;
+	private long _goalBranchTokens;
+	private SessionManager? _goalTokensSession;
 
 	private readonly IReadOnlyList<Skills.Skill>? _explicitSkills;
 	private readonly IReadOnlyList<PromptTemplate>? _explicitTemplates;
@@ -806,14 +810,18 @@ public sealed partial class CodingAgentSession : IDisposable
 		_userOnPayload = attached.OnPayload;
 		_userOnResponse = attached.OnResponse;
 		_userOnProviderStreamEvent = attached.OnProviderStreamEvent;
-		// 流事件只给真在听的人挂：挂一个空回调会让每个 delta 都多一次 JsonNode 解析。
+		// 流事件与请求体钩子只给真在听的人挂：请求体钩子非空时提供方会把整份请求解析成 DOM，
+		// 没有监听者时这次解析纯属浪费；流事件空回调则让每个 delta 多一次 JsonNode 解析。
 		var extensionStreamEvents = Extensions is { } streamExtensions &&
 			streamExtensions.ListensTo("provider_stream_event");
+		var extensionPayloadEvents = Extensions is { } payloadExtensions &&
+			payloadExtensions.ListensTo("before_provider_request");
+		var extensionResponseEvents = Extensions is { } responseExtensions &&
+			responseExtensions.ListensTo("after_provider_response");
 		_streamOptions = attached with
 		{
-			// pi 1.6 的 before_provider_request：扩展可以查看或替换整份请求体。
-			OnPayload = OnProviderPayload,
-			OnResponse = OnProviderResponse,
+			OnPayload = _userOnPayload is null && !extensionPayloadEvents ? null : OnProviderPayload,
+			OnResponse = _userOnResponse is null && !extensionResponseEvents ? null : OnProviderResponse,
 			OnProviderStreamEvent = _userOnProviderStreamEvent is null && !extensionStreamEvents
 				? null
 				: (data, model) =>
@@ -925,6 +933,23 @@ public sealed partial class CodingAgentSession : IDisposable
 		PublishPlanWidget();
 		PublishGoalWidget();
 		DispatchSessionLifecycle("session_start", options.SessionStartReason, options.PreviousSessionFile);
+		// session_start 里扩展可能才注册监听：在首轮请求前按最新监听情况重算请求钩子。
+		RefreshProviderHooks();
+	}
+
+	/// 按当前扩展与宿主钩子重算请求体/响应回调；没有监听者时置空，让提供方跳过整份请求体解析。
+	private void RefreshProviderHooks()
+	{
+		var extensionPayloadEvents = Extensions is { } payloadExtensions &&
+			payloadExtensions.ListensTo("before_provider_request");
+		var extensionResponseEvents = Extensions is { } responseExtensions &&
+			responseExtensions.ListensTo("after_provider_response");
+		_streamOptions = _streamOptions with
+		{
+			OnPayload = _userOnPayload is null && !extensionPayloadEvents ? null : OnProviderPayload,
+			OnResponse = _userOnResponse is null && !extensionResponseEvents ? null : OnProviderResponse,
+		};
+		_agent.SetStreamOptions(_streamOptions);
 	}
 
 	public string Cwd { get; }
@@ -1089,6 +1114,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			DispatchSessionLifecycle("session_start", "reload", null);
 		}
 
+		RefreshProviderHooks();
 		ApplyTools();
 	}
 
@@ -1137,7 +1163,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		// 目标模式：带标记进入/推进目标；切回普通模式的下一条无标记消息只暂停，不清除。
-		if (GoalMode.TryStripMarker(text, out var objective))
+		var goalMarked = GoalMode.TryStripMarker(text, out var objective);
+		if (goalMarked)
 		{
 			text = objective;
 			if (_goal.Objective.Length == 0 || _goal.Phase == GoalState.Complete)
@@ -1147,6 +1174,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			else if (_goal.Phase is GoalState.Paused or GoalState.Blocked)
 			{
 				// 暂停/阻塞 ≠ 完成：正文只是这一轮的指令，目标保持不变（PiDeck 同义）。
+				// 与 /goal resume 同一入口：轮次/token 触顶阻塞的目标恢复时补预算，否则刚开跑又会撞墙。
+				PrepareGoalResumeBudget();
 				SetGoal(_goal.Objective, resetRounds: false);
 			}
 			// 目标已是 active：正文只是本轮指令，状态不变，不必写条目或重画目标条。
@@ -1160,15 +1189,24 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		var expanded = ExpandInput(text);
 		var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
+		UserMessage message;
 		if (images is not { Count: > 0 })
 		{
-			return new UserMessage { Content = MessageContent.FromText(expanded), Timestamp = timestamp };
+			message = new UserMessage { Content = MessageContent.FromText(expanded), Timestamp = timestamp };
+		}
+		else
+		{
+			var blocks = new List<ContentBlock>(images.Count + 1) { new TextContent { Text = expanded } };
+			blocks.AddRange(images);
+			message = new UserMessage { Content = MessageContent.FromBlocks(blocks), Timestamp = timestamp };
 		}
 
-		var blocks = new List<ContentBlock>(images.Count + 1) { new TextContent { Text = expanded } };
-		blocks.AddRange(images);
-		return new UserMessage { Content = MessageContent.FromBlocks(blocks), Timestamp = timestamp };
+		if (goalMarked)
+		{
+			_goalMarkedMessages.Add(message, GoalMarkedTag);
+		}
+
+		return message;
 	}
 
 	/// 附件图片按当前模型的 <c>inputLimits.images.resize</c> 归一化：限制内原样保留
@@ -1781,6 +1819,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			thinkingLevel: _agent.ThinkingLevel).ConfigureAwait(false);
 
 		_agent.SetMessages(Session.BuildProjectedMessages());
+		RestoreModeStateAfterBranchChange();
 		return result;
 	}
 
@@ -1803,6 +1842,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		Session.Branch(entryId);
 		ReloadWorktreeState();
 		_agent.SetMessages(Session.BuildProjectedMessages());
+		RestoreModeStateAfterBranchChange();
 	}
 
 	/// 替换当前会话，<c>switch_session</c>、<c>fork</c>、<c>clone</c> 都需要它。代理保留自己的模型、
@@ -1847,6 +1887,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 		}
 
+		RestoreModeStateAfterBranchChange();
 		PublishTodoWidget(CurrentTodo());
 		// pi 在会话替换时给扩展 shutdown + start；本端口复用宿主，但事件照发。
 		NotifySessionReplaced("resume", previousFile);
@@ -1900,6 +1941,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 			_agent.SetMessages(Session.BuildProjectedMessages());
 			ReloadWorktreeState();
+			RestoreModeStateAfterBranchChange();
 			PublishTodoWidget(CurrentTodo());
 			NotifySessionReplaced("fork", null);
 			return selectedText;
@@ -1917,6 +1959,7 @@ public sealed partial class CodingAgentSession : IDisposable
 
 		_agent.SetMessages(Session.BuildProjectedMessages());
 		ReloadWorktreeState();
+		RestoreModeStateAfterBranchChange();
 		PublishTodoWidget(CurrentTodo());
 		NotifySessionReplaced("fork", sourceFile);
 		return selectedText;
@@ -1938,6 +1981,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		var truncated = Session.TruncateForResend(entryId);
 		ReloadWorktreeState();
 		_agent.SetMessages(Session.BuildProjectedMessages());
+		RestoreModeStateAfterBranchChange();
 		PublishTodoWidget(CurrentTodo());
 		return truncated;
 	}
@@ -2480,9 +2524,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 	}
 
-	private CancellationTokenSource BeginRun(CancellationToken cancellationToken)
+	private CancellationTokenSource BeginRun(CancellationToken cancellationToken, bool goalRound = false)
 	{
+		// 所有新 run 的统一入口：溢出/截断恢复额度按轮重置，并停掉上一轮留下的后台保温。
+		_cacheWarmer?.Cancel();
+		_overflowRecoveryAttempted = false;
 		var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		// 本轮属于起跑时的目标代次：目标在流中被暂停/清空/改写后，收尾事件不能改新目标。
+		Interlocked.Exchange(ref _runGoalEpoch, Interlocked.Read(ref _goalEpoch));
+		Interlocked.Exchange(ref _runCountsAsGoalRound, goalRound ? 1 : 0);
 		lock (_abortGate)
 		{
 			_runAbort = run;
@@ -2536,6 +2586,61 @@ public sealed partial class CodingAgentSession : IDisposable
 	public SessionStatistics Statistics()
 	{
 		lock (_statisticsGate) return _statistics.Get(Session);
+	}
+
+	/// 当前分支的累计 token：只算当前路径，截断掉的尝试与别的分支不混进来。
+	public long BranchTokens()
+	{
+		long tokens = 0;
+		foreach (var entry in Session.GetBranch())
+		{
+			switch (entry)
+			{
+				case SessionMessageEntry { Message: AssistantMessage assistant }:
+					tokens += assistant.Usage.TotalTokens;
+					break;
+				case UsageEntry usage:
+					tokens += usage.Usage.TotalTokens;
+					break;
+			}
+		}
+
+		return tokens;
+	}
+
+	/// 当前目标已消耗的 token：按当前分支算，未设预算时返回 0。
+	public long GoalTokensUsed()
+	{
+		var goal = _goal;
+		if (goal.MaxTokens <= 0)
+		{
+			return 0;
+		}
+
+		// 目标条每秒读一次；按分支修订号缓存累计值，长会话不必每秒重走整条分支。
+		var manager = Session;
+		var revision = manager.Revision;
+		long branchTokens;
+		lock (_goalTokensGate)
+		{
+			if (!ReferenceEquals(_goalTokensSession, manager) || _goalTokensRevision != revision)
+			{
+				_goalBranchTokens = BranchTokens();
+				_goalTokensRevision = revision;
+				_goalTokensSession = manager;
+			}
+
+			branchTokens = _goalBranchTokens;
+		}
+
+		return Math.Max(0, branchTokens - goal.TokensAtStart);
+	}
+
+	/// 当前目标累计耗时（毫秒，含进行中的活动区间）。
+	public long GoalElapsedMs()
+	{
+		var goal = _goal;
+		return GoalMode.ElapsedAt(goal, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 	}
 
 	public bool PlanModeEnabled { get; private set; }
@@ -3465,7 +3570,14 @@ public sealed partial class CodingAgentSession : IDisposable
 		toolCall = toolCall with { Arguments = value };
 		// 每次 codemode 执行一份消息快照，全部嵌套调用复用；没有会话上下文时才按调用取。
 		var snapshot = messages ?? [.. _agent.Messages];
-		var context = new AgentContext { Messages = snapshot as List<Message> ?? [.. snapshot], Tools = tools };
+		var context = new AgentContext
+		{
+			Messages = snapshot as List<Message> ?? [.. snapshot],
+			Tools = tools,
+			DeclaredTools = _agent.DeclaredTools,
+			ToolProvider = () => _agent.Tools,
+			DeclaredToolProvider = () => _agent.DeclaredTools,
+		};
 		var assistant = snapshot.LastOrDefault(static message => message is AssistantMessage) as AssistantMessage
 			?? new AssistantMessage
 			{
@@ -4135,10 +4247,12 @@ public sealed partial class CodingAgentSession : IDisposable
 		_recentToolCalls.Clear();
 		// 展开技能命令与提示词模板，让 CLI、RPC、桌面与交互模式共享同一语义。
 		// 图片在这之后按当前模型归一化。PrepareInput 保持同步：计划模式与模板展开要立即生效。
-		var message = await NormalizeMessageAsync(PrepareInput(text), cancellationToken).ConfigureAwait(false);
+		var prepared = PrepareInput(text);
+		var goalRound = TakeGoalMarked(prepared);
+		var message = await NormalizeMessageAsync(prepared, cancellationToken).ConfigureAwait(false);
 		var prompts = DispatchBeforeAgentStart(message);
 		IReadOnlyList<Message> messages;
-		using (var run = BeginRun(cancellationToken))
+		using (var run = BeginRun(cancellationToken, goalRound))
 		{
 			try
 			{
@@ -4788,12 +4902,17 @@ public sealed partial class CodingAgentSession : IDisposable
 			return null;
 		}
 
+		// 工具上下文是 Agent 运行期提供的活引用：只复制 Messages/Tools 会丢掉声明差异与
+			// tool_search 加载后的 provider，压缩后下一轮声明与执行就会错位。
 		return new AgentTurnUpdate
 		{
 			Context = new AgentContext
 			{
 				Messages = [.. Session.BuildProjectedMessages()],
 				Tools = turn.Context.Tools,
+				DeclaredTools = turn.Context.DeclaredTools,
+				ToolProvider = turn.Context.ToolProvider,
+				DeclaredToolProvider = turn.Context.DeclaredToolProvider,
 			},
 		};
 	}
@@ -5181,13 +5300,20 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		ThrowIfDisposed();
 		_recentToolCalls.Clear();
+		// 目标标记在归一化前读出：NormalizeMessage 可能复制出新的消息对象。
+		var marked = message as UserMessage;
+		var goalRound = marked is not null && IsGoalMarked(marked);
 		// 用户消息发送前才归一化图片：桌面端的 PrepareInput 在 UI 线程上，不能在那里解码大图。
 		message = await NormalizeMessageAsync(message, cancellationToken).ConfigureAwait(false);
+		if (marked is not null)
+		{
+			ForgetGoalMarked(marked);
+		}
 		var prompts = DispatchBeforeAgentStart(message);
 		_cacheWarmer?.Cancel();
 		_overflowRecoveryAttempted = false;
 		IReadOnlyList<Message> messages;
-		using (var run = BeginRun(cancellationToken))
+		using (var run = BeginRun(cancellationToken, goalRound))
 		{
 			try
 			{
@@ -5210,12 +5336,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		return messages;
 	}
 
-	public async Task<IReadOnlyList<Message>> ContinueAsync(CancellationToken cancellationToken = default)
+	public Task<IReadOnlyList<Message>> ContinueAsync(CancellationToken cancellationToken = default) =>
+		ContinueAsync(goalRound: false, cancellationToken);
+
+	private async Task<IReadOnlyList<Message>> ContinueAsync(bool goalRound, CancellationToken cancellationToken)
 	{
 		ThrowIfDisposed();
 		_cacheWarmer?.Cancel();
 		IReadOnlyList<Message> messages;
-		using (var run = BeginRun(cancellationToken))
+		using (var run = BeginRun(cancellationToken, goalRound))
 		{
 			try
 			{
@@ -5331,11 +5460,20 @@ public sealed partial class CodingAgentSession : IDisposable
 			return;
 		}
 
-		if (Volatile.Read(ref _drainingModeTurn) != 0)
+		var queuedForModeTurn = false;
+		lock (_modeTurnGate)
 		{
-			// 续轮循环马上要重建投影并 ContinueAsync：把消息写进分支，下一轮自然带上。
-			Session.AppendMessage(message);
-			Interlocked.Exchange(ref _pendingModeTurn, 1);
+			if (Volatile.Read(ref _drainingModeTurn) != 0)
+			{
+				// 续轮循环马上要重建投影并 ContinueAsync：把消息写进分支，下一轮自然带上。
+				Session.AppendMessage(message);
+				Interlocked.Exchange(ref _pendingModeTurn, 1);
+				queuedForModeTurn = true;
+			}
+		}
+
+		if (queuedForModeTurn)
+		{
 			return;
 		}
 
@@ -5344,12 +5482,22 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	public void Steer(Message message)
 	{
+		if (message is UserMessage user)
+		{
+			ForgetGoalMarked(user);
+		}
+
 		_agent.Steer(message);
 		EmitQueueUpdate();
 	}
 
 	public void FollowUp(Message message)
 	{
+		if (message is UserMessage user)
+		{
+			ForgetGoalMarked(user);
+		}
+
 		_agent.FollowUp(message);
 		EmitQueueUpdate();
 	}

@@ -197,11 +197,21 @@ public sealed class McpProcess : IAsyncDisposable
 		McpClient client;
 		try
 		{
-			client = await McpClient.ConnectAsync(
-				process.StandardOutput.BaseStream,
-				process.StandardInput.BaseStream,
-				cancellationToken,
-				protocol: protocol).ConfigureAwait(false);
+			using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			handshake.CancelAfter(config.TimeoutSpan);
+			try
+			{
+				client = await McpClient.ConnectAsync(
+					process.StandardOutput.BaseStream,
+					process.StandardInput.BaseStream,
+					handshake.Token,
+					protocol: protocol).ConfigureAwait(false);
+			}
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+			{
+				throw new TimeoutException(
+					$"MCP server '{config.Name}' did not finish the handshake within {config.TimeoutSpan.TotalSeconds:0.#}s");
+			}
 		}
 		catch (Exception exception)
 		{
@@ -803,7 +813,12 @@ public sealed class McpConnection : IAsyncDisposable
 
 			foreach (var server in servers)
 			{
-				foreach (var tool in await server.Client.ListToolsAsync(cancellationToken).ConfigureAwait(false))
+				using var timeout = server.Timeout > TimeSpan.Zero
+					? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+					: null;
+				timeout?.CancelAfter(server.Timeout);
+				var token = timeout?.Token ?? cancellationToken;
+				foreach (var tool in await server.Client.ListToolsAsync(token).ConfigureAwait(false))
 				{
 					next.Add(McpToolAdapter.Create(server.Client, server.Name, tool, server.Timeout));
 				}

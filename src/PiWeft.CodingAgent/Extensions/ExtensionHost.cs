@@ -289,8 +289,23 @@ public sealed class ExtensionHost : IDisposable
 	public IReadOnlyList<string> UnsupportedEvents =>
 		[.. _states.SelectMany(state => state.Registration.UnsupportedEvents)];
 
-	public bool ListensTo(string @event) =>
-		!_disposed && _states.Any(state => state.Loaded && state.Registration.HasHandlers(@event));
+	public bool ListensTo(string @event)
+	{
+		if (_disposed)
+		{
+			return false;
+		}
+
+		foreach (var state in _states)
+		{
+			if (state.Loaded && state.Registration.HasHandlers(@event))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	public void Load(
 		string cwd,
@@ -425,7 +440,10 @@ public sealed class ExtensionHost : IDisposable
 				var updated = state.Worker!.OnWorkerThread
 					? LatestPayload(state, @event)
 					: state.Worker.RunAsync(() => LatestPayload(state, @event), InvokeTimeout).GetAwaiter().GetResult();
-				if (updated.Length > 0 && JsonNode.Parse(updated) is JsonObject parsed)
+				// 处理器没改 payload 时最新 JSON 与发出的完全一致，跳过整包解析；
+				// 请求体可能几十 MB，每个监听扩展都会走一次这里。
+				if (updated.Length > 0 && !string.Equals(updated, jsonForEvent, StringComparison.Ordinal) &&
+					JsonNode.Parse(updated) is JsonObject parsed)
 				{
 					payload = parsed;
 				}

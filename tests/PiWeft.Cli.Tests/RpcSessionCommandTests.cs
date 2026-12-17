@@ -144,6 +144,30 @@ public class RpcSessionCommandTests : IDisposable
 		Assert.Equal(4, state["messageCount"]!.GetValue<int>());
 		Assert.NotNull(state["sessionFile"]!.GetValue<string>());
 		Assert.Contains("read", state["tools"]!.AsArray().Select(static node => node!.GetValue<string>()));
+		Assert.Null(state["goal"]);
+	}
+
+	[Fact]
+	public async Task GetStateIncludesActiveGoal()
+	{
+		var (environment, output) = Setup();
+		var runner = new CliRunner(environment, output, new StringWriter());
+
+		var records = await RunAsync(
+			runner,
+			Arguments(),
+			string.Join(
+				'\n',
+				"""{"id":"1","type":"prompt","message":"/goal 修构建"}""",
+				"""{"id":"2","type":"get_state"}""",
+				"""{"id":"3","type":"exit"}"""),
+			output);
+
+		var goal = ResponseFor(records, "get_state")["data"]!["goal"]!;
+		Assert.Equal("active", goal["phase"]!.GetValue<string>());
+		Assert.Equal("修构建", goal["objective"]!.GetValue<string>());
+		Assert.True(goal["running"]!.GetValue<bool>());
+		Assert.Equal(0, goal["roundsStarted"]!.GetValue<int>());
 	}
 
 	[Fact]

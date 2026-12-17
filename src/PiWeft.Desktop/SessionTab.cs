@@ -169,8 +169,9 @@ public sealed partial class SessionTab : IDisposable
 	private readonly ComposerWidgetCard _queueCard;
 	private readonly StackPanel _queueRows = new();
 	private IReadOnlyList<ChatQueuedMessage>? _renderedQueue;
-	/// 目标条只在会话换了一份目标状态时重绘：Render 每 40ms 一次，别每帧比较整段目标文本。
+	/// 目标条只在会话换了一份目标状态或活跃目标跨秒时重绘：Render 每 40ms 一次，别每帧比较整段目标文本。
 	private GoalState? _renderedGoalState;
+	private long _renderedGoalElapsedSecond = -1;
 	/// 上一次通知页签的目标进度：整份目标状态每次续轮都会变，页签只认这三项。
 	private (bool Running, int Rounds, int MaxRounds)? _tabGoalProgress;
 
@@ -1603,11 +1604,16 @@ public sealed partial class SessionTab : IDisposable
 						return;
 					}
 
-					if (Session.TryExecuteSystemCommand(text, CancellationToken.None, out var message))
+					if (Session.TryExecuteSystemCommand(text, CancellationToken.None, out var message, out var kickGoal))
 					{
 						if (message is { Length: > 0 })
 						{
 							Notify(message);
+						}
+
+						if (kickGoal)
+						{
+							Session.StartGoalContinuationInBackground(CancellationToken.None);
 						}
 
 						return;
@@ -1656,6 +1662,20 @@ public sealed partial class SessionTab : IDisposable
 				Render();
 			});
 			return;
+		}
+
+		// 附件在首个 await 前于 UI 线程拍快照并清空：后台转换/发送期间用户还能继续添加或移除图片，
+		// 直接读共享列表会与 UI 线程并发修改。
+		List<ImageContent>? attachedImages = null;
+		if (!continueGeneration && _attachments.Count > 0)
+		{
+			attachedImages = new List<ImageContent>(_attachments.Count);
+			foreach (var (_, content) in _attachments)
+			{
+				attachedImages.Add(content);
+			}
+			_attachments.Clear();
+			Dispatch(RefreshAttachments);
 		}
 
 		_sending = true;
@@ -1708,17 +1728,14 @@ public sealed partial class SessionTab : IDisposable
 			}
 
 			// 目标模式的隐藏标记只在这里合一次：带图片与纯文字两条发送路径共用同一份正文。
-			var outgoing = text.Trim().Length > 0 || _attachments.Count > 0
+			var outgoing = text.Trim().Length > 0 || attachedImages is not null
 				? ComposerPrompt.Compose(text, Mode)
 				: text;
 
-			if (_attachments.Count > 0)
+			if (attachedImages is not null)
 			{
 				// 展开技能命令/提示词模板，并把图片作为内容块随消息发出。
-				var message = Session.PrepareInput(outgoing, [.. _attachments.Select(static item => item.Content)]);
-
-				_attachments.Clear();
-				Dispatch(RefreshAttachments);
+				var message = Session.PrepareInput(outgoing, attachedImages);
 
 				await Session.PromptAsync(message, cancellationToken).ConfigureAwait(false);
 			}
@@ -2853,7 +2870,9 @@ public sealed partial class SessionTab : IDisposable
 			_renderedQueue = queued;
 			RefreshQueueStrip(queued);
 		}
-		if (!ReferenceEquals(Session.Goal, _renderedGoalState))
+		var goal = Session.Goal;
+		var goalElapsedSecond = goal.Running ? Session.GoalElapsedMs() / 1000 : 0;
+		if (!ReferenceEquals(goal, _renderedGoalState) || goalElapsedSecond != _renderedGoalElapsedSecond)
 		{
 			RefreshGoalStrip();
 		}
@@ -3004,11 +3023,18 @@ public sealed partial class SessionTab : IDisposable
 		{
 			if (row is FrameworkElement { Tag: StackPanel actions })
 			{
+				// 复制按钮在 actions.Tag 上缓存：每帧查 HoverHints 表只为认出它太贵，
+				// 且只有状态真的变化时才写 IsEnabled。
+				var copyAction = actions.Tag as Button;
 				foreach (var child in actions.Children)
 				{
 					if (child is Button action)
 					{
-						action.IsEnabled = !busy || HoverHints.Text(action) == Strings.CopyUserMessage;
+						var enabled = !busy || ReferenceEquals(action, copyAction);
+						if (action.IsEnabled != enabled)
+						{
+							action.IsEnabled = enabled;
+						}
 					}
 				}
 			}
@@ -3831,7 +3857,9 @@ public sealed partial class SessionTab : IDisposable
 		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(0);
 		if (entry.Text.Length > 0)
 		{
-			actions.Children(AppIcons.Button("copy", Strings.CopyUserMessage, () => CopyText(entry.Text), size: 14));
+			var copyAction = AppIcons.Button("copy", Strings.CopyUserMessage, () => CopyText(entry.Text), size: 14);
+			actions.Tag = copyAction;
+			actions.Children(copyAction);
 		}
 		if (entry.EntryId is { Length: > 0 } entryId)
 		{

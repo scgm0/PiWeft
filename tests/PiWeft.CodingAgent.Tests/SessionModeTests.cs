@@ -5,6 +5,7 @@ using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Compatibility;
 using PiWeft.CodingAgent.Session;
 using PiWeft.CodingAgent.Settings;
+using PiWeft.CodingAgent.Subagents;
 using PiWeft.CodingAgent.Tools;
 using Xunit;
 
@@ -244,6 +245,82 @@ public sealed class GoalModeTests
 	}
 
 	[Fact]
+	public void StripTerminal_RemovesMarkersAnywhereOutsideCodeFences()
+	{
+		Assert.Equal("before\nafter", GoalMode.StripTerminal("before\n**GOAL_COMPLETE**\nafter"));
+		Assert.Equal("before\n\nafter", GoalMode.StripTerminal("before\nGOAL_BLOCKED: missing key.\n\nafter"));
+		Assert.Equal("done", GoalMode.StripTerminal("done\n`GOAL_COMPLETE`\n"));
+		Assert.Equal("before\nafter", GoalMode.StripTerminal("before\nGOAL_COMPLETE\r\nafter"));
+	}
+
+	[Theory]
+	[InlineData("All done.\n**GOAL_COMPLETE**", "complete", null)]
+	[InlineData("All done.\n`GOAL_COMPLETE`", "complete", null)]
+	[InlineData("All done.\nGOAL_COMPLETE.", "complete", null)]
+	[InlineData("All done.\n**GOAL_BLOCKED: missing key**", "blocked", "missing key")]
+	public void DetectTerminal_AcceptsMarkdownWrappedAndPunctuatedMarkers(
+		string text,
+		string phase,
+		string? reason)
+	{
+		var terminal = GoalMode.DetectTerminal(text);
+
+		Assert.NotNull(terminal);
+		Assert.Equal(phase, terminal!.Value.Phase);
+		Assert.Equal(reason, terminal.Value.Reason);
+	}
+
+	[Fact]
+	public void Encode_WritesExplicitClearingFields()
+	{
+		var data = GoalMode.Encode(new GoalState(true, GoalState.Paused, "ship it", 0, 32, null));
+
+		// 阻塞原因/码只看最新条目，空值省略；预算字段要显式 0，避免读端穿透到旧目标。
+		Assert.False(data.ContainsKey("blockReason"));
+		Assert.False(data.ContainsKey("blockCode"));
+		Assert.Equal(0, data["consecutiveFailures"]!.GetValue<int>());
+		Assert.Equal(0, data["maxTokens"]!.GetValue<long>());
+		Assert.Equal(0, data["tokensAtStart"]!.GetValue<long>());
+	}
+
+	[Fact]
+	public void Decode_PreservesBudgetAcrossPideckEntriesAndStopsAtGoalBoundaries()
+	{
+		var first = GoalMode.Encode(new GoalState(
+			true, GoalState.Active, "ship it", 0, 32, null,
+			MaxTokens: 1_000, TokensAtStart: 250));
+		var piDeck = new JsonObject
+		{
+			["enabled"] = true,
+			["phase"] = "active",
+			["roundsStarted"] = 1,
+			["maxGoalRounds"] = 32,
+		};
+
+		var carried = GoalMode.Decode([first, piDeck]);
+		Assert.Equal(1_000, carried.MaxTokens);
+		Assert.Equal(250, carried.TokensAtStart);
+
+		// PiWeft 显式写 0 表示预算被清掉，不能回头继承旧记录。
+		var reset = GoalMode.Encode(
+			new GoalState(true, GoalState.Active, "ship it", 2, 32, null, MaxTokens: 0, TokensAtStart: 0),
+			includeObjective: false);
+		var cleared = GoalMode.Decode([first, reset]);
+		Assert.Equal(0, cleared.MaxTokens);
+		Assert.Equal(0, cleared.TokensAtStart);
+
+		// 上一条目标的预算不能穿过后面的 enabled:false 带进新目标。
+		var completed = GoalMode.Encode(new GoalState(false, GoalState.Complete, "ship it", 3, 32, null));
+		var next = GoalMode.Encode(new GoalState(true, GoalState.Active, "next goal", 0, 32, null));
+		next.Remove("maxTokens");
+		next.Remove("tokensAtStart");
+		var fresh = GoalMode.Decode([first, completed, next]);
+		Assert.Equal("next goal", fresh.Objective);
+		Assert.Equal(0, fresh.MaxTokens);
+		Assert.Equal(0, fresh.TokensAtStart);
+	}
+
+	[Fact]
 	public void Decode_RestoresActiveGoalsAsPaused()
 	{
 		var state = GoalMode.Decode(new JsonObject
@@ -293,8 +370,83 @@ public sealed class GoalModeTests
 		var blocked = GoalMode.WidgetLines(new GoalState(true, GoalState.Blocked, "ship it", 3, 32, "missing key"));
 		Assert.Equal(["blocked · 3/32", "ship it", "missing key"], blocked);
 
+		// 恢复出来的阻塞目标落 paused，但阻塞原因仍要显示给宿主。
+		var restored = GoalMode.WidgetLines(new GoalState(true, GoalState.Paused, "ship it", 3, 32, "reached max rounds (32)"));
+		Assert.Equal(["paused · 3/32", "ship it", "reached max rounds (32)"], restored);
+
 		// PiDeck 的 SessionGoalStrip 完成时不渲染。
 		Assert.Empty(GoalMode.WidgetLines(new GoalState(false, GoalState.Complete, "ship it", 3, 32, null)));
+	}
+
+	[Theory]
+	[InlineData("reached max rounds (32)", GoalMode.RoundLimitCode)]
+	[InlineData("reached token budget (1000)", GoalMode.TokenLimitCode)]
+	[InlineData("output length limit", GoalMode.OutputLimitCode)]
+	[InlineData("request failed", GoalMode.RequestFailedCode)]
+	[InlineData("empty assistant response", GoalMode.EmptyResponseCode)]
+	public void Decode_InfersBlockCodeFromReasonsWithoutOne(string reason, string code)
+	{
+		var state = GoalMode.Decode(new JsonObject
+		{
+			["enabled"] = true,
+			["phase"] = GoalState.Blocked,
+			["objective"] = "ship it",
+			["roundsStarted"] = 3,
+			["maxGoalRounds"] = 32,
+			["blockReason"] = reason,
+		});
+
+		Assert.Equal(code, state.BlockCode);
+		Assert.Equal(GoalState.Paused, state.Phase);
+	}
+
+	[Fact]
+	public void Elapsed_AccumulatesOnlyTheActiveIntervals()
+	{
+		var started = GoalMode.StartElapsed(new GoalState(true, GoalState.Active, "ship it", 0, 32, null), 1_000);
+		Assert.Equal(1_000, started.ActiveSince);
+		Assert.Equal(0, started.ElapsedMs);
+		Assert.Equal(400, GoalMode.ElapsedAt(started, 1_400));
+
+		var paused = GoalMode.SettleElapsed(started, 2_500);
+		Assert.Equal(1_500, paused.ElapsedMs);
+		Assert.Equal(0, paused.ActiveSince);
+		Assert.Equal(1_500, GoalMode.ElapsedAt(paused, 99_999));
+
+		// 时钟回拨不产生负区间。
+		var rolled = GoalMode.SettleElapsed(started, 500);
+		Assert.Equal(0, rolled.ElapsedMs);
+
+		// 重新进入活跃只接续累计，不把离线时间算进来。
+		var carried = GoalMode.StartElapsed(paused with { Phase = GoalState.Active }, 10_000);
+		Assert.Equal(1_500, carried.ElapsedMs);
+		Assert.Equal(1_700, GoalMode.ElapsedAt(carried, 10_200));
+	}
+
+	[Theory]
+	[InlineData(0, "0s")]
+	[InlineData(999, "0s")]
+	[InlineData(1_000, "1.0s")]
+	[InlineData(59_900, "59.9s")]
+	[InlineData(60_000, "1m00s")]
+	[InlineData(65_000, "1m05s")]
+	[InlineData(3_600_000, "1h00m00s")]
+	[InlineData(3_725_000, "1h02m05s")]
+	public void FormatElapsed_UsesSecondsMinutesAndHours(long milliseconds, string expected) =>
+		Assert.Equal(expected, GoalMode.FormatElapsed(milliseconds));
+
+	[Fact]
+	public void Encode_RoundTripsElapsedAndErrorDetail()
+	{
+		var data = GoalMode.Encode(new GoalState(
+			true, GoalState.Blocked, "ship it", 1, 10, "request failed", GoalMode.RequestFailedCode,
+			ElapsedMs: 4_200, ErrorDetail: "invalid api key"));
+
+		var decoded = GoalMode.Decode(data);
+
+		Assert.Equal(4_200, decoded.ElapsedMs);
+		Assert.Equal(0, decoded.ActiveSince);
+		Assert.Equal("invalid api key", decoded.ErrorDetail);
 	}
 }
 
@@ -365,9 +517,11 @@ public sealed class SessionModeTests : IDisposable
 	private (CodingAgentSession Session, ScriptedStreamFn Stream, ModeUiHost Ui) Create(
 		CodingAgentSettings? settings = null,
 		SessionManager? manager = null,
-		IReadOnlyList<AgentTool>? extraTools = null)
+		IReadOnlyList<AgentTool>? extraTools = null,
+		ISubagentHost? subagentHost = null,
+		ScriptedStreamFn? script = null)
 	{
-		var stream = new ScriptedStreamFn();
+		var stream = script ?? new ScriptedStreamFn();
 		var ui = new ModeUiHost();
 		var session = new CodingAgentSession(new CodingAgentSessionOptions
 		{
@@ -381,8 +535,59 @@ public sealed class SessionModeTests : IDisposable
 			UiHost = ui,
 			ExtraTools = extraTools ?? [],
 			Settings = settings ?? new CodingAgentSettings(),
+			SubagentHost = subagentHost,
+			Agents = subagentHost is null
+				? null
+				: SubagentCatalog.Discover(_root, Path.Combine(_root, "missing-agent-dir"), includeProject: false),
 		});
 		return (session, stream, ui);
+	}
+
+	/// 只建一次子会话的宿主：子会话回复由测试传入的脚本流控制，用来把子代理留在运行中。
+	private sealed class GatedChildHost(string root, ScriptedStreamFn stream) : ISubagentHost
+	{
+		public Task<CodingAgentSession?> CreateChildAsync(
+			SubagentStartContext context,
+			CancellationToken cancellationToken) =>
+			Task.FromResult<CodingAgentSession?>(new CodingAgentSession(new CodingAgentSessionOptions
+			{
+				Cwd = root,
+				Model = ScriptedSessions.Model(),
+				StreamFn = stream.Invoke,
+				Session = SessionManager.InMemory(root),
+				Persist = false,
+				Skills = [],
+				PromptTemplates = [],
+				Settings = new CodingAgentSettings(),
+			}));
+	}
+
+	/// 可门控的脚本回复：先发文本增量，等测试放行后才落最终 StopReason。
+	private static AssistantMessageEventStream GatedStream(
+		Model model,
+		TaskCompletionSource started,
+		TaskCompletionSource gate,
+		string text,
+		StopReason reason)
+	{
+		var stream = new AssistantMessageEventStream();
+		var blank = ScriptedSessions.Blank(model);
+		var message = blank with
+		{
+			Content = [new TextContent { Text = text }],
+			StopReason = reason,
+		};
+		_ = Task.Run(async () =>
+		{
+			stream.Push(new StartEvent { Partial = blank });
+			stream.Push(new TextStartEvent { ContentIndex = 0, Partial = message });
+			stream.Push(new TextDeltaEvent { ContentIndex = 0, Delta = text, Partial = message });
+			started.TrySetResult();
+			await gate.Task;
+			stream.Push(new TextEndEvent { ContentIndex = 0, Content = text, Partial = message });
+			stream.Push(new DoneEvent { Reason = reason, Partial = message });
+		});
+		return stream;
 	}
 
 	[Fact]
@@ -673,6 +878,10 @@ public sealed class SessionModeTests : IDisposable
 		Assert.False(session.Goal.Running);
 		Assert.Contains(session.Session.Entries, static entry =>
 			entry is CustomMessageEntry { CustomType: PiWeftProtocol.GoalEndedMessageType });
+		// 失败阻塞也收掉续轮指令：投影里不该还写着目标进行中。
+		Assert.DoesNotContain(session.ProjectedMessages.OfType<UserMessage>(), static message =>
+			message.CustomType == GoalMode.ContinueRole &&
+			message.Content.Text?.Contains("[GOAL MODE ACTIVE] Round:") == true);
 	}
 
 	[Fact]
@@ -806,6 +1015,60 @@ public sealed class SessionModeTests : IDisposable
 		Assert.Contains(ui.Notifications, static notify => notify.Message.Contains("已完成"));
 		Assert.Contains(session.Session.Entries, static entry =>
 			entry is CustomMessageEntry { CustomType: PiWeftProtocol.GoalEndedMessageType });
+	}
+
+	[Fact]
+	public async Task GoalMode_FollowUpStaysInTheSameRoundAndCanCompleteIt()
+	{
+		var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var script = new ScriptedStreamFn();
+		script.Enqueue(model => GatedStream(model, started, gate, "First part.", StopReason.Stop));
+		script.EnqueueText("Follow-up confirms done.\nGOAL_COMPLETE");
+		var (session, stream, ui) = Create(script: script);
+		using var _ = session;
+
+		var run = session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+		await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 桌面在目标运行中排队会带同一个目标标记：PrepareInput 保持目标 active，不暂停。
+		var queued = session.PrepareInput($"{GoalMode.Marker}\n补充检查");
+		session.FollowUp(queued);
+		Assert.True(session.Goal.Running);
+
+		gate.SetResult();
+		await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 排队消息在同一 run 内被 AgentLoop 消费，不额外算一轮；它给出的完成标记被识别。
+		Assert.Equal(2, stream.Requests.Count);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(0, session.Goal.RoundsStarted);
+		Assert.Contains(stream.Requests[1].OfType<UserMessage>(), static message => message.Content.Text == "补充检查");
+		Assert.DoesNotContain(ui.Notifications, static notify => notify.Message.Contains("目标已暂停"));
+	}
+
+	[Fact]
+	public async Task GoalMode_FollowUpWithoutTerminalStillCountsOneRound()
+	{
+		var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var script = new ScriptedStreamFn();
+		script.Enqueue(model => GatedStream(model, started, gate, "First part.", StopReason.Stop));
+		script.EnqueueText("Follow-up still working.");
+		script.EnqueueText("Done.\nGOAL_COMPLETE");
+		var (session, stream, _) = Create(script: script);
+		using var _ = session;
+
+		var run = session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+		await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+		session.FollowUp(session.PrepareInput($"{GoalMode.Marker}\n补充检查"));
+		gate.SetResult();
+		await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 两次普通助手回复都在同一目标轮内，轮次只加一。
+		Assert.Equal(3, stream.Requests.Count);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(1, session.Goal.RoundsStarted);
 	}
 
 	[Fact]
@@ -1209,6 +1472,620 @@ public sealed class SessionModeTests : IDisposable
 		Assert.Equal(4, stream.Requests.Count);
 		Assert.Equal(GoalState.Complete, session.Goal.Phase);
 		Assert.Equal(3, session.Goal.RoundsStarted);
+	}
+
+	[Fact]
+	public async Task GoalMode_OrdinaryRunDoesNotConsumeARound()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+
+		session.SetGoal("把构建修到全绿");
+		stream.EnqueueText("Report processed.");
+		stream.EnqueueText("Goal work.");
+		stream.EnqueueText("All done.\nGOAL_COMPLETE");
+
+		// 子代理回报这类普通 run 不占目标轮次；随后由它拉起的目标续轮才计数。
+		await session.PromptAsync(new UserMessage
+		{
+			Content = MessageContent.FromText("子代理回报正文"),
+			CustomType = "subagent-report",
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		});
+
+		Assert.Equal(3, stream.Requests.Count);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(1, session.Goal.RoundsStarted);
+	}
+
+	[Fact]
+	public async Task GoalMode_OrdinaryRunCannotCompleteTheGoal()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+
+		session.SetGoal("把构建修到全绿");
+		stream.EnqueueText("Report done.\nGOAL_COMPLETE");
+		stream.EnqueueText("Goal work.");
+		stream.EnqueueText("Finally done.\nGOAL_COMPLETE");
+
+		await session.PromptAsync(new UserMessage
+		{
+			Content = MessageContent.FromText("子代理回报正文"),
+			CustomType = "subagent-report",
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		});
+
+		// 普通 run 的标记不算终态：随后拉起的两轮目标运行才推进并完成。
+		Assert.Equal(3, stream.Requests.Count);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(1, session.Goal.RoundsStarted);
+	}
+
+	[Fact]
+	public async Task GoalMode_OrdinaryRunFailureDoesNotCountTowardGoalFailures()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+
+		session.SetGoal("把构建修到全绿");
+		stream.EnqueueError("ordinary-fail");
+		stream.EnqueueError("goal-fail-1");
+		stream.EnqueueError("goal-fail-2");
+		stream.EnqueueError("goal-fail-3");
+
+		await session.PromptAsync(new UserMessage
+		{
+			Content = MessageContent.FromText("子代理回报正文"),
+			CustomType = "subagent-report",
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		});
+
+		// 普通 run 的失败不记账；目标轮独立连续失败 3 次才阻塞。
+		Assert.Equal(4, stream.Requests.Count);
+		Assert.Equal(GoalState.Blocked, session.Goal.Phase);
+		Assert.Equal(GoalMode.MaxConsecutiveFailures, session.Goal.ConsecutiveFailures);
+	}
+
+	[Fact]
+	public async Task GoalMode_DetectsTerminalBeforeAQueuedFollowUpReply()
+	{
+		var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var requests = new List<IReadOnlyList<Message>>();
+		var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			Settings = new CodingAgentSettings(),
+			StreamFn = (model, messages, options) =>
+			{
+				requests.Add([.. messages]);
+				return requests.Count == 1
+					? GatedStream(model, started, gate, "All done.\nGOAL_COMPLETE", StopReason.Stop)
+					: ScriptedSessions.Text(model, "Follow-up answered.");
+			},
+		});
+		using var scope = session;
+
+		session.SetGoal("把构建修到全绿");
+		var run = session.PromptAsync($"{GoalMode.Marker}\n继续");
+		await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+		session.FollowUp(new UserMessage
+		{
+			Content = MessageContent.FromText("排队补充一句"),
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		});
+		gate.SetResult();
+		await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 第一条最终回答已经写了终态：排在它后面的 follow-up 回复不能把标记盖掉。
+		Assert.Equal(2, requests.Count);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(0, session.Goal.RoundsStarted);
+	}
+
+	[Fact]
+	public async Task GoalMode_PauseThenResumeDuringARunIgnoresTheOldAbortedResult()
+	{
+		var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var requests = new List<IReadOnlyList<Message>>();
+		var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			Settings = new CodingAgentSettings(),
+			StreamFn = (model, messages, options) =>
+			{
+				requests.Add([.. messages]);
+				return requests.Count == 1
+					? GatedStream(model, started, gate, "old aborted work", StopReason.Aborted)
+					: ScriptedSessions.Text(model, "All done.\nGOAL_COMPLETE");
+			},
+		});
+		using var scope = session;
+
+		session.SetGoal("把构建修到全绿");
+		var run = session.PromptAsync($"{GoalMode.Marker}\n继续");
+		await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 旧轮还没收尾时先暂停再恢复：恢复排上新续轮，旧 aborted 不能把新状态改回暂停。
+		session.PauseGoal();
+		Assert.True(await session.ResumeGoalAsync());
+		gate.SetResult();
+		await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+		Assert.Equal(2, requests.Count);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(0, session.Goal.RoundsStarted);
+	}
+
+	[Fact]
+	public async Task GoalMode_ReplacingTheGoalDuringARunIgnoresTheOldCompletion()
+	{
+		var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var requests = new List<IReadOnlyList<Message>>();
+		var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+			PromptTemplates = [],
+			Settings = new CodingAgentSettings(),
+			StreamFn = (model, messages, options) =>
+			{
+				requests.Add([.. messages]);
+				return requests.Count == 1
+					? GatedStream(model, started, gate, "Old finished.\nGOAL_COMPLETE", StopReason.Stop)
+					: ScriptedSessions.Text(model, "New finished.\nGOAL_COMPLETE");
+			},
+		});
+		using var scope = session;
+
+		session.SetGoal("旧目标");
+		var run = session.PromptAsync($"{GoalMode.Marker}\n旧目标");
+		await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+		session.SetGoal("新目标");
+		gate.SetResult();
+		await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+		// 旧 run 的完成标记不能结束后来换上的目标。
+		Assert.Equal(2, requests.Count);
+		Assert.Equal("新目标", session.Goal.Objective);
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+	}
+
+	[Fact]
+	public async Task GoalMode_AbortedContinuationIsRemovedFromTheProjection()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+
+		stream.EnqueueText("First round done.");
+		stream.Enqueue(model => ScriptedSessions.Aborted(model));
+
+		await session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+
+		Assert.Equal(GoalState.Paused, session.Goal.Phase);
+		var continuations = session.ProjectedMessages
+			.OfType<UserMessage>()
+			.Where(static message => message.CustomType == GoalMode.ContinueRole)
+			.ToList();
+		Assert.DoesNotContain(continuations, static message => message.Content.Text?.Contains("[GOAL MODE ACTIVE] Round:") == true);
+		Assert.All(continuations, static message => Assert.Contains("finished", message.Content.Text ?? string.Empty));
+	}
+
+	[Fact]
+	public void Restore_ClearsStaleContinuationMessages()
+	{
+		var manager = SessionManager.InMemory(_root);
+		var state = new GoalState(true, GoalState.Active, "ship it", 1, 32, null);
+		manager.AppendCustom(GoalMode.EntryType, GoalMode.Encode(state));
+		manager.AppendCustomMessage(
+			GoalMode.ContinueRole,
+			MessageContent.FromText(GoalMode.ContinuationText(state)),
+			display: false);
+
+		var (session, _, _) = Create(manager: manager);
+		using var scope = session;
+
+		Assert.Equal(GoalState.Paused, session.Goal.Phase);
+		var continuation = Assert.Single(
+			session.ProjectedMessages.OfType<UserMessage>(),
+			static message => message.CustomType == GoalMode.ContinueRole);
+		Assert.Equal(GoalMode.FinishedRoundText, continuation.Content.Text);
+	}
+
+	[Fact]
+	public void NavigateTo_RestoresGoalStatePerBranch()
+	{
+		var manager = SessionManager.InMemory(_root);
+		var baseId = manager.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromText("base"),
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		});
+		var (session, _, ui) = Create(manager: manager);
+		using var scope = session;
+
+		session.SetGoal("分支目标");
+		var goalLeaf = session.Session.LeafId!;
+		Assert.Equal("分支目标", session.Goal.Objective);
+
+		session.NavigateTo(baseId);
+		Assert.Equal(GoalState.Initial, session.Goal);
+		Assert.Null(ui.LastWidget(GoalMode.WidgetKey));
+
+		session.NavigateTo(goalLeaf);
+		Assert.Equal("分支目标", session.Goal.Objective);
+		Assert.Equal(GoalState.Paused, session.Goal.Phase);
+		Assert.NotNull(ui.LastWidget(GoalMode.WidgetKey));
+	}
+
+	[Fact]
+	public void SwitchSession_RestoresTheNewSessionsGoalState()
+	{
+		var managerA = SessionManager.InMemory(_root);
+		var managerB = SessionManager.InMemory(_root);
+		managerB.AppendCustom(
+			GoalMode.EntryType,
+			GoalMode.Encode(new GoalState(true, GoalState.Active, "session B goal", 2, 10, null)));
+		var (session, _, ui) = Create(manager: managerA);
+		using var scope = session;
+
+		session.SetGoal("session A goal");
+		session.SwitchSession(managerB);
+
+		Assert.Equal("session B goal", session.Goal.Objective);
+		Assert.Equal(GoalState.Paused, session.Goal.Phase);
+		Assert.Equal(2, session.Goal.RoundsStarted);
+		Assert.NotNull(ui.LastWidget(GoalMode.WidgetKey));
+	}
+
+	[Fact]
+	public void NavigateTo_RestoresPlanExecutionStatePerBranch()
+	{
+		var manager = SessionManager.InMemory(_root);
+		var baseId = manager.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromText("base"),
+			Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+		});
+		var (session, _, ui) = Create(manager: manager);
+		using var scope = session;
+
+		var planId = session.Session.AppendCustom(CodingAgentSession.PlanEntryType, new JsonObject
+		{
+			["enabled"] = false,
+			["executing"] = true,
+			["todos"] = new JsonArray(new JsonObject
+			{
+				["step"] = 1,
+				["text"] = "First concrete step",
+				["completed"] = false,
+			}),
+		});
+
+		session.NavigateTo(planId);
+		Assert.True(session.PlanExecutionEnabled);
+		Assert.Contains("[EXECUTING PLAN]", session.CurrentSystemPrompt);
+		Assert.NotNull(ui.LastWidget(PlanSteps.WidgetKey));
+
+		session.NavigateTo(baseId);
+		Assert.False(session.PlanExecutionEnabled);
+		Assert.DoesNotContain("[EXECUTING PLAN]", session.CurrentSystemPrompt);
+		Assert.Null(ui.LastWidget(PlanSteps.WidgetKey));
+	}
+
+	[Fact]
+	public async Task RewindForResend_RestoresModeStateFromTheTruncatedBranch()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+
+		stream.EnqueueText("first");
+		await session.PromptAsync("hello");
+		session.SetGoal("保留的目标");
+		stream.EnqueueText("Done.\nGOAL_COMPLETE");
+		await session.PromptAsync($"{GoalMode.Marker}\n保留的目标");
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+
+		var goalUserEntry = session.Session.Entries
+			.OfType<SessionMessageEntry>()
+			.Last(static entry => entry.Message is UserMessage { Content.Text: "保留的目标" });
+
+		session.RewindForResend(goalUserEntry.Id);
+
+		Assert.Equal(GoalState.Paused, session.Goal.Phase);
+		Assert.Equal("保留的目标", session.Goal.Objective);
+		Assert.False(session.Goal.Running);
+	}
+
+	[Fact]
+	public async Task ResumeGoalAsync_LeavesPlanMode()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+
+		session.SetGoal("把构建修到全绿");
+		session.PauseGoal();
+		session.SetPlanMode(true);
+		Assert.True(session.PlanModeEnabled);
+		Assert.DoesNotContain(session.Tools, static tool => tool.Name == "write");
+
+		stream.EnqueueText("Done.\nGOAL_COMPLETE");
+		Assert.True(await session.ResumeGoalAsync());
+
+		Assert.False(session.PlanModeEnabled);
+		Assert.Contains(session.Tools, static tool => tool.Name == "write");
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+	}
+
+	[Fact]
+	public async Task GoalMode_TokenBudgetUsesOnlyTheCurrentBranch()
+	{
+		var settings = new CodingAgentSettings
+		{
+			Goal = new GoalSettings { MaxRounds = 1, MaxTokens = 100 },
+		};
+		var manager = SessionManager.InMemory(_root);
+		var (session, stream, _) = Create(settings: settings, manager: manager);
+		using var scope = session;
+
+		var model = ScriptedSessions.Model();
+		manager.AppendMessage(ScriptedSessions.Blank(model) with
+		{
+			Usage = new Usage { Input = 5, Output = 0, TotalTokens = 5, Cost = new UsageCost { Total = 0.1 } },
+		});
+		session.SetGoal("把构建修到全绿");
+		var branchPoint = session.Session.LeafId!;
+		manager.AppendMessage(ScriptedSessions.Blank(model) with
+		{
+			Usage = new Usage { Input = 1000, Output = 0, TotalTokens = 1000, Cost = new UsageCost { Total = 10 } },
+		});
+
+		// 回到目标建立后的分支点，再在另一条分支上追加少量用量。
+		session.NavigateTo(branchPoint);
+		manager.AppendMessage(ScriptedSessions.Blank(model) with
+		{
+			Usage = new Usage { Input = 10, Output = 0, TotalTokens = 10, Cost = new UsageCost { Total = 0.1 } },
+		});
+		stream.Enqueue(model2 => ScriptedSessions.Text(model2, "working", new Usage
+		{
+			Input = 5, Output = 10, TotalTokens = 15, Cost = new UsageCost { Total = 0.2 },
+		}));
+
+		Assert.True(await session.ResumeGoalAsync());
+
+		// 分支用量：5（基础）+ 10（当前分支）+ 15（本轮）= 30，起点 5，远低于 100。
+		// 另一条分支的 1000 token 不能算进来，否则会先撞 token-limit。
+		Assert.Equal(GoalState.Blocked, session.Goal.Phase);
+		Assert.Equal(GoalMode.RoundLimitCode, session.Goal.BlockCode);
+		Assert.Equal(25, session.GoalTokensUsed());
+	}
+
+	[Fact]
+	public void GoalCommand_StatusIncludesBlockReasonAndTokenBudget()
+	{
+		var manager = SessionManager.InMemory(_root);
+		var model = ScriptedSessions.Model();
+		manager.AppendMessage(ScriptedSessions.Blank(model) with
+		{
+			Usage = new Usage { Input = 10, Output = 0, TotalTokens = 10, Cost = new UsageCost { Total = 0.1 } },
+		});
+		manager.AppendCustom(
+			GoalMode.EntryType,
+			GoalMode.Encode(new GoalState(
+				true, GoalState.Paused, "ship it", 2, 10, "reached max rounds (10)", GoalMode.RoundLimitCode,
+				MaxTokens: 100, TokensAtStart: 5)));
+
+		var (session, _, _) = Create(manager: manager);
+		using var scope = session;
+
+		Assert.True(session.TryExecuteSystemCommand("/goal", CancellationToken.None, out var message));
+		Assert.Contains("阻塞原因：达到轮次上限（10）", message);
+		Assert.Contains("Token：5/100", message);
+	}
+
+	[Fact]
+	public void GoalCommand_SignalsHostToKickFirstRoundAndRespectsPlanExclusion()
+	{
+		var (session, _, _) = Create();
+		using var scope = session;
+
+		Assert.True(session.TryExecuteSystemCommand("/goal 修构建", CancellationToken.None, out _, out var kickGoal));
+		Assert.True(kickGoal);
+		Assert.Equal(GoalState.Active, session.Goal.Phase);
+
+		Assert.True(session.TryExecuteSystemCommand("/plan on", CancellationToken.None, out _, out kickGoal));
+		Assert.False(kickGoal);
+		Assert.True(session.PlanModeEnabled);
+		Assert.False(session.Goal.Running);
+
+		// 计划模式中输入 /goal <目标>：先退出只读，再让宿主起首轮。
+		Assert.True(session.TryExecuteSystemCommand("/goal 修构建", CancellationToken.None, out _, out kickGoal));
+		Assert.True(kickGoal);
+		Assert.False(session.PlanModeEnabled);
+		Assert.Equal(GoalState.Active, session.Goal.Phase);
+
+		Assert.True(session.TryExecuteSystemCommand("/goal pause", CancellationToken.None, out _, out kickGoal));
+		Assert.False(kickGoal);
+		Assert.Equal(GoalState.Paused, session.Goal.Phase);
+	}
+
+	[Fact]
+	public async Task ContinueGoalAfterSubagentsSettle_StartsTheNextRoundWhenIdle()
+	{
+		var (session, stream, _) = Create();
+		using var scope = session;
+		session.SetGoal("把构建修到全绿");
+		stream.EnqueueText("All done.\nGOAL_COMPLETE");
+
+		session.ContinueGoalAfterSubagentsSettle();
+
+		var deadline = DateTime.UtcNow.AddSeconds(5);
+		while (session.Goal.Phase != GoalState.Complete && DateTime.UtcNow < deadline)
+		{
+			await Task.Delay(20);
+		}
+
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Single(stream.Requests);
+	}
+
+	[Fact]
+	public async Task GoalMode_BlocksImmediatelyOnAPermanentError()
+	{
+		var (session, stream, _) = Create();
+		using var _ = session;
+
+		stream.EnqueueError("invalid api key");
+		await session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+
+		// 凭据类错误重试不会变好：不再等 3 轮，直接阻塞并把错误原文留给用户。
+		Assert.Single(stream.Requests);
+		Assert.Equal(GoalState.Blocked, session.Goal.Phase);
+		Assert.Equal(GoalMode.RequestFailedCode, session.Goal.BlockCode);
+		Assert.Equal("invalid api key", session.Goal.ErrorDetail);
+	}
+
+	[Fact]
+	public async Task GoalMode_MarkedMessageResumesALimitBlockedGoalWithMoreBudget()
+	{
+		var (session, stream, _) = Create();
+		using var _ = session;
+		session.SetGoal("never finishes", maxRounds: 1);
+		stream.EnqueueText("still going");
+		await session.PromptAsync($"{GoalMode.Marker}\nnever finishes");
+		Assert.Equal(GoalMode.RoundLimitCode, session.Goal.BlockCode);
+		Assert.Equal(1, session.Goal.MaxRounds);
+
+		stream.EnqueueText("done\nGOAL_COMPLETE");
+		await session.PromptAsync($"{GoalMode.Marker}\n再继续");
+
+		// 带标记消息恢复与 /goal resume 同一入口：补 10 轮，否则一轮都跑不满又立刻阻塞。
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+		Assert.Equal(1 + GoalMode.ExtraRounds, session.Goal.MaxRounds);
+		Assert.Equal(1, session.Goal.RoundsStarted);
+	}
+
+	[Fact]
+	public async Task ResumeGoalAsync_ResetsTokenBudgetStartForATokenBlockedGoal()
+	{
+		var settings = new CodingAgentSettings { Goal = new GoalSettings { MaxTokens = 1 } };
+		var (session, stream, _) = Create(settings: settings);
+		using var _ = session;
+		session.SetGoal("把构建修到全绿");
+		stream.EnqueueText("working");
+		await session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+		Assert.Equal(GoalMode.TokenLimitCode, session.Goal.BlockCode);
+
+		// 恢复时从当前用量重算 token 起点，否则新目标轮一开跑就带着旧用量再次撞预算。
+		stream.EnqueueText("done\nGOAL_COMPLETE");
+		Assert.True(await session.ResumeGoalAsync());
+		Assert.Equal(GoalState.Complete, session.Goal.Phase);
+	}
+
+	[Fact]
+	public void GoalCommand_ReplacingALimitBlockedObjectiveExtendsBudget()
+	{
+		var manager = SessionManager.InMemory(_root);
+		manager.AppendCustom(GoalMode.EntryType, GoalMode.Encode(new GoalState(
+			true, GoalState.Blocked, "old objective", 1, 1, "reached max rounds (1)", GoalMode.RoundLimitCode)));
+		var (session, _, _) = Create(manager: manager);
+		using var scope = session;
+
+		Assert.True(session.TryExecuteSystemCommand("/goal new objective", CancellationToken.None, out _));
+
+		Assert.Equal("new objective", session.Goal.Objective);
+		Assert.Equal(1, session.Goal.RoundsStarted);
+		Assert.Equal(1 + GoalMode.ExtraRounds, session.Goal.MaxRounds);
+		Assert.True(session.Goal.Running);
+	}
+
+	[Fact]
+	public void GoalCommand_StatusShowsElapsedAndErrorDetail()
+	{
+		var manager = SessionManager.InMemory(_root);
+		manager.AppendCustom(GoalMode.EntryType, GoalMode.Encode(new GoalState(
+			true, GoalState.Paused, "ship it", 1, 10, "request failed", GoalMode.RequestFailedCode,
+			ElapsedMs: 65_000, ErrorDetail: "invalid api key")));
+		var (session, _, _) = Create(manager: manager);
+		using var scope = session;
+
+		Assert.True(session.TryExecuteSystemCommand("/goal", CancellationToken.None, out var message));
+
+		Assert.Contains("用时：1m05s", message);
+		Assert.Contains("错误：invalid api key", message);
+		Assert.Contains("/goal resume|clear", message);
+	}
+
+	[Fact]
+	public async Task GoalEndedMessage_IncludesElapsedTime()
+	{
+		var manager = SessionManager.InMemory(_root);
+		manager.AppendCustom(GoalMode.EntryType, GoalMode.Encode(new GoalState(
+			true, GoalState.Paused, "ship it", 1, 10, null, ElapsedMs: 65_000)));
+		var (session, stream, _) = Create(manager: manager);
+		using var scope = session;
+		stream.EnqueueText("done\nGOAL_COMPLETE");
+
+		Assert.True(await session.ResumeGoalAsync());
+
+		var ended = session.Session.Entries
+			.OfType<CustomMessageEntry>()
+			.Last(static entry => entry.CustomType == PiWeftProtocol.GoalEndedMessageType);
+		Assert.Contains("用时：1m0", ended.Content.Text);
+	}
+
+	[Fact]
+	public async Task GoalTerminal_WaitsForActiveSubagentsBeforeCompleting()
+	{
+		var childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var childGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var childStream = new ScriptedStreamFn();
+		childStream.Enqueue(model => GatedStream(model, childStarted, childGate, "subagent done", StopReason.Stop));
+		var host = new GatedChildHost(_root, childStream);
+		var (session, stream, ui) = Create(subagentHost: host);
+		using var _ = session;
+		var hub = Assert.IsType<SubagentHub>(session.Subagents);
+
+		var started = await hub.StartAsync(new SubagentStartRequest("reviewer", "检查改动"));
+		Assert.True(started.Ok, started.Text);
+		await childStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+		Assert.True(hub.Runs.Single().IsActive);
+
+		// 目标回合给出完成标记时子代理仍在跑：终态先缓着，不写结束记录。
+		session.SetGoal("把构建修到全绿");
+		stream.EnqueueText("done\nGOAL_COMPLETE");
+		await session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+
+		Assert.Equal(GoalState.Active, session.Goal.Phase);
+		Assert.DoesNotContain(ui.Notifications, static notify => notify.Message.Contains("目标已完成"));
+		Assert.DoesNotContain(session.Session.Entries, static entry =>
+			entry is CustomMessageEntry { CustomType: PiWeftProtocol.GoalEndedMessageType });
+
+		// 子代理结束后回报拉起一轮普通父回合；这一轮收尾时才落完成态，不再续目标轮。
+		stream.EnqueueText("收到子代理结果。");
+		childGate.SetResult();
+		await Eventually.IsTrue(() => session.Goal.Phase == GoalState.Complete, "子代理静默后应落完成态");
+
+		Assert.Equal(2, stream.Requests.Count);
+		Assert.Contains(ui.Notifications, static notify => notify.Message.Contains("目标已完成"));
+		Assert.Contains(session.Session.Entries, static entry =>
+			entry is CustomMessageEntry { CustomType: PiWeftProtocol.GoalEndedMessageType });
 	}
 
 }

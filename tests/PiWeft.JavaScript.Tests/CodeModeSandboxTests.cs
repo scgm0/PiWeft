@@ -61,6 +61,30 @@ public sealed class CodeModeSandboxTests
 	}
 
 	[Fact]
+	public async Task Execute_CompletesWhenAnAsyncToolSettlesAfterTheWorkerSleeps()
+	{
+		// 工具先 Post 续体再 finally 减 pendingCalls：worker 可能在减计数前就睡下，
+		// 减计数必须唤醒它，否则 ProcessTasks 会停在这一轮不再推进。
+		for (var i = 0; i < 10; i++)
+		{
+			var gate = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var sandbox = new CodeModeSandbox(new CodeModeSandboxOptions
+			{
+				Tools = [Tool("slow", (_, _) => gate.Task)],
+				Timeout = TimeSpan.FromSeconds(5),
+			});
+			var run = sandbox.ExecuteAsync("""return await tools.slow({ path: "a" });""");
+			await Task.Delay(15);
+			gate.SetResult(JsonValue.Create("done"));
+
+			var result = await run.WaitAsync(TimeSpan.FromSeconds(2));
+
+			Assert.True(result.Ok, result.Error?.Message);
+			Assert.Equal("done", result.Value!.GetValue<string>());
+		}
+	}
+
+	[Fact]
 	public async Task Execute_ExposesToolNamesAsIdentifiers()
 	{
 		var result = await Run(

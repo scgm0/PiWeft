@@ -168,12 +168,16 @@ public sealed class CacheWarmer : IDisposable
 		}
 
 		var token = new CancellationTokenSource();
-		_startedAt = DateTimeOffset.UtcNow;
-		_model = model;
-		_messages = messages;
-		_idle = mode == "idle";
 		lock (_gate)
 		{
+			// 清理、字段写入与安装新 token 放在同一把锁里：与并发 Cancel/Start 交错时
+			// 不会出现旧循环没取消或新 token 被另一线程清空，导致保温循环泄漏。
+			_cancellation?.Cancel();
+			_cancellation?.Dispose();
+			_startedAt = DateTimeOffset.UtcNow;
+			_model = model;
+			_messages = messages;
+			_idle = mode == "idle";
 			_cancellation = token;
 			_loop = RunAsync(model, messages, options with
 			{
@@ -225,10 +229,10 @@ public sealed class CacheWarmer : IDisposable
 			_cancellation?.Dispose();
 			_cancellation = null;
 			_loop = null;
+			_model = null;
+			_messages = null;
 		}
 
-		_model = null;
-		_messages = null;
 		if (Status.State != "inactive")
 		{
 			Status = new CacheWarmingStatus { State = "inactive", Reason = reason, Decision = Status.Decision };

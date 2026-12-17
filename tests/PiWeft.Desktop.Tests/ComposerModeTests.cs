@@ -208,7 +208,22 @@ public sealed class ComposerModeTests : IDisposable
 
 		// 阻塞时目标位置让给原因；目标全文留在 tooltip。
 		Assert.True(card.IsShown);
-		Assert.Equal("request failed", card.ObjectiveTextForTests);
+		Assert.Equal("请求失败", card.ObjectiveTextForTests);
+	}
+
+	[Fact]
+	public void GoalStripRestoredBlockShowsReasonAndExtends()
+	{
+		var card = new GoalStripCard(() => { }, () => { }, () => { }, _ => { });
+
+		// 重启把 blocked 恢复成 paused，但原因与阻塞码还在：要显示原因并给 +10 轮。
+		card.Render(new GoalState(
+			true, GoalState.Paused, "把构建修到全绿", 1, 10,
+			"reached max rounds (10)", GoalMode.RoundLimitCode));
+
+		Assert.Equal("达到轮次上限（10）", card.ObjectiveTextForTests);
+		Assert.True(card.ExtendVisibleForTests);
+		Assert.False(card.ResumeVisibleForTests);
 	}
 
 	[Fact]
@@ -237,6 +252,24 @@ public sealed class ComposerModeTests : IDisposable
 		// 同一份 GoalState 实例在整轮里不会换；用量变化也必须刷新。
 		card.Render(goal, usedTokens: 250);
 		Assert.Contains("250/1.0k tk", card.PhaseTextForTests);
+	}
+
+	[Fact]
+	public void GoalStripShowsElapsedAndTicksWithinTheSameGoal()
+	{
+		var card = new GoalStripCard(() => { }, () => { }, () => { }, _ => { });
+		var goal = new GoalState(true, GoalState.Active, "把构建修到全绿", 2, 32, null);
+
+		// 不足 1 秒不显示耗时，避免目标条刚出现就多出一截噪声。
+		card.Render(goal, elapsedMs: 500);
+		Assert.DoesNotContain("用时", card.PhaseTextForTests);
+
+		card.Render(goal, elapsedMs: 1_500);
+		Assert.Contains("用时 1.5s", card.PhaseTextForTests);
+
+		// 同一份 GoalState 实例在整轮里不会换；耗时跨秒也必须刷新。
+		card.Render(goal, elapsedMs: 2_500);
+		Assert.Contains("用时 2.5s", card.PhaseTextForTests);
 	}
 
 	[Fact]

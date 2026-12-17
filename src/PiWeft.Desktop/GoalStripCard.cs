@@ -12,6 +12,7 @@ internal sealed class GoalStripCard
 	/// 目标条随每次 widget 推送与渲染刷新：同一份状态重复写入会触发无谓的布局失效。
 	private GoalState? _rendered;
 	private long _renderedUsedBucket = -1;
+	private long _renderedElapsedSecond = -1;
 	private readonly TextBlock _phase = new();
 	private readonly Image _goalIcon;
 	private readonly TextBlock _editStatus = new();
@@ -170,6 +171,10 @@ internal sealed class GoalStripCard
 
 	internal bool IsExpanded => _expanded;
 
+	internal bool ResumeVisibleForTests => _resume.IsVisible;
+
+	internal bool ExtendVisibleForTests => _extend.IsVisible;
+
 	internal void ToggleExpandedForTests() => ToggleExpanded();
 
 	internal MultiLineTextBox EditorForTests => _editor
@@ -194,12 +199,15 @@ internal sealed class GoalStripCard
 	/// 写入一份目标状态；与上一次相同时不动界面。
 	/// 会话每次改目标都换一个新实例，引用相等就够，不必逐字段比较整段目标文本。
 	/// <paramref name="usedTokens"/> 是目标开始后累计的 token，只有设了预算才显示。
-	public void Render(GoalState goal, long usedTokens = 0)
+	/// <paramref name="elapsedMs"/> 是目标累计耗时，活跃目标按秒入比较键以便界面跟着走。
+	public void Render(GoalState goal, long usedTokens = 0, long elapsedMs = 0)
 	{
-		// 同一份 GoalState 在整轮里不会换新实例，但 token 用量会涨：把用量折进比较键，
-		// 否则「x/y tk」会停在本轮开始那一刻。100 token 一档，够用又不至于逐 token 重排。
+		// 同一份 GoalState 在整轮里不会换新实例，但 token 用量与耗时都会涨：把它们折进比较键，
+		// 否则「x/y tk」与「用时」会停在本轮开始那一刻。100 token 一档，耗时 1 秒一档。
 		var usedBucket = goal.MaxTokens > 0 ? usedTokens / 100 : 0;
-		if (ReferenceEquals(_rendered, goal) && _renderedUsedBucket == usedBucket)
+		var elapsedSecond = goal.Running ? Math.Max(0, elapsedMs) / 1000 : 0;
+		if (ReferenceEquals(_rendered, goal) && _renderedUsedBucket == usedBucket &&
+			_renderedElapsedSecond == elapsedSecond)
 		{
 			return;
 		}
@@ -207,6 +215,7 @@ internal sealed class GoalStripCard
 		var previous = _rendered;
 		_rendered = goal;
 		_renderedUsedBucket = usedBucket;
+		_renderedElapsedSecond = elapsedSecond;
 		if (previous is not null && !string.Equals(previous.Objective, goal.Objective, StringComparison.Ordinal))
 		{
 			// 目标换了：回到单行摘要，别把旧目标的展开态带过来。
@@ -246,9 +255,15 @@ internal sealed class GoalStripCard
 			goal.RoundsStarted,
 			goal.MaxRounds,
 			usedTokens,
-			goal.MaxTokens));
+			goal.MaxTokens,
+			elapsedMs));
 		_editStatus.Text(_phase.Text);
-		if (goal.Phase == GoalState.Blocked && goal.BlockReason is { Length: > 0 } reason)
+		// 重启恢复出来的阻塞目标落 paused，但原因与阻塞码还在：暂停/阻塞都要显示，
+		// 否则 round-limit 会变成「已暂停」且按钮偷偷加 10 轮。
+		var restoredBlock = (goal.Phase is GoalState.Blocked or GoalState.Paused) &&
+			goal.BlockReason is { Length: > 0 };
+		var blockedReason = restoredBlock ? GoalMode.DisplayBlockReason(goal) : null;
+		if (blockedReason is { Length: > 0 } reason)
 		{
 			_phase.HoverTip(reason);
 		}
@@ -257,20 +272,17 @@ internal sealed class GoalStripCard
 			_phase.HoverTip(null);
 		}
 
-		// 阻塞时目标位置显示原因：这是用户此刻最需要看到的一句话；目标全文进 tooltip。
-		var blockedReason = goal.Phase == GoalState.Blocked && goal.BlockReason is { Length: > 0 }
-			? goal.BlockReason
-			: null;
+		// 阻塞/恢复阻塞时目标位置显示原因：这是用户此刻最需要看到的一句话；目标全文进 tooltip。
 		_objective.Text(PreviewLine(blockedReason ?? goal.Objective));
 		_objective.Role(blockedReason is null ? AppStyles.RoleMuted : AppStyles.RoleError);
 		_objective.HoverTip(blockedReason is null
 			? $"{Strings.GoalExpandHint}\n{goal.Objective}"
-			: $"{Strings.GoalExpandHint}\n{goal.BlockReason}\n{goal.Objective}");
-		_details.Text(blockedReason is null ? goal.Objective : $"{goal.BlockReason}\n{goal.Objective}");
+			: $"{Strings.GoalExpandHint}\n{blockedReason}\n{goal.Objective}");
+		_details.Text(blockedReason is null ? goal.Objective : $"{blockedReason}\n{goal.Objective}");
 		_details.IsVisible(_expanded);
 		_pause.IsVisible(goal.Phase == GoalState.Active);
-		// 阻塞也给恢复：只能清除的话，条上就没有纠错入口。
-		var limitBlocked = goal.Phase == GoalState.Blocked && goal.BlockCode == GoalMode.RoundLimitCode;
+		// 阻塞与恢复出来的阻塞都给恢复：只能清除的话，条上就没有纠错入口。
+		var limitBlocked = goal.Phase != GoalState.Active && goal.BlockCode == GoalMode.RoundLimitCode;
 		_resume.IsVisible(goal.Phase is GoalState.Paused or GoalState.Blocked && !limitBlocked);
 		_extend.IsVisible(limitBlocked);
 		_resume.HoverTip(goal.BlockCode == GoalMode.TokenLimitCode

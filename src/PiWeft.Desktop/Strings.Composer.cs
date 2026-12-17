@@ -161,10 +161,14 @@ public static partial class Strings
 		_ => "已暂停",
 	};
 
-	public static string GoalProgress(string phase, int rounds, int max, long usedTokens = 0, long maxTokens = 0) =>
-		maxTokens > 0
+	public static string GoalProgress(string phase, int rounds, int max, long usedTokens = 0, long maxTokens = 0, long elapsedMs = 0)
+	{
+		var progress = maxTokens > 0
 			? $"{phase} · {rounds}/{max} · {TrajectoryFormat.CompactTokens(usedTokens)}/{TrajectoryFormat.CompactTokens(maxTokens)} tk"
 			: $"{phase} · {rounds}/{max}";
+		// 不足 1 秒的目标不显示耗时，避免目标条刚出现就多出一截「0.0s」噪声。
+		return elapsedMs >= 1000 ? $"{progress} · 用时 {FormatDuration(elapsedMs)}" : progress;
+	}
 
 	public static string GoalResumeFailed(string reason) => $"恢复目标失败：{reason}";
 

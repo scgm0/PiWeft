@@ -313,12 +313,12 @@ public sealed partial class SessionTab
 		}
 
 		var goal = Session.Goal;
+		var elapsedMs = Session.GoalElapsedMs();
 		_renderedGoalState = goal;
-		// 目标设置预算时才读统计：没有预算的常见路径不必碰统计缓存。
-		var usedTokens = goal.MaxTokens > 0
-			? Math.Max(0, Session.Statistics().Tokens - goal.TokensAtStart)
-			: 0;
-		_goalStrip.Render(goal, usedTokens);
+		_renderedGoalElapsedSecond = goal.Running ? elapsedMs / 1000 : 0;
+		// 目标设置预算时才按当前分支累计：没有预算的常见路径不必遍历分支。
+		var usedTokens = Session.GoalTokensUsed();
+		_goalStrip.Render(goal, usedTokens, elapsedMs);
 		RefreshWidgetColumn();
 		RefreshModeMarker();
 
