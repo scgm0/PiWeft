@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Aprillz.MewUI;
 using Markdig;
@@ -197,7 +198,7 @@ public static class MarkdownParser
 		}
 		MarkdownHashBuilder.Assign(tailBlocks);
 
-		List<MarkdownBlock> blocks = new(reuseCount + tailBlocks.Count);
+		List<MarkdownBlock> blocks = [with(capacity: reuseCount + tailBlocks.Count)];
 		for (int index = 0; index < reuseCount; index++)
 		{
 			blocks.Add(previous.Blocks[index]);
@@ -232,29 +233,63 @@ public static class MarkdownParser
 		return false;
 
 		static bool HasAnchor(MarkdownBlock block)
-			=> !string.IsNullOrEmpty(block.Anchor) || block.Aliases.Count > 0 ||
-				block.Children.Any(static child => HasAnchor(child));
+		{
+			if (!string.IsNullOrEmpty(block.Anchor) || block.Aliases.Count > 0)
+			{
+				return true;
+			}
+			IReadOnlyList<MarkdownBlock> children = block.Children;
+			for (int index = 0; index < children.Count; index++)
+			{
+				if (HasAnchor(children[index]))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
 	}
 
 	private static void ShiftSourceOffsets(MarkdownBlock block, int offset)
 	{
+		if (offset == 0)
+		{
+			return;
+		}
 		if (block.SourceStart >= 0)
 		{
 			block.SourceStart += offset;
 		}
 		if (block.Runs.Count > 0)
 		{
-			MarkdownRun[] runs = new MarkdownRun[block.Runs.Count];
-			for (int index = 0; index < runs.Length; index++)
+			// 尾块刚映射出来还没有发布，直接改刚建的 List，免掉一次 runs 数组的整段拷贝。
+			if (block.Runs is List<MarkdownRun> list)
 			{
-				MarkdownRun run = block.Runs[index];
-				runs[index] = run.SourceStart >= 0 ? run with { SourceStart = run.SourceStart + offset } : run;
+				Span<MarkdownRun> span = CollectionsMarshal.AsSpan(list);
+				for (int index = 0; index < span.Length; index++)
+				{
+					MarkdownRun run = span[index];
+					if (run.SourceStart >= 0)
+					{
+						span[index] = run with { SourceStart = run.SourceStart + offset };
+					}
+				}
 			}
-			block.Runs = runs;
+			else
+			{
+				MarkdownRun[] runs = new MarkdownRun[block.Runs.Count];
+				for (int index = 0; index < runs.Length; index++)
+				{
+					MarkdownRun run = block.Runs[index];
+					runs[index] = run.SourceStart >= 0 ? run with { SourceStart = run.SourceStart + offset } : run;
+				}
+				block.Runs = runs;
+			}
 		}
-		foreach (MarkdownBlock child in block.Children)
+		IReadOnlyList<MarkdownBlock> children = block.Children;
+		for (int index = 0; index < children.Count; index++)
 		{
-			ShiftSourceOffsets(child, offset);
+			ShiftSourceOffsets(children[index], offset);
 		}
 	}
 
@@ -365,7 +400,7 @@ public static class MarkdownParser
 
 			case HeadingBlock heading:
 			{
-				List<MarkdownRun> runs = MapInlines(heading.Inline, options, source);
+				List<MarkdownRun> runs = MapInlines(heading.Inline, options, source, EstimateRunCapacity(heading, source));
 				string text = Concat(runs);
 				return new MarkdownBlock
 				{
@@ -528,7 +563,7 @@ public static class MarkdownParser
 
 			case LeafBlock leaf when leaf.Inline is not null:
 			{
-				List<MarkdownRun> runs = MapInlines(leaf.Inline, options, source);
+				List<MarkdownRun> runs = MapInlines(leaf.Inline, options, source, EstimateRunCapacity(leaf, source));
 				// 表格末尾的半行会让 Markdig 额外吐出一个没有 run 的段落块（Span 与表格同起点）。
 				// 它不承载任何文字，保留下来只会在段落之间撑出一整行空白。
 				if (runs.Count == 0)
@@ -745,15 +780,18 @@ public static class MarkdownParser
 		if (runs.Count == 0)
 		{
 			// The marker was the whole first line; the content lives in the following paragraphs.
-			return children.Skip(1).ToList();
+			List<MarkdownBlock> rest = [with(capacity: Math.Max(0, children.Count - 1))];
+			for (int index = 1; index < children.Count; index++)
+			{
+				rest.Add(children[index]);
+			}
+			return rest;
 		}
-		var builder = new StringBuilder();
-		foreach (MarkdownRun run in runs)
+		List<MarkdownBlock> result = [with(capacity: children.Count), CloneWithRuns(first, runs, Concat(runs))];
+		for (int index = 1; index < children.Count; index++)
 		{
-			builder.Append(MarkdownDocument.VisualText(run));
+			result.Add(children[index]);
 		}
-		List<MarkdownBlock> result = [CloneWithRuns(first, runs, builder.ToString())];
-		result.AddRange(children.Skip(1));
 		return result;
 	}
 
@@ -811,9 +849,22 @@ public static class MarkdownParser
 		return schemes.Contains(url[..colon].ToLowerInvariant());
 	}
 
-	private static List<MarkdownRun> MapInlines(ContainerInline? inline, MarkdownOptions options, string source)
+	/// 行数决定软换行 run 的数量：按块内换行数估个容量，避免长段落把 List 反复翻倍。
+	private static int EstimateRunCapacity(MarkdownObject node, string source)
 	{
-		List<MarkdownRun> runs = [];
+		int start = GetStart(node);
+		int length = GetLength(node);
+		if (start < 0 || length <= 0 || start + length > source.Length)
+		{
+			return 4;
+		}
+		int newlines = source.AsSpan(start, length).Count('\n');
+		return Math.Max(4, Math.Min(4 + newlines * 2, length + 1));
+	}
+
+	private static List<MarkdownRun> MapInlines(ContainerInline? inline, MarkdownOptions options, string source, int capacityHint = 4)
+	{
+		List<MarkdownRun> runs = [with(capacity: capacityHint)];
 		VisitInlines(inline?.FirstChild, default, options, source, runs);
 		return runs;
 	}
@@ -993,7 +1044,7 @@ public static class MarkdownParser
 
 		if (link.IsImage)
 		{
-			string text = string.Concat(runs.Skip(start).Select(static run => run.Text));
+			string text = Concat(runs, start, runs.Count - start);
 			runs.RemoveRange(start, runs.Count - start);
 			runs.Add(new MarkdownRun(
 				text,
@@ -1025,6 +1076,18 @@ public static class MarkdownParser
 		string source,
 		List<MarkdownRun> runs)
 	{
+		// `==`/`++` 既是高亮/插入定界符，也常出现在思考/正文里的比较或自增（如 `(TextLength==0)`、`i++`）。
+		// 两端紧贴 ASCII 标识符字符时按字面输出，否则 Markdig 会把中间的文本错当成格式并吃掉定界符。
+		if (IsIntrawordDelimiterComparison(emphasis, source))
+		{
+			string delimiter = emphasis.DelimiterChar == '=' ? "==" : "++";
+			runs.Add(new MarkdownRun(delimiter, state.Style, state.Url, state.Title, state.Image,
+				SourceStart: emphasis.Span.Start, SourceLength: 2));
+			VisitInlines(emphasis.FirstChild, state, options, source, runs);
+			runs.Add(new MarkdownRun(delimiter, state.Style, state.Url, state.Title, state.Image,
+				SourceStart: emphasis.Span.End - 1, SourceLength: 2));
+			return;
+		}
 		bool asterisk = emphasis.DelimiterChar is '*' or '_';
 		MarkdownRunStyle style = state.Style;
 		if (asterisk && emphasis.DelimiterCount >= 2)
@@ -1051,6 +1114,28 @@ public static class MarkdownParser
 		VisitInlines(emphasis.FirstChild, state with { Style = style }, options, source, runs);
 	}
 
+	private static bool IsIntrawordDelimiterComparison(EmphasisInline emphasis, string source)
+	{
+		if (emphasis.DelimiterChar != '=' && emphasis.DelimiterChar != '+')
+		{
+			return false;
+		}
+		if (emphasis.DelimiterCount != 2)
+		{
+			return false;
+		}
+		int start = emphasis.Span.Start;
+		int end = emphasis.Span.End;
+		if (start > 0 && start - 1 < source.Length && IsAsciiWordCharacter(source[start - 1]))
+		{
+			return true;
+		}
+		int after = end + 1;
+		return after >= 0 && after < source.Length && IsAsciiWordCharacter(source[after]);
+	}
+
+	private static bool IsAsciiWordCharacter(char value) => char.IsAsciiLetterOrDigit(value) || value == '_';
+
 	private static void AddInlineCodeMargin(MarkdownInlineState state, List<MarkdownRun> runs)
 	{
 		// Thin space: enough of an outer gap to match the chip's side padding without turning
@@ -1075,21 +1160,37 @@ public static class MarkdownParser
 	}
 
 	private static string Concat(List<MarkdownRun> runs)
+		=> Concat(runs, 0, runs.Count);
+
+	private static string Concat(List<MarkdownRun> runs, int start, int count)
 	{
-		if (runs.Count == 0)
+		if (count <= 0)
 		{
 			return string.Empty;
 		}
-		if (runs.Count == 1)
+		if (count == 1)
 		{
-			return VisualText(runs[0]);
+			return VisualText(runs[start]);
 		}
-		StringBuilder builder = new();
-		foreach (MarkdownRun run in runs)
+		int length = 0;
+		for (int index = start; index < start + count; index++)
 		{
-			builder.Append(VisualText(run));
+			length += VisualText(runs[index]).Length;
 		}
-		return builder.ToString();
+		if (length == 0)
+		{
+			return string.Empty;
+		}
+		return string.Create(length, (runs, start, count), static (span, state) =>
+		{
+			int offset = 0;
+			for (int index = state.start; index < state.start + state.count; index++)
+			{
+				string text = VisualText(state.runs[index]);
+				text.AsSpan().CopyTo(span[offset..]);
+				offset += text.Length;
+			}
+		});
 	}
 
 	private static string VisualText(MarkdownRun run)
@@ -1176,8 +1277,10 @@ internal static class MarkdownHashBuilder
 	private static ulong Assign(MarkdownBlock block)
 	{
 		bool hasImage = false;
-		foreach (MarkdownBlock child in block.Children)
+		IReadOnlyList<MarkdownBlock> children = block.Children;
+		for (int index = 0; index < children.Count; index++)
 		{
+			MarkdownBlock child = children[index];
 			Assign(child);
 			hasImage |= child.HasImage;
 		}
@@ -1196,27 +1299,46 @@ internal static class MarkdownHashBuilder
 		hash = MarkdownHash.Add(hash, block.CustomKind);
 		hash = MarkdownHash.Add(hash, block.Alert);
 		hash = MarkdownHash.Add(hash, block.Text);
-		foreach (string alias in block.Aliases)
+		IReadOnlyList<string> aliases = block.Aliases;
+		for (int index = 0; index < aliases.Count; index++)
 		{
-			hash = MarkdownHash.Add(hash, alias);
+			hash = MarkdownHash.Add(hash, aliases[index]);
 		}
-		foreach (MarkdownRun run in block.Runs)
+		IReadOnlyList<MarkdownRun> runs = block.Runs;
+		if (runs is List<MarkdownRun> runList)
 		{
-			// 同一次遍历里顺手记下图片 run：跨实例高度缓存每个块每次测量都要问一次，
-			// 递归子树在那里是 O(块数 × 子树大小)。
-			block.HasImage |= run.Image && run.Url is not null;
-			hash = MarkdownHash.Add(hash, run.Text);
-			hash = MarkdownHash.Add(hash, (int)run.Style);
-			hash = MarkdownHash.Add(hash, run.Url);
-			hash = MarkdownHash.Add(hash, run.Title);
-			hash = MarkdownHash.Add(hash, run.Image);
-			hash = MarkdownHash.Add(hash, run.TaskChecked.HasValue ? (run.TaskChecked.Value ? 1 : 0) : -1);
+			Span<MarkdownRun> span = CollectionsMarshal.AsSpan(runList);
+			for (int index = 0; index < span.Length; index++)
+			{
+				AddRun(ref hash, ref hasImage, span[index]);
+			}
 		}
-		foreach (MarkdownBlock child in block.Children)
+		else
 		{
-			hash = MarkdownHash.Add(hash, child.Hash);
+			for (int index = 0; index < runs.Count; index++)
+			{
+				AddRun(ref hash, ref hasImage, runs[index]);
+			}
+		}
+		block.HasImage = hasImage;
+		for (int index = 0; index < children.Count; index++)
+		{
+			hash = MarkdownHash.Add(hash, children[index].Hash);
 		}
 		block.Hash = hash;
 		return hash;
+	}
+
+	private static void AddRun(ref ulong hash, ref bool hasImage, MarkdownRun run)
+	{
+		// 同一次遍历里顺手记下图片 run：跨实例高度缓存每个块每次测量都要问一次，
+		// 递归子树在那里是 O(块数 × 子树大小)。
+		hasImage |= run.Image && run.Url is not null;
+		hash = MarkdownHash.Add(hash, run.Text);
+		hash = MarkdownHash.Add(hash, (int)run.Style);
+		hash = MarkdownHash.Add(hash, run.Url);
+		hash = MarkdownHash.Add(hash, run.Title);
+		hash = MarkdownHash.Add(hash, run.Image);
+		hash = MarkdownHash.Add(hash, run.TaskChecked.HasValue ? (run.TaskChecked.Value ? 1 : 0) : -1);
 	}
 }

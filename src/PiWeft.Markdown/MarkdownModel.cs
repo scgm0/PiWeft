@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Aprillz.MewUI;
 
@@ -258,10 +259,69 @@ public sealed class MarkdownDocument
 
 	public static string VisualText(MarkdownRun run) => run.Image && run.Text.Length == 0 ? "\uFFFC" : run.Text;
 
+	internal static bool? FindTaskChecked(MarkdownBlock item)
+	{
+		if (item.Children.Count == 0)
+		{
+			return null;
+		}
+		IReadOnlyList<MarkdownRun> runs = item.Children[0].Runs;
+		for (int index = 0; index < runs.Count; index++)
+		{
+			if (runs[index].TaskChecked is { } checkedState)
+			{
+				return checkedState;
+			}
+		}
+		return null;
+	}
+
 	public static string GetListMarkerText(MarkdownBlock item)
-		=> item.Children.FirstOrDefault()?.Runs.Any(static run => run.TaskChecked.HasValue) == true
-			? string.Empty
-			: string.IsNullOrWhiteSpace(item.Marker) ? "•" : item.Marker;
+	{
+		if (item.Children.Count > 0 && HasTask(item.Children[0].Runs))
+		{
+			return string.Empty;
+		}
+		return string.IsNullOrWhiteSpace(item.Marker) ? "•" : item.Marker;
+	}
+
+	private static bool HasLinks(IReadOnlyList<MarkdownRun> runs)
+	{
+		if (runs is List<MarkdownRun> list)
+		{
+			Span<MarkdownRun> span = CollectionsMarshal.AsSpan(list);
+			for (int index = 0; index < span.Length; index++)
+			{
+				MarkdownRun run = span[index];
+				if (VisualText(run).Length > 0 && run.Url is not null)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		for (int index = 0; index < runs.Count; index++)
+		{
+			MarkdownRun run = runs[index];
+			if (VisualText(run).Length > 0 && run.Url is not null)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool HasTask(IReadOnlyList<MarkdownRun> runs)
+	{
+		for (int index = 0; index < runs.Count; index++)
+		{
+			if (runs[index].TaskChecked.HasValue)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
 	private static void CollectTextUnits(MarkdownBlock block, string separator, int topIndex, List<MarkdownTextUnit> units)
 	{
@@ -270,7 +330,7 @@ public sealed class MarkdownDocument
 			case MarkdownBlockKind.Paragraph:
 			case MarkdownBlockKind.Heading:
 			case MarkdownBlockKind.Code:
-				bool hasLinks = block.Runs.Any(static run => VisualText(run).Length > 0 && run.Url != null);
+				bool hasLinks = HasLinks(block.Runs);
 				// 块自己记住下标：每个块只产出一个文本单元，前缀块的下标在追加路径上不变，
 				// 因此不需要每帧为整份文档重建一张 块→下标 的字典。
 				block.TextUnitIndex = units.Count;
@@ -284,9 +344,10 @@ public sealed class MarkdownDocument
 					for (int cellIndex = 0; cellIndex < row.Children.Count; cellIndex++)
 					{
 						string cellSeparator = cellIndex > 0 ? "\t" : rowIndex > 0 ? "\n" : separator;
-						foreach (MarkdownBlock child in row.Children[cellIndex].Children)
+						IReadOnlyList<MarkdownBlock> cellChildren = row.Children[cellIndex].Children;
+						for (int childIndex = 0; childIndex < cellChildren.Count; childIndex++)
 						{
-							CollectTextUnits(child, cellSeparator, topIndex, units);
+							CollectTextUnits(cellChildren[childIndex], cellSeparator, topIndex, units);
 							cellSeparator = "\n";
 						}
 					}
@@ -295,9 +356,10 @@ public sealed class MarkdownDocument
 
 			case MarkdownBlockKind.ListItem:
 				int firstUnit = units.Count;
-				foreach (MarkdownBlock child in block.Children)
+				IReadOnlyList<MarkdownBlock> itemChildren = block.Children;
+				for (int index = 0; index < itemChildren.Count; index++)
 				{
-					CollectTextUnits(child, separator, topIndex, units);
+					CollectTextUnits(itemChildren[index], separator, topIndex, units);
 				}
 				string marker = GetListMarkerText(block);
 				if (marker.Length > 0 && firstUnit < units.Count)
@@ -310,9 +372,10 @@ public sealed class MarkdownDocument
 				break;
 
 			default:
-				foreach (MarkdownBlock child in block.Children)
+				IReadOnlyList<MarkdownBlock> children = block.Children;
+				for (int index = 0; index < children.Count; index++)
 				{
-					CollectTextUnits(child, separator, topIndex, units);
+					CollectTextUnits(children[index], separator, topIndex, units);
 				}
 				break;
 		}
@@ -324,13 +387,15 @@ public sealed class MarkdownDocument
 		{
 			anchors.TryAdd(block.Anchor, topIndex);
 		}
-		foreach (string alias in block.Aliases)
+		IReadOnlyList<string> aliases = block.Aliases;
+		for (int index = 0; index < aliases.Count; index++)
 		{
-			anchors.TryAdd(alias, topIndex);
+			anchors.TryAdd(aliases[index], topIndex);
 		}
-		foreach (MarkdownBlock child in block.Children)
+		IReadOnlyList<MarkdownBlock> children = block.Children;
+		for (int index = 0; index < children.Count; index++)
 		{
-			CollectAnchors(child, topIndex, anchors);
+			CollectAnchors(children[index], topIndex, anchors);
 		}
 	}
 

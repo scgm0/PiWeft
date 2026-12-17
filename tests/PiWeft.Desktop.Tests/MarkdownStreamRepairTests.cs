@@ -24,6 +24,17 @@ public sealed class MarkdownStreamRepairTests(ITestOutputHelper output)
 	[InlineData("a \\* b", "")]
 	[InlineData("~~strike", "~~")]
 	[InlineData("==mark", "==")]
+	[InlineData("这是==重点", "==")]
+	[InlineData("(TextLength==0) and splitLineIndex==MaxOpenLines", "")]
+	[InlineData("if a==b and c==d", "")]
+	[InlineData("x==y==z", "")]
+	[InlineData("i++ + j++", "")]
+	[InlineData("foo `bar\nbaz` end", "")]
+	[InlineData("foo `bar\nbaz", "`")]
+	[InlineData("foo ``bar\nbaz`` end", "")]
+	[InlineData("foo `a * b\nc * d` end", "")]
+	[InlineData("```\n`code\n", "")]
+	[InlineData("[a](b`code\nmore", "`")]
 	[InlineData("++ins", "++")]
 	[InlineData("***bi", "***")]
 	[InlineData("**bold** done", "")]
@@ -45,6 +56,13 @@ public sealed class MarkdownStreamRepairTests(ITestOutputHelper output)
 	public void SuffixClosesOpenConstructs(string tail, string expected)
 	{
 		Assert.Equal(expected, MarkdownStreamRepair.ComputeSuffix(tail));
+	}
+
+	[Fact]
+	public void SuffixIsBoundedForHugeDelimiterRun()
+	{
+		Assert.Equal(128, MarkdownStreamRepair.ComputeSuffix("x " + new string('`', 5000)).Length);
+		Assert.Equal(128, MarkdownStreamRepair.ComputeSuffix("x " + new string('*', 5000) + "y").Length);
 	}
 
 	private static readonly string[] StreamingDocuments =

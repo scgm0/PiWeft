@@ -175,6 +175,68 @@ public sealed class MarkdownViewTests
 	}
 
 	[Fact]
+	public void NarrowParagraphSplitsByLineBudgetWithoutGrowingHeight()
+	{
+		var text = string.Concat(Enumerable.Repeat("字", 800));
+		var view = new MarkdownView { FontSize = 14 };
+		view.Source = text;
+		Pump(view, 80, 20_000);
+
+		var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
+		Assert.True(paragraph.ChunkCount > 1, $"chunks={paragraph.ChunkCount}");
+		for (var index = 0; index < paragraph.ChunkCount; index++)
+		{
+			Assert.InRange(paragraph.ChunkLineCountForTest(index), 1, 64);
+		}
+		var fullHeight = paragraph.FullLayoutHeightForTest();
+		Assert.InRange(view.TotalHeight, fullHeight - 1, fullHeight + 1);
+	}
+
+	[Fact]
+	public void HardBreakParagraphChunksMatchFullLayoutHeight()
+	{
+		foreach (var count in new[] { 200, 900 })
+		{
+			var source = string.Concat(Enumerable.Repeat("一行字<br>", count));
+			var view = new MarkdownView { FontSize = 14 };
+			view.Source = source;
+			Pump(view, 520, 100_000);
+
+			var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
+			Assert.Contains("\n", paragraph.Text, StringComparison.Ordinal);
+			Assert.True(paragraph.ChunkCount > 1, $"count={count} chunks={paragraph.ChunkCount}");
+			for (var index = 0; index < paragraph.ChunkCount; index++)
+			{
+				Assert.InRange(paragraph.ChunkLineCountForTest(index), 1, 64);
+			}
+			var fullHeight = paragraph.FullLayoutHeightForTest();
+			Assert.InRange(view.TotalHeight, fullHeight - 1, fullHeight + 1);
+		}
+	}
+
+	[Fact]
+	public void SinglePlainRunAppendReusesFrozenChunks()
+	{
+		var text = string.Concat(Enumerable.Repeat("纯文本长段落没有任何内联标记也没有换行，只用普通字符流式追加。", 300));
+		var view = new MarkdownView { FontSize = 14, IsStreaming = true };
+		view.Source = string.Empty;
+		Pump(view, 520, 20_000);
+		var initial = Math.Min(10_000, text.Length - 10);
+		view.Append(text[..initial]);
+		Pump(view, 520, 20_000);
+
+		var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
+		Assert.Single(paragraph.Runs);
+		Assert.True(paragraph.ChunkCount > 1, $"chunks={paragraph.ChunkCount}");
+		var before = paragraph.LayoutBuildCountForTest;
+		view.Append(text[initial..(initial + 10)]);
+		Pump(view, 520, 20_000);
+
+		var built = paragraph.LayoutBuildCountForTest - before;
+		Assert.True(built <= 3, $"built={built} chunks={paragraph.ChunkCount}");
+	}
+
+	[Fact]
 	public void PaintSpansKeepOnlyLinksAndMarkedRuns()
 	{
 		var view = new MarkdownView { FontSize = 14 };
@@ -186,6 +248,35 @@ public sealed class MarkdownViewTests
 		Assert.Contains(paints, span => span.Foreground is not null && span.Decoration == TextDecoration.Underline);
 		Assert.Contains(paints, span => span.Background is not null);
 		Assert.DoesNotContain(paints, span => span.Foreground is null && span.Background is null && span.Decoration == TextDecoration.None);
+	}
+
+	[Fact]
+	public void EqualsComparisonsStayLiteralInsteadOfMarked()
+	{
+		const string comparison = "(TextLength==0) we use previous line TextEnd/NewLineLength; if splitLineIndex==MaxOpenLines and line is empty";
+		var view = new MarkdownView { FontSize = 14 };
+		view.Source = comparison;
+		Pump(view, 520, 400);
+		var paragraph = Assert.IsType<MarkdownParagraphView>(view.GetBlockElement(0));
+		Assert.Equal(comparison, paragraph.Text);
+		Assert.DoesNotContain(paragraph.Runs, run => (run.Style & MarkdownRunStyle.Marked) != 0);
+		Assert.Empty(paragraph.PaintsForChunkForTest(0));
+
+		var highlighted = new MarkdownView { FontSize = 14 };
+		highlighted.Source = "==marked text== 和 这是==重点==内容";
+		Pump(highlighted, 520, 400);
+		var marked = Assert.IsType<MarkdownParagraphView>(highlighted.GetBlockElement(0));
+		Assert.Contains(marked.Runs, run => (run.Style & MarkdownRunStyle.Marked) != 0 && run.Text == "marked text");
+		Assert.Contains(marked.Runs, run => (run.Style & MarkdownRunStyle.Marked) != 0 && run.Text == "重点");
+		Assert.NotEmpty(marked.PaintsForChunkForTest(0));
+
+		var increments = new MarkdownView { FontSize = 14 };
+		increments.Source = "int i = 0; i++ + j++ ++插入++";
+		Pump(increments, 520, 400);
+		var plus = Assert.IsType<MarkdownParagraphView>(increments.GetBlockElement(0));
+		Assert.Equal("int i = 0; i++ + j++ 插入", plus.Text);
+		Assert.Contains(plus.Runs, run => (run.Style & MarkdownRunStyle.Inserted) != 0 && run.Text == "插入");
+		Assert.DoesNotContain(plus.Runs, run => (run.Style & MarkdownRunStyle.Inserted) != 0 && run.Text.Contains("j", StringComparison.Ordinal));
 	}
 
 	[Fact]

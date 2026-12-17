@@ -910,7 +910,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 	}
 
 	private static bool? TaskState(MarkdownBlock item)
-		=> item.Children.FirstOrDefault()?.Runs.FirstOrDefault(static run => run.TaskChecked.HasValue).TaskChecked;
+		=> MarkdownDocument.FindTaskChecked(item);
 
 	private void DisposeSlot(BlockSlot slot)
 	{
@@ -1162,10 +1162,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 
 	private (FrameworkElement Marker, FrameworkElement Content) CreateListRow(MarkdownBlock item, bool loose)
 	{
-		// FirstOrDefault over MarkdownRun returns default(MarkdownRun), not null: a non-null
-		// nullable struct would turn every ordinary list item into an unchecked CheckBox.
-		bool? taskChecked = item.Children.FirstOrDefault()?.Runs
-			.FirstOrDefault(static run => run.TaskChecked.HasValue).TaskChecked;
+		bool? taskChecked = MarkdownDocument.FindTaskChecked(item);
 		FrameworkElement marker;
 		if (taskChecked.HasValue)
 		{

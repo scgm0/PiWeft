@@ -30,6 +30,7 @@ internal static class MarkdownStreamRepair
 		int fenceLength = 0;
 		bool inIndentedCode = false;
 		bool previousBlank = true;
+		int codeSpanTicks = 0;
 
 		int position = 0;
 	nextLine:
@@ -71,6 +72,7 @@ internal static class MarkdownStreamRepair
 				// A blank line ends the paragraph: emphasis and links opened before it can never
 				// close. HTML comments may span blank lines, so those stay open.
 				open.Clear();
+				codeSpanTicks = 0;
 				previousBlank = true;
 				position = NextLine(lineEnd, text.Length);
 				continue;
@@ -84,6 +86,7 @@ internal static class MarkdownStreamRepair
 				// the code text where it becomes visible.
 				inIndentedCode = true;
 				open.Clear();
+				codeSpanTicks = 0;
 				previousBlank = false;
 				position = NextLine(lineEnd, text.Length);
 				continue;
@@ -98,6 +101,7 @@ internal static class MarkdownStreamRepair
 				{
 					inFence = true;
 					open.Clear();
+					codeSpanTicks = 0;
 					position = NextLine(lineEnd, text.Length);
 					continue;
 				}
@@ -106,6 +110,7 @@ internal static class MarkdownStreamRepair
 					// Rules and setext underlines are pure marker lines: nothing to repair, and
 					// their characters must not be mistaken for inline delimiters.
 					open.Clear();
+					codeSpanTicks = 0;
 					position = NextLine(lineEnd, text.Length);
 					continue;
 				}
@@ -115,6 +120,7 @@ internal static class MarkdownStreamRepair
 					// Blocks that interrupt a paragraph: open inline constructs can no longer
 					// close, so repairing them would draw markup across a block boundary.
 					open.Clear();
+					codeSpanTicks = 0;
 				}
 				if (content[0] == '>')
 				{
@@ -135,6 +141,24 @@ internal static class MarkdownStreamRepair
 			int index = scanStart;
 			while (index < lineEnd)
 			{
+				if (codeSpanTicks > 0)
+				{
+					// 行内代码可以跨软换行：在闭合反引号出现前，其余标记都是代码内容。
+					int close = FindCodeSpanClose(text, index, lineEnd, codeSpanTicks);
+					if (close >= 0)
+					{
+						index = close;
+						codeSpanTicks = 0;
+						continue;
+					}
+					if (lineEnd < text.Length)
+					{
+						RemoveLastOfKind(open, ConstructKind.LinkUrl);
+					}
+					position = NextLine(lineEnd, text.Length);
+					continue nextLine;
+				}
+
 				char c = text[index];
 
 				if (c == '\\' && index + 1 < lineEnd)
@@ -152,20 +176,13 @@ internal static class MarkdownStreamRepair
 						index = close;
 						continue;
 					}
-					if (lineEnd == text.Length)
+					codeSpanTicks = run;
+					if (lineEnd < text.Length)
 					{
-						// The run is unmatched at the end of the tail: the rest is provisional
-						// code span content, and nothing after it can change the repair.
-						if (open.Count < MaxOpenConstructs)
-						{
-							open.Add(new OpenConstruct(ConstructKind.CodeSpan, '`', run));
-						}
-						position = text.Length;
-						// 跳回外层逐行循环的下一轮检查（内层 continue 只会接着扫这一行）。
-						continue nextLine;
+						RemoveLastOfKind(open, ConstructKind.LinkUrl);
 					}
-					index += run;
-					continue;
+					position = NextLine(lineEnd, text.Length);
+					continue nextLine;
 				}
 
 				if (c is '*' or '_')
@@ -180,6 +197,13 @@ internal static class MarkdownStreamRepair
 					int run = CountRun(text, index, lineEnd, c);
 					if (run >= 2)
 					{
+						// 与 MarkdownParser 的判定保持一致：紧贴 ASCII 标识符的 `==`/`++` 是比较/自增，
+						// 不是高亮/插入定界符，否则流式尾块会补出多余定界符或临时上色。
+						if (c is '=' or '+' && run == 2 && IsComparisonDelimiter(text, open, index, run, c))
+						{
+							index += run;
+							continue;
+						}
 						TogglePair(open, c);
 					}
 					index += run;
@@ -277,6 +301,12 @@ internal static class MarkdownStreamRepair
 			position = NextLine(lineEnd, text.Length);
 		}
 
+		if (codeSpanTicks > 0 && open.Count < MaxOpenConstructs)
+		{
+			// 尾块停在跨行代码跨度中途：用同长度的反引号临时闭合，定稿时再整体去掉。
+			open.Add(new OpenConstruct(ConstructKind.CodeSpan, '`', codeSpanTicks));
+		}
+
 		if (inFence || inIndentedCode || open.Count == 0)
 		{
 			return string.Empty;
@@ -286,13 +316,14 @@ internal static class MarkdownStreamRepair
 		for (int index = open.Count - 1; index >= 0 && builder.Length < MaxSuffixLength; index--)
 		{
 			OpenConstruct construct = open[index];
+			int remaining = MaxSuffixLength - builder.Length;
 			switch (construct.Kind)
 			{
 				case ConstructKind.Emphasis:
-					builder.Append(construct.Delimiter, construct.Count);
+					builder.Append(construct.Delimiter, Math.Min(construct.Count, remaining));
 					break;
 				case ConstructKind.CodeSpan:
-					builder.Append('`', construct.Count);
+					builder.Append('`', Math.Min(construct.Count, remaining));
 					break;
 				case ConstructKind.LinkUrl or ConstructKind.Paren:
 					builder.Append(')');
@@ -487,6 +518,25 @@ internal static class MarkdownStreamRepair
 		}
 		return index + run;
 	}
+
+	private static bool IsComparisonDelimiter(ReadOnlySpan<char> text, List<OpenConstruct> open, int index, int run, char delimiter)
+	{
+		int match = LastEmphasis(open, delimiter);
+		int after = index + run;
+		if (match >= 0)
+		{
+			if (after < text.Length && IsAsciiWordCharacter(text[after]))
+			{
+				// 解析器会把这个闭合对按字面输出；把对应的开放项一起丢掉，尾块才不会留一个永远闭不上的标记。
+				open.RemoveAt(match);
+				return true;
+			}
+			return false;
+		}
+		return index > 0 && IsAsciiWordCharacter(text[index - 1]);
+	}
+
+	private static bool IsAsciiWordCharacter(char value) => char.IsAsciiLetterOrDigit(value) || value == '_';
 
 	private static void TogglePair(List<OpenConstruct> open, char delimiter)
 	{
