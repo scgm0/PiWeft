@@ -243,6 +243,8 @@ public static partial class GoalMode
 	public static string Rules(string objective) =>
 		"Rules:\n" +
 		"- Work toward the objective. Prefer concrete tool use over asking the user.\n" +
+		"- A goal round ends when you reply without calling tools; a plain-text reply still consumes one round.\n" +
+		"- If work remains after a tool result, call the next tool in the same round instead of sending a status update.\n" +
 		"- Before claiming completion, inspect the current workspace and tool results; do not rely on earlier narration.\n" +
 		"- If the objective is fully achieved, end with the exact token GOAL_COMPLETE.\n" +
 		"- If you are blocked by a concrete condition, end with GOAL_BLOCKED: <short reason>. Difficulty or uncertainty alone is not a blocker.\n" +
@@ -260,7 +262,10 @@ public static partial class GoalMode
 	/// 续轮指令带轮次，但不重复目标全文（目标在系统提示 section 里）。
 	public static string ContinuationText(GoalState state) =>
 		RoundLine(state) + "\n" +
-		"Continue the current goal. Check the current workspace and tool results before acting.\n" +
+		"Continue the current goal. Treat the current workspace, tool results, and session state as authoritative; " +
+		"inspect them instead of assuming earlier narration is still current.\n" +
+		"Make concrete progress in this round: after a tool result, call the next tool while work remains " +
+		"instead of ending with a plain status update.\n" +
 		"If done, write GOAL_COMPLETE. If blocked, write GOAL_BLOCKED: <reason>.";
 
 	/// 目标开始或恢复时启动计时；已进行的累计耗时保留。

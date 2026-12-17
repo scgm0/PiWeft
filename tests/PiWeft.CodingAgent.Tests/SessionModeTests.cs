@@ -1018,6 +1018,27 @@ public sealed class SessionModeTests : IDisposable
 	}
 
 	[Fact]
+	public async Task GoalMode_ContinuationExplainsThatPlainTextEndsTheRound()
+	{
+		var (session, stream, _) = Create();
+		using var _ = session;
+
+		// 普通正文不带终态标记就结束本轮并占一轮：这是 PiDeck 语义，不因正文而豁免。
+		stream.EnqueueText("First round done.");
+		stream.EnqueueText("All requirements met.\nGOAL_COMPLETE");
+
+		await session.PromptAsync($"{GoalMode.Marker}\n把构建修到全绿");
+
+		Assert.Equal(1, session.Goal.RoundsStarted);
+		var continuation = Assert.Single(
+			session.Session.Entries.OfType<CustomMessageEntry>(),
+			static entry => entry.CustomType == GoalMode.ContinueRole);
+		Assert.Contains("[GOAL MODE ACTIVE] Round: 2/", continuation.Content.Text);
+		Assert.Contains("plain status update", continuation.Content.Text);
+		Assert.Contains("plain-text reply still consumes one round", GoalMode.Rules("把构建修到全绿"));
+	}
+
+	[Fact]
 	public async Task GoalMode_FollowUpStaysInTheSameRoundAndCanCompleteIt()
 	{
 		var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
