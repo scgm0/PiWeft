@@ -1,17 +1,47 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 using PiWeft.Ai.Utils;
 
 namespace PiWeft.Ai;
 
-/// DeepSeek 的 DSML 工具调用标记。模型偶尔只吐出孤立的闭合标签或半截参数标签，
-/// 网关当成普通正文返回，消息以 stop 结束、没有工具调用。残片既不该展示给用户，
-/// 也不该回放给模型，否则下一轮会被当成上下文继续模仿。
+/// DeepSeek 系模型的文本工具调用标记（带 <c>｜DSML｜</c> 前缀的 DSML 标记，以及不带前缀的
+/// Anthropic 风格 <c>&lt;invoke&gt;</c> / <c>&lt;parameter&gt;</c> XML）。模型偶尔只吐出孤立的
+/// 闭合标签、半截参数标签或整块调用文本，网关像普通正文一样返回，消息以 stop 结束、没有工具调用。
+/// 残片既不该展示给用户，也不该回放给模型，否则下一轮会被当成上下文继续模仿。
 public static partial class DsmlMarkup
 {
 	internal const string TagMarker = "DSML";
 
-	private static readonly string[] TagNames = ["tool_calls", "tool_call", "function_calls", "invoke", "parameter", "calls"];
+	private const string AllTagNames = "tool_calls|tool_call|function_calls|function_call|invoke|parameter|calls|codemode";
+
+	private const string WrapperTagNames = "tool_calls|tool_call|function_calls|function_call|calls";
+
+	private const string DsmlTagPrefix = @"[\s\u200B]*[｜|]{1,2}[\s\u200B]*DSML[\s\u200B]*[｜|]{1,2}[\s\u200B]*";
+
+	private const string TagHeadPattern = @"<\s*(?:/\s*(?:(?:" + DsmlTagPrefix + @")(?:" + AllTagNames + @")\b|(?:antml:)?(?:" + AllTagNames + @")\b)"
+		+ @"|(?:(?:" + DsmlTagPrefix + @")(?:" + AllTagNames + @")\b"
+		+ @"|(?:antml:)?(?:" + WrapperTagNames + @"|codemode)\b"
+		+ @"|(?:antml:)?(?:invoke|parameter)\b(?=[^<>]*\sname\s*=)))";
+
+	private const string TagPattern = TagHeadPattern + @"[^<>]*>?";
+
+	private const string CompleteTagPattern = TagHeadPattern + @"[^<>]*>";
+
+	private const string WrapperCloserPattern = @"<\s*\/\s*(?:(?:" + DsmlTagPrefix + @")(?:" + WrapperTagNames + @")\b|(?:antml:)?(?:" + WrapperTagNames + @")\b)[^<>]*>";
+
+	private const string InvokeCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"invoke\b|(?:antml:)?invoke\b)[^<>]*>";
+
+	private const string CodeModeCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"codemode\b|(?:antml:)?codemode\b)[^<>]*>";
+
+	private static readonly string[] TagNames =
+		["tool_calls", "tool_call", "function_calls", "function_call", "invoke", "parameter", "calls", "codemode"];
+
+	private static readonly SearchValues<string> TagHints = SearchValues.Create(
+		["DSML", "invoke", "parameter", "function_call", "tool_call", "calls", "codemode"],
+		StringComparison.OrdinalIgnoreCase);
+
+	private static readonly SearchValues<char> QuoteMarkers = SearchValues.Create("`~");
 
 	/// 模型名或供应商名带 DeepSeek 时才清理；其他模型的正文原样保留。
 	public static bool IsTarget(string? modelId, string? provider) =>
@@ -23,38 +53,39 @@ public static partial class DsmlMarkup
 		IsTarget(model.Id, model.Provider) ||
 		string.Equals(ModelCompat.Text(model, "streamMarkupHealingPattern"), "dsml", StringComparison.OrdinalIgnoreCase);
 
-	/// 去掉正文里的 DSML 标记。代码块与行内代码里的示例保留。
+	/// 去掉正文里的工具调用标记。代码块与行内代码里的示例保留。
 	public static string Strip(string text)
 	{
 		// 大多数正文既不含标签也不含标记；先做一次向量化的 '<' 扫描。
-		if (text.IndexOf('<') < 0 || !text.Contains(TagMarker, StringComparison.OrdinalIgnoreCase))
+		if (text.IndexOf('<') < 0 || !HasTagHint(text.AsSpan()))
 		{
 			return text;
 		}
 
-		var quoted = QuotedCode().EnumerateMatches(text.AsSpan());
-		if (!quoted.MoveNext())
+		if (!text.AsSpan().ContainsAny(QuoteMarkers))
 		{
-			return StripUnquoted(text.AsSpan()) ?? text;
+			return StripUnquoted(text.AsSpan(), knownTagged: true) ?? text;
 		}
 
-		var builder = new StringBuilder(text.Length);
+		var span = text.AsSpan();
 		var cursor = 0;
-		var changed = false;
-		do
+		StringBuilder? builder = null;
+		while (TryFindQuoted(span, cursor, out var matchIndex, out var matchLength))
 		{
-			var match = quoted.Current;
-			AppendStripped(builder, text, cursor, match.Index - cursor, ref changed);
-			builder.Append(text, match.Index, match.Length);
-			cursor = match.Index + match.Length;
-		}
-		while (quoted.MoveNext());
+			AppendUnquoted(ref builder, text, cursor, matchIndex - cursor);
+			if (builder is not null)
+			{
+				builder.Append(text, matchIndex, matchLength);
+			}
 
-		AppendStripped(builder, text, cursor, text.Length - cursor, ref changed);
-		return changed ? builder.ToString() : text;
+			cursor = matchIndex + matchLength;
+		}
+
+		AppendUnquoted(ref builder, text, cursor, text.Length - cursor);
+		return builder?.ToString() ?? text;
 	}
 
-	/// 清理助手消息里的 DSML 残片；仅处理正文块，清空的正文块直接删掉。
+	/// 清理助手消息里的工具调用标记残片；仅处理正文块，清空的正文块直接删掉。
 	public static AssistantMessage Clean(AssistantMessage message)
 	{
 		if (!IsTarget(message.Model, message.Provider))
@@ -156,18 +187,27 @@ public static partial class DsmlMarkup
 			SkipTagSpace(tag, ref index);
 		}
 
-		if (SkipTagBars(tag, ref index) == 0 ||
-			index + TagMarker.Length > tag.Length ||
-			!tag.Slice(index, TagMarker.Length).Equals(TagMarker.AsSpan(), StringComparison.OrdinalIgnoreCase))
+		var probe = index;
+		if (SkipTagBars(tag, ref probe) > 0)
 		{
-			return false;
-		}
+			index = probe;
+			if (index + TagMarker.Length > tag.Length ||
+				!tag.Slice(index, TagMarker.Length).Equals(TagMarker.AsSpan(), StringComparison.OrdinalIgnoreCase))
+			{
+				return false;
+			}
 
-		index += TagMarker.Length;
-		SkipTagSpace(tag, ref index);
-		if (SkipTagBars(tag, ref index) == 0)
+			index += TagMarker.Length;
+			SkipTagSpace(tag, ref index);
+			if (SkipTagBars(tag, ref index) == 0)
+			{
+				return false;
+			}
+		}
+		else if (index + 6 <= tag.Length &&
+			tag.Slice(index, 6).Equals("antml:".AsSpan(), StringComparison.OrdinalIgnoreCase))
 		{
-			return false;
+			index += 6;
 		}
 
 		var start = index;
@@ -188,9 +228,101 @@ public static partial class DsmlMarkup
 
 	internal static bool IsTagNameWord(char value) => char.IsLetterOrDigit(value) || value == '_';
 
+	internal static bool HasTagHint(ReadOnlySpan<char> text) => text.ContainsAny(TagHints);
+
 	internal static string[] Names => TagNames;
 
-	private static void AppendStripped(StringBuilder builder, string text, int start, int length, ref bool changed)
+	internal static bool IsWrapperName(ReadOnlySpan<char> name) =>
+		name.Equals("calls".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+		name.Equals("tool_calls".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+		name.Equals("tool_call".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+		name.Equals("function_calls".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+		name.Equals("function_call".AsSpan(), StringComparison.OrdinalIgnoreCase);
+
+	/// 裸 XML 完整开标签要和后面的内容一起判断，否则正文里提一句 <c>&lt;invoke name="bash"&gt;</c>
+	/// 会被当成调用头一直删到段尾。带 DSML 标记的标签和闭标签则无歧义。
+	internal static bool IsActionableTag(ReadOnlySpan<char> text, int index, int length)
+	{
+		var tag = text.Slice(index, length);
+		if (!TryParseTagHead(tag, out var closing, out var nameStart, out var nameLength))
+		{
+			return false;
+		}
+
+		if (closing || tag[..nameStart].Contains(TagMarker.AsSpan(), StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		var hasClosingAngle = tag.Length > 0 && tag[^1] == '>';
+		if (!hasClosingAngle)
+		{
+			// 残缺开标签：到文本末尾或紧邻下一个标签时才当调用残片。
+			var after = index + length;
+			return after >= text.Length || text[after] == '<';
+		}
+
+		var rest = text[(index + length)..];
+		if (rest.Length == 0)
+		{
+			return true;
+		}
+
+		if (rest[0] is '\r' or '\n' || !char.IsWhiteSpace(rest[0]))
+		{
+			// 换行或直接贴正文/子标签是调用泄漏的常见形态；行内 "Use <invoke ...> to ..." 才会走到后面的正文判断。
+			return true;
+		}
+
+		var probe = 0;
+		while (probe < rest.Length && char.IsWhiteSpace(rest[probe]))
+		{
+			probe++;
+		}
+
+		if (probe >= rest.Length)
+		{
+			// 截断在开标签处，仍按泄漏处理；流式侧会在下一段到达前暂扣这个标签。
+			return true;
+		}
+
+		if (rest[probe] == '<')
+		{
+			return true;
+		}
+
+		var firstLt = rest.IndexOf('<');
+		if (firstLt < 0)
+		{
+			return false;
+		}
+
+		// 行内标签后隔空格接正文时，后面遇到的下一个标签必须就是这个标签的闭标签，
+		// 否则只是正文提了一句标签（后面另有真正的调用从另一个开标签开始）。
+		var afterFirstLt = rest[firstLt..];
+		var name = tag.Slice(nameStart, nameLength);
+		var closer = name.Equals("invoke".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+			name.Equals("parameter".AsSpan(), StringComparison.OrdinalIgnoreCase)
+			? InvokeCloser()
+			: name.Equals("codemode".AsSpan(), StringComparison.OrdinalIgnoreCase)
+				? CodeModeCloser()
+				: IsWrapperName(name) ? WrapperCloser() : null;
+		if (closer is null)
+		{
+			return false;
+		}
+
+		var closerMatches = closer.EnumerateMatches(afterFirstLt);
+		return closerMatches.MoveNext() && closerMatches.Current.Index == 0;
+	}
+
+	/// 裸 XML 开标签（无 DSML 标记、非闭标签）。
+	internal static bool IsBareOpeningTag(ReadOnlySpan<char> tag) =>
+		TryParseTagHead(tag, out var closing, out var nameStart, out _) &&
+		!closing &&
+		!tag[..nameStart].Contains(TagMarker.AsSpan(), StringComparison.OrdinalIgnoreCase);
+
+	private static void AppendUnquoted(ref StringBuilder? builder, string text, int start, int length)
 	{
 		if (length <= 0)
 		{
@@ -200,18 +332,27 @@ public static partial class DsmlMarkup
 		var stripped = StripUnquoted(text.AsSpan(start, length));
 		if (stripped is null)
 		{
-			builder.Append(text, start, length);
+			if (builder is not null)
+			{
+				builder.Append(text, start, length);
+			}
+
 			return;
 		}
 
-		changed = true;
+		if (builder is null)
+		{
+			builder = new StringBuilder(text.Length);
+			builder.Append(text, 0, start);
+		}
+
 		builder.Append(stripped);
 	}
 
-	/// 去掉未引用片段里的 DSML 标签；没有标签时返回 <see langword="null"/>，调用方保留原串。
-	private static string? StripUnquoted(ReadOnlySpan<char> segment)
+	/// 去掉未引用片段里的工具调用标签；没有标签时返回 <see langword="null"/>，调用方保留原串。
+	private static string? StripUnquoted(ReadOnlySpan<char> segment, bool knownTagged = false)
 	{
-		if (segment.IndexOf('<') < 0 || !segment.Contains(TagMarker.AsSpan(), StringComparison.OrdinalIgnoreCase))
+		if (!knownTagged && (segment.IndexOf('<') < 0 || !HasTagHint(segment)))
 		{
 			return null;
 		}
@@ -224,6 +365,11 @@ public static partial class DsmlMarkup
 		while (matches.MoveNext())
 		{
 			var match = matches.Current;
+			if (!IsActionableTag(segment, match.Index, match.Length))
+			{
+				continue;
+			}
+
 			if (firstIndex < 0)
 			{
 				firstIndex = match.Index;
@@ -251,10 +397,10 @@ public static partial class DsmlMarkup
 			if (name.Equals("invoke".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
 				name.Equals("parameter".AsSpan(), StringComparison.OrdinalIgnoreCase))
 			{
-				var lineMatches = TrailingToolLine().EnumerateMatches(segment[..start]);
-				if (lineMatches.MoveNext())
+				var lineStart = FindTrailingToolLineStart(segment[..start]);
+				if (lineStart >= 0)
 				{
-					start = lineMatches.Current.Index;
+					start = lineStart;
 				}
 			}
 		}
@@ -267,7 +413,7 @@ public static partial class DsmlMarkup
 			end = blankMatches.MoveNext() ? end + blankMatches.Current.Index : segment.Length;
 		}
 
-		var before = segment[..start].TrimEnd();
+		var before = TrimLeadingLeakClosers(segment[..start]).TrimEnd();
 		var after = segment[end..].TrimStart();
 		if (before.Length == 0)
 		{
@@ -282,26 +428,156 @@ public static partial class DsmlMarkup
 		return string.Concat(before, "\n\n".AsSpan(), after);
 	}
 
-	[GeneratedRegex(@"<\s*\/?\s*[\s\u200B]*[｜|]{1,2}[\s\u200B]*DSML[\s\u200B]*[｜|]{1,2}[\s\u200B]*(?:tool_calls|tool_call|function_calls|invoke|parameter|calls)\b[^<>]*>?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	/// 找下一段代码引用：三反引号/三波浪号围栏（可跨行到同名闭栏或文末）或行内反引号。
+	/// 与原先的惰性正则口径一致，避免每次 Strip 都跑一次回溯正则。
+	private static bool TryFindQuoted(ReadOnlySpan<char> text, int start, out int index, out int length)
+	{
+		index = 0;
+		length = 0;
+		var cursor = start;
+		while (cursor < text.Length)
+		{
+			var offset = text[cursor..].IndexOfAny(QuoteMarkers);
+			if (offset < 0)
+			{
+				return false;
+			}
+
+			var candidate = cursor + offset;
+			var marker = text[candidate];
+			if (marker == '`' && candidate + 2 < text.Length && text[candidate + 1] == '`' && text[candidate + 2] == '`')
+			{
+				MatchFence(text, candidate, "```".AsSpan(), out index, out length);
+				return true;
+			}
+
+			if (marker == '~' && candidate + 2 < text.Length && text[candidate + 1] == '~' && text[candidate + 2] == '~')
+			{
+				MatchFence(text, candidate, "~~~".AsSpan(), out index, out length);
+				return true;
+			}
+
+			if (marker == '`')
+			{
+				var close = candidate + 1;
+				while (close < text.Length && text[close] != '`' && text[close] != '\n')
+				{
+					close++;
+				}
+
+				if (close < text.Length && text[close] == '`')
+				{
+					index = candidate;
+					length = close - candidate + 1;
+					return true;
+				}
+			}
+
+			cursor = candidate + 1;
+		}
+
+		return false;
+	}
+
+	private static void MatchFence(
+		ReadOnlySpan<char> text,
+		int open,
+		ReadOnlySpan<char> delimiter,
+		out int index,
+		out int length)
+	{
+		index = open;
+		var close = text[(open + delimiter.Length)..].IndexOf(delimiter);
+		length = close < 0
+			? text.Length - open
+			: delimiter.Length * 2 + close;
+	}
+
+	/// 匹配残缺调用前单独一行的工具名（如 <c>run\nbash\n&lt;invoke ...&gt;</c>），
+	/// 返回该行起始下标。只检查文本末尾一行，避免对长正文跑多行正则。
+	private static int FindTrailingToolLineStart(ReadOnlySpan<char> text)
+	{
+		var end = text.Length;
+		while (end > 0 && text[end - 1] is ' ' or '\t')
+		{
+			end--;
+		}
+
+		if (end == 0 || text[end - 1] != '\n')
+		{
+			return -1;
+		}
+
+		var lineEnd = end - 1;
+		if (lineEnd > 0 && text[lineEnd - 1] == '\r')
+		{
+			lineEnd--;
+		}
+
+		var lineStart = lineEnd;
+		while (lineStart > 0 && text[lineStart - 1] != '\n')
+		{
+			lineStart--;
+		}
+
+		var index = lineStart;
+		while (index < lineEnd && text[index] is ' ' or '\t')
+		{
+			index++;
+		}
+
+		if (index >= lineEnd)
+		{
+			return -1;
+		}
+
+		var first = text[index];
+		if (first is not (>= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_'))
+		{
+			return -1;
+		}
+
+		index++;
+		while (index < lineEnd &&
+			(char.IsLetterOrDigit(text[index]) || text[index] is '_' or '.' or '-'))
+		{
+			index++;
+		}
+
+		while (index < lineEnd && text[index] is ' ' or '\t')
+		{
+			index++;
+		}
+
+		return index == lineEnd ? lineStart : -1;
+	}
+
+	private static ReadOnlySpan<char> TrimLeadingLeakClosers(ReadOnlySpan<char> text)
+	{
+		var matches = LeadingLeakClosers().EnumerateMatches(text);
+		return matches.MoveNext() ? text[(matches.Current.Index + matches.Current.Length)..] : text;
+	}
+
+	[GeneratedRegex(TagPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	private static partial Regex Tag();
 
-	[GeneratedRegex(@"(```|~~~)[\s\S]*?(?:\1|$)|`[^`\n]*`", RegexOptions.CultureInvariant)]
-	private static partial Regex QuotedCode();
+	[GeneratedRegex(@"\A[ \t\r\n]*(?:</(?:antml:)?(?:think(?:ing)?|thought|analysis|commentary|th)>[ \t]*(?:\r?\n[ \t]*|$))+[ \t\r\n]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	private static partial Regex LeadingLeakClosers();
 
 	[GeneratedRegex(@"\r?\n[ \t]*\r?\n", RegexOptions.CultureInvariant)]
 	private static partial Regex BlankLine();
 
-	[GeneratedRegex(@"^[ \t]*[A-Za-z_][\w.-]*[ \t]*\r?\n[ \t]*\z", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
-	private static partial Regex TrailingToolLine();
-
-	[GeneratedRegex(@"<\s*\/?\s*[\s\u200B]*[｜|]{1,2}[\s\u200B]*DSML[\s\u200B]*[｜|]{1,2}[\s\u200B]*(?:tool_calls|tool_call|function_calls|invoke|parameter|calls)\b[^<>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	[GeneratedRegex(CompleteTagPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	internal static partial Regex CompleteTag();
 
-	[GeneratedRegex(@"<\s*\/\s*[\s\u200B]*[｜|]{1,2}[\s\u200B]*DSML[\s\u200B]*[｜|]{1,2}[\s\u200B]*(?:tool_calls|tool_call|function_calls|calls)\b[^<>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	[GeneratedRegex(WrapperCloserPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	internal static partial Regex WrapperCloser();
 
-	[GeneratedRegex(@"<\s*\/\s*[\s\u200B]*[｜|]{1,2}[\s\u200B]*DSML[\s\u200B]*[｜|]{1,2}[\s\u200B]*invoke\b[^<>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	[GeneratedRegex(InvokeCloserPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	internal static partial Regex InvokeCloser();
+
+	[GeneratedRegex(CodeModeCloserPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	internal static partial Regex CodeModeCloser();
 
 	private static void SkipTagSpace(ReadOnlySpan<char> text, ref int index)
 	{
@@ -324,7 +600,7 @@ public static partial class DsmlMarkup
 	}
 }
 
-/// 流式正文的 DSML 标记过滤：孤立标签直接剥掉；完整包裹块或 invoke 打开后扣住
+/// 流式正文的工具调用标记过滤：孤立标签直接剥掉；完整包裹块、invoke 或 codemode 打开后扣住
 /// 直到对应闭合标签；可能成为标签前缀的结尾先扣住，等下一个 delta 补齐再判断。
 public sealed class DsmlTagStreamFilter
 {
@@ -333,6 +609,7 @@ public sealed class DsmlTagStreamFilter
 		None,
 		Block,
 		Invoke,
+		CodeMode,
 	}
 
 	private string _pending = string.Empty;
@@ -346,6 +623,12 @@ public sealed class DsmlTagStreamFilter
 			return string.Empty;
 		}
 
+		if (_markup != MarkupState.None && _pending.Length == 0 && delta.IndexOf('<') < 0)
+		{
+			// 包裹块内容没有 '<' 就不可能包含闭合标签，直接丢弃整段，不用再跑闭合正则。
+			return string.Empty;
+		}
+
 		var text = _pending.Length == 0 ? delta : string.Concat(_pending, delta);
 		_pending = string.Empty;
 		if (_markup == MarkupState.None)
@@ -355,7 +638,7 @@ public sealed class DsmlTagStreamFilter
 				return text;
 			}
 
-			if (!text.Contains(DsmlMarkup.TagMarker, StringComparison.OrdinalIgnoreCase))
+			if (!DsmlMarkup.HasTagHint(text.AsSpan()))
 			{
 				var hold = HoldStart(text.AsSpan());
 				if (hold < 0)
@@ -374,13 +657,17 @@ public sealed class DsmlTagStreamFilter
 		{
 			if (_markup != MarkupState.None)
 			{
-				var closer = _markup == MarkupState.Block
-					? DsmlMarkup.WrapperCloser()
-					: DsmlMarkup.InvokeCloser();
+				var closer = _markup switch
+				{
+					MarkupState.Block => DsmlMarkup.WrapperCloser(),
+					MarkupState.CodeMode => DsmlMarkup.CodeModeCloser(),
+					_ => DsmlMarkup.InvokeCloser(),
+				};
 				var closerMatches = closer.EnumerateMatches(text.AsSpan(cursor));
 				if (!closerMatches.MoveNext())
 				{
-					_pending = text[cursor..];
+					var hold = HoldCloserStart(text.AsSpan(cursor), _markup);
+					_pending = hold < 0 ? string.Empty : text[(cursor + hold)..];
 					return output?.ToString() ?? string.Empty;
 				}
 
@@ -426,25 +713,54 @@ public sealed class DsmlTagStreamFilter
 			}
 
 			var tag = tagMatches.Current;
+			var tagStart = cursor + tag.Index;
+			var tagSpan = text.AsSpan(tagStart, tag.Length);
+			var rest = text.AsSpan(tagStart + tag.Length);
+			if (DsmlMarkup.IsBareOpeningTag(tagSpan) && IsWhitespaceOnly(rest))
+			{
+				// 裸 XML 开标签是否算泄漏取决于后面跟的是调用体还是正文；本段还没给出上下文时先扣住。
+				if (tag.Index > 0)
+				{
+					Append(ref output, text.AsSpan(cursor, tag.Index));
+				}
+
+				_pending = text[tagStart..];
+				return output?.ToString() ?? string.Empty;
+			}
+
+			if (!DsmlMarkup.IsActionableTag(text, tagStart, tag.Length))
+			{
+				if (tag.Index > 0)
+				{
+					Append(ref output, text.AsSpan(cursor, tag.Index));
+				}
+
+				Append(ref output, tagSpan);
+				cursor = tagStart + tag.Length;
+				continue;
+			}
+
 			if (tag.Index > 0)
 			{
 				Append(ref output, text.AsSpan(cursor, tag.Index));
 			}
 
-			var tagStart = cursor + tag.Index;
-			var tagSpan = text.AsSpan(tagStart, tag.Length);
 			cursor = tagStart + tag.Length;
 			if (!DsmlMarkup.IsClosingTag(tagSpan) &&
 				DsmlMarkup.TryParseTagHead(tagSpan, out _, out var nameStart, out var nameLength))
 			{
 				var name = tagSpan.Slice(nameStart, nameLength);
-				if (IsWrapperName(name))
+				if (DsmlMarkup.IsWrapperName(name))
 				{
 					_markup = MarkupState.Block;
 				}
 				else if (name.Equals("invoke".AsSpan(), StringComparison.OrdinalIgnoreCase))
 				{
 					_markup = MarkupState.Invoke;
+				}
+				else if (name.Equals("codemode".AsSpan(), StringComparison.OrdinalIgnoreCase))
+				{
+					_markup = MarkupState.CodeMode;
 				}
 			}
 		}
@@ -459,10 +775,181 @@ public sealed class DsmlTagStreamFilter
 		_markup = MarkupState.None;
 	}
 
-	private static bool IsWrapperName(ReadOnlySpan<char> name) =>
-		name.Equals("calls".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-		name.Equals("tool_calls".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-		name.Equals("function_calls".AsSpan(), StringComparison.OrdinalIgnoreCase);
+	private static readonly string[] WrapperNames = ["tool_calls", "tool_call", "function_calls", "function_call", "calls"];
+	private static readonly string[] InvokeNames = ["invoke"];
+	private static readonly string[] CodeModeNames = ["codemode"];
+
+	private enum PrefixMatch
+	{
+		Invalid,
+		Partial,
+		Complete,
+	}
+
+	private static bool IsWhitespaceOnly(ReadOnlySpan<char> text)
+	{
+		foreach (var ch in text)
+		{
+			if (!char.IsWhiteSpace(ch))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static int HoldCloserStart(ReadOnlySpan<char> text, MarkupState markup)
+	{
+		var open = text.LastIndexOf('<');
+		if (open < 0)
+		{
+			return -1;
+		}
+
+		var candidate = text[open..];
+		if (candidate.IndexOf('>') >= 0)
+		{
+			return -1;
+		}
+
+		return CouldBeCloserPrefix(candidate, markup) ? open : -1;
+	}
+
+	private static bool CouldBeCloserPrefix(ReadOnlySpan<char> candidate, MarkupState markup)
+	{
+		var index = 1;
+		SkipSpace(candidate, ref index);
+		if (index >= candidate.Length)
+		{
+			return true;
+		}
+
+		if (candidate[index] != '/')
+		{
+			return false;
+		}
+
+		index++;
+		SkipSpace(candidate, ref index);
+		if (index >= candidate.Length)
+		{
+			return true;
+		}
+
+		if (candidate[index] is '｜' or '|')
+		{
+			var prefix = MatchDsmlPrefix(candidate, ref index);
+			return prefix switch
+			{
+				PrefixMatch.Invalid => false,
+				PrefixMatch.Partial => true,
+				_ => CouldMatchCloserName(candidate, index, markup),
+			};
+		}
+
+		ReadOnlySpan<char> ns = "antml:";
+		var remaining = candidate.Length - index;
+		if (remaining < ns.Length && ns[..remaining].Equals(candidate[index..], StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		if (remaining >= ns.Length && candidate.Slice(index, ns.Length).Equals(ns, StringComparison.OrdinalIgnoreCase))
+		{
+			return CouldMatchCloserName(candidate, index + ns.Length, markup);
+		}
+
+		return CouldMatchCloserName(candidate, index, markup);
+	}
+
+	private static PrefixMatch MatchDsmlPrefix(ReadOnlySpan<char> text, ref int index)
+	{
+		var bars = 0;
+		while (index < text.Length && bars < 2 && text[index] is '｜' or '|')
+		{
+			index++;
+			bars++;
+		}
+
+		SkipSpace(text, ref index);
+		ReadOnlySpan<char> marker = DsmlMarkup.TagMarker;
+		var matched = 0;
+		while (matched < marker.Length && index < text.Length)
+		{
+			if (char.ToUpperInvariant(text[index]) != marker[matched])
+			{
+				return PrefixMatch.Invalid;
+			}
+
+			index++;
+			matched++;
+		}
+
+		if (matched < marker.Length)
+		{
+			return PrefixMatch.Partial;
+		}
+
+		SkipSpace(text, ref index);
+		if (index >= text.Length)
+		{
+			return PrefixMatch.Partial;
+		}
+
+		if (text[index] is not ('｜' or '|'))
+		{
+			return PrefixMatch.Invalid;
+		}
+
+		var closingBars = 0;
+		while (index < text.Length && closingBars < 2 && text[index] is '｜' or '|')
+		{
+			index++;
+			closingBars++;
+		}
+
+		SkipSpace(text, ref index);
+		return PrefixMatch.Complete;
+	}
+
+	private static bool CouldMatchCloserName(ReadOnlySpan<char> candidate, int index, MarkupState markup)
+	{
+		if (index >= candidate.Length)
+		{
+			return true;
+		}
+
+		ReadOnlySpan<string> names = markup switch
+		{
+			MarkupState.Block => WrapperNames,
+			MarkupState.Invoke => InvokeNames,
+			_ => CodeModeNames,
+		};
+		var remaining = candidate[index..];
+		foreach (var name in names)
+		{
+			if (remaining.Length >= name.Length)
+			{
+				if (!remaining[..name.Length].Equals(name.AsSpan(), StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				var next = index + name.Length;
+				if (next >= candidate.Length || !DsmlMarkup.IsTagNameWord(candidate[next]))
+				{
+					return true;
+				}
+			}
+			else if (name.AsSpan().StartsWith(remaining, StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	private static void Append(ref StringBuilder? builder, ReadOnlySpan<char> value)
 	{
@@ -509,7 +996,7 @@ public sealed class DsmlTagStreamFilter
 
 		if (bars == 0)
 		{
-			return false;
+			return CouldBeBareTagPrefix(candidate, index);
 		}
 
 		foreach (var expected in DsmlMarkup.TagMarker)
@@ -562,6 +1049,58 @@ public sealed class DsmlTagStreamFilter
 		}
 
 		return false;
+	}
+
+	private static bool CouldBeBareTagPrefix(ReadOnlySpan<char> candidate, int index)
+	{
+		const string NamespacePrefix = "antml:";
+		var remaining = candidate[index..];
+		if (remaining.Length <= NamespacePrefix.Length &&
+			NamespacePrefix.AsSpan().StartsWith(remaining, StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
+
+		if (remaining.StartsWith(NamespacePrefix.AsSpan(), StringComparison.OrdinalIgnoreCase))
+		{
+			index += NamespacePrefix.Length;
+			remaining = candidate[index..];
+			if (remaining.Length == 0)
+			{
+				return true;
+			}
+		}
+
+		foreach (var name in DsmlMarkup.Names)
+		{
+			if (remaining.Length >= name.Length)
+			{
+				if (!remaining[..name.Length].Equals(name.AsSpan(), StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				var next = index + name.Length;
+				if (next == candidate.Length || !DsmlMarkup.IsTagNameWord(candidate[next]))
+				{
+					return true;
+				}
+			}
+			else if (name.AsSpan().StartsWith(remaining, StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static void SkipTagSpace(ReadOnlySpan<char> text, ref int index)
+	{
+		while (index < text.Length && (char.IsWhiteSpace(text[index]) || text[index] == '\u200B'))
+		{
+			index++;
+		}
 	}
 
 	private static int SkipBars(ReadOnlySpan<char> text, ref int index)

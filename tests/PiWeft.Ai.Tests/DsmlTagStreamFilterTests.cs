@@ -1,3 +1,4 @@
+using System.Text;
 using PiWeft.Ai;
 using Xunit;
 
@@ -99,6 +100,99 @@ public sealed class DsmlTagStreamFilterTests
 	public async Task AssistantMessageEventStream_KeepsDsmlInsideCodeFenceAndDoesNotFlagLeak()
 	{
 		var text = "示例：\n```\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>\n```\n完毕";
+		var (final, _, stripped) = await RunStream("deepseek-v4.1-flash-1214", thinking: null, text);
+
+		Assert.False(stripped);
+		Assert.Equal(text, Assert.IsType<TextContent>(Assert.Single(final.Content)).Text);
+	}
+
+	[Fact]
+	public void BareXmlEnvelopeIsSuppressedAcrossChunks()
+	{
+		var full = "前文 <invoke name=\"computer_read\">\n<parameter name=\"action\">screenshot</parameter>\n</invoke> 后文";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == "前文  后文", $"split={split} text={text}");
+		}
+	}
+
+	[Fact]
+	public void BareCodeModeBlockIsSuppressedAcrossChunks()
+	{
+		var full = "前文\n<codemode>\nconst r = await tools.computer_read({action:\"screenshot\"});\nreturn r;\n</codemode>\n后文";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == "前文\n\n后文", $"split={split} text={text}");
+		}
+	}
+
+	[Fact]
+	public void PlainProseMentioningBareInvokeIsPreservedAcrossChunks()
+	{
+		var full = "Use <invoke name=\"bash\"> to call tools.";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == full, $"split={split} text={text}");
+		}
+	}
+
+	[Fact]
+	public void ProseMentionBeforeBareLeakIsPreservedAndLeakIsSuppressed()
+	{
+		var prefix = "Use <invoke name=\"bash\"> to call tools.\n\n";
+		var full = prefix + "<invoke name=\"computer_read\">\n<parameter name=\"action\">screenshot</parameter>\n</invoke>";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == prefix, $"split={split} text={text}");
+		}
+	}
+
+	[Fact]
+	public void CodeModeBodyWithLessThanSignsDoesNotBreakSuppression()
+	{
+		var full = "前文\n<codemode>\nconst x = a < b;\nif (x) { y = '<'; }\n</codemode>\n后文";
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == "前文\n\n后文", $"split={split} text={text}");
+		}
+
+		var body = string.Concat(Enumerable.Repeat("if (a < b) { c = \"d\"; }\n", 1000));
+		var large = "前文\n<codemode>\n" + body + "</codemode>\n后文";
+		var stream = new DsmlTagStreamFilter();
+		var output = new StringBuilder();
+		for (var offset = 0; offset < large.Length; offset += 64)
+		{
+			output.Append(stream.Push(large.Substring(offset, Math.Min(64, large.Length - offset))));
+		}
+
+		Assert.Equal("前文\n\n后文", output.ToString());
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_CleansBareXmlLeakAndFlagsStripped()
+	{
+		var text = "LT 已重启。截图看画面。\n\n<invoke name=\"computer_read\">\n<parameter name=\"action\">screenshot</parameter>\n</invoke>";
+		var (final, deltas, stripped) = await RunStream("deepseek-v4.1-flash-1214", thinking: null, text);
+
+		Assert.True(stripped);
+		Assert.DoesNotContain("<invoke", string.Concat(deltas));
+		Assert.Equal("LT 已重启。截图看画面。", Assert.IsType<TextContent>(Assert.Single(final.Content)).Text);
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_KeepsBareXmlInsideCodeFenceAndDoesNotFlagLeak()
+	{
+		var text = "示例：\n```\n<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>\n</invoke>\n```\n完毕";
 		var (final, _, stripped) = await RunStream("deepseek-v4.1-flash-1214", thinking: null, text);
 
 		Assert.False(stripped);

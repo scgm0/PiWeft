@@ -259,6 +259,45 @@ public class ChatViewModelTests : IDisposable
 	}
 
 	[Fact]
+	public void OldBareXmlLeakRowsAreHiddenWhenProjectingHistory()
+	{
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = FakeStreams.Model("deepseek-v4.1-flash-1214"),
+			StreamFn = _streams.Invoke,
+			ThinkingLevel = "off",
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+		});
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content = [new TextContent { Text = "<invoke name=\"computer_read\">\n<parameter name=\"action\">screenshot</parameter>\n</invoke>" }],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		});
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content = [new TextContent { Text = "前文\n\n<invoke name=\"computer_read\">\n<parameter name=\"action\">screenshot</parameter>\n</invoke>" }],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+		});
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+
+		var entries = viewModel.Entries();
+		Assert.DoesNotContain(entries, entry => entry.Text.Contains("<invoke", StringComparison.Ordinal));
+		Assert.Contains(entries, entry => entry.Role == ChatRole.Assistant && entry.Text == "前文");
+	}
+
+	[Fact]
 	public async Task ExhaustedRetryKeepsAttemptsAndReasonsOnTheErrorRow()
 	{
 		_streams.Enqueue(model => FakeStreams.Error(model, "Service Unavailable"));

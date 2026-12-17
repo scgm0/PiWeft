@@ -8,6 +8,9 @@ public sealed class DsmlMarkupTests
 {
 	private const string Residue = "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
 
+	private const string BareXmlLeak =
+		"<invoke name=\"computer_read\">\n<parameter name=\"action\">screenshot</parameter>\n</invoke>";
+
 	[Theory]
 	[InlineData("</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>", "")]
 	[InlineData("</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>", "")]
@@ -160,5 +163,88 @@ public sealed class DsmlMarkupTests
 		}));
 		Assert.True(DsmlMarkup.IsTarget("deepseek-v4.1-flash", null));
 		Assert.False(DsmlMarkup.IsTarget(null, null));
+	}
+
+	[Fact]
+	public void Strip_RemovesBareXmlToolCallsLikeAnthropicFormat()
+	{
+		var screen = "LT 已重启（PID 252252，窗口 0x04c00003）。截图看画面。\n\n" + BareXmlLeak;
+		Assert.Equal("LT 已重启（PID 252252，窗口 0x04c00003）。截图看画面。", DsmlMarkup.Strip(screen));
+
+		var multiple = "前文\n\n<invoke name=\"computer_act\">\n<parameter name=\"action\">click</parameter>\n</invoke>\n" + BareXmlLeak;
+		Assert.Equal("前文", DsmlMarkup.Strip(multiple));
+
+		Assert.Equal("看画面。", DsmlMarkup.Strip("看画面。\n\n<codemode>\nconst r = await tools.computer_read({action:\"screenshot\"});\nreturn r;\n</codemode>"));
+		Assert.Equal("先看看", DsmlMarkup.Strip("先看看</parameter>\n</invoke>"));
+		Assert.Equal("Intro\n\nOutro", DsmlMarkup.Strip("Intro\n<function_calls>\n<invoke name=\"bash\"><parameter name=\"command\">ls</parameter></invoke>\n</function_calls>\nOutro"));
+		Assert.Equal(string.Empty, DsmlMarkup.Strip("</thought>\n</analysis>\n</commentary>\n\n" + BareXmlLeak));
+		Assert.Equal(string.Empty, DsmlMarkup.Strip("<antml:invoke name=\"bash\">\n<antml:parameter name=\"command\">ls</antml:parameter>\n</antml:invoke>"));
+	}
+
+	[Fact]
+	public void Strip_KeepsBareXmlResidueInCodeBlocksAndInlineCode()
+	{
+		var fenced = "示例：\n```\n" + BareXmlLeak + "\n```\n结束";
+		Assert.Same(fenced, DsmlMarkup.Strip(fenced));
+
+		var inline = "示例：`" + BareXmlLeak.Replace("\n", " ") + "` 结束";
+		Assert.Same(inline, DsmlMarkup.Strip(inline));
+
+		var mixed = "示例 `<invoke name=\"bash\">` 后文\n\n" + BareXmlLeak;
+		Assert.Equal("示例 `<invoke name=\"bash\">` 后文", DsmlMarkup.Strip(mixed));
+	}
+
+	[Fact]
+	public void Strip_IgnoresOpeningInvokeWithoutNameAttribute()
+	{
+		var text = "Use <invoke> to describe a call.";
+		Assert.Same(text, DsmlMarkup.Strip(text));
+	}
+
+	[Fact]
+	public void Strip_KeepsProseMentionOfBareTags()
+	{
+		var invoke = "Use <invoke name=\"bash\"> to call tools. " + new string('x', 80);
+		Assert.Same(invoke, DsmlMarkup.Strip(invoke));
+
+		var toolCall = "Mention <tool_call> in prose.";
+		Assert.Same(toolCall, DsmlMarkup.Strip(toolCall));
+
+		var functionCalls = "The <function_calls> tag wraps calls.";
+		Assert.Same(functionCalls, DsmlMarkup.Strip(functionCalls));
+
+		var codeMode = "Use <codemode> when scripting.";
+		Assert.Same(codeMode, DsmlMarkup.Strip(codeMode));
+
+		var mixed = "Use <invoke name=\"bash\"> to call tools.\n\n" + BareXmlLeak;
+		Assert.Equal("Use <invoke name=\"bash\"> to call tools.", DsmlMarkup.Strip(mixed));
+
+		Assert.Equal("run", DsmlMarkup.Strip("run\nbash\n<invoke name=\"x\""));
+		Assert.Equal("run", DsmlMarkup.Strip("run\r\n  bash  \r\n <invoke name=\"x\""));
+	}
+
+	[Fact]
+	public void Strip_ProtectsTildeCodeFences()
+	{
+		var fenced = "示例：\n~~~\n" + BareXmlLeak + "\n~~~\n结束";
+		Assert.Same(fenced, DsmlMarkup.Strip(fenced));
+	}
+
+	[Fact]
+	public void Clean_DropsBareXmlLeakTextBlock()
+	{
+		var assistant = new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content = [new TextContent { Text = "说明\n\n" + BareXmlLeak }],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+
+		var cleaned = DsmlMarkup.Clean(assistant);
+
+		Assert.Equal("说明", Assert.IsType<TextContent>(Assert.Single(cleaned.Content)).Text);
 	}
 }
