@@ -736,6 +736,73 @@ public sealed class ShellOutputTests : IDisposable
 	}
 
 	[Fact]
+	public void ShellUpdateDetailsOmitMissingFullOutputPathAndReportSaveError()
+	{
+		var content = new string('x', 200_000);
+		var withPath = new ShellSnapshot(content, 200_000, 1, true, "/tmp/full.log");
+		var details = Assert.IsType<JsonObject>(ShellToolFormatter.UpdateResult(withPath).Details);
+		Assert.Equal("/tmp/full.log", details["fullOutputPath"]!.GetValue<string>());
+		Assert.False(details.ContainsKey("fullOutputError"));
+
+		var failed = new ShellSnapshot(content, 200_000, 1, true, null, "disk full");
+		var failedDetails = Assert.IsType<JsonObject>(ShellToolFormatter.UpdateResult(failed).Details);
+		Assert.False(failedDetails.ContainsKey("fullOutputPath"));
+		Assert.Equal("disk full", failedDetails["fullOutputError"]!.GetValue<string>());
+
+		var neither = new ShellSnapshot(content, 200_000, 1, true, null);
+		var neitherDetails = Assert.IsType<JsonObject>(ShellToolFormatter.UpdateResult(neither).Details);
+		Assert.False(neitherDetails.ContainsKey("fullOutputPath"));
+		Assert.False(neitherDetails.ContainsKey("fullOutputError"));
+	}
+
+	[Fact]
+	public void ShellFormatterClearsStaleSaveErrorAfterFallbackSucceeds()
+	{
+		var result = new ShellResult(new string('x', 200_000), 0, false)
+		{
+			OutputTruncated = true,
+			TotalBytes = 200_000,
+			TotalLines = 1,
+			FullOutputError = "stale failure",
+		};
+
+		var formatted = ShellToolFormatter.Format(result, "pi-bash", 1.0);
+
+		Assert.NotNull(formatted.Details);
+		var path = formatted.Details!["fullOutputPath"]!.GetValue<string>();
+		try
+		{
+			Assert.False(formatted.Details.ContainsKey("fullOutputError"));
+			Assert.True(File.Exists(path));
+		}
+		finally
+		{
+			File.Delete(path);
+		}
+	}
+
+	[Fact]
+	public async Task TailTrimmingAcrossChunksKeepsTextOnLineAndCharacterBoundaries()
+	{
+		if (OperatingSystem.IsWindows())
+		{
+			return;
+		}
+
+		var path = Path.Combine(_root, "multi-chunk.txt");
+		var content = string.Concat(Enumerable.Repeat("中文行é\n", 20_000));
+		File.WriteAllText(path, content);
+
+		var result = await ShellRunner.RunAsync($"cat '{path}'", _root, 60, null, CancellationToken.None);
+
+		Assert.Equal(0, result.ExitCode);
+		Assert.True(result.OutputTruncated);
+		Assert.Equal(Encoding.UTF8.GetByteCount(content), result.TotalBytes);
+		Assert.DoesNotContain('\uFFFD', result.Output);
+		Assert.Equal("中文行é", result.Output.Split('\n')[0]);
+	}
+
+	[Fact]
 	public async Task FullOutputFileIsOnlyReadableByTheCurrentUser()
 	{
 		if (OperatingSystem.IsWindows())

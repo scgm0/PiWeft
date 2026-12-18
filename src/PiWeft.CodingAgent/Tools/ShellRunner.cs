@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using PiWeft.CodingAgent.Session;
 
@@ -43,7 +44,8 @@ public sealed record ShellSnapshot(
 	long TotalBytes,
 	int TotalLines,
 	bool OutputTruncated,
-	string? FullOutputPath);
+	string? FullOutputPath,
+	string? FullOutputError = null);
 
 /// shell 调用的附加配置：显式 shell 路径、命令前缀与注入的环境变量。
 /// 对应 pi 的 <c>shellPath</c>、<c>shellCommandPrefix</c> 与 <c>exposeSessionEnvironment</c>。
@@ -73,7 +75,26 @@ public sealed record ShellInvocation
 	public string TempFilePrefix { get; init; } = "pi-bash";
 }
 
-public sealed record ShellCommandInfo(string FileName, string[] Arguments, bool CommandFromStdin);
+/// <summary>命令如何传给 shell：附在参数后、从 stdin 写入，或放进 <c>PI_BASH_COMMAND</c> 环境变量。</summary>
+public enum ShellCommandTransport
+{
+	/// <summary>附在参数表末尾（<c>bash -c &lt;command&gt;</c>）。</summary>
+	Argument,
+
+	/// <summary>写入标准输入（legacy WSL 的 <c>bash -s</c>）。</summary>
+	Stdin,
+
+	/// <summary>放进 <c>PI_BASH_COMMAND</c> 环境变量（Windows Git Bash 等 Cygwin 运行时）。</summary>
+	Environment,
+}
+
+/// <summary>解析后的 shell 可执行文件、参数与命令传输方式。</summary>
+public sealed record ShellCommandInfo(string FileName, string[] Arguments, bool CommandFromStdin)
+{
+	/// <summary>命令如何到达 shell；默认由 <c>CommandFromStdin</c> 决定。</summary>
+	public ShellCommandTransport Transport { get; init; } =
+		CommandFromStdin ? ShellCommandTransport.Stdin : ShellCommandTransport.Argument;
+}
 
 public static partial class ShellRunner
 {
@@ -101,6 +122,31 @@ public static partial class ShellRunner
 	];
 
 	private const int UpdateThrottleMs = 100;
+
+	private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+	/// <summary>Windows 上命令经环境变量整体传给 bash 时使用的变量名，与 pi 相同。</summary>
+	internal const string CommandEnvironmentVariable = "PI_BASH_COMMAND";
+
+	/// <summary>Windows PowerShell 5.1 会把重定向的原生命令 stderr 记成错误并使 <c>$?</c> 为假；补一段后缀恢复退出码语义（pi #8842）。</summary>
+	internal const string WindowsPowerShellExitSuffix =
+		"\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and (\"$($Error[0].FullyQualifiedErrorId)\" -like \"NativeCommandError*\")) { exit 0 }\nexit 1";
+
+	internal const string Utf8OutputPrefix = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
+
+	/// <summary>
+	/// Git Bash / MSYS2 / Cygwin 的 Cygwin 运行时从 argv 取命令时会截断约 8 KB 后的引号参数，
+	/// 还把未加引号参数里的换行拆开（#12340）。命令改走环境变量可以整体到达；runner 先在
+	/// eval 前 unset，子进程就看不到它，缺失时给出明确错误。unset 与命令首行共用一次 eval，
+	/// 让 <c>$LINENO</c> 与 <c>bash -c</c> 一致；<c>--</c> 避免以 <c>-</c> 开头的命令被当成选项。
+	/// </summary>
+	internal const string WindowsEnvCommandRunner =
+		": \"${PI_BASH_COMMAND?pi: the command was not passed in PI_BASH_COMMAND}\"; eval -- \"unset PI_BASH_COMMAND; $PI_BASH_COMMAND\"";
+
+	/// <summary>Windows shell 解析缓存：where.exe / git 查找每次 100-250ms，shell 仍在时复用。</summary>
+	private static readonly Lock ShellCacheGate = new();
+	private static readonly Dictionary<string, ShellCommandInfo> WindowsBashCache = new(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, ShellCommandInfo> WindowsPowerShellCache = new(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>活动容器表：setsid 进程组与 systemd scope 都在这个闸下登记，退出时统一清理。</summary>
 	private static readonly Lock GroupGate = new();
@@ -146,6 +192,11 @@ public static partial class ShellRunner
 				$"Working directory does not exist: {cwd}\nCannot execute {(invocation?.PowerShell == true ? "PowerShell" : "bash")} commands.");
 		}
 
+		var isPowerShell = invocation?.PowerShell == true;
+		var shell = isPowerShell
+			? PowerShellCommand()
+			: ShellCommand(invocation?.ShellPath);
+
 		var prefix = invocation?.CommandPrefix;
 		if (prefix is { Length: > 0 })
 		{
@@ -153,15 +204,10 @@ public static partial class ShellRunner
 			command = $"{prefix}\n{command}";
 		}
 
-		if (invocation?.PowerShell == true)
+		if (isPowerShell)
 		{
-			// pi 的 PowerShell 工具在命令前注入 UTF-8 输出编码，避免中文/emoji 走 OEM 代码页。
-			command = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n" + command;
+			command = PreparePowerShellCommand(command, shell.FileName);
 		}
-
-		var shell = invocation?.PowerShell == true
-			? PowerShellCommand()
-			: ShellCommand(invocation?.ShellPath);
 
 		// 容器优先级：Linux 用 systemd scope（cgroup 里 setsid 也跑不掉），
 		// 其余 Unix 用 setsid 建独立进程组。都没有时只能靠 .NET 的整树 kill，
@@ -169,8 +215,8 @@ public static partial class ShellRunner
 		var scope = LinuxCommandScope.TryCreate();
 		var setsid = ResolveSetsid();
 		var fileName = shell.FileName;
-		var arguments = new List<string>(shell.Arguments);
-		if (!shell.CommandFromStdin)
+		List<string> arguments = [with(capacity: shell.Arguments.Length + 1), .. shell.Arguments];
+		if (shell.Transport == ShellCommandTransport.Argument)
 		{
 			arguments.Add(scope is null ? command : scope.EscapeCommand(command));
 		}
@@ -199,7 +245,7 @@ public static partial class ShellRunner
 			RedirectStandardOutput = true,
 			RedirectStandardError = true,
 			RedirectStandardInput = true,
-			StandardInputEncoding = new UTF8Encoding(false),
+			StandardInputEncoding = Utf8NoBom,
 			UseShellExecute = false,
 			CreateNoWindow = true,
 		};
@@ -244,6 +290,17 @@ public static partial class ShellRunner
 
 		AddAgentBinToPath(startInfo);
 
+		if (shell.Transport == ShellCommandTransport.Environment)
+		{
+			// 覆盖任何继承或扩展传入的同名变量，命令以工具参数为准。
+			startInfo.Environment[CommandEnvironmentVariable] = command;
+		}
+
+		if (isPowerShell)
+		{
+			AddPowerShellEnvironment(startInfo.Environment);
+		}
+
 		using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		if (timeoutSeconds is { } timeout)
 		{
@@ -253,31 +310,53 @@ public static partial class ShellRunner
 		using var capture = new OutputCapture(
 			invocation?.TempFilePrefix ?? "pi-bash",
 			invocation?.StripCarriageReturns == true);
+		var suspended = false;
+		if (OperatingSystem.IsWindows())
+		{
+			// Windows 上先挂起启动，进 Job 后再恢复：不挂着起，shell 在赋值前
+			// 派生的子进程会漏出 Job，取消时收不干净。
+			startInfo.StartSuspended = true;
+			suspended = true;
+		}
+
 		using var process = new Process { StartInfo = startInfo };
 		if (!process.Start())
 		{
 			throw new InvalidOperationException($"Failed to start {fileName}");
 		}
 
-		// scope 里的 pid 是 systemd-run 自己，不是进程组；进程组只在 setsid 路径下有效。
-		int? processGroupId = scope is null && setsid is not null ? process.Id : null;
-		if (processGroupId is { } groupId)
-		{
-			TrackProcessGroup(groupId);
-		}
-
-		if (scope is not null)
-		{
-			TrackScope(scope.Unit);
-		}
-
-		// Job 要尽早赋值：子进程在这之前派生的进程不会被算进 Job。
-		// 关闭清理关掉时不设 KILL_ON_JOB_CLOSE，句柄关掉后残留进程继续活着。
+		int? processGroupId = null;
+		WindowsJobObject? job = null;
 		var killOnExit = invocation?.KillContainerOnExit == true;
-		var job = scope is null ? WindowsJobObject.TryAssign(process, killOnClose: killOnExit) : null;
 
 		try
 		{
+			try
+			{
+				// scope 里的 pid 是 systemd-run 自己，不是进程组；进程组只在 setsid 路径下有效。
+				processGroupId = scope is null && setsid is not null ? process.Id : null;
+				if (processGroupId is { } groupId)
+				{
+					TrackProcessGroup(groupId);
+				}
+
+				if (scope is not null)
+				{
+					TrackScope(scope.Unit);
+				}
+
+				// Job 要尽早赋值：子进程在这之前派生的进程不会被算进 Job。
+				// 关闭清理关掉时不设 KILL_ON_JOB_CLOSE，句柄关掉后残留进程继续活着。
+				job = scope is null ? WindowsJobObject.TryAssign(process, killOnClose: killOnExit) : null;
+			}
+			finally
+			{
+				if (suspended && OperatingSystem.IsWindows())
+				{
+					ResumeSuspendedProcess(process);
+				}
+			}
+
 			using var readCancellation = new CancellationTokenSource();
 			var updateGate = new Lock();
 			var stdout = PumpAsync(process.StandardOutput.BaseStream, OutputCapture.OutputChannel.Stdout, capture, onOutput, onSnapshot, updateGate, readCancellation.Token);
@@ -289,9 +368,9 @@ public static partial class ShellRunner
 			{
 				try
 				{
-					if (shell.CommandFromStdin)
+					if (shell.Transport == ShellCommandTransport.Stdin)
 					{
-						await process.StandardInput.WriteAsync(command.AsMemory(), CancellationToken.None).ConfigureAwait(false);
+						await process.StandardInput.WriteAsync(command.AsMemory(), cancellation.Token).ConfigureAwait(false);
 					}
 
 					process.StandardInput.Close();
@@ -383,8 +462,24 @@ public static partial class ShellRunner
 			result.TotalBytes,
 			result.TotalLines,
 			result.OutputTruncated,
-			result.FullOutputPath));
+			result.FullOutputPath,
+			result.FullOutputError));
 		return result;
+	}
+
+	/// <summary>恢复被 <see cref="ProcessStartInfo.StartSuspended"/> 挂起的进程；失败时先清理再抛出。</summary>
+	[SupportedOSPlatform("windows")]
+	private static void ResumeSuspendedProcess(Process process)
+	{
+		try
+		{
+			process.SafeHandle.Resume();
+		}
+		catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or ObjectDisposedException)
+		{
+			KillProcessTree(process);
+			throw;
+		}
 	}
 
 	/// <summary>shell 退出后等待两个管道排空的时间参数。</summary>
@@ -597,6 +692,8 @@ public static partial class ShellRunner
 			Mode = FileMode.CreateNew,
 			Access = FileAccess.Write,
 			Share = FileShare.Read,
+			// 大输出按块写盘时合并系统调用；关闭/释放时的延迟写错误由调用方兜底。
+			BufferSize = 64 * 1024,
 		};
 
 		if (!OperatingSystem.IsWindows())
@@ -614,12 +711,27 @@ public static partial class ShellRunner
 			throw new InvalidOperationException("The powershell tool is only available on Windows.");
 		}
 
+		lock (ShellCacheGate)
+		{
+			if (WindowsPowerShellCache.TryGetValue(string.Empty, out var cached) && ShellPathExists(cached.FileName))
+			{
+				return cached;
+			}
+
+			var resolved = ResolvePowerShellCommand();
+			WindowsPowerShellCache[string.Empty] = resolved;
+			return resolved;
+		}
+	}
+
+	private static ShellCommandInfo ResolvePowerShellCommand()
+	{
 		var shell = FindOnPath("pwsh.exe");
 		if (shell is null &&
 			Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) is { Length: > 0 } programFiles)
 		{
 			var pwsh7 = Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe");
-			if (File.Exists(pwsh7))
+			if (ShellPathExists(pwsh7))
 			{
 				shell = pwsh7;
 			}
@@ -630,7 +742,7 @@ public static partial class ShellRunner
 			Environment.GetEnvironmentVariable("SystemRoot") is { Length: > 0 } systemRoot)
 		{
 			var windowsPowerShell = Path.Combine(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-			if (File.Exists(windowsPowerShell))
+			if (ShellPathExists(windowsPowerShell))
 			{
 				shell = windowsPowerShell;
 			}
@@ -650,62 +762,34 @@ public static partial class ShellRunner
 
 	public static ShellCommandInfo ShellCommand(string? shellPath = null)
 	{
+		var expandedShellPath = shellPath is { Length: > 0 } ? ToolPaths.Expand(shellPath) : null;
 		if (OperatingSystem.IsWindows())
 		{
-			if (shellPath is { Length: > 0 })
+			var cacheKey = expandedShellPath ?? string.Empty;
+			lock (ShellCacheGate)
 			{
-				if (!File.Exists(shellPath))
+				if (WindowsBashCache.TryGetValue(cacheKey, out var cached) && ShellPathExists(cached.FileName))
 				{
-					throw new InvalidOperationException($"Custom shell path not found: {shellPath}");
+					return cached;
 				}
 
-				return BashCommandInfo(shellPath);
+				var resolved = ResolveBashCommand(expandedShellPath);
+				WindowsBashCache[cacheKey] = resolved;
+				return resolved;
 			}
-
-			var candidates = new List<string>();
-			if (Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) is { Length: > 0 } programFiles)
-			{
-				candidates.Add(Path.Combine(programFiles, "Git", "bin", "bash.exe"));
-			}
-
-			if (Environment.GetEnvironmentVariable("ProgramFiles(x86)") is { Length: > 0 } programFilesX86)
-			{
-				candidates.Add(Path.Combine(programFilesX86, "Git", "bin", "bash.exe"));
-			}
-
-			foreach (var candidate in candidates)
-			{
-				if (File.Exists(candidate))
-				{
-					return BashCommandInfo(candidate);
-				}
-			}
-
-			var bashOnPath = FindOnPath("bash.exe");
-			if (bashOnPath is not null)
-			{
-				return BashCommandInfo(bashOnPath);
-			}
-
-			throw new InvalidOperationException(
-				$"No bash shell found. Options:\n" +
-				$"  1. Install Git for Windows: https://git-scm.com/download/win\n" +
-				$"  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n" +
-				$"  3. Set shellPath in settings.json\n\n" +
-				$"Searched Git Bash in:\n{string.Join("\n", candidates.Select(static path => $"  {path}"))}");
 		}
 
-		if (shellPath is { Length: > 0 })
+		if (expandedShellPath is not null)
 		{
-			if (!File.Exists(shellPath))
+			if (!ShellPathExists(expandedShellPath))
 			{
-				throw new InvalidOperationException($"Custom shell path not found: {shellPath}");
+				throw new InvalidOperationException($"Custom shell path not found: {expandedShellPath}");
 			}
 
-			return new ShellCommandInfo(shellPath, ["-c"], CommandFromStdin: false);
+			return new ShellCommandInfo(expandedShellPath, ["-c"], CommandFromStdin: false);
 		}
 
-		if (File.Exists("/bin/bash"))
+		if (ShellPathExists("/bin/bash"))
 		{
 			return new ShellCommandInfo("/bin/bash", ["-c"], CommandFromStdin: false);
 		}
@@ -714,6 +798,144 @@ public static partial class ShellRunner
 		return bash is not null
 			? new ShellCommandInfo(bash, ["-c"], CommandFromStdin: false)
 			: new ShellCommandInfo("sh", ["-c"], CommandFromStdin: false);
+	}
+
+	private static ShellCommandInfo ResolveBashCommand(string? shellPath)
+	{
+		if (shellPath is { Length: > 0 })
+		{
+			if (!ShellPathExists(shellPath))
+			{
+				throw new InvalidOperationException($"Custom shell path not found: {shellPath}");
+			}
+
+			return BashCommandInfo(shellPath);
+		}
+
+		var candidates = new List<string>();
+		if (Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) is { Length: > 0 } programFiles)
+		{
+			candidates.Add(Path.Combine(programFiles, "Git", "bin", "bash.exe"));
+		}
+
+		if (Environment.GetEnvironmentVariable("ProgramFiles(x86)") is { Length: > 0 } programFilesX86)
+		{
+			candidates.Add(Path.Combine(programFilesX86, "Git", "bin", "bash.exe"));
+		}
+
+		foreach (var candidate in candidates)
+		{
+			if (ShellPathExists(candidate))
+			{
+				return BashCommandInfo(candidate);
+			}
+		}
+
+		// Git 自己知道装在哪（git var GIT_SHELL_PATH，Git 2.47+），非标准目录也能找到；
+		// 必须排在通用 bash.exe 查找前面，否则通常先撞上 System32 里的 WSL 启动器。
+		var gitBash = FindGitBashOfGitOnPath();
+		if (gitBash is not null)
+		{
+			return BashCommandInfo(gitBash);
+		}
+
+		var bashOnPath = FindOnPath("bash.exe");
+		if (bashOnPath is not null)
+		{
+			return BashCommandInfo(bashOnPath);
+		}
+
+		throw new InvalidOperationException(
+			$"No bash shell found. Options:\n" +
+			$"  1. Install Git for Windows: https://git-scm.com/download/win\n" +
+			$"  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n" +
+			$"  3. Set shellPath in settings.json\n\n" +
+			$"Searched Git Bash in:\n{string.Join("\n", candidates.Select(static path => $"  {path}"))}\n" +
+			"  the Git for Windows installation of git.exe on PATH");
+	}
+
+	private const string GitForWindowsShellSuffix = @"usr\bin\sh.exe";
+
+	/// <summary>Git for Windows 把 git.exe 放在任意目录时，通过 git 自身的 GIT_SHELL_PATH 找到同根目录的 bin\bash.exe。</summary>
+	private static string? FindGitBashOfGitOnPath()
+	{
+		var git = FindOnPath("git.exe");
+		if (git is null)
+		{
+			return null;
+		}
+
+		try
+		{
+			var startInfo = new ProcessStartInfo
+			{
+				FileName = git,
+				CreateNoWindow = true,
+				UseShellExecute = false,
+				RedirectStandardInput = true,
+				RedirectStandardOutput = true,
+				RedirectStandardError = true,
+			};
+			startInfo.ArgumentList.Add("var");
+			startInfo.ArgumentList.Add("GIT_SHELL_PATH");
+
+			// 超时与输出捕获都交给 RunAndCaptureText，避免 WaitForExit 超时后留下未完成的读取任务。
+			var output = Process.RunAndCaptureText(startInfo, TimeSpan.FromMilliseconds(LookupTimeoutMs));
+			if (output.ExitStatus.ExitCode != 0)
+			{
+				return null;
+			}
+
+			var gitShell = Path.GetFullPath(output.StandardOutput.Trim());
+			if (!gitShell.EndsWith($"\\{GitForWindowsShellSuffix}", StringComparison.OrdinalIgnoreCase))
+			{
+				return null;
+			}
+
+			var root = gitShell[..^GitForWindowsShellSuffix.Length];
+			var bash = Path.Combine(root, "bin", "bash.exe");
+			return ShellPathExists(bash) ? bash : null;
+		}
+		catch (Exception exception) when (exception is TimeoutException or System.ComponentModel.Win32Exception or
+			InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// 用属性查询判断文件是否存在。Store (MSIX) 的应用执行别名是 reparse point，
+	/// <see cref="File.Exists(string)"/> 会对未落盘的链接返回 false。
+	/// </summary>
+	private static bool ShellPathExists(string path)
+	{
+		try
+		{
+			_ = File.GetAttributes(path);
+			return true;
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or
+			NotSupportedException or System.Security.SecurityException)
+		{
+			return false;
+		}
+	}
+
+	internal static bool IsWindowsBashPath(string path)
+	{
+		// Windows 上按 pi 的 win32.normalize 规范掉重复分隔符与 ..，避免路径变体绕过 WindowsApps 排除。
+		var normalized = (OperatingSystem.IsWindows() ? Path.GetFullPath(path) : path)
+			.Replace('/', '\\')
+			.ToLowerInvariant();
+		var segments = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+		if (segments.Length == 0)
+		{
+			return false;
+		}
+
+		var name = segments[^1];
+		return (name == "bash.exe" || name == "bash") &&
+			!segments.Contains("windowsapps");
 	}
 
 	private static ShellCommandInfo BashCommandInfo(string shell)
@@ -726,9 +948,49 @@ public static partial class ShellRunner
 			: normalized.EndsWith(@"\windows\system32\bash.exe", StringComparison.Ordinal) ||
 				normalized.EndsWith(@"\windows\sysnative\bash.exe", StringComparison.Ordinal);
 
-		return legacyWsl
-			? new ShellCommandInfo(shell, ["-s"], CommandFromStdin: true)
-			: new ShellCommandInfo(shell, ["-c"], CommandFromStdin: false);
+		if (legacyWsl)
+		{
+			return new ShellCommandInfo(shell, ["-s"], CommandFromStdin: true);
+		}
+
+		// Cygwin 运行时从 argv 取命令会截断约 8 KB 后的引号参数，还会在换行处拆开参数。
+		// 命令整体放进环境变量传；WindowsApps 下的是 WSL 启动器，收不到 Windows 环境变量。
+		if (OperatingSystem.IsWindows() && IsWindowsBashPath(shell))
+		{
+			return new ShellCommandInfo(shell, ["-c", WindowsEnvCommandRunner], CommandFromStdin: false)
+			{
+				Transport = ShellCommandTransport.Environment,
+			};
+		}
+
+		return new ShellCommandInfo(shell, ["-c"], CommandFromStdin: false);
+	}
+
+	/// <summary>拼 PowerShell 命令：UTF-8 输出编码前缀 + 命令 + 条件退出码后缀。</summary>
+	internal static string PreparePowerShellCommand(string command, string shellFileName)
+	{
+		// 末尾是反引号时命令会把后缀续行，保持原样。
+		var normalized = shellFileName.Replace('/', '\\');
+		var name = normalized[(normalized.LastIndexOf('\\') + 1)..];
+		var suffix = string.Equals(name, "powershell.exe", StringComparison.OrdinalIgnoreCase) &&
+			!command.EndsWith('`')
+			? WindowsPowerShellExitSuffix
+			: string.Empty;
+		return $"{Utf8OutputPrefix}{command}{suffix}";
+	}
+
+	internal static void AddPowerShellEnvironment(IDictionary<string, string?> environment)
+	{
+		// pwsh 每次启动都花约 25ms 上报遥测；用户或扩展显式设置的值保留。
+		foreach (var key in environment.Keys)
+		{
+			if (string.Equals(key, "POWERSHELL_TELEMETRY_OPTOUT", StringComparison.OrdinalIgnoreCase))
+			{
+				return;
+			}
+		}
+
+		environment["POWERSHELL_TELEMETRY_OPTOUT"] = "1";
 	}
 
 	private static bool IsLegacyWslPath(string normalizedPath, string systemRoot)
@@ -880,30 +1142,11 @@ public static partial class ShellRunner
 			startInfo.ArgumentList.Add("/PID");
 			startInfo.ArgumentList.Add(process.Id.ToString(CultureInfo.InvariantCulture));
 
-			using var taskkill = Process.Start(startInfo);
-			if (taskkill is null)
-			{
-				return false;
-			}
-
-			if (!taskkill.WaitForExit(5_000))
-			{
-				try
-				{
-					taskkill.Kill();
-				}
-				catch (Exception)
-				{
-				}
-
-				return false;
-			}
-
-			_ = taskkill.StandardOutput.ReadToEnd();
-			_ = taskkill.StandardError.ReadToEnd();
-			return taskkill.ExitCode == 0;
+			var output = Process.RunAndCaptureText(startInfo, TimeSpan.FromMilliseconds(LookupTimeoutMs));
+			return output.ExitStatus.ExitCode == 0;
 		}
-		catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+		catch (Exception exception) when (exception is TimeoutException or System.ComponentModel.Win32Exception or
+			InvalidOperationException or IOException or UnauthorizedAccessException)
 		{
 			return false;
 		}
@@ -947,18 +1190,20 @@ public static partial class ShellRunner
 	{
 		try
 		{
-			if (!File.Exists(path))
+			if (OperatingSystem.IsWindows())
+			{
+				return ShellPathExists(path);
+			}
+
+			// Unix 上 GetUnixFileMode 本身就要求文件存在；没有执行位的候选项直接跳过，
+			// 只有带执行位的才再看是不是目录，省掉常见路径上的一次 stat。
+			var mode = File.GetUnixFileMode(path);
+			if ((mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
 			{
 				return false;
 			}
 
-			if (OperatingSystem.IsWindows())
-			{
-				return true;
-			}
-
-			var mode = File.GetUnixFileMode(path);
-			return (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+			return (File.GetAttributes(path) & FileAttributes.Directory) == 0;
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
 		{
@@ -1056,6 +1301,8 @@ public static partial class ShellRunner
 		return null;
 	}
 
+	private const int LookupTimeoutMs = 5_000;
+
 	private static string? FindOnWindowsPath(string executable)
 	{
 		try
@@ -1070,20 +1317,15 @@ public static partial class ShellRunner
 			};
 			startInfo.ArgumentList.Add(executable);
 
-			using var where = Process.Start(startInfo);
-			if (where is null)
+			// .NET 11 的 RunAndCaptureText 带超时并等待读取完成；手写 WaitForExit 会
+			// 在先同步 ReadToEnd 时被卡住的 where 永久阻塞。
+			var output = Process.RunAndCaptureText(startInfo, TimeSpan.FromMilliseconds(LookupTimeoutMs));
+			if (output.ExitStatus.ExitCode != 0)
 			{
 				return null;
 			}
 
-			var output = where.StandardOutput.ReadToEnd();
-			where.WaitForExit(5_000);
-			if (where.ExitCode != 0)
-			{
-				return null;
-			}
-
-			foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+			foreach (var line in output.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
 			{
 				// where 只返回存在的可执行文件；不要再 stat，Store 版 bash/pwsh 的 reparse point
 				// 会让 File.Exists 误判为不存在（pi 为避免 Node existsSync 的同一个坑）。
@@ -1093,7 +1335,8 @@ public static partial class ShellRunner
 				}
 			}
 		}
-		catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+		catch (Exception exception) when (exception is TimeoutException or System.ComponentModel.Win32Exception or
+			InvalidOperationException or IOException or UnauthorizedAccessException)
 		{
 			// where 不可用或进程启动失败：继续按 PATH 的普通目录查找。
 		}
@@ -1112,7 +1355,7 @@ public static partial class ShellRunner
 			}
 
 			var candidate = Path.Combine(directory, executable);
-			if (File.Exists(candidate))
+			if (ShellPathExists(candidate))
 			{
 				return candidate;
 			}
@@ -1144,7 +1387,9 @@ public static partial class ShellRunner
 
 		private readonly Decoder _stdoutDecoder = Encoding.UTF8.GetDecoder();
 		private readonly Decoder _stderrDecoder = Encoding.UTF8.GetDecoder();
-		private readonly StringBuilder _tail = new();
+		// 分块保存尾部窗口：裁剪时从前整块丢弃，只对跨阈值的那块按 UTF-8 边界切。
+		// 每块记录其 UTF-8 字节数，避免裁剪时把整个窗口重新编码/解码。
+		private readonly List<TailChunk> _tail = [];
 		private readonly List<byte[]> _pendingBytes = [];
 		private FileStream? _file;
 		private string? _path;
@@ -1215,7 +1460,8 @@ public static partial class ShellRunner
 					_totalTextBytes,
 					_totalLines,
 					_tailTruncated,
-					_file is not null && !_fileUnavailable ? _path : null);
+					_file is not null && !_fileUnavailable ? _path : null,
+					_fileError);
 			}
 		}
 
@@ -1233,8 +1479,7 @@ public static partial class ShellRunner
 				}
 
 				_closed = true;
-				_file?.Dispose();
-				_file = null;
+				CloseFileLocked();
 
 				return new ShellResult(SnapshotTextLocked(), exitCode, cancelled)
 				{
@@ -1248,9 +1493,38 @@ public static partial class ShellRunner
 			}
 		}
 
+		private readonly record struct TailChunk(string Text, long Bytes);
+
 		private string SnapshotTextLocked()
 		{
-			var content = _tail.ToString();
+			string content;
+			if (_tail.Count == 0)
+			{
+				content = string.Empty;
+			}
+			else if (_tail.Count == 1)
+			{
+				content = _tail[0].Text;
+			}
+			else
+			{
+				var totalChars = 0;
+				foreach (var chunk in _tail)
+				{
+					totalChars += chunk.Text.Length;
+				}
+
+				content = string.Create(totalChars, _tail, static (chars, chunks) =>
+				{
+					var offset = 0;
+					foreach (var chunk in chunks)
+					{
+						chunk.Text.AsSpan().CopyTo(chars[offset..]);
+						offset += chunk.Text.Length;
+					}
+				});
+			}
+
 			if (!_tailStartsAtLineBoundary)
 			{
 				var newline = content.IndexOf('\n');
@@ -1323,9 +1597,9 @@ public static partial class ShellRunner
 
 		private void FlushDecoderLocked(Decoder decoder)
 		{
-			var chars = new char[4];
-			var count = decoder.GetChars(Array.Empty<byte>(), 0, 0, chars, 0, flush: true);
-			var flushed = count > 0 ? new string(chars, 0, count) : string.Empty;
+			Span<char> chars = stackalloc char[4];
+			var count = decoder.GetChars(ReadOnlySpan<byte>.Empty, chars, flush: true);
+			var flushed = count > 0 ? new string(chars[..count]) : string.Empty;
 			var text = SanitizeWithPendingAnsiLocked(flushed);
 			if (text.Length > 0)
 			{
@@ -1361,7 +1635,7 @@ public static partial class ShellRunner
 
 			_totalTextBytes += byteCount;
 
-			_tail.Append(text);
+			_tail.Add(new TailChunk(text, byteCount));
 			_tailBytes += byteCount;
 
 			var span = text.AsSpan();
@@ -1394,49 +1668,86 @@ public static partial class ShellRunner
 
 		private void TrimTailLocked()
 		{
-			// 窗口每满 2× 就裁一次，大输出（grep -r、构建日志）会反复进来。
-			// 直接从 StringBuilder 的块编码，省掉一次整窗 char[] 拷贝；切割规则不变。
-			var bytes = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(_tail.Length));
-			try
+			if (_tailBytes <= MaxRollingBytes || _tail.Count == 0)
 			{
-				var byteLength = 0;
-				foreach (var chunk in _tail.GetChunks())
-				{
-					byteLength += Encoding.UTF8.GetBytes(chunk.Span, bytes.AsSpan(byteLength));
-				}
-
-				if (byteLength <= MaxRollingBytes)
-				{
-					_tailBytes = byteLength;
-					return;
-				}
-
-				var start = (int)(byteLength - MaxRollingBytes);
-				while (start < byteLength && (bytes[start] & 0xC0) == 0x80)
-				{
-					start++;
-				}
-
-				_tailStartsAtLineBoundary = start == 0 ? _tailStartsAtLineBoundary : bytes[start - 1] == (byte)'\n';
-				var tailLength = byteLength - start;
-				var tailChars = ArrayPool<char>.Shared.Rent(Encoding.UTF8.GetMaxCharCount(tailLength));
-				try
-				{
-					var tailCharCount = Encoding.UTF8.GetChars(bytes.AsSpan(start, tailLength), tailChars);
-					_tail.Clear().Append(tailChars.AsSpan(0, tailCharCount));
-					// bytes 由 _tail 编码而来，切在字符边界上，重新编码的字节数与 tailLength 相等。
-					_tailBytes = tailLength;
-					_tailTruncated = true;
-				}
-				finally
-				{
-					ArrayPool<char>.Shared.Return(tailChars);
-				}
+				return;
 			}
-			finally
+
+			// 窗口每满 2× 才裁一次，大输出（grep -r、构建日志）会反复进来。
+			// 从前面整块丢弃，只有跨阈值的那块才按 UTF-8 字符边界切。
+			var remaining = _tailBytes;
+			var dropCount = 0;
+			bool? boundaryFromDropped = null;
+			while (dropCount < _tail.Count - 1 && remaining - _tail[dropCount].Bytes >= MaxRollingBytes)
 			{
-				ArrayPool<byte>.Shared.Return(bytes);
+				var dropped = _tail[dropCount];
+				remaining -= dropped.Bytes;
+				boundaryFromDropped = dropped.Text[^1] == '\n';
+				dropCount++;
 			}
+
+			if (dropCount > 0)
+			{
+				_tail.RemoveRange(0, dropCount);
+			}
+
+			if (remaining > MaxRollingBytes)
+			{
+				var first = _tail[0];
+				var excess = remaining - MaxRollingBytes;
+				var span = first.Text.AsSpan();
+				long droppedBytes = 0;
+				var charIndex = 0;
+				var previousWasNewline = boundaryFromDropped ?? _tailStartsAtLineBoundary;
+				while (charIndex < span.Length && droppedBytes < excess)
+				{
+					var (byteCount, charCount) = Utf8CharLength(span, charIndex);
+					droppedBytes += byteCount;
+					previousWasNewline = span[charIndex + charCount - 1] == '\n';
+					charIndex += charCount;
+				}
+
+				remaining -= droppedBytes;
+				if (charIndex >= first.Text.Length)
+				{
+					_tail.RemoveAt(0);
+				}
+				else if (charIndex > 0)
+				{
+					_tail[0] = new TailChunk(first.Text[charIndex..], first.Bytes - droppedBytes);
+				}
+
+				_tailStartsAtLineBoundary = previousWasNewline;
+			}
+			else
+			{
+				_tailStartsAtLineBoundary = boundaryFromDropped ?? _tailStartsAtLineBoundary;
+			}
+
+			_tailBytes = remaining;
+			_tailTruncated = true;
+		}
+
+		private static (int Bytes, int Chars) Utf8CharLength(ReadOnlySpan<char> span, int index)
+		{
+			var c = span[index];
+			if (c < 0x80)
+			{
+				return (1, 1);
+			}
+
+			if (c < 0x800)
+			{
+				return (2, 1);
+			}
+
+			if (char.IsHighSurrogate(c) && index + 1 < span.Length && char.IsLowSurrogate(span[index + 1]))
+			{
+				return (4, 2);
+			}
+
+			// 未配对代理项被 UTF-8 编码器替换为 U+FFFD（3 字节）。
+			return (3, 1);
 		}
 
 		private bool ShouldUseTempFile() => _totalTextBytes > MaxBytes || _totalLines > MaxLines;
@@ -1468,21 +1779,67 @@ public static partial class ShellRunner
 				_pendingBytes.Clear();
 				_fileUnavailable = true;
 				_fileError = exception.Message;
-				_file?.Dispose();
-				_file = null;
-				if (_path is not null)
-				{
-					try
-					{
-						File.Delete(_path);
-					}
-					catch (Exception cleaned) when (cleaned is IOException or UnauthorizedAccessException)
-					{
-					}
+				DiscardFileLocked();
+			}
+		}
 
-					_path = null;
+		/// <summary>关闭文件并释放资源；关闭时的延迟写入失败同样按落盘失败处理（pi #12452）。</summary>
+		private void CloseFileLocked()
+		{
+			var file = _file;
+			_file = null;
+			if (file is null)
+			{
+				return;
+			}
+
+			try
+			{
+				file.Dispose();
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+			{
+				_fileUnavailable = true;
+				_fileError = exception.Message;
+				DeletePartialFileLocked();
+			}
+		}
+
+		/// <summary>丢弃失败的文件流与残留文件；清理本身不再抛异常。</summary>
+		private void DiscardFileLocked()
+		{
+			var file = _file;
+			_file = null;
+			if (file is not null)
+			{
+				try
+				{
+					file.Dispose();
+				}
+				catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+				{
 				}
 			}
+
+			DeletePartialFileLocked();
+		}
+
+		private void DeletePartialFileLocked()
+		{
+			if (_path is null)
+			{
+				return;
+			}
+
+			try
+			{
+				File.Delete(_path);
+			}
+			catch (Exception cleaned) when (cleaned is IOException or UnauthorizedAccessException)
+			{
+			}
+
+			_path = null;
 		}
 
 		private int WriteToFileLocked(string text)
@@ -1502,20 +1859,7 @@ public static partial class ShellRunner
 					_pendingBytes.Clear();
 					_fileUnavailable = true;
 					_fileError = exception.Message;
-					_file?.Dispose();
-					_file = null;
-					if (_path is not null)
-					{
-						try
-						{
-							File.Delete(_path);
-						}
-						catch (Exception cleaned) when (cleaned is IOException or UnauthorizedAccessException)
-						{
-						}
-
-						_path = null;
-					}
+					DiscardFileLocked();
 				}
 
 				return written;
@@ -1531,8 +1875,13 @@ public static partial class ShellRunner
 			lock (_gate)
 			{
 				_closed = true;
-				_file?.Dispose();
-				_file = null;
+				try
+				{
+					CloseFileLocked();
+				}
+				catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+				{
+				}
 			}
 		}
 	}

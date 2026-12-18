@@ -41,6 +41,7 @@ internal static class ShellToolFormatter
 				try
 				{
 					fullOutputPath = ShellRunner.WriteFullOutput(result.Output, tempFilePrefix);
+					fullOutputError = null;
 				}
 				catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 				{
@@ -146,7 +147,14 @@ internal static class ShellToolFormatter
 		if (truncation.Truncated)
 		{
 			details["truncation"] = truncation.ToJson();
-			details["fullOutputPath"] = snapshot.FullOutputPath;
+			if (snapshot.FullOutputPath is { Length: > 0 } path)
+			{
+				details["fullOutputPath"] = path;
+			}
+			else if (snapshot.FullOutputError is { Length: > 0 } error)
+			{
+				details["fullOutputError"] = error;
+			}
 		}
 
 		return new AgentToolResult
@@ -171,6 +179,11 @@ internal static class ShellToolFormatter
 			{
 				["type"] = "string",
 				["description"] = "Full output, when truncated",
+			},
+			["full_output_error"] = new JsonObject
+			{
+				["type"] = "string",
+				["description"] = "Why the full output could not be saved, when truncated and saving failed",
 			},
 			["exit_code"] = new JsonObject { ["type"] = "number" },
 			["wall_time_seconds"] = new JsonObject { ["type"] = "number" },

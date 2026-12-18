@@ -98,7 +98,8 @@ public static class BashTool
 			}
 		}
 
-		invocation.OnUpdate?.Invoke(new AgentToolResult { Content = [], Details = null });
+		var onUpdate = invocation.OnUpdate;
+		onUpdate?.Invoke(new AgentToolResult { Content = [], Details = null });
 		var startedAt = Stopwatch.GetTimestamp();
 		var result = await ShellRunner
 			.RunAsync(
@@ -115,7 +116,7 @@ public static class BashTool
 					Environment = environment.Count > 0 ? environment : null,
 					TempFilePrefix = "pi-bash",
 				},
-				onSnapshot: snapshot => invocation.OnUpdate?.Invoke(ShellToolFormatter.UpdateResult(snapshot)))
+				onSnapshot: onUpdate is null ? null : snapshot => onUpdate(ShellToolFormatter.UpdateResult(snapshot)))
 			.ConfigureAwait(false);
 
 		var wallTimeSeconds = Stopwatch.GetElapsedTime(startedAt).TotalSeconds;
