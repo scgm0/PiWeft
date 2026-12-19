@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Providers;
+using PiWeft.Ai.Utils;
 using PiWeft.Cli;
 using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Settings;
@@ -66,15 +67,16 @@ internal static class ProviderConnectionTester
 		try
 		{
 			var contextWindow = Positive(ReadInt(overrides, "contextWindow") ?? ReadInt(modelEntry, "contextWindow")) ?? 128_000;
+			var expandedBaseUrl = ProviderEnvironment.ExpandBaseUrl(providerName, baseUrl.Trim(), agentDir);
 			var model = new Model
 			{
 				Provider = providerName,
 				Id = id,
 				Api = api,
-				BaseUrl = ProviderEnvironment.ExpandBaseUrl(providerName, baseUrl.Trim(), agentDir),
+				BaseUrl = expandedBaseUrl,
 				Type = ReadModelType(overrides, modelEntry),
 				Headers = MergeHeaders(provider, modelEntry, overrides),
-				Compat = MergeCompat(provider, modelEntry, overrides),
+				Compat = DeepSeekCompat.ApplyDefaults(MergeCompat(provider, modelEntry, overrides), providerName, expandedBaseUrl, id, api),
 				Reasoning = ReadBool(overrides, "reasoning") ?? ReadBool(modelEntry, "reasoning") ?? false,
 				Input = ReadInput(overrides, modelEntry),
 				ContextWindow = contextWindow,

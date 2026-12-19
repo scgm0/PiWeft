@@ -13,7 +13,9 @@ public static class ProviderProbe
 {
 	private const string ProbeText = "ping";
 
-	public const int DefaultTimeoutMs = 15_000;
+	// 思考模型的首包可能需要几十秒（deepseek-v4-flash 这类 reasoning 模型实测会超 15 秒），
+	// 15 秒会把正常的慢响应误报成超时；与 PiDeck 的探针保持一致。
+	public const int DefaultTimeoutMs = 120_000;
 
 	public static async Task<ProviderTestResult> TestAsync(
 		StreamFn stream,

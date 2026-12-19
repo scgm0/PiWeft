@@ -380,6 +380,92 @@ public sealed class ConfigurationStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void EnrichRemoteModelsMatchesDeepSeekFamilyNames()
+	{
+		// 中转站把官方模型写成 huggingface 风格或带 latest/num 后缀，精确 id 不中时按家族键匹配。
+		var known = new[]
+		{
+			new Model
+			{
+				Provider = "deepseek",
+				Id = "deepseek-v4.1-flash",
+				Input = ["text", "image"],
+				Reasoning = true,
+				ContextWindow = 1_000_000,
+				MaxTokens = 384_000,
+				ThinkingLevelMap = new Dictionary<string, string?> { ["low"] = "low", ["high"] = "high" },
+			},
+			new Model
+			{
+				Provider = "deepseek",
+				Id = "deepseek-flash",
+				Input = ["text", "image"],
+				ContextWindow = 1_000_000,
+			},
+		};
+
+		var enriched = ConfigurationModels.EnrichRemoteModels(known, "relay",
+		[
+			new RemoteModelInfo { Id = "deepseek-ai/DeepSeek-V4.1-Flash" },
+			new RemoteModelInfo { Id = "~deepseek/deepseek-flash-latest" },
+			new RemoteModelInfo { Id = "deepseek-v4.1-pro" },
+		]);
+
+		Assert.Equal(1_000_000, enriched[0].ContextWindow);
+		Assert.Equal(384_000, enriched[0].MaxTokens);
+		Assert.True(enriched[0].Reasoning);
+		Assert.Equal(["text", "image"], enriched[0].Input);
+		Assert.Equal("low", enriched[0].ThinkingLevelMap!["low"]);
+
+		// ~deepseek/deepseek-flash-latest 归一到 deepseek-flash。
+		Assert.Equal(1_000_000, enriched[1].ContextWindow);
+		// 家族键不相等时不能误配到别的 deepseek 模型。
+		Assert.Null(enriched[2].ContextWindow);
+	}
+
+	[Fact]
+	public void UpsertProviderFillsDeepSeekRelayCompatDefaults()
+	{
+		var root = JsonNode.Parse("{\"providers\":{}}")!.AsObject();
+
+		var next = ConfigurationModels.UpsertProvider(
+			root, null, "deepseek-relay", "https://relay.example.test/v1", "openai-completions", "k");
+
+		var compat = next["providers"]!["deepseek-relay"]!["compat"]!.AsObject();
+		Assert.True(compat["requiresReasoningContentOnAssistantMessages"]!.GetValue<bool>());
+		Assert.False(compat["supportsDeveloperRole"]!.GetValue<bool>());
+		// 非官方中转不写 thinking 开关，保留端点自己的协议。
+		Assert.False(compat.ContainsKey("thinkingFormat"));
+	}
+
+	[Fact]
+	public void UpsertProviderRespectsExplicitDeepSeekCompatAndDetectsByModelId()
+	{
+		var root = JsonNode.Parse("{\"providers\":{\"relay\":{\"baseUrl\":\"https://relay.example.test/v1\",\"api\":\"openai-completions\",\"models\":[]}}}")!.AsObject();
+		var withModel = ConfigurationModels.UpsertModel(
+			root, "relay", null, "deepseek-v4.1-flash", "Flash", 1000, 100, true, false);
+		// 自定义域名中转只补两个安全默认（开发角色与 reasoning_content 回放），
+		// 不猜 thinkingFormat，免得把 OpenRouter 一类的原生 reasoning 协议改成 DeepSeek 开关。
+		var relayCompat = withModel["providers"]!["relay"]!["models"]![0]!["compat"]!.AsObject();
+		Assert.True(relayCompat["requiresReasoningContentOnAssistantMessages"]!.GetValue<bool>());
+		Assert.False(relayCompat["supportsDeveloperRole"]!.GetValue<bool>());
+		Assert.False(relayCompat.ContainsKey("thinkingFormat"));
+
+		var explicitRoot = JsonNode.Parse("{\"providers\":{}}")!.AsObject();
+		var next = ConfigurationModels.UpsertProvider(
+			explicitRoot, null, "deepseek", "https://api.deepseek.com/v1", "openai-completions", "k",
+			compat: new Dictionary<string, bool?>
+			{
+				["requiresReasoningContentOnAssistantMessages"] = false,
+				["supportsDeveloperRole"] = true,
+			});
+		var compat = next["providers"]!["deepseek"]!["compat"]!.AsObject();
+		Assert.False(compat["requiresReasoningContentOnAssistantMessages"]!.GetValue<bool>());
+		Assert.True(compat["supportsDeveloperRole"]!.GetValue<bool>());
+		Assert.Equal("deepseek", compat["thinkingFormat"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void EnrichRemoteModelsFillsOnlyMissingEndpointFields()
 	{
 		var known = new[]

@@ -4,6 +4,7 @@ using PiWeft.Ai;
 using PiWeft.Ai.Auth;
 using PiWeft.Ai.Providers;
 using PiWeft.Ai.Providers.OpenDesign;
+using PiWeft.Ai.Utils;
 using PiWeft.Cli;
 using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.Settings;
@@ -215,6 +216,7 @@ public static class ConfigurationModels
 		if (!string.IsNullOrEmpty(key)) provider["apiKey"] = key;
 		if (userAgent is not null) SetHeader(provider, "User-Agent", userAgent);
 		if (compat is not null) ApplyCompat(provider, compat);
+		FillDeepSeekCompat(provider, name, baseUrl.Trim(), api, provider);
 		provider["models"] ??= new JsonArray();
 		if (oldName is null)
 		{
@@ -300,6 +302,8 @@ public static class ConfigurationModels
 		}
 
 		if (compat is not null) ApplyCompat(model, compat);
+		var effectiveApi = string.IsNullOrWhiteSpace(api) ? Text(entry, "api") : api.Trim();
+		FillDeepSeekCompat(model, provider, Text(entry, "baseUrl"), effectiveApi, entry);
 		if (index is { } replace)
 		{
 			if (!ReferenceEquals(models[replace], model)) models[replace] = model;
@@ -315,6 +319,38 @@ public static class ConfigurationModels
 		}
 		if (userAgent is not null) SetModelUserAgent(entry, modelId, userAgent);
 		return root;
+	}
+
+	/// 保存时按 provider/模型名/baseUrl 补齐 DeepSeek 中转站的 compat 默认值；
+	/// 用户显式写过的键（含 false）保持不动，按「跟随」删掉后由这里重新给默认。
+	private static void FillDeepSeekCompat(JsonObject owner, string? provider, string? baseUrl, string? api, JsonObject? providerOwner)
+	{
+		var providerBaseUrl = providerOwner is not null ? Text(providerOwner, "baseUrl") : baseUrl;
+		var modelBaseUrl = Text(owner, "baseUrl");
+		var effectiveBaseUrl = modelBaseUrl.Length > 0 ? modelBaseUrl : string.IsNullOrWhiteSpace(providerBaseUrl) ? baseUrl : providerBaseUrl;
+		var modelId = Text(owner, "id");
+		if (modelId.Length == 0 && owner["models"] is JsonArray models)
+		{
+			// provider 级保存：provider 名与 baseUrl 都不含 deepseek 时，代理内模型 id 也参与判定。
+			foreach (var node in models)
+			{
+				if (node is JsonObject entry && DeepSeekCompat.ContainsDeepSeek(Text(entry, "id")))
+				{
+					modelId = Text(entry, "id");
+					break;
+				}
+			}
+		}
+
+		var merged = DeepSeekCompat.ApplyDefaults(
+			owner["compat"] as JsonObject,
+			provider,
+			effectiveBaseUrl,
+			modelId,
+			string.IsNullOrWhiteSpace(api) ? "openai-completions" : api);
+		if (merged is null or { Count: 0 }) return;
+		// ApplyDefaults 返回的是新对象或原对象；原样写回确保缺失键落盘。
+		if (!ReferenceEquals(merged, owner["compat"])) owner["compat"] = merged.DeepClone();
 	}
 
 	/// 把模型挪一格（delta = -1 上移 / +1 下移）；越界时原样返回。
@@ -596,7 +632,56 @@ public static class ConfigurationModels
 			fallback ??= model;
 		}
 
+		// 精确 id 不中时按家族键匹配：中转站常把官方模型写成
+		// deepseek-ai/DeepSeek-V4.1-Flash 或 ~deepseek/deepseek-flash-latest，
+		// 不归一就补不到上下文窗口、思考档位与图片能力。
+		var family = FamilyKey(id);
+		if (family.Length == 0)
+		{
+			return fallback;
+		}
+
+		foreach (var model in known)
+		{
+			if (!string.Equals(FamilyKey(model.Id), family, StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			if (string.Equals(model.Provider, provider, StringComparison.Ordinal))
+			{
+				return model;
+			}
+
+			fallback ??= model;
+		}
+
 		return fallback;
+	}
+
+	private static readonly string[] ServiceTierTokens = ["free", "latest", "batch", "online", "proxy", "beta"];
+
+	/// 家族键：取路径尾段、转小写、非字母数字换成 <c>-</c>，再剥掉尾部的服务档位词。
+	private static string FamilyKey(string id)
+	{
+		var value = id.Trim();
+		var slash = value.LastIndexOf('/');
+		if (slash >= 0) value = value[(slash + 1)..];
+		var builder = new System.Text.StringBuilder(value.Length);
+		foreach (var ch in value)
+		{
+			if (char.IsAsciiLetterOrDigit(ch)) builder.Append(char.ToLowerInvariant(ch));
+			else if (builder.Length > 0 && builder[^1] != '-')
+				builder.Append('-');
+		}
+
+		var tokens = builder.ToString().Trim('-').Split('-', StringSplitOptions.RemoveEmptyEntries).ToList();
+		while (tokens.Count > 1 && ServiceTierTokens.Contains(tokens[^1], StringComparer.Ordinal))
+		{
+			tokens.RemoveAt(tokens.Count - 1);
+		}
+
+		return string.Join('-', tokens);
 	}
 
 	/// 拉取结果里「配置缺图片输入」的条目，等用户逐条勾选后才写回。
@@ -663,10 +748,12 @@ public static class ConfigurationModels
 	// 模型目录把 models.json 也烘进来了，拿它当依据会得出「配置自己说自己不支持图片」。
 	private static bool CatalogSupportsImages(IReadOnlyList<Model> known, string provider, string id)
 	{
+		var family = FamilyKey(id);
 		foreach (var model in known)
 		{
 			if (!string.Equals(model.Provider, provider, StringComparison.Ordinal) &&
-				string.Equals(model.Id, id, StringComparison.OrdinalIgnoreCase) &&
+				(string.Equals(model.Id, id, StringComparison.OrdinalIgnoreCase) ||
+					(family.Length > 0 && string.Equals(FamilyKey(model.Id), family, StringComparison.Ordinal))) &&
 				// 生成/分类模型也常声明 text+image 输入，但它们不吃参考图之外的图片输入。
 				model.Type is not (ModelType.Image or ModelType.Classifier) &&
 				model.SupportsImages)

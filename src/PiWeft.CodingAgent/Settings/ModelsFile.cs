@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using PiWeft.Ai;
 using PiWeft.Ai.Json;
+using PiWeft.Ai.Utils;
 
 namespace PiWeft.CodingAgent.Settings;
 
@@ -248,11 +249,13 @@ public static partial class ModelsFileLoader
 				continue;
 			}
 
+			var api = string.IsNullOrWhiteSpace(entry.Api) ? existing.Api : entry.Api.Trim();
+			var baseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl.Trim();
 			registry.Add(existing with
 			{
 				Name = entry.Name ?? existing.Name,
-				Api = string.IsNullOrWhiteSpace(entry.Api) ? existing.Api : entry.Api.Trim(),
-				BaseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl.Trim(),
+				Api = api,
+				BaseUrl = baseUrl,
 				Type = entry.Type ?? existing.Type,
 				Input = entry.Input ?? existing.Input,
 				Reasoning = entry.Reasoning ?? existing.Reasoning,
@@ -263,7 +266,7 @@ public static partial class ModelsFileLoader
 					? new Dictionary<string, string?>(map)
 					: existing.ThinkingLevelMap,
 				Headers = MergeHeaders(existing.Headers, entry.Headers),
-				Compat = MergeNodes(existing.Compat, entry.Compat),
+				Compat = DeepSeekCompat.ApplyDefaults(MergeNodes(existing.Compat, entry.Compat), existing.Provider, baseUrl, existing.Id, api),
 				InputLimits = entry.InputLimits ?? existing.InputLimits,
 				PromptCache = entry.PromptCache ?? existing.PromptCache,
 				SamplingParams = entry.SamplingParams ?? existing.SamplingParams,
@@ -325,10 +328,11 @@ public static partial class ModelsFileLoader
 					: null;
 				foreach (var existing in registry.List(providerId).ToList())
 				{
+					var baseUrl = string.IsNullOrEmpty(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl;
 					registry.Add(existing with
 					{
-						BaseUrl = string.IsNullOrEmpty(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl,
-						Compat = MergeNodes(entry.Compat, existing.Compat),
+						BaseUrl = baseUrl,
+						Compat = DeepSeekCompat.ApplyDefaults(MergeNodes(entry.Compat, existing.Compat), providerId, baseUrl, existing.Id, existing.Api),
 						Headers = MergeHeaders(providerHeaders, existing.Headers),
 						AuthHeader = entry.AuthHeader ?? existing.AuthHeader,
 					});
@@ -449,15 +453,17 @@ public static partial class ModelsFileLoader
 			?? throw new InvalidOperationException($"A model of provider '{providerId}' in models.json has no id");
 
 		var model = JsonSerializer.Deserialize(raw, ModelsJsonContext.Default.Model) ?? new Model();
+		var api = FirstNonEmpty(model.Api, provider.Api) ?? "openai-completions";
+		var baseUrl = FirstNonEmpty(model.BaseUrl, provider.BaseUrl) ?? string.Empty;
 
 		return model with
 		{
 			Id = id,
 			Provider = providerId,
-			Api = FirstNonEmpty(model.Api, provider.Api) ?? "openai-completions",
-			BaseUrl = FirstNonEmpty(model.BaseUrl, provider.BaseUrl) ?? string.Empty,
+			Api = api,
+			BaseUrl = baseUrl,
 			Name = string.IsNullOrEmpty(model.Name) ? id : model.Name,
-			Compat = MergeNodes(provider.Compat, model.Compat),
+			Compat = DeepSeekCompat.ApplyDefaults(MergeNodes(provider.Compat, model.Compat), providerId, baseUrl, id, api),
 			Headers = MergeHeaders(provider.Headers is null
 				? null
 				: provider.Headers.ToDictionary(static pair => pair.Key, static pair => ResolveValue(pair.Value) ?? string.Empty), model.Headers),

@@ -1382,6 +1382,116 @@ public class AnthropicProviderTests
 	}
 
 	[Fact]
+	public async Task DeepSeekRefusalDropsStreamedTextFromTheErrorPartial()
+	{
+		// refusal 表示上游把整条回答拦下；即便前面已流式出了正文，也不能把半截内容留在历史里。
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial answer"}}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":1}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var _ in stream)
+		{
+		}
+
+		var result = await stream.Result;
+		Assert.Equal(StopReason.Error, result.StopReason);
+		Assert.Equal("The model refused to complete the request", result.ErrorMessage);
+		Assert.Empty(result.Content);
+		Assert.Equal(1, result.Usage.Output);
+	}
+
+	[Fact]
+	public async Task DeepSeekEmptyResponseBecomesRetryableError()
+	{
+		// DeepSeek Messages 正常收尾却没有任何内容块：上游计费但为空，要能重试。
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Equal("Anthropic returned an empty response", error.Error.ErrorMessage);
+		Assert.True(RetryClassifier.IsRetryable(error.Error));
+		Assert.Equal(1, error.Error.Usage.Output);
+	}
+
+	[Fact]
+	public async Task DeepSeekUnknownStopReasonBecomesError()
+	{
+		// 未知 stop_reason 说明响应线格式变了；不能当正常结束静默吞掉。
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"pause_turn_unknown"},"usage":{"output_tokens":1}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.Equal("Unhandled stop reason: pause_turn_unknown", error.Error.ErrorMessage);
+	}
+
+	[Fact]
 	public async Task DeepSeekUnnamedErrorFrameBecomesErrorEvent()
 	{
 		var handler = new FakeHttpHandler

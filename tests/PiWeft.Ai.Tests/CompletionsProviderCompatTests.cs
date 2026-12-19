@@ -63,6 +63,17 @@ public class CompletionsProviderCompatTests
 		return document.RootElement.Clone();
 	}
 
+	private static async Task<JsonDocument> CaptureAsync(Model model, StreamOptions options)
+	{
+		var handler = new FakeHttpHandler { Responder = _ => Sse() };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		await foreach (var _ in provider.Stream(model, Context(), options))
+		{
+		}
+
+		return JsonDocument.Parse(handler.LastBody!);
+	}
+
 	[Fact]
 	public async Task ZaiStreamsToolArguments()
 	{
@@ -71,6 +82,113 @@ public class CompletionsProviderCompatTests
 			new StreamOptions { ApiKey = "test-key" });
 
 		Assert.True(root.GetProperty("tool_stream").GetBoolean());
+	}
+
+	[Fact]
+	public async Task ZaiSendsThinkingSwitchAndMappedEffort()
+	{
+		var model = Model("zai", new JsonObject
+		{
+			["thinkingFormat"] = "zai",
+			["supportsReasoningEffort"] = true,
+		}) with
+		{
+			ThinkingLevelMap = new Dictionary<string, string?> { ["high"] = "high" },
+		};
+
+		using var on = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		var thinking = on.RootElement.GetProperty("thinking");
+		Assert.Equal("enabled", thinking.GetProperty("type").GetString());
+		Assert.False(thinking.GetProperty("clear_thinking").GetBoolean());
+		Assert.Equal("high", on.RootElement.GetProperty("reasoning_effort").GetString());
+
+		using var off = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Off });
+		Assert.Equal("disabled", off.RootElement.GetProperty("thinking").GetProperty("type").GetString());
+		Assert.False(off.RootElement.TryGetProperty("reasoning_effort", out _));
+	}
+
+	[Fact]
+	public async Task OpenRouterSendsNestedReasoningEffort()
+	{
+		var model = Model("openrouter", new JsonObject { ["thinkingFormat"] = "openrouter" }) with
+		{
+			ThinkingLevelMap = new Dictionary<string, string?> { ["off"] = "none", ["high"] = "high" },
+		};
+
+		using var on = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		Assert.Equal("high", on.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+		Assert.False(on.RootElement.TryGetProperty("reasoning_effort", out _));
+
+		using var off = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Off });
+		Assert.Equal("none", off.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+	}
+
+	[Fact]
+	public async Task TogetherSendsReasoningToggleWithoutEffort()
+	{
+		var model = Model("together", new JsonObject
+		{
+			["thinkingFormat"] = "together",
+			["supportsReasoningEffort"] = false,
+		});
+
+		using var on = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		Assert.True(on.RootElement.GetProperty("reasoning").GetProperty("enabled").GetBoolean());
+		Assert.False(on.RootElement.TryGetProperty("reasoning_effort", out _));
+
+		using var off = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Off });
+		Assert.False(off.RootElement.GetProperty("reasoning").GetProperty("enabled").GetBoolean());
+	}
+
+	[Fact]
+	public async Task QwenChatTemplateSendsEnableThinkingKwargs()
+	{
+		var model = Model("llama.cpp", new JsonObject { ["thinkingFormat"] = "qwen-chat-template" });
+
+		using var on = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		var kwargs = on.RootElement.GetProperty("chat_template_kwargs");
+		Assert.True(kwargs.GetProperty("enable_thinking").GetBoolean());
+		Assert.True(kwargs.GetProperty("preserve_thinking").GetBoolean());
+
+		using var off = await CaptureAsync(
+			model,
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Off });
+		Assert.False(off.RootElement.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean());
+	}
+
+	[Fact]
+	public async Task PromptCacheKeyIsOmittedExceptOpenAiOrLongRetention()
+	{
+		var options = new StreamOptions { ApiKey = "test-key", SessionId = "session-1" };
+
+		// 普通端点 auto 模式不带 prompt_cache_key：中转站不需要，多余参数可能被拒。
+		using var relay = await CaptureAsync(Model("custom", null), options);
+		Assert.False(relay.RootElement.TryGetProperty("prompt_cache_key", out _));
+
+		// 显式 enabled 才带。
+		using var enabled = await CaptureAsync(Model("custom", new JsonObject { ["promptCacheKeyMode"] = "enabled" }), options);
+		Assert.Equal("session-1", enabled.RootElement.GetProperty("prompt_cache_key").GetString());
+
+		// 长缓存且端点支持时带 key，并给 24h retention。
+		using var longCache = await CaptureAsync(
+			Model("custom", null),
+			options with { CacheRetention = CacheRetentions.Long });
+		Assert.Equal("session-1", longCache.RootElement.GetProperty("prompt_cache_key").GetString());
+		Assert.Equal("24h", longCache.RootElement.GetProperty("prompt_cache_retention").GetString());
 	}
 
 	[Fact]

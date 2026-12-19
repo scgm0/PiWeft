@@ -20327,7 +20327,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 384000,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -20359,7 +20363,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 384000,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -20392,7 +20400,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 384000,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -20434,7 +20446,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 393216,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -20466,7 +20482,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 384000,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -20499,7 +20519,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 384000,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -20542,7 +20566,11 @@
 			"contextWindow": 1048576,
 			"maxTokens": 384000,
 			"compat": {
-				"supportsStrictMode": true
+				"supportsStrictMode": true,
+				"thinkingFormat": "deepseek",
+				"requiresReasoningContentOnAssistantMessages": true,
+				"maxTokensField": "max_tokens",
+				"supportsStore": false
 			},
 			"thinkingLevelMap": {
 				"off": "none",
@@ -34636,7 +34664,8 @@
 			"compat": {
 				"thinkingFormat": "openrouter",
 				"supportsStrictMode": true,
-				"sendSessionAffinityHeaders": true
+				"sendSessionAffinityHeaders": true,
+				"requiresReasoningContentOnAssistantMessages": true
 			},
 			"inputLimits": {
 				"images": {
@@ -34681,7 +34710,8 @@
 			"compat": {
 				"thinkingFormat": "openrouter",
 				"supportsStrictMode": true,
-				"sendSessionAffinityHeaders": true
+				"sendSessionAffinityHeaders": true,
+				"requiresReasoningContentOnAssistantMessages": true
 			},
 			"inputLimits": {
 				"images": {
@@ -34725,7 +34755,8 @@
 			"compat": {
 				"thinkingFormat": "openrouter",
 				"supportsStrictMode": true,
-				"sendSessionAffinityHeaders": true
+				"sendSessionAffinityHeaders": true,
+				"requiresReasoningContentOnAssistantMessages": true
 			}
 		},
 		{

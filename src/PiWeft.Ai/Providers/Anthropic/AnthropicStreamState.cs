@@ -151,12 +151,31 @@ internal sealed class AnthropicStreamState
 		if (_stopReason is StopReason.Error or StopReason.Aborted)
 		{
 			_finished = true;
+			// DeepSeek 的 refusal 是整段流被上游拦截：已流式显示的文字不能留在历史里，
+			// 与 deepseek-harness 一致，清掉内容只保留错误文案与用量。
+			if (DeepSeekCompat.IsDeepSeek(_model) && string.Equals(_rawStopReason, "refusal", StringComparison.Ordinal))
+			{
+				_content.Clear();
+			}
+
 			var failed = FinalMessage();
 			_stream.Push(new ErrorEvent { Reason = _stopReason, Partial = failed });
 			return;
 		}
 
 		var reason = _stopReason == StopReason.Pending ? StopReason.Stop : _stopReason;
+		// DeepSeek Messages 正常收尾却没有任何内容块时，上游已经计费但回答为空；
+		// 报可重试的错误让 Agent loop 重试，与 deepseek-harness 的 EMPTY_RESPONSE 一致。
+		if (DeepSeekCompat.IsDeepSeek(_model) && _rawStopReason is not null && _content.Count == 0 && reason == StopReason.Stop)
+		{
+			_stopReason = StopReason.Error;
+			_partial = _partial with { ErrorMessage = "Anthropic returned an empty response" };
+			_finished = true;
+			var empty = FinalMessage();
+			_stream.Push(new ErrorEvent { Reason = StopReason.Error, Partial = empty });
+			return;
+		}
+
 		_finished = true;
 		var message = FinalMessage(reason);
 		_stream.Push(new DoneEvent { Reason = reason, Partial = message });
@@ -572,7 +591,10 @@ internal sealed class AnthropicStreamState
 				_partial = _partial with { ErrorMessage = "Provider stopped with: sensitive" };
 				break;
 			default:
-				_stopReason = StopReason.Stop;
+				// 未知 stop_reason 说明响应线格式变了，不能当正常结束静默吞掉：
+				// 与 pi 的 Unhandled stop reason 一致报错，避免把截断回答当完整回复。
+				_stopReason = StopReason.Error;
+				_partial = _partial with { ErrorMessage = $"Unhandled stop reason: {stopReason}" };
 				break;
 		}
 	}

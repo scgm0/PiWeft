@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
+using PiWeft.Ai.Utils;
 using PiWeft.CodingAgent.Models;
 using PiWeft.CodingAgent.Settings;
 using Xunit;
@@ -499,6 +500,95 @@ public class ModelsFileTests : IDisposable
 		Assert.Equal(99, after.Cost.Input);
 		Assert.Equal(before.Cost.Output, after.Cost.Output);
 		Assert.Equal(before.Cost.CacheRead, after.Cost.CacheRead);
+	}
+
+	[Fact]
+	public void Load_DeepSeekRelayGetsCompatDefaults()
+	{
+		// 自定义域名中转站常不转发 DeepSeek 的开发角色与 reasoning_content 回放要求；
+		// 按供应商/BaseUrl/模型名识别后自动补默认，否则会 400。
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "relay": {
+			      "baseUrl": "https://relay.example.test/v1",
+			      "api": "openai-completions",
+			      "models": [ { "id": "deepseek-v4.1-flash", "reasoning": true } ]
+			    }
+			  }
+			}
+			""");
+
+		var model = ModelsFileLoader.Load(ProjectCwd, AgentDir).Models.Single();
+		Assert.True(ModelCompat.FlagOr(model, "requiresReasoningContentOnAssistantMessages", false));
+		Assert.False(ModelCompat.FlagOr(model, "supportsDeveloperRole", true));
+	}
+
+	[Fact]
+	public void Load_DeepSeekRelayKeepsExplicitCompatFlags()
+	{
+		// 用户显式写的 false 是「我知道不需要」的表态，不能被自动补全覆盖。
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "relay": {
+			      "baseUrl": "https://deepseek-relay.example.test/v1",
+			      "api": "openai-completions",
+			      "compat": { "requiresReasoningContentOnAssistantMessages": false, "supportsDeveloperRole": true },
+			      "models": [ { "id": "deepseek-v4-pro", "reasoning": true } ]
+			    }
+			  }
+			}
+			""");
+
+		var model = ModelsFileLoader.Load(ProjectCwd, AgentDir).Models.Single();
+		Assert.False(ModelCompat.FlagOr(model, "requiresReasoningContentOnAssistantMessages", true));
+		Assert.True(ModelCompat.FlagOr(model, "supportsDeveloperRole", false));
+	}
+
+	[Fact]
+	public void Load_OfficialDeepSeekGetsThinkingSwitchDefaults()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "deepseek": {
+			      "baseUrl": "https://api.deepseek.com",
+			      "api": "openai-completions",
+			      "models": [ { "id": "deepseek-v4-pro", "reasoning": true } ]
+			    }
+			  }
+			}
+			""");
+
+		var model = ModelsFileLoader.Load(ProjectCwd, AgentDir).Models.Single();
+		Assert.Equal("deepseek", ModelCompat.Text(model, "thinkingFormat"));
+		Assert.Equal("max_tokens", ModelCompat.Text(model, "maxTokensField"));
+		Assert.False(ModelCompat.FlagOr(model, "supportsStore", true));
+	}
+
+	[Fact]
+	public void Load_QwenFormatRelayIsNotTouchedByDeepSeekDefaults()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "qwen-token-plan": {
+			      "baseUrl": "https://dashscope.example.test/v1",
+			      "api": "openai-completions",
+			      "models": [ { "id": "deepseek-v4.1-flash", "reasoning": true, "compat": { "thinkingFormat": "qwen" } } ]
+			    }
+			  }
+			}
+			""");
+
+		var model = ModelsFileLoader.Load(ProjectCwd, AgentDir).Models.Single();
+		Assert.Equal("qwen", ModelCompat.Text(model, "thinkingFormat"));
+		Assert.Null(ModelCompat.Flag(model, "requiresReasoningContentOnAssistantMessages"));
 	}
 
 	[Fact]

@@ -16,8 +16,14 @@ internal static class OpenAiCompletionsWire
 		string? reasoningEffort,
 		string? thinkingMode,
 		int? maxTokens,
-		string? promptCacheKey = null)
+		string? promptCacheKey = null,
+		string? promptCacheRetention = null,
+		string? level = null)
 	{
+		var effectiveLevel = level ?? ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
+		var thinkingFormat = ModelCompat.Text(model, "thinkingFormat");
+		var mappedEffort = MappedEffort(model, effectiveLevel);
+		var thinkingEnabled = model.Reasoning && effectiveLevel != ThinkingLevels.Off;
 		writer.WriteStartObject();
 		writer.WriteString("model", model.Id);
 
@@ -34,38 +40,12 @@ internal static class OpenAiCompletionsWire
 			writer.WriteNumber("temperature", temperature);
 		}
 
-		if (reasoningEffort is not null && ModelCompat.FlagOr(model, "supportsReasoningEffort", true) &&
-			!string.Equals(ModelCompat.Text(model, "thinkingFormat"), "qwen", StringComparison.Ordinal))
-		{
-			writer.WriteString("reasoning_effort", reasoningEffort);
-		}
+		WriteThinkingParams(writer, model, options, thinkingFormat, reasoningEffort, thinkingMode, effectiveLevel, mappedEffort, thinkingEnabled, maxTokens);
 
-		// Qwen Token Plan 一类网关用 enable_thinking 开关，强度仍走 reasoning_effort。
-		if (string.Equals(ModelCompat.Text(model, "thinkingFormat"), "qwen", StringComparison.Ordinal) && model.Reasoning)
+		if (ModelCompat.FlagOr(model, "supportsStore", false))
 		{
-			var thinkingOn = reasoningEffort is not null;
-			writer.WriteBoolean("enable_thinking", thinkingOn);
-			if (thinkingOn && ModelCompat.FlagOr(model, "supportsReasoningEffort", true))
-			{
-				writer.WriteString("reasoning_effort", reasoningEffort);
-			}
-		}
-
-		// 只有开关、没有强度档的模型用一个预算字段限制思考长度，避免吃掉整个输出额度。
-		if (reasoningEffort is not null && ThinkingTokenBudgetField(model) is { Length: > 0 } budgetField &&
-			ThinkingBudget(model, options, maxTokens) is { } budget)
-		{
-			writer.WriteNumber(budgetField, budget);
-		}
-
-		if (thinkingMode is not null)
-		{
-			// DeepSeek 的开关与强度是两个字段：type 决定是否思考，reasoning_effort 只管档位。
-			// 默认是「开启」，关闭要显式写出来。
-			writer.WritePropertyName("thinking");
-			writer.WriteStartObject();
-			writer.WriteString("type", thinkingMode);
-			writer.WriteEndObject();
+			// pi 的 compat.supportsStore 是「能接受 store:false」的开关，多数兼容摘要不支持。
+			writer.WriteBoolean("store", false);
 		}
 
 		writer.WriteBoolean("stream", true);
@@ -80,6 +60,10 @@ internal static class OpenAiCompletionsWire
 		if (promptCacheKey is { Length: > 0 })
 		{
 			writer.WriteString("prompt_cache_key", promptCacheKey);
+			if (promptCacheRetention is { Length: > 0 })
+			{
+				writer.WriteString("prompt_cache_retention", promptCacheRetention);
+			}
 		}
 
 		if (ModelCompat.FlagOr(model, "zaiToolStream", false) && tools.Count > 0)
@@ -88,7 +72,8 @@ internal static class OpenAiCompletionsWire
 			writer.WriteBoolean("tool_stream", true);
 		}
 
-		if (ResolveChatTemplateArgs(model, thinkingMode, options.ThinkingLevel) is { } chatTemplateArgs)
+		if (!string.Equals(thinkingFormat, "baseten", StringComparison.Ordinal) &&
+			ResolveChatTemplateArgs(model, thinkingMode, options.ThinkingLevel) is { } chatTemplateArgs)
 		{
 			writer.WritePropertyName("chat_template_args");
 			chatTemplateArgs.WriteTo(writer);
@@ -96,7 +81,7 @@ internal static class OpenAiCompletionsWire
 
 		// llama.cpp 1.9 起的模板：llama.cpp 报出的 reasoning_effort_levels 决定可选档位，
 		// 实际值走 chat_template_kwargs（与 llama-ui 一致），顶层 reasoning_effort 只负责关。
-		if (string.Equals(ModelCompat.Text(model, "thinkingFormat"), "chat-template", StringComparison.Ordinal) &&
+		if (string.Equals(thinkingFormat, "chat-template", StringComparison.Ordinal) &&
 			ResolveChatTemplateKwargs(model, options, maxTokens, reasoningEffort is not null) is { } chatTemplateKwargs)
 		{
 			writer.WritePropertyName("chat_template_kwargs");
@@ -516,13 +501,188 @@ internal static class OpenAiCompletionsWire
 		writer.WriteEndObject();
 	}
 
-	/// 这个模型的工具是否带 <c>strict</c>。pi 对 OpenAI 兼容端点默认带上
-	/// （<c>compat.supportsStrictMode !== false</c>）；少数端点拒绝未知字段，在目录里显式关掉。
+	/// 写 thinkingFormat 对应的思考参数；各端点线格式不同，互斥分支避免重复发字段。
+	private static void WriteThinkingParams(
+		Utf8JsonWriter writer,
+		Model model,
+		StreamOptions options,
+		string? thinkingFormat,
+		string? reasoningEffort,
+		string? thinkingMode,
+		string effectiveLevel,
+		string? mappedEffort,
+		bool thinkingEnabled,
+		int? maxTokens)
+	{
+		// 只有开关、没有强度档的模型用一个预算字段限制思考长度，避免吃掉整个输出额度。
+		if (reasoningEffort is not null && ThinkingTokenBudgetField(model) is { Length: > 0 } budgetField &&
+			ThinkingBudget(model, options, maxTokens) is { } budget)
+		{
+			writer.WriteNumber(budgetField, budget);
+		}
+
+		if (model.Reasoning && thinkingFormat == "zai")
+		{
+			// ZAI 的思考开关用 thinking.type，支持强度时再发 reasoning_effort。
+			writer.WritePropertyName("thinking");
+			writer.WriteStartObject();
+			writer.WriteString("type", thinkingEnabled ? "enabled" : "disabled");
+			if (thinkingEnabled) writer.WriteBoolean("clear_thinking", false);
+			writer.WriteEndObject();
+			if (thinkingEnabled && ModelCompat.FlagOr(model, "supportsReasoningEffort", true) && mappedEffort is not null)
+			{
+				writer.WriteString("reasoning_effort", mappedEffort);
+			}
+
+			return;
+		}
+
+		if (model.Reasoning && thinkingFormat == "qwen")
+		{
+			// Qwen Token Plan 一类网关用 enable_thinking 开关，强度仍走 reasoning_effort。
+			writer.WriteBoolean("enable_thinking", thinkingEnabled);
+			if (thinkingEnabled && ModelCompat.FlagOr(model, "supportsReasoningEffort", true) && mappedEffort is not null)
+			{
+				writer.WriteString("reasoning_effort", mappedEffort);
+			}
+
+			return;
+		}
+
+		if (model.Reasoning && thinkingFormat == "qwen-chat-template")
+		{
+			writer.WritePropertyName("chat_template_kwargs");
+			writer.WriteStartObject();
+			writer.WriteBoolean("enable_thinking", thinkingEnabled);
+			writer.WriteBoolean("preserve_thinking", true);
+			writer.WriteEndObject();
+			return;
+		}
+
+		if (model.Reasoning && thinkingFormat == "baseten")
+		{
+			// baseten 的模板变量走 chat_template_args，强度走 reasoning_effort。
+			if (ResolveChatTemplateArgs(model, thinkingMode, options.ThinkingLevel) is { } chatTemplateArgs)
+			{
+				writer.WritePropertyName("chat_template_args");
+				chatTemplateArgs.WriteTo(writer);
+			}
+
+			if (ModelCompat.FlagOr(model, "supportsReasoningEffort", false) &&
+				(thinkingEnabled ? mappedEffort : OffEffort(model)) is { Length: > 0 } effort)
+			{
+				writer.WriteString("reasoning_effort", effort);
+			}
+
+			return;
+		}
+
+		if (model.Reasoning && thinkingFormat == "openrouter")
+		{
+			// OpenRouter 用嵌套 reasoning 对象统一各家的思考强度；关闭时按目录的 off 映射。
+			if (thinkingEnabled)
+			{
+				writer.WritePropertyName("reasoning");
+				writer.WriteStartObject();
+				writer.WriteString("effort", mappedEffort ?? effectiveLevel);
+				writer.WriteEndObject();
+			}
+			else if (!OffDeclaredAsOmitted(model))
+			{
+				writer.WritePropertyName("reasoning");
+				writer.WriteStartObject();
+				writer.WriteString("effort", OffEffort(model) ?? "none");
+				writer.WriteEndObject();
+			}
+
+			return;
+		}
+
+		if (thinkingMode is not null)
+		{
+			// DeepSeek 的开关与强度是两个字段：type 决定是否思考，reasoning_effort 只管档位。
+			// 默认是「开启」，关闭要显式写出来。
+			writer.WritePropertyName("thinking");
+			writer.WriteStartObject();
+			writer.WriteString("type", thinkingMode);
+			writer.WriteEndObject();
+			if (reasoningEffort is not null && ModelCompat.FlagOr(model, "supportsReasoningEffort", true) && mappedEffort is not null)
+			{
+				writer.WriteString("reasoning_effort", mappedEffort);
+			}
+
+			return;
+		}
+
+		if (model.Reasoning && thinkingFormat == "together")
+		{
+			writer.WritePropertyName("reasoning");
+			writer.WriteStartObject();
+			writer.WriteBoolean("enabled", thinkingEnabled);
+			writer.WriteEndObject();
+			if (thinkingEnabled && ModelCompat.FlagOr(model, "supportsReasoningEffort", false) && mappedEffort is not null)
+			{
+				writer.WriteString("reasoning_effort", mappedEffort);
+			}
+
+			return;
+		}
+
+		if (model.Reasoning && thinkingFormat == "string-thinking")
+		{
+			if (thinkingEnabled)
+			{
+				writer.WriteString("thinking", mappedEffort ?? effectiveLevel);
+			}
+			else if (!OffDeclaredAsOmitted(model))
+			{
+				writer.WriteString("thinking", OffEffort(model) ?? "none");
+			}
+
+			return;
+		}
+
+		if (model.Reasoning && ModelCompat.FlagOr(model, "supportsReasoningEffort", true) &&
+			!string.Equals(thinkingFormat, "chat-template", StringComparison.Ordinal))
+		{
+			if (reasoningEffort is not null)
+			{
+				writer.WriteString("reasoning_effort", mappedEffort ?? reasoningEffort);
+			}
+			else if (OffEffort(model) is { Length: > 0 } offEffort)
+			{
+				// pi：关闭思考且 off 映射是字符串时发 reasoning_effort（如 "none" 或 "off"）。
+				writer.WriteString("reasoning_effort", offEffort);
+			}
+		}
+	}
+
+	private static string? MappedEffort(Model model, string level)
+	{
+		if (level == ThinkingLevels.Off)
+		{
+			return null;
+		}
+
+		return model.ThinkingLevelMap?.TryGetValue(level, out var mapped) == true && mapped is not null
+			? mapped
+			: level;
+	}
+
+	private static bool OffDeclaredAsOmitted(Model model) =>
+		model.ThinkingLevelMap?.TryGetValue(ThinkingLevels.Off, out var off) == true && off is null;
+
+	private static string? OffEffort(Model model) =>
+		model.ThinkingLevelMap?.TryGetValue(ThinkingLevels.Off, out var off) == true ? off : null;
+
+	/// 这个模型的工具是否带 <c>strict</c>。pi 1.10 起未知端点默认不带
+	/// （<c>compat.supportsStrictMode !== true</c> 就不发，参考 commit 890f92088）；
+	/// 不认 strict 的中转站看到它会拒绝或把工具调用漏成文本，目录里显式开启的才发。
 	private static bool HasToolHistory(IReadOnlyList<Message> messages) =>
 		messages.Any(static message => message is ToolResultMessage ||
 			(message is AssistantMessage assistant && assistant.Content.Any(static block => block is ToolCall)));
 
-	internal static bool StrictSamplingFor(Model model) => ModelCompat.FlagOr(model, "supportsStrictMode", true);
+	internal static bool StrictSamplingFor(Model model) => ModelCompat.FlagOr(model, "supportsStrictMode", false);
 
 	internal static void WriteTools(
 		Utf8JsonWriter writer,

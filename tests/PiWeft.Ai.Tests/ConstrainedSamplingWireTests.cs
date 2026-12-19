@@ -65,6 +65,8 @@ public class ConstrainedSamplingWireTests
 	[Fact]
 	public async Task OpenAiCompletionsSendsStrictUnlessTheModelOptsOut()
 	{
+		// pi 1.10 起未知端点默认不带 strict：不认 strict 的 DeepSeek 中转站会拒绝，
+		// 或把工具调用漏成纯文本（DSML 泄露）。目录里显式开启的模型仍然携带。
 		static Model Model(bool? supportsStrictMode) => new()
 		{
 			Id = "gpt-x",
@@ -79,8 +81,8 @@ public class ConstrainedSamplingWireTests
 		using (var document = await CaptureAsync(h => new OpenAiCompletionsProvider(new HttpClient(h)), Model(null)))
 		{
 			var function = document.RootElement.GetProperty("tools")[0].GetProperty("function");
-			Assert.True(function.GetProperty("strict").GetBoolean());
-			Assert.Equal(2, function.GetProperty("parameters").GetProperty("required").GetArrayLength());
+			Assert.False(function.TryGetProperty("strict", out _));
+			Assert.Equal(1, function.GetProperty("parameters").GetProperty("required").GetArrayLength());
 		}
 
 		using (var document = await CaptureAsync(
@@ -90,6 +92,15 @@ public class ConstrainedSamplingWireTests
 			var function = document.RootElement.GetProperty("tools")[0].GetProperty("function");
 			Assert.False(function.TryGetProperty("strict", out _));
 			Assert.Equal(1, function.GetProperty("parameters").GetProperty("required").GetArrayLength());
+		}
+
+		using (var document = await CaptureAsync(
+			h => new OpenAiCompletionsProvider(new HttpClient(h)),
+			Model(supportsStrictMode: true)))
+		{
+			var function = document.RootElement.GetProperty("tools")[0].GetProperty("function");
+			Assert.True(function.GetProperty("strict").GetBoolean());
+			Assert.Equal(2, function.GetProperty("parameters").GetProperty("required").GetArrayLength());
 		}
 	}
 

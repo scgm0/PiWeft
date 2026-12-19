@@ -47,15 +47,16 @@ public sealed class OpenAiCompletionsProvider : IApiProvider
 		{
 			var messages = Transcript.Normalize(context, model);
 			var tools = Transcript.GetTools(messages);
-			var thinkingMode = ResolveThinkingMode(model, options);
+			var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
+			var thinkingMode = ResolveThinkingMode(model, options, level);
 			// 关闭思考时不下发强度：两个字段同时出现时，端点的开关与档位可能互相矛盾。
-			var reasoningEffort = thinkingMode == ThinkingDisabled ? null : ResolveReasoningEffort(model, options);
+			var reasoningEffort = thinkingMode == ThinkingDisabled ? null : ResolveReasoningEffort(model, level);
 
 			var requestOptions = MergeModelSamplingParams(model, options);
 			var apiKey = await ProviderEnvironment
 				.ResolveApiKeyAsync(model.Provider, requestOptions, cancellationToken)
 				.ConfigureAwait(false);
-			using var request = BuildRequest(model, messages, tools, requestOptions, reasoningEffort, thinkingMode, apiKey);
+			using var request = BuildRequest(model, messages, tools, requestOptions, reasoningEffort, thinkingMode, apiKey, level);
 
 			using var response = await _http
 				.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token)
@@ -139,18 +140,31 @@ public sealed class OpenAiCompletionsProvider : IApiProvider
 		StreamOptions options,
 		string? reasoningEffort,
 		string? thinkingMode,
-		string? apiKey)
+		string? apiKey,
+		string level)
 	{
 		var maxTokens = OpenAiContextBudget.Clamp(model, messages, options.MaxTokens ?? (model.MaxTokens > 0 ? model.MaxTokens : null));
 		var cacheRetention = options.CacheRetention ?? CacheRetentions.Short;
 		var promptCacheMode = ModelCompat.Text(model, "promptCacheKeyMode") ?? "auto";
+		// pi 只在 OpenAI 官方、显式 enabled，或长缓存且端点支持时才带 prompt_cache_key；
+		// 其余中转站不需要这个字段，多余参数可能被拒。
+		var supportsPromptCacheKey = string.Equals(promptCacheMode, "enabled", StringComparison.OrdinalIgnoreCase) ||
+			(string.Equals(promptCacheMode, "auto", StringComparison.OrdinalIgnoreCase) &&
+				(model.BaseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase) ||
+					(cacheRetention == CacheRetentions.Long && ModelCompat.FlagOr(model, "supportsLongCacheRetention", true))));
 		var promptCacheKey = cacheRetention == CacheRetentions.None ||
-			string.Equals(promptCacheMode, "disabled", StringComparison.OrdinalIgnoreCase) ||
+			!supportsPromptCacheKey ||
 			string.IsNullOrEmpty(options.SessionId)
 			? null
 			: options.SessionId.Length <= 64 ? options.SessionId : options.SessionId[..64];
+		var promptCacheRetention = cacheRetention == CacheRetentions.Long &&
+			ModelCompat.FlagOr(model, "supportsLongCacheRetention", true) &&
+			!string.Equals(promptCacheMode, "disabled", StringComparison.OrdinalIgnoreCase) &&
+			promptCacheKey is not null
+			? "24h"
+			: null;
 		var bytes = JsonPayload.Write(
-			writer => OpenAiCompletionsWire.WriteRequest(writer, model, messages, tools, options, reasoningEffort, thinkingMode, maxTokens, promptCacheKey),
+			writer => OpenAiCompletionsWire.WriteRequest(writer, model, messages, tools, options, reasoningEffort, thinkingMode, maxTokens, promptCacheKey, promptCacheRetention, level),
 			Transcript.EstimateRequestBytes(messages, tools));
 
 		if (options.OnPayload is { } onPayload)
@@ -198,14 +212,16 @@ public sealed class OpenAiCompletionsProvider : IApiProvider
 	/// 用 <c>thinking.type</c> 显式开关思考的端点在「关闭」时返回 <c>disabled</c>，
 	/// 其余思考档位返回 <c>enabled</c>；没有这个开关的端点返回 <c>null</c>。
 	/// 目录里 <c>off: null</c> 表示「省略思考参数即关闭」，此时按 pi 的做法不下发开关。
-	internal static string? ResolveThinkingMode(Model model, StreamOptions options)
+	internal static string? ResolveThinkingMode(Model model, StreamOptions options) =>
+		ResolveThinkingMode(model, options, ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium));
+
+	internal static string? ResolveThinkingMode(Model model, StreamOptions options, string level)
 	{
 		if (!model.Reasoning || !UsesThinkingSwitch(model))
 		{
 			return null;
 		}
 
-		var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
 		if (level != ThinkingLevels.Off)
 		{
 			return ThinkingEnabled;
@@ -222,14 +238,16 @@ public sealed class OpenAiCompletionsProvider : IApiProvider
 		value.TryGetValue<string>(out var format) &&
 		string.Equals(format, DeepSeekThinkingFormat, StringComparison.Ordinal);
 
-	internal static string? ResolveReasoningEffort(Model model, StreamOptions options)
+	internal static string? ResolveReasoningEffort(Model model, StreamOptions options) =>
+		ResolveReasoningEffort(model, ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium));
+
+	internal static string? ResolveReasoningEffort(Model model, string level)
 	{
 		if (!model.Reasoning)
 		{
 			return null;
 		}
 
-		var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
 		// 与 pi 的 `thinkingLevelMap?.[level] ?? level` 一致：映射值为 null 时按档位名原样发送。
 		if (model.ThinkingLevelMap?.TryGetValue(level, out var mapped) == true && mapped is not null)
 		{
