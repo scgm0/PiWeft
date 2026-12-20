@@ -48,6 +48,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 	private McpConnection? _mcp;
 	private CodingAgentSession? _session;
+	private int _extraToolsVersion;
 
 	private CliArguments? _arguments;
 	private string _cwd = string.Empty;
@@ -186,7 +187,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 			try
 			{
-				session.SetTools(environment.ComposeTools(_arguments!, [.. connection.Tools, .. _resourceTools]));
+				session.SetTools(environment.ComposeTools(_arguments!, _extraTools));
 				ApplyPendingNamespaces(session);
 			}
 			catch (Exception ex)
@@ -199,8 +200,50 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		RefreshExtraTools();
 	}
 
-	private void RefreshExtraTools() =>
-		_extraTools = _mcp is null ? [] : [.. _mcp.Tools, .. _resourceTools];
+	private void EnsureCurrentExtraTools(CodingAgentSession session, int extraToolsVersion)
+	{
+		if (_extraToolsVersion == extraToolsVersion) return;
+		try
+		{
+			session.SetTools(environment.ComposeTools(_arguments!, _extraTools));
+			ApplyPendingNamespaces(session);
+		}
+		catch (Exception ex)
+		{
+			AppLog.Failure(AppLog.For<CliRunner>(), "MCP tool refresh", ex);
+			Console.Error.WriteLine($"pi: mcp tool refresh failed: {ex.Message}");
+		}
+	}
+
+	private IDisposable TrackSession(CodingAgentSession session, int extraToolsVersion)
+	{
+		_session = session;
+		EnsureCurrentExtraTools(session, extraToolsVersion);
+		return new SessionLease(this, session);
+	}
+
+	private sealed class SessionLease(CliRunner runner, CodingAgentSession session) : IDisposable
+	{
+		public void Dispose()
+		{
+			if (ReferenceEquals(runner._session, session)) runner._session = null;
+		}
+	}
+
+	private void RefreshExtraTools()
+	{
+		// 资源工具只在连上的服务器实际提供 resources 后才声明（pi 同义）；
+		// 零配置或还没连上时只保留已连服务器的普通 MCP 工具。
+		if (_mcp is null)
+		{
+			_extraTools = [];
+			_extraToolsVersion++;
+			return;
+		}
+
+		_extraTools = _mcp.SnapshotTools(_resourceTools);
+		_extraToolsVersion++;
+	}
 
 	/// 把仍在连接的 MCP 服务器交给会话：codemode 的 pending 命名空间章节与脚本等待都读这一份。
 	private void ApplyPendingNamespaces(CodingAgentSession session) =>
@@ -489,7 +532,9 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 
 	private async Task<int> RunPrintAsync(CliArguments arguments, string cwd, TextReader input, CancellationToken cancellationToken)
 	{
+		var extraToolsVersion = _extraToolsVersion;
 		using var session = environment.CreateSession(arguments, cwd, extraTools: _extraTools);
+		using var sessionLease = TrackSession(session, extraToolsVersion);
 		if (RejectUnknownExtensionFlags(session) is { } flagError)
 		{
 			return flagError;
@@ -663,7 +708,9 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		// JSON 模式也给扩展一个宿主：session_start 里的 notify/status 要能写进事件流。
 		// 没有交互通道，对话框按取消返回。
 		_uiInteractive = false;
+		var extraToolsVersion = _extraToolsVersion;
 		using var session = environment.CreateSession(arguments, cwd, extraTools: _extraTools, uiHost: this);
+		using var sessionLease = TrackSession(session, extraToolsVersion);
 		if (RejectUnknownExtensionFlags(session) is { } flagError)
 		{
 			return flagError;
@@ -762,7 +809,9 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		_arguments = arguments;
 		_cwd = cwd;
 		// 当前 RPC 会话的事件订阅；换会话实例时必须重建。
+		var extraToolsVersion = _extraToolsVersion;
 		_session = environment.CreateSession(arguments, cwd, extraTools: _extraTools, uiHost: this);
+		EnsureCurrentExtraTools(_session, extraToolsVersion);
 		ApplyPendingNamespaces(_session);
 		if (RejectUnknownExtensionFlags(_session) is { } flagError)
 		{
@@ -1167,6 +1216,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 					var previous = _session;
 					var previousFile = previous?.Session.SessionFile;
 					previous?.Shutdown("new");
+					var extraToolsVersion = _extraToolsVersion;
 					_session = environment.CreateSession(
 						_arguments!,
 						_cwd,
@@ -1177,6 +1227,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 						previousSessionFile: previousFile);
 					previous?.Dispose();
 
+					EnsureCurrentExtraTools(_session, extraToolsVersion);
 					ApplyPendingNamespaces(_session!);
 					ReportWarnings(_session!);
 
@@ -1761,11 +1812,13 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 			? new ProgramResumeReporter(resumeToken, output)
 			: null;
 
+		var extraToolsVersion = _extraToolsVersion;
 		using var session = environment.CreateSession(
 			arguments,
 			cwd,
 			extraTools: _extraTools,
 			uiHost: new ConsoleUiHost(input, error));
+		using var sessionLease = TrackSession(session, extraToolsVersion);
 		if (RejectUnknownExtensionFlags(session) is { } flagError)
 		{
 			return flagError;

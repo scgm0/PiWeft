@@ -341,19 +341,29 @@ public class CliEnvironmentTests
 	[Fact]
 	public void ResolveTools_DefaultsToThePiToolSet()
 	{
-		// 与 pi 一致：默认 read/bash/edit/write，grep/find/ls 默认关闭；
-		// 另外保留 PiDeck 依赖的原生 todo/ask_question，以及发现 MCP 工具的 tool_search。
+		// 与 pi 一致：默认只有 read/bash/edit/write，grep/find/ls 与内置扩展都默认关闭。
 		var tools = CliEnvironment.ResolveTools(new CliArguments(), Path.GetTempPath());
 		Assert.Equal(
-			["tool_search", "read", "bash", "edit", "write", "todo", "ask_question"],
+			["read", "bash", "edit", "write"],
 			tools.Select(static tool => tool.Name));
 	}
 
 	[Fact]
-	public void ResolveTools_CanDisableToolSearch()
+	public void ResolveTools_ToolSearchAndTodoAreExplicitOptIn()
 	{
-		var tools = CliEnvironment.ResolveTools(new CliArguments { Tools = ["-tool_search"] }, Path.GetTempPath());
+		var defaults = CliEnvironment.ResolveTools(new CliArguments(), Path.GetTempPath());
+		Assert.DoesNotContain(defaults, static tool => tool.Name == "tool_search");
+		Assert.DoesNotContain(defaults, static tool => tool.Name == "todo");
+		Assert.DoesNotContain(defaults, static tool => tool.Name == "ask_question");
 
+		var enabled = CliEnvironment.ResolveTools(
+			new CliArguments { Tools = ["+tool_search", "+todo", "+ask_question"] },
+			Path.GetTempPath());
+		Assert.Contains(enabled, static tool => tool.Name == "tool_search");
+		Assert.Contains(enabled, static tool => tool.Name == "todo");
+		Assert.Contains(enabled, static tool => tool.Name == "ask_question");
+
+		var tools = CliEnvironment.ResolveTools(new CliArguments { Tools = ["-tool_search"] }, Path.GetTempPath());
 		Assert.DoesNotContain(tools, static tool => tool.Name == "tool_search");
 
 		// 显式关闭 builtin:tool-search 时目录里也不再有它，纯名字列表选不回来。
@@ -369,12 +379,33 @@ public class CliEnvironmentTests
 	public void ResolveTools_PlusEntriesAdjustTheDefaultSet()
 	{
 		var tools = CliEnvironment.ResolveTools(
-			new CliArguments { Tools = ["+grep", "-todo"] },
+			new CliArguments { Tools = ["+grep", "+todo"] },
 			Path.GetTempPath());
 
 		Assert.Contains(tools, static tool => tool.Name == "grep");
+		Assert.Contains(tools, static tool => tool.Name == "todo");
 		Assert.Contains(tools, static tool => tool.Name == "read");
-		Assert.DoesNotContain(tools, static tool => tool.Name == "todo");
+		Assert.DoesNotContain(tools, static tool => tool.Name == "ask_question");
+
+		var without = CliEnvironment.ResolveTools(
+			new CliArguments { Tools = ["-bash"] },
+			Path.GetTempPath());
+		Assert.DoesNotContain(without, static tool => tool.Name == "bash");
+		Assert.Contains(without, static tool => tool.Name == "read");
+	}
+
+	[Fact]
+	public void ResolveTools_DesktopDefaultsKeepPiDeckTools()
+	{
+		var tools = CliEnvironment.ResolveTools(
+			new CliArguments { Tools = ["+codemode"] },
+			Path.GetTempPath(),
+			new CodingAgentSettings(),
+			CodingAgentSettings.DesktopDefaultToolNames);
+
+		Assert.Equal(
+			["tool_search", "read", "bash", "edit", "write", "todo", "ask_question", "codemode"],
+			tools.Select(static tool => tool.Name));
 	}
 
 	[Fact]

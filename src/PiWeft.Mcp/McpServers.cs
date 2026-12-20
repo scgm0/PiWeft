@@ -540,6 +540,29 @@ public sealed class McpConnection : IAsyncDisposable
 		}
 	}
 
+	/// <summary>是否有已连接服务器提供 resources；只判断存在性时避免复制服务器列表。</summary>
+	public bool HasResourceServers
+	{
+		get
+		{
+			lock (_fillGate)
+			{
+				return _resourceServers.Count > 0;
+			}
+		}
+	}
+
+	/// <summary>一次加锁复制当前工具；有资源服务器时并入传入的资源工具，避免二次拷贝。</summary>
+	public IReadOnlyList<AgentTool> SnapshotTools(IReadOnlyList<AgentTool> resourceTools)
+	{
+		lock (_fillGate)
+		{
+			if (_resourceServers.Count == 0) return [.. _tools];
+			List<AgentTool> combined = [with(capacity: _tools.Count + resourceTools.Count), .. _tools, .. resourceTools];
+			return combined;
+		}
+	}
+
 	public IReadOnlyList<McpServerState> Servers
 	{
 		get
@@ -692,6 +715,7 @@ public sealed class McpConnection : IAsyncDisposable
 	{
 		List<McpServerState>? states;
 		List<string>? errors;
+		bool toolsChanged;
 		lock (_fillGate)
 		{
 			_fillResults[index] = result;
@@ -701,7 +725,7 @@ public sealed class McpConnection : IAsyncDisposable
 				_directReady.TrySetResult();
 			}
 
-			(states, errors) = ApplyInOrder();
+			(states, errors, toolsChanged) = ApplyInOrder();
 			if (states is { Count: > 0 })
 			{
 				_states.AddRange(states);
@@ -713,7 +737,7 @@ public sealed class McpConnection : IAsyncDisposable
 			}
 		}
 
-		if (result is not null)
+		if (result is not null && toolsChanged)
 		{
 			ToolsChanged?.Invoke(this);
 		}
@@ -724,11 +748,11 @@ public sealed class McpConnection : IAsyncDisposable
 		lock (_fillGate)
 		{
 			// 取消或异常会让结果停在不连续的下标上；收尾时按顺序补摊，否则它们的传输不会被释放。
-			var (states, errors) = ApplyInOrder();
+			var (states, errors, _) = ApplyInOrder();
 			while (_fillResults.Count > 0)
 			{
 				_nextFillIndex = _fillResults.Keys.Min();
-				var (moreStates, moreErrors) = ApplyInOrder();
+				var (moreStates, moreErrors, _) = ApplyInOrder();
 				states ??= moreStates;
 				errors ??= moreErrors;
 				if (moreStates is { Count: > 0 })
@@ -760,11 +784,12 @@ public sealed class McpConnection : IAsyncDisposable
 	}
 
 	/// 把已经就位的连续前缀摊进列表，保持与配置一致的顺序。
-	/// 返回本次新增的状态与错误；调用方在锁外写入公开列表。
-	private (List<McpServerState>? States, List<string>? Errors) ApplyInOrder()
+	/// 返回本次新增的状态、错误与是否新增了工具或资源服务器；调用方在锁外写入公开列表。
+	private (List<McpServerState>? States, List<string>? Errors, bool ToolsChanged) ApplyInOrder()
 	{
 		List<McpServerState>? states = null;
 		List<string>? errors = null;
+		var toolsChanged = false;
 		while (_fillResults.TryGetValue(_nextFillIndex, out var result))
 		{
 			_fillResults.Remove(_nextFillIndex);
@@ -780,10 +805,15 @@ public sealed class McpConnection : IAsyncDisposable
 			{
 				_servers.Add(entry);
 			}
-			_tools.AddRange(result.Tools);
+			if (result.Tools.Count > 0)
+			{
+				_tools.AddRange(result.Tools);
+				toolsChanged = true;
+			}
 			if (result.ResourceServer is { } resources)
 			{
 				_resourceServers.Add(resources);
+				toolsChanged = true;
 			}
 			if (result.State is { } state)
 			{
@@ -795,7 +825,7 @@ public sealed class McpConnection : IAsyncDisposable
 			}
 		}
 
-		return (states, errors);
+		return (states, errors, toolsChanged);
 	}
 
 	public async Task RefreshToolsAsync(CancellationToken cancellationToken = default)

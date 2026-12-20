@@ -35,7 +35,8 @@ public sealed class CliEnvironment
 		Model model,
 		IReadOnlyList<AgentTool> tools,
 		IReadOnlyDictionary<string, string> providerApiKeys,
-		bool projectTrusted)
+		bool projectTrusted,
+		bool toolSearchExplicitlyDisabled = false)
 	{
 		Registry = registry;
 		Gateway = gateway;
@@ -46,7 +47,11 @@ public sealed class CliEnvironment
 		Tools = tools;
 		ProviderApiKeys = providerApiKeys;
 		ProjectTrusted = projectTrusted;
+		ToolSearchExplicitlyDisabled = toolSearchExplicitlyDisabled;
 	}
+
+	/// 用户配置里是否显式关掉了 tool_search；显式关闭优先于 MCP/扩展的 deferred 自动启用。
+	internal bool ToolSearchExplicitlyDisabled { get; }
 
 	/// 项目是否受信任。为 false 时不合并项目设置、不连接项目 MCP，也不加载项目技能与提示词模板。
 	/// 一次启动只解析一次，会话构造与 MCP 连接共用同一个决策。
@@ -140,12 +145,23 @@ public sealed class CliEnvironment
 	public static bool SupportsProviderApi(string api) => ProviderApiSet.Contains(api);
 
 	public static (CliEnvironment? Environment, string? Error) Create(CliArguments arguments, string cwd) =>
-		Create(arguments, cwd, handler: null);
+		CreateCore(arguments, cwd, handler: null, defaultToolNames: null);
+
+	/// <summary>Desktop 创建环境：默认集保留 PiDeck 依赖的 <c>todo</c>/<c>ask_question</c>/<c>tool_search</c>。</summary>
+	public static (CliEnvironment? Environment, string? Error) CreateForDesktop(CliArguments arguments, string cwd) =>
+		CreateCore(arguments, cwd, handler: null, CodingAgentSettings.DesktopDefaultToolNames);
 
 	internal static (CliEnvironment? Environment, string? Error) Create(
 		CliArguments arguments,
 		string cwd,
-		HttpMessageHandler? handler)
+		HttpMessageHandler? handler) =>
+		CreateCore(arguments, cwd, handler, defaultToolNames: null);
+
+	private static (CliEnvironment? Environment, string? Error) CreateCore(
+		CliArguments arguments,
+		string cwd,
+		HttpMessageHandler? handler,
+		IReadOnlyList<string>? defaultToolNames)
 	{
 		// 信任决策只看全局 settings.defaultProjectTrust，项目设置不能自我授权。
 		// 不受信时不合并项目设置，避免一个未受信项目通过 .pi/settings.json 影响行为。
@@ -199,9 +215,10 @@ public sealed class CliEnvironment
 			return (null, modelError ?? "No usable model found.");
 		}
 
-		var tools = ResolveTools(arguments, cwd, settings);
+		var tools = ResolveTools(arguments, cwd, settings, defaultToolNames);
+		var toolSearchExplicitlyDisabled = IsToolSearchExplicitlyDisabled(arguments, settings, defaultToolNames);
 		var environment = new CliEnvironment(
-			registry, gateway, images, classifiers, settings, model, tools, customModels.ApiKeys, projectTrusted)
+			registry, gateway, images, classifiers, settings, model, tools, customModels.ApiKeys, projectTrusted, toolSearchExplicitlyDisabled)
 		{
 			Warnings =
 			[
@@ -587,10 +604,15 @@ public sealed class CliEnvironment
 		ResolveTools(arguments, cwd, new CodingAgentSettings());
 
 	/// 与 pi 相同的三态语义：默认集来自 <c>settings.defaultTools</c>（未配置时用
-	/// <see cref="CodingAgentSettings.DefaultToolNames"/>）；<c>--tools</c> 的纯名字列表整体替换默认集，
-	/// 只含 <c>+</c>/<c>-</c> 时在默认集上增删；<c>--exclude-tools</c> 最后应用并支持通配。
-	/// 模式永远针对**完整**内置目录展开，因此默认关闭的 <c>grep</c>/<c>find</c>/<c>ls</c> 仍可显式选中。
-	public static IReadOnlyList<AgentTool> ResolveTools(CliArguments arguments, string cwd, CodingAgentSettings settings)
+	/// <paramref name="defaultToolNames"/>，省略即 <see cref="CodingAgentSettings.DefaultToolNames"/>）；
+	/// <c>--tools</c> 的纯名字列表整体替换默认集，只含 <c>+</c>/<c>-</c> 时在默认集上增删；
+	/// <c>--exclude-tools</c> 最后应用并支持通配。模式永远针对**完整**内置目录展开，
+	/// 因此默认关闭的 <c>grep</c>/<c>find</c>/<c>ls</c> 仍可显式选中。
+	public static IReadOnlyList<AgentTool> ResolveTools(
+		CliArguments arguments,
+		string cwd,
+		CodingAgentSettings settings,
+		IReadOnlyList<string>? defaultToolNames = null)
 	{
 		if (arguments.NoTools)
 		{
@@ -616,16 +638,46 @@ public sealed class CliEnvironment
 			return [];
 		}
 
-		// 默认集：settings.defaultTools 的纯名字整体替换 pi 默认集，只有 +/- 时在默认集上增删。
+		// 默认集：settings.defaultTools 的纯名字整体替换 base 默认集，只有 +/- 时在 base 上增删。
 		// 显式空列表是「禁用全部内置工具」，不能退回默认集（与 pi 的 resolveDefaultTools 一致）。
-		var defaults = settings.DefaultToolsConfigured ? settings.DefaultTools : CodingAgentSettings.DefaultToolNames;
-		var tools = settings.DefaultToolsConfigured && defaults.Count == 0
-			? new List<AgentTool>()
-			: ApplyToolEntries(
-				[.. catalog.Where(tool => CodingAgentSettings.DefaultToolNames.Contains(tool.Name, StringComparer.Ordinal))],
-				catalog,
-				defaults,
-				allowPatterns: false);
+		var baseDefaults = defaultToolNames ?? CodingAgentSettings.DefaultToolNames;
+		var baseSet = ToolNameSet(defaultToolNames);
+		var defaults = settings.DefaultToolsConfigured ? settings.DefaultTools : baseDefaults;
+		List<AgentTool> tools;
+		if (settings.DefaultToolsConfigured && defaults.Count == 0)
+		{
+			tools = [];
+		}
+		else
+		{
+			// 纯名字会整体替换基集；既然最终用不到基集，就不先按 baseSet 过滤一遍目录。
+			var hasPlain = false;
+			for (var index = 0; index < defaults.Count; index++)
+			{
+				var entry = defaults[index];
+				if (entry.Length == 0 || (entry[0] != '+' && entry[0] != '-'))
+				{
+					hasPlain = true;
+					break;
+				}
+			}
+
+			List<AgentTool> baseTools;
+			if (hasPlain)
+			{
+				baseTools = [];
+			}
+			else
+			{
+				baseTools = [with(capacity: catalog.Count)];
+				foreach (var tool in catalog)
+				{
+					if (baseSet.Contains(tool.Name)) baseTools.Add(tool);
+				}
+			}
+
+			tools = ApplyToolEntries(baseTools, catalog, defaults, allowPatterns: false);
+		}
 
 		if (arguments.Tools.Count > 0)
 		{
@@ -634,11 +686,135 @@ public sealed class CliEnvironment
 
 		if (arguments.ExcludeTools.Count > 0)
 		{
-			var excluded = new HashSet<string>(ExpandPatterns(arguments.ExcludeTools, catalog), StringComparer.Ordinal);
-			tools = [.. tools.Where(tool => !excluded.Contains(tool.Name))];
+			HashSet<string> excluded = [with(StringComparer.Ordinal), .. ExpandPatterns(arguments.ExcludeTools, catalog)];
+			var kept = 0;
+			for (var index = 0; index < tools.Count; index++)
+			{
+				var tool = tools[index];
+				if (!excluded.Contains(tool.Name)) tools[kept++] = tool;
+			}
+
+			if (kept < tools.Count) tools.RemoveRange(kept, tools.Count - kept);
 		}
 
 		return tools;
+	}
+
+	private static bool IsToolSearchExplicitlyDisabled(
+		CliArguments arguments,
+		CodingAgentSettings settings,
+		IReadOnlyList<string>? defaultToolNames)
+	{
+		if (arguments.NoTools || arguments.NoBuiltinTools ||
+			!settings.IsBuiltinExtensionEnabled(ExtensionRules.ToolSearchBuiltin))
+		{
+			return true;
+		}
+
+		var baseDefaults = defaultToolNames ?? CodingAgentSettings.DefaultToolNames;
+		var state = false;
+		foreach (var name in baseDefaults)
+		{
+			if (string.Equals(name, ToolSearchTool.Name, StringComparison.Ordinal)) state = true;
+		}
+
+		var touched = false;
+		if (settings.DefaultToolsConfigured)
+		{
+			var defaults = settings.DefaultTools;
+			if (defaults.Count == 0) return true;
+
+			var hasPlain = false;
+			for (var index = 0; index < defaults.Count; index++)
+			{
+				var entry = defaults[index];
+				if (entry.Length > 0 && (entry[0] == '+' || entry[0] == '-')) continue;
+				if (!hasPlain)
+				{
+					hasPlain = true;
+					touched = true;
+					state = false;
+				}
+
+				if (string.Equals(entry, ToolSearchTool.Name, StringComparison.Ordinal)) state = true;
+			}
+
+			for (var index = 0; index < defaults.Count; index++)
+			{
+				var entry = defaults[index];
+				if (entry.Length < 2 || string.Equals(entry[1..], ToolSearchTool.Name, StringComparison.Ordinal) == false) continue;
+				if (entry[0] == '+')
+				{
+					state = true;
+					touched = true;
+				}
+				else if (entry[0] == '-')
+				{
+					state = false;
+					touched = true;
+				}
+			}
+		}
+
+		if (arguments.Tools.Count > 0)
+		{
+			var hasPlain = false;
+			for (var index = 0; index < arguments.Tools.Count; index++)
+			{
+				var entry = arguments.Tools[index];
+				if (entry.Length > 0 && (entry[0] == '+' || entry[0] == '-')) continue;
+				if (!hasPlain)
+				{
+					hasPlain = true;
+					touched = true;
+					state = false;
+				}
+
+				if (MatchesName(entry, ToolSearchTool.Name)) state = true;
+			}
+
+			for (var index = 0; index < arguments.Tools.Count; index++)
+			{
+				var entry = arguments.Tools[index];
+				if (entry.Length < 2 || string.Equals(entry[1..], ToolSearchTool.Name, StringComparison.Ordinal) == false) continue;
+				if (entry[0] == '+')
+				{
+					state = true;
+					touched = true;
+				}
+				else if (entry[0] == '-')
+				{
+					state = false;
+					touched = true;
+				}
+			}
+		}
+
+		foreach (var pattern in arguments.ExcludeTools)
+		{
+			if (!MatchesName(pattern, ToolSearchTool.Name)) continue;
+			state = false;
+			touched = true;
+			break;
+		}
+
+		return touched && !state;
+	}
+
+	private static IReadOnlySet<string> ToolNameSet(IReadOnlyList<string>? defaultToolNames)
+	{
+		if (defaultToolNames is null || ReferenceEquals(defaultToolNames, CodingAgentSettings.DefaultToolNames))
+		{
+			return CodingAgentSettings.DefaultToolNameSet;
+		}
+
+		if (ReferenceEquals(defaultToolNames, CodingAgentSettings.DesktopDefaultToolNames))
+		{
+			return CodingAgentSettings.DesktopDefaultToolNameSet;
+		}
+
+		HashSet<string> set = [with(StringComparer.Ordinal), .. defaultToolNames];
+		return set;
 	}
 
 	/// 按 <c>+name</c> / <c>-name</c> / 纯名字三态调整工具集。纯名字出现即整体替换
@@ -649,32 +825,72 @@ public sealed class CliEnvironment
 		IReadOnlyList<string> entries,
 		bool allowPatterns)
 	{
-		var adjustments = entries.Where(static entry => entry.StartsWith('+') || entry.StartsWith('-')).ToList();
-		var replacements = entries.Where(static entry => !entry.StartsWith('+') && !entry.StartsWith('-')).ToList();
-		var selected = new List<AgentTool>(baseTools);
-
-		if (replacements.Count > 0)
+		List<string>? adjustments = null;
+		List<string>? replacements = null;
+		for (var index = 0; index < entries.Count; index++)
 		{
-			var allow = new HashSet<string>(
-				allowPatterns ? ExpandPatterns(replacements, catalog) : replacements,
-				StringComparer.Ordinal);
-			selected = [.. catalog.Where(tool => allow.Contains(tool.Name))];
-		}
-
-		foreach (var adjustment in adjustments)
-		{
-			var name = adjustment[1..];
-			if (adjustment[0] == '+')
+			var entry = entries[index];
+			if (entry.Length > 0 && (entry[0] == '+' || entry[0] == '-'))
 			{
-				if (catalog.FirstOrDefault(tool => tool.Name == name) is { } tool &&
-					selected.All(existing => existing.Name != name))
-				{
-					selected.Add(tool);
-				}
+				(adjustments ??= [with(capacity: entries.Count)]).Add(entry);
 			}
 			else
 			{
-				selected.RemoveAll(tool => tool.Name == name);
+				(replacements ??= [with(capacity: entries.Count)]).Add(entry);
+			}
+		}
+
+		List<AgentTool> selected;
+		if (replacements is { Count: > 0 })
+		{
+			HashSet<string> allow = allowPatterns
+				? [with(StringComparer.Ordinal), .. ExpandPatterns(replacements, catalog)]
+				: [with(StringComparer.Ordinal), .. replacements];
+			selected = [with(capacity: catalog.Count)];
+			foreach (var tool in catalog)
+			{
+				if (allow.Contains(tool.Name)) selected.Add(tool);
+			}
+		}
+		else
+		{
+			selected = new List<AgentTool>(baseTools);
+		}
+
+		if (adjustments is not null)
+		{
+			foreach (var adjustment in adjustments)
+			{
+				var name = adjustment[1..];
+				if (adjustment[0] == '+')
+				{
+					var exists = false;
+					for (var index = 0; index < selected.Count; index++)
+					{
+						if (string.Equals(selected[index].Name, name, StringComparison.Ordinal))
+						{
+							exists = true;
+							break;
+						}
+					}
+
+					if (exists) continue;
+					foreach (var tool in catalog)
+					{
+						if (string.Equals(tool.Name, name, StringComparison.Ordinal))
+						{
+							selected.Add(tool);
+							break;
+						}
+					}
+				}
+				else
+				{
+					for (var index = selected.Count - 1; index >= 0; index--)
+					{
+						if (string.Equals(selected[index].Name, name, StringComparison.Ordinal)) selected.RemoveAt(index);
+					}
+				}
 			}
 		}
 
@@ -685,6 +901,7 @@ public sealed class CliEnvironment
 	/// 新会话（没有会话记录）的候选模型：仅当既没有显式 <c>--model</c>、也没有配置
 	/// <c>settings.defaultModel</c> 时才会用到（桌面传「上次真正用过的模型」，对齐 PiDeck 的 lastUsedModel）。
 	/// </param>
+	/// <param name="preferredThinkingLevel">新会话（没有会话记录）的候选思考级别；显式 <c>--thinking</c> 与会话已有记录优先。</param>
 	public CodingAgentSession CreateSession(
 		CliArguments arguments,
 		string cwd,
@@ -703,7 +920,8 @@ public sealed class CliEnvironment
 		ISessionWorktreeHost? worktreeHost = null,
 		string sessionStartReason = "startup",
 		string? previousSessionFile = null,
-		bool initialPlanMode = false)
+		bool initialPlanMode = false,
+		string? preferredThinkingLevel = null)
 	{
 		var manager = session ?? ResolveSession(arguments, cwd, Settings.SessionDir);
 
@@ -717,6 +935,14 @@ public sealed class CliEnvironment
 			&& preferredModel is { } remembered)
 		{
 			initialModel = remembered;
+		}
+
+		var thinkingLevel = arguments.ThinkingLevel;
+		if (manager.Entries.Count == 0
+			&& thinkingLevel is null
+			&& preferredThinkingLevel is { Length: > 0 } preferredThinking)
+		{
+			thinkingLevel = preferredThinking;
 		}
 
 		// 环境启动时已解析好的决策；若本次调用显式带 --approve/--no-approve 则以它为准。
@@ -787,7 +1013,7 @@ public sealed class CliEnvironment
 			Classifiers = Classifiers,
 			// null 表示「沿用会话里记录的级别」，恢复会话时因此能记住上次的选择；
 			// 每模型默认值与全局默认值由会话层解析。
-			ThinkingLevel = arguments.ThinkingLevel,
+			ThinkingLevel = thinkingLevel,
 			// 工具组装由环境负责：内置工具（按参数过滤）加上 MCP 工具。
 			Tools = ComposeTools(arguments, extraTools),
 			Session = manager,
@@ -822,6 +1048,7 @@ public sealed class CliEnvironment
 			// 关联子会话继承父会话的只读边界：计划模式下开出的会话也不能改工作区。
 			InitialPlanMode = initialPlanMode,
 			ProjectTrusted = projectTrusted,
+			ToolSearchExplicitlyDisabled = ToolSearchExplicitlyDisabled,
 		});
 	}
 
@@ -938,6 +1165,7 @@ public sealed class CliEnvironment
 			Agents = catalog,
 			UiHost = uiHost,
 			ProjectTrusted = projectTrusted,
+			ToolSearchExplicitlyDisabled = ToolSearchExplicitlyDisabled,
 		});
 		childSession = child;
 		return child;

@@ -78,10 +78,10 @@ internal static class ConfigurationTools
 
 	public static IReadOnlyList<string> Resolve(IReadOnlyList<string>? entries)
 	{
-		if (entries is null) return [.. CodingAgentSettings.DefaultToolNames];
+		if (entries is null) return [.. CodingAgentSettings.DesktopDefaultToolNames];
 		// 出现纯名字即整体替换默认集；显式空列表解析为空选择。
 		var plain = entries.Where(static entry => !IsModifier(entry)).ToList();
-		List<string> tools = plain.Count > 0 || entries.Count == 0 ? plain : [.. CodingAgentSettings.DefaultToolNames];
+		List<string> tools = plain.Count > 0 || entries.Count == 0 ? plain : [.. CodingAgentSettings.DesktopDefaultToolNames];
 		foreach (var entry in entries)
 		{
 			if (!IsModifier(entry) || entry.Length < 2) continue;

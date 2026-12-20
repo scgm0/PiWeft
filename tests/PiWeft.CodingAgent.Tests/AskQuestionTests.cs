@@ -50,6 +50,8 @@ public class AskQuestionTests : IDisposable
 			Persist = false,
 			Skills = [],
 			PromptTemplates = [],
+			// 默认集已与 pi 对齐为 4 个基础工具；ask_question 要显式挂上。
+			Tools = [.. BuiltinTools.Tools(_root)],
 			UiHost = host,
 		});
 

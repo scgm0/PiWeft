@@ -255,7 +255,7 @@ public static class Program
 		Console.WriteLine($"  {Strings.SelfCheckCwd}: {cwd}");
 		Console.WriteLine($"  {Strings.SelfCheckAgentDir}: {PiWeft.CodingAgent.Session.SessionPaths.GetAgentDir()}");
 
-		var (environment, error) = PiWeft.Cli.CliEnvironment.Create(
+		var (environment, error) = PiWeft.Cli.CliEnvironment.CreateForDesktop(
 			PiWeft.Cli.CliArguments.Parse(["--mode", "text"]).Arguments!,
 			cwd);
 

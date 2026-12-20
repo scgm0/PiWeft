@@ -11,13 +11,13 @@ public sealed class ConfigurationToolsTests
 	[Fact]
 	public void ResolveFollowsTheRuntimeToolSemantics()
 	{
-		Assert.Equal(CodingAgentSettings.DefaultToolNames, ConfigurationTools.Resolve(null));
+		Assert.Equal(CodingAgentSettings.DesktopDefaultToolNames, ConfigurationTools.Resolve(null));
 		Assert.Empty(ConfigurationTools.Resolve([]));
 		Assert.Equal(new[] { "read", "grep" }, ConfigurationTools.Resolve(new[] { "read", "grep" }));
 
 		// 只含增量：在默认集上增删。
-		Assert.Equal(CodingAgentSettings.DefaultToolNames.Append("codemode"), ConfigurationTools.Resolve(new[] { "+codemode" }));
-		Assert.Equal(CodingAgentSettings.DefaultToolNames.Where(name => name != "bash"), ConfigurationTools.Resolve(new[] { "-bash" }));
+		Assert.Equal(CodingAgentSettings.DesktopDefaultToolNames.Append("codemode"), ConfigurationTools.Resolve(new[] { "+codemode" }));
+		Assert.Equal(CodingAgentSettings.DesktopDefaultToolNames.Where(name => name != "bash"), ConfigurationTools.Resolve(new[] { "-bash" }));
 
 		// 纯名字出现即整体替换，其后的增量在该集合上应用。
 		Assert.Equal(new[] { "read", "grep" }, ConfigurationTools.Resolve(new[] { "read", "-bash", "+grep" }));
@@ -46,7 +46,7 @@ public sealed class ConfigurationToolsTests
 	public void ToolSearchIsAToggleableDefaultTool()
 	{
 		// tool_search 在默认集里：关掉写增量，界面上就是一个能开关的普通工具。
-		Assert.Contains("tool_search", CodingAgentSettings.DefaultToolNames);
+		Assert.Contains("tool_search", CodingAgentSettings.DesktopDefaultToolNames);
 		Assert.Contains("tool_search", ConfigurationTools.Resolve(null));
 
 		var without = ConfigurationTools.SetEnabled(null, null, "tool_search", false);

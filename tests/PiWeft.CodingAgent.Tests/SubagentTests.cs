@@ -2456,7 +2456,7 @@ public sealed class SubagentTests : IDisposable
 		Assert.Equal("第一行任务。", run.Label);
 		Assert.Equal("第一行任务。\n第二行细节。", run.Brief);
 		Assert.Equal("test/test-model", run.Model);
-		Assert.Equal("off", run.Thinking);
+		Assert.Equal("medium", run.Thinking);
 		Assert.DoesNotContain("\n", run.Label);
 	}
 

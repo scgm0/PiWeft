@@ -238,8 +238,8 @@ public class RealPromptFidelityTests
 			return;
 		}
 
-		// 默认工具集与 pi 一致（read/bash/edit/write + 原生 todo/ask_question）；
-		// grep/find/ls/powershell 在目录里但不默认声明，因此不参与逐行比对。
+		// 默认工具集与 pi 一致（read/bash/edit/write）；
+		// grep/find/ls/powershell 与其余工具在目录里但不默认声明，因此不参与逐行比对。
 		var defaults = new HashSet<string>(
 			PiWeft.CodingAgent.Settings.CodingAgentSettings.DefaultToolNames, StringComparer.Ordinal);
 		var generated = SystemPrompt.Build(new SystemPromptOptions

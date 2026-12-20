@@ -181,6 +181,7 @@ public class McpResourceAndPromptTests : IAsyncLifetime
 
 		await using var _ = connection;
 
+		Assert.True(connection.HasResourceServers);
 		var provider = Assert.Single(connection.ResourceServers);
 		Assert.Equal("fixture", provider.ConfiguredName);
 		Assert.True(provider.Capabilities.HasResources);

@@ -558,6 +558,50 @@ public sealed class ExtensionHostTests : IDisposable
 	}
 
 	[Fact]
+	public void DeferredExtensionToolAutoEnablesToolSearch()
+	{
+		var extension = Path.Combine(_root, "deferred.js");
+		File.WriteAllText(extension, """
+			module.exports = function (pi) {
+				pi.registerTool({
+					name: "remote_lookup",
+					description: "lookup remote",
+					exposure: "deferred",
+					execute: function () { return "ok"; },
+				});
+			};
+			""");
+
+		Environment.SetEnvironmentVariable("PI_CODING_AGENT_DIR", _agentDir);
+		try
+		{
+			using var session = new CodingAgentSession(new CodingAgentSessionOptions
+			{
+				Cwd = _cwd,
+				Model = ScriptedSessions.Model(),
+				StreamFn = new ScriptedStreamFn().Invoke,
+				Session = SessionManager.InMemory(_cwd),
+				Persist = false,
+				Skills = [],
+				PromptTemplates = [],
+				ExtensionPaths = [extension],
+				DiscoverExtensions = false,
+			});
+
+			// 扩展在构造后期才并表；默认集不再带 tool_search，合并后必须补上。
+			Assert.Contains(session.Tools, static tool => tool.Name == "tool_search");
+			Assert.Contains(session.DeclaredTools, static tool => tool.Name == "tool_search");
+
+			session.ReloadResources();
+			Assert.Contains(session.Tools, static tool => tool.Name == "tool_search");
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("PI_CODING_AGENT_DIR", null);
+		}
+	}
+
+	[Fact]
 	public async Task ToolReturningAStringIsAccepted()
 	{
 		using var host = new ExtensionHost();

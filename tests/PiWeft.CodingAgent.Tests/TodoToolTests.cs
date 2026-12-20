@@ -33,6 +33,8 @@ public class TodoToolTests : IDisposable
 			Session = manager ?? SessionManager.Create(_root, Path.Combine(_root, "sessions")),
 			Skills = [],
 			PromptTemplates = [],
+			// 默认集已与 pi 对齐为 4 个基础工具；todo 要显式挂上。
+			Tools = [.. BuiltinTools.Tools(_root)],
 		});
 
 	private static AgentTool Todo(CodingAgentSession session) =>

@@ -14,8 +14,8 @@ public static class BuiltinTools
 		Func<PiWeft.Ai.Model?>? model = null,
 		Func<bool>? autoResizeImages = null) =>
 	[
-		// tool_search 与 pi 的 builtin:tool-search 同义：MCP 工具默认是 codemode exposure，
-		// 没有它就只能靠 codemode 发现。默认启用，可像其它工具一样用 defaultTools 关掉。
+		// tool_search 与 pi 的 builtin:tool-search 同义：CLI 默认不启用，
+		// 有 deferred 暴露的工具时按需补进声明；显式 -tool_search 或 defaultTools 不会自动补回。
 		ToolSearchTool.CreatePlaceholder(),
 
 		new BuiltinTool(

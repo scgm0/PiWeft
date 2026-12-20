@@ -6,6 +6,7 @@ using PiWeft.Ai;
 using PiWeft.CodingAgent.Prompts;
 using PiWeft.CodingAgent.Resources;
 using PiWeft.CodingAgent.Security;
+using PiWeft.CodingAgent.Settings;
 using Xunit;
 using static PiWeft.Desktop.Tests.VisualTree;
 
@@ -216,6 +217,19 @@ public sealed class WelcomeSurfaceTests
 		Assert.True(UserReferenceRichText.TryHandleKey(surface.Input, new KeyEventArgs(Key.Backspace, 0)));
 		Assert.DoesNotContain("src/App.cs", surface.Input.Text);
 		Assert.Equal(1, UserReferenceRichText.Count(surface.Input.Text));
+	}
+
+	[Fact]
+	public void WelcomeDefaultThinkingFollowsPiMedium()
+	{
+		var model = new Model { Id = "m", Provider = "p", Reasoning = true };
+		Assert.Equal(ThinkingLevels.Medium, MainWindow.ResolveInitialThinkingLevel(model, new CodingAgentSettings()));
+		Assert.Equal(
+			ThinkingLevels.High,
+			MainWindow.ResolveInitialThinkingLevel(model, new CodingAgentSettings { DefaultThinkingLevel = ThinkingLevels.High }));
+		Assert.Equal(
+			ThinkingLevels.Off,
+			MainWindow.ResolveInitialThinkingLevel(model with { Reasoning = false }, new CodingAgentSettings()));
 	}
 
 	[Fact]

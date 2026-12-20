@@ -669,7 +669,7 @@ public sealed partial class MainWindow : Window
 		var prefetch = prefetchPath is null ? null : Task.Run(() => _catalog.Open(prefetchPath, _cwd));
 		try
 		{
-			var (created, error) = await Task.Run(() => CliEnvironment.Create(_arguments, _cwd)).ConfigureAwait(true);
+			var (created, error) = await Task.Run(() => CliEnvironment.CreateForDesktop(_arguments, _cwd)).ConfigureAwait(true);
 			environment = created;
 			startupError = error;
 
@@ -3570,7 +3570,7 @@ public sealed partial class MainWindow : Window
 	{
 		try
 		{
-			var (environment, error) = CliEnvironment.Create(_arguments, _cwd);
+			var (environment, error) = CliEnvironment.CreateForDesktop(_arguments, _cwd);
 			if (environment is null) { _banner.Text(error ?? Strings.ConfigFailed); return; }
 			_environment = environment;
 			_environments.Clear();
@@ -3687,7 +3687,7 @@ public sealed partial class MainWindow : Window
 		if (file == ConfigFile.Mcp) { _banner.Text(Strings.ConfigMcpRestart); return; }
 		try
 		{
-			var (environment, error) = CliEnvironment.Create(_arguments, _cwd);
+			var (environment, error) = CliEnvironment.CreateForDesktop(_arguments, _cwd);
 			if (environment is null) { _banner.Text(error ?? Strings.ConfigFailed); return; }
 			_environment = environment;
 			_environments.Clear();
@@ -4372,6 +4372,7 @@ public sealed partial class MainWindow : Window
 				Diagnostics.Record("mcp.connect", mcpWatch, $"servers={connection.Servers.Count}, errors={connection.Errors.Count}");
 			}
 
+			// 工具定义跨刷新复用，避免每次 tools/list_changed 都重新克隆参数 schema。
 			var resourceTools = McpResourceTools.Create(() => connection.ResourceServers);
 
 			Dispatch(() =>
@@ -4382,11 +4383,12 @@ public sealed partial class MainWindow : Window
 				// 服务器在运行中添加/移除工具时，同步到已打开的会话。
 				connection.ToolsChanged += changed =>
 				{
-					var tools = ToolSetFor(changed);
+					var tools = ToolSetFor(changed, resourceTools);
 					Dispatch(() =>
 					{
 						_mcpTools = tools;
-						foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpToolsFor(tab.Session.Cwd).Count > 0))
+						// 新连接可能一个工具也没有：也要进循环，把上一次连接留下的旧 MCP 工具摘掉。
+						foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpBuiltinEnabled && IsWithinWorkspace(_cwd, tab.Session.Cwd)))
 						{
 							tab.Session.SetTools([.. WithoutMcp(tab.Session.Tools), .. tools]);
 							ApplyPendingNamespaces(tab.Session);
@@ -4396,9 +4398,9 @@ public sealed partial class MainWindow : Window
 					});
 				};
 
-				_mcpTools = [.. connection.Tools, .. resourceTools];
+				_mcpTools = ToolSetFor(connection, resourceTools);
 
-				foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpToolsFor(tab.Session.Cwd).Count > 0))
+				foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpBuiltinEnabled && IsWithinWorkspace(_cwd, tab.Session.Cwd)))
 				{
 					tab.Session.SetTools([.. WithoutMcp(tab.Session.Tools), .. _mcpTools]);
 					ApplyPendingNamespaces(tab.Session);
@@ -4459,8 +4461,8 @@ public sealed partial class MainWindow : Window
 		}
 	}
 
-	private static IReadOnlyList<AgentTool> ToolSetFor(McpConnection connection) =>
-		[.. connection.Tools, .. McpResourceTools.Create(() => connection.ResourceServers)];
+	private static IReadOnlyList<AgentTool> ToolSetFor(McpConnection connection, IReadOnlyList<AgentTool> resourceTools) =>
+		connection.SnapshotTools(resourceTools);
 
 	private static IReadOnlyList<AgentTool> WithoutMcp(IReadOnlyList<AgentTool> tools) =>
 		[.. tools.Where(tool => !tool.Name.StartsWith("mcp__", StringComparison.Ordinal) && !McpResourceTools.IsResourceTool(tool.Name))];
@@ -4491,7 +4493,7 @@ public sealed partial class MainWindow : Window
 			return cached;
 		}
 
-		var (environment, error) = CliEnvironment.Create(_arguments, key);
+		var (environment, error) = CliEnvironment.CreateForDesktop(_arguments, key);
 		if (environment is null)
 		{
 			if (_environment is null)

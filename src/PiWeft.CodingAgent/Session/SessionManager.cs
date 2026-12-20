@@ -1761,6 +1761,7 @@ public sealed partial class SessionManager
 		using var scope = _stateGate.EnterScope();
 		(string Provider, string ModelId)? model = null;
 		var thinkingLevel = ThinkingLevels.Off;
+		var thinkingLevelRecorded = false;
 
 		foreach (var entry in GetBranch())
 		{
@@ -1771,6 +1772,7 @@ public sealed partial class SessionManager
 					break;
 				case ThinkingLevelChangeEntry thinking:
 					thinkingLevel = thinking.ThinkingLevel;
+					thinkingLevelRecorded = true;
 					break;
 			}
 		}
@@ -1779,6 +1781,7 @@ public sealed partial class SessionManager
 		{
 			Messages = BuildProjectedMessages(),
 			ThinkingLevel = thinkingLevel,
+			ThinkingLevelRecorded = thinkingLevelRecorded,
 			Model = model,
 		};
 	}

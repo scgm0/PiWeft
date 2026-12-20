@@ -202,17 +202,17 @@ public sealed partial class MainWindow
 		return remembered ?? _environment.Model;
 	}
 
-	private string InitialThinkingLevel(Model model)
-	{
-		if (_environment is null)
-		{
-			return ThinkingLevels.Off;
-		}
+	private string InitialThinkingLevel(Model model) =>
+		_environment is null
+			? ThinkingLevels.Medium
+			: ResolveInitialThinkingLevel(model, _environment.Settings);
 
-		var settings = _environment.Settings;
+	/// 起始页与新建会话共用 pi 的默认思考级别 medium，再按模型档位收敛。
+	internal static string ResolveInitialThinkingLevel(Model model, CodingAgentSettings settings)
+	{
 		var level = settings.ModelThinkingLevels.GetValueOrDefault($"{model.Provider}/{model.Id}")
 			?? settings.DefaultThinkingLevel
-			?? ThinkingLevels.Off;
+			?? ThinkingLevels.Medium;
 		return ThinkingLevelResolver.Clamp(model, level);
 	}
 

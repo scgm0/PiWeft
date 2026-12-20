@@ -268,6 +268,9 @@ public sealed record SessionContext
 
 	public string ThinkingLevel { get; init; } = ThinkingLevels.Off;
 
+	/// <summary>分支里是否存在 thinking_level_change 记录；false 时 ThinkingLevel 只是默认占位 off。</summary>
+	public bool ThinkingLevelRecorded { get; init; }
+
 	public (string Provider, string ModelId)? Model { get; init; }
 }
 

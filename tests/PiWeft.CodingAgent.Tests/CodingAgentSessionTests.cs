@@ -346,7 +346,83 @@ public class CodingAgentSessionTests : IDisposable
 		// 首条 system 的声明冻结成初始全集；新工具以中段 system 的差量发出。
 		var update = Assert.IsType<SystemMessage>(session.ProjectedMessages[^1]);
 		Assert.Contains(update.ToolsAdded!, static tool => tool.Name == "late_tool");
-		Assert.Equal(7, head.ToolsAdded!.Count);
+		Assert.Equal(4, head.ToolsAdded!.Count);
+	}
+
+	[Fact]
+	public void Constructor_DefaultsThinkingLevelToPiDefault()
+	{
+		// pi 的 defaultThinkingLevel 默认是 medium；会话不能默认关掉推理。
+		using var session = CreateSession(new ScriptedStreamFn());
+		Assert.Equal(ThinkingLevels.Medium, session.ThinkingLevel);
+	}
+
+	[Fact]
+	public void SessionWithoutThinkingRecordUsesSettingsDefaultOrPiDefault()
+	{
+		SessionManager WithMessage()
+		{
+			var manager = SessionManager.InMemory(_root);
+			manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("old") });
+			return manager;
+		}
+
+		using var fallback = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Session = WithMessage(),
+			Skills = [],
+		});
+		Assert.Equal(ThinkingLevels.Medium, fallback.ThinkingLevel);
+
+		using var configured = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Session = WithMessage(),
+			Skills = [],
+			Settings = new CodingAgentSettings { DefaultThinkingLevel = ThinkingLevels.Low },
+		});
+		Assert.Equal(ThinkingLevels.Low, configured.ThinkingLevel);
+	}
+
+	[Fact]
+	public void RecordedThinkingLevelOffWinsOverSettingsDefault()
+	{
+		var manager = SessionManager.InMemory(_root);
+		manager.AppendThinkingLevelChange(ThinkingLevels.Off);
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("old") });
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = new ScriptedStreamFn().Invoke,
+			Session = manager,
+			Skills = [],
+			Settings = new CodingAgentSettings { DefaultThinkingLevel = ThinkingLevels.High },
+		});
+		Assert.Equal(ThinkingLevels.Off, session.ThinkingLevel);
+	}
+
+	[Fact]
+	public void SwitchSessionUsesRecordedOrDefaultThinkingLevel()
+	{
+		using var session = CreateSession(new ScriptedStreamFn());
+
+		var unrecorded = SessionManager.InMemory(_root);
+		unrecorded.AppendMessage(new UserMessage { Content = MessageContent.FromText("old") });
+		session.SwitchSession(unrecorded);
+		Assert.Equal(ThinkingLevels.Medium, session.ThinkingLevel);
+
+		var recorded = SessionManager.InMemory(_root);
+		recorded.AppendThinkingLevelChange(ThinkingLevels.High);
+		recorded.AppendMessage(new UserMessage { Content = MessageContent.FromText("old") });
+		session.SwitchSession(recorded);
+		Assert.Equal(ThinkingLevels.High, session.ThinkingLevel);
 	}
 
 	[Fact]
@@ -366,13 +442,16 @@ public class CodingAgentSessionTests : IDisposable
 			"You are powered by the model test-model (provider: test).",
 			system.Sections["model"]);
 		Assert.NotNull(system.ToolsAdded);
-		// 默认集是 read/bash/edit/write，另加 PiDeck 依赖的原生 todo/ask_question 与 tool_search。
-		// grep/find/ls/powershell/codemode 进目录但不默认启用。
-		Assert.Equal(7, system.ToolsAdded!.Count);
-		Assert.Equal(7, session.Tools.Count);
-		Assert.Contains(session.Tools, static tool => tool.Name == "todo");
-		Assert.Contains(session.Tools, static tool => tool.Name == "ask_question");
-		Assert.Contains(session.Tools, static tool => tool.Name == "tool_search");
+		// 默认集与 pi 一致：只有 read/bash/edit/write。
+		// grep/find/ls/powershell/codemode/tool_search 与 PiDeck 工具进目录但不默认启用。
+		Assert.Equal(4, system.ToolsAdded!.Count);
+		Assert.Equal(4, session.Tools.Count);
+		Assert.Equal(
+			["read", "bash", "edit", "write"],
+			session.Tools.Select(static tool => tool.Name));
+		Assert.DoesNotContain(session.Tools, static tool => tool.Name == "todo");
+		Assert.DoesNotContain(session.Tools, static tool => tool.Name == "ask_question");
+		Assert.DoesNotContain(session.Tools, static tool => tool.Name == "tool_search");
 
 		Assert.DoesNotContain(
 			session.Session.Entries,
@@ -898,7 +977,7 @@ public class CodingAgentSessionTests : IDisposable
 			Tools = withoutSearch,
 		});
 
-		// defaultTools 写 -tool_search 时调用方不传它，会话也不补回来。
+		// defaultTools 写 -tool_search 时调用方不传它；没有 deferred 工具时也不补回来。
 		Assert.DoesNotContain(disabled.Tools, static tool => tool.Name == "tool_search");
 		Assert.DoesNotContain(disabled.DeclaredTools, static tool => tool.Name == "tool_search");
 
@@ -963,6 +1042,50 @@ public class CodingAgentSessionTests : IDisposable
 
 		// deferred 工具需要 tool_search 才能被发现；开关打开时它回到工具集。
 		Assert.Contains("tool_search", enabled.Tools.Select(static tool => tool.Name));
+
+		// 运行中 MCP 刷新加入 deferred 工具时也要自动补上 tool_search（默认集已不含它）。
+		using var refreshed = CreateSession(new ScriptedStreamFn());
+		Assert.DoesNotContain(refreshed.Tools, static tool => tool.Name == "tool_search");
+		refreshed.SetTools([.. refreshed.Tools, deferred]);
+		Assert.Contains(refreshed.Tools, static tool => tool.Name == "tool_search");
+		Assert.Contains(refreshed.DeclaredTools, static tool => tool.Name == "tool_search");
+
+		// deferred 工具消失后，自动补上的 tool_search 也要摘掉。
+		refreshed.SetTools([.. refreshed.Tools.Where(static tool => tool.Name != "mcp__demo__lookup")]);
+		Assert.DoesNotContain(refreshed.Tools, static tool => tool.Name == "tool_search");
+
+		// 用户显式保留的 tool_search 不受清理影响。
+		using var explicitSearch = CreateSessionWithTools(new ScriptedStreamFn(), ["tool_search"]);
+		explicitSearch.SetTools([.. explicitSearch.Tools, deferred]);
+		explicitSearch.SetTools([.. explicitSearch.Tools.Where(static tool => tool.Name != "mcp__demo__lookup")]);
+		Assert.Contains(explicitSearch.Tools, static tool => tool.Name == "tool_search");
+
+		// 显式禁用优先于 deferred 自动启用。
+		using var explicitlyDisabled = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = script.Invoke,
+			Session = SessionManager.Create(_root, SessionsDir),
+			Skills = [],
+			ExtraTools = [deferred],
+			ToolSearchExplicitlyDisabled = true,
+		});
+		Assert.DoesNotContain(explicitlyDisabled.Tools, static tool => tool.Name == "tool_search");
+		Assert.DoesNotContain(explicitlyDisabled.DeclaredTools, static tool => tool.Name == "tool_search");
+
+		// 计划模式下 tool_search 仍要允许声明，否则 deferred 的只读工具无法被发现。
+		using var planned = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = script.Invoke,
+			Session = SessionManager.Create(_root, SessionsDir),
+			Skills = [],
+			ExtraTools = [deferred],
+		});
+		planned.SetPlanMode(true);
+		Assert.Contains(planned.DeclaredTools, static tool => tool.Name == "tool_search");
 	}
 }
 

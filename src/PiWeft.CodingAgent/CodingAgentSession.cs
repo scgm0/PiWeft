@@ -82,7 +82,8 @@ public sealed record CodingAgentSessionOptions
 	public bool RestoreRecordedModel { get; init; }
 
 	/// 思考级别。为 <c>null</c> 时沿用会话记录（恢复会话时就是上次的），没有记录则用
-	/// <see cref="ThinkingLevels.Off"/>。与 pi 一致：显式指定 > 会话记录 > 默认值。
+	/// pi 的默认值 <see cref="ThinkingLevels.Medium"/>（模型不支持时按 pi 的规则收敛）。
+	/// 与 pi 一致：显式指定 > 会话记录 > 默认值。
 	public string? ThinkingLevel { get; init; }
 
 	public IReadOnlyList<AgentTool>? Tools { get; init; }
@@ -94,6 +95,9 @@ public sealed record CodingAgentSessionOptions
 	public bool Persist { get; init; } = true;
 
 	public bool RecordInitialThinkingLevel { get; init; }
+
+	/// 用户显式关掉 tool_search 时，deferred 工具不会自动把它补回来。
+	public bool ToolSearchExplicitlyDisabled { get; init; }
 
 	public CodingAgentSettings Settings { get; init; } = new();
 
@@ -327,6 +331,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		FrozenDictionary<string, IReadOnlyList<string>>.Empty;
 
 	private readonly Lazy<AgentTool>? _toolSearch;
+	private readonly bool _toolSearchExplicitlyDisabled;
+	private bool _autoAddedToolSearch;
 
 	// 会话级的读记录：read 记下文件当时的长度与修改时间，edit/write 在它之后才发现
 	// 文件被外部改过就拒绝覆盖。跨会话不共享，因为别的会话改了同一文件正是要拦的情况。
@@ -533,19 +539,23 @@ public sealed partial class CodingAgentSession : IDisposable
 		List<BuiltinTool> builtins;
 		if (options.Tools is null)
 		{
-			// 与 pi 一致：没显式给工具列表时只启用 read/bash/edit/write（外加原生 todo/ask_question）。
-			// 目录里的 grep/find/ls/powershell/codemode 需要 --tools 或 defaultTools 显式开启。
-			var presets = new HashSet<string>(PiWeft.CodingAgent.Settings.CodingAgentSettings.DefaultToolNames, StringComparer.Ordinal);
-			builtins =
-			[
-				with(capacity: options.ExtraTools.Count + 16),
-				.. defaults.Where(tool => presets.Contains(tool.Tool.Name)),
-				.. options.ExtraTools.Select(static tool => new BuiltinTool(tool, tool.Description, [])),
-			];
+			// 与 pi 一致：没显式给工具列表时只启用 read/bash/edit/write。
+			// 目录里的 grep/find/ls/powershell/codemode/tool_search/todo/ask_question 需要显式开启。
+			var presets = PiWeft.CodingAgent.Settings.CodingAgentSettings.DefaultToolNameSet;
+			builtins = [with(capacity: options.ExtraTools.Count + presets.Count)];
+			foreach (var tool in defaults)
+			{
+				if (presets.Contains(tool.Tool.Name)) builtins.Add(tool);
+			}
+
+			foreach (var tool in options.ExtraTools)
+			{
+				builtins.Add(new BuiltinTool(tool, tool.Description, []));
+			}
 		}
 		else
 		{
-			builtins = new List<BuiltinTool>(options.Tools.Count + options.ExtraTools.Count);
+			builtins = [with(capacity: options.Tools.Count + options.ExtraTools.Count)];
 			foreach (var tool in options.Tools)
 			{
 				builtins.Add(defaultsByName.TryGetValue(tool.Name, out var described)
@@ -568,6 +578,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		// tool_search 与 codemode 一样需要会话上下文：目录里是占位，这里换成绑定实现。
+		_toolSearchExplicitlyDisabled = options.ToolSearchExplicitlyDisabled;
 		_toolSearch = Settings.IsBuiltinExtensionEnabled(ExtensionRules.ToolSearchBuiltin)
 			? new Lazy<AgentTool>(CreateToolSearchTool)
 			: null;
@@ -700,6 +711,10 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			builtins.RemoveAll(static tool => IsContextFoldTool(tool.Tool.Name));
 		}
+
+		// MCP 与扩展的 deferred 工具只能靠 tool_search 发现（pi 的 MCP 扩展会自动激活它）；
+		// 默认集不再带 tool_search，看到 deferred 工具时在这里补回。
+		AppendToolSearchIfDeferred(builtins);
 
 		// 关联会话工具跟宿主能力走，不属于 pi 的内置工具集（与 PiDeck 的扩展工具同义）：
 		// 有宿主时无论 --tools 怎么配置都补齐，避免用户自定义 defaultTools 时关联会话静默消失。
@@ -869,10 +884,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		var requestedThinkingLevel = options.ThinkingLevel
-			?? recorded?.ThinkingLevel
-			?? options.Settings.ModelThinkingLevels.GetValueOrDefault($"{initialModel.Provider}/{initialModel.Id}")
-			?? options.Settings.DefaultThinkingLevel
-			?? ThinkingLevels.Off;
+			?? (recorded?.ThinkingLevelRecorded == true ? recorded.ThinkingLevel : null)
+			?? DefaultThinkingLevel(initialModel);
 
 		_agent = new AgentRuntime(new AgentOptions
 		{
@@ -1877,15 +1890,12 @@ public sealed partial class CodingAgentSession : IDisposable
 		_scanSystems = [];
 		_agent.SetMessages(Session.BuildProjectedMessages());
 
-		// 恢复会话记录的思考级别（模型仍由宿主当前选择决定）。
-		if (Session.Entries.Count > 0)
-		{
-			var recorded = Session.BuildSessionContext().ThinkingLevel;
-			if (recorded is { Length: > 0 })
-			{
-				_agent.SetThinkingLevel(ThinkingLevelResolver.Clamp(_agent.Model, recorded));
-			}
-		}
+		// 恢复会话记录的思考级别；没有记录时回落到 settings / pi 默认，而不是把占位的 off 当显式选择。
+		var context = Session.Entries.Count > 0 ? Session.BuildSessionContext() : null;
+		var restored = context is { ThinkingLevelRecorded: true }
+			? context.ThinkingLevel
+			: DefaultThinkingLevel(_agent.Model);
+		_agent.SetThinkingLevel(ThinkingLevelResolver.Clamp(_agent.Model, restored));
 
 		RestoreModeStateAfterBranchChange();
 		PublishTodoWidget(CurrentTodo());
@@ -3201,7 +3211,21 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 		}
 
+		var baselineHasSearch = ContainsToolNamed(_builtinTools, ToolSearchToolFactory.Name);
+		var hadSearch = ContainsToolNamed(merged, ToolSearchToolFactory.Name);
 		_fullTools = merged;
+		AppendToolSearchIfDeferred(merged);
+		var hasSearch = ContainsToolNamed(merged, ToolSearchToolFactory.Name);
+		if (hasSearch && !hadSearch)
+		{
+			_autoAddedToolSearch = true;
+		}
+		else if (!hasSearch || !baselineHasSearch)
+		{
+			// 没补成或由扩展显式提供时都清掉自动标记，避免以后误删扩展工具。
+			_autoAddedToolSearch = false;
+		}
+
 		_toolSearchIndex = null;
 		_extensionPendingNamespaces =
 		[
@@ -3214,6 +3238,35 @@ public sealed partial class CodingAgentSession : IDisposable
 				Pending = true,
 			}),
 		];
+	}
+
+	/// tool_search 默认关闭；存在 deferred 工具时必须补回，否则模型永远看不到它们。
+	private void AppendToolSearchIfDeferred(List<BuiltinTool> tools)
+	{
+		if (_toolSearch is null || _toolSearchExplicitlyDisabled) return;
+		var hasDeferred = false;
+		var hasToolSearch = false;
+		for (var index = 0; index < tools.Count; index++)
+		{
+			var tool = tools[index].Tool;
+			if (string.Equals(tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal)) hasToolSearch = true;
+			if (string.Equals(tool.Exposure, ToolExposure.Deferred, StringComparison.Ordinal)) hasDeferred = true;
+			if (hasDeferred && hasToolSearch) return;
+		}
+
+		if (!hasDeferred) return;
+		tools.Add(new BuiltinTool(_toolSearch.Value, ToolSearchToolFactory.Snippet, []));
+		_autoAddedToolSearch = true;
+	}
+
+	private static bool ContainsToolNamed(IReadOnlyList<BuiltinTool> tools, string name)
+	{
+		for (var index = 0; index < tools.Count; index++)
+		{
+			if (string.Equals(tools[index].Tool.Name, name, StringComparison.Ordinal)) return true;
+		}
+
+		return false;
 	}
 
 	private IReadOnlyList<CodeModeNamespace> AllPendingNamespaces() =>
@@ -3369,6 +3422,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		Name = ToolSearchName,
 		Label = ToolSearchName,
+		PlanAccess = ToolPlanAccess.Allowed,
 		Description = ToolSearchToolFactory.Description,
 		Parameters = ToolSearchToolFactory.Parameters(),
 		Execute = SearchToolsAsync,
@@ -6477,6 +6531,44 @@ public sealed partial class CodingAgentSession : IDisposable
 		if (_toolSearch is null)
 		{
 			tools = [.. tools.Where(static tool => !string.Equals(tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal))];
+			_autoAddedToolSearch = false;
+		}
+		else
+		{
+			var hasDeferred = false;
+			var hasToolSearch = false;
+			for (var index = 0; index < tools.Count; index++)
+			{
+				var tool = tools[index];
+				if (string.Equals(tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal)) hasToolSearch = true;
+				if (string.Equals(tool.Exposure, ToolExposure.Deferred, StringComparison.Ordinal)) hasDeferred = true;
+				if (hasDeferred && hasToolSearch) break;
+			}
+
+			if (!_toolSearchExplicitlyDisabled && hasDeferred && !hasToolSearch)
+			{
+				// MCP 的 deferred 工具需要 tool_search 才能被发现（pi 的 MCP 扩展会自动激活它）。
+				List<AgentTool> expanded = [with(capacity: tools.Count + 1), .. tools, _toolSearch.Value];
+				tools = expanded;
+				_autoAddedToolSearch = true;
+			}
+			else if (hasToolSearch && !hasDeferred && _autoAddedToolSearch)
+			{
+				// deferred 工具消失（例如 MCP 断开）后，摘掉之前自动补的 tool_search。
+				List<AgentTool> trimmed = [with(capacity: tools.Count - 1)];
+				for (var index = 0; index < tools.Count; index++)
+				{
+					var tool = tools[index];
+					if (!string.Equals(tool.Name, ToolSearchToolFactory.Name, StringComparison.Ordinal)) trimmed.Add(tool);
+				}
+
+				tools = trimmed;
+				_autoAddedToolSearch = false;
+			}
+			else if (!hasToolSearch)
+			{
+				_autoAddedToolSearch = false;
+			}
 		}
 
 		// 折叠工具不进调用方的工具列表，MCP 刷新后要补回来；停用时则剔除。先全部剔除再按当前设置重建，
@@ -6574,6 +6666,11 @@ public sealed partial class CodingAgentSession : IDisposable
 					rebuilt.Add(known.TryGetValue(tool.Name, out var lsDescribed)
 						? lsDescribed with { Tool = SearchTools.Ls(WorkingDirectory) }
 						: new BuiltinTool(tool, tool.Description, []));
+					continue;
+				case ToolSearchToolFactory.Name:
+					rebuilt.Add(known.TryGetValue(tool.Name, out var searchDescribed)
+						? searchDescribed with { Tool = tool }
+						: new BuiltinTool(tool, ToolSearchToolFactory.Snippet, []));
 					continue;
 			}
 
@@ -6680,13 +6777,20 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			_persistedThinkingLevelLoaded = true;
 
-			// 空会话也要走一次 BuildSessionContext：它对空分支返回默认级别（"off"），
-			// 缓存成 null 会让首条消息多写一条 thinking_level_change。
-			_persistedThinkingLevel = Session.BuildSessionContext().ThinkingLevel;
+			// 没有记录时分支返回占位的 off，不能当成用户显式选择；用当前默认值避免首条消息多写一条变化。
+			var context = Session.BuildSessionContext();
+			_persistedThinkingLevel = context.ThinkingLevelRecorded
+				? context.ThinkingLevel
+				: DefaultThinkingLevel(_agent.Model);
 		}
 
 		return _persistedThinkingLevel;
 	}
+
+	private string DefaultThinkingLevel(Model model) =>
+		Settings.ModelThinkingLevels.GetValueOrDefault($"{model.Provider}/{model.Id}")
+		?? Settings.DefaultThinkingLevel
+		?? ThinkingLevels.Medium;
 
 	private sealed class PromptedIds(IReadOnlyList<string?> projected, bool tail = false) : IReadOnlyList<string?>
 	{

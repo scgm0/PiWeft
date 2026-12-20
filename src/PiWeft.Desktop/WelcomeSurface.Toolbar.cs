@@ -66,7 +66,7 @@ internal sealed partial class WelcomeSurface
 
 	private Model? _model;
 
-	private string _thinking = ThinkingLevels.Off;
+	private string _thinking = ThinkingLevels.Medium;
 
 	private int _loadingAttachments;
 

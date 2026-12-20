@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -213,12 +214,22 @@ public sealed record CodingAgentSettings
 
 	public bool DefaultToolsConfigured { get; init; }
 
-	/// 未配置 <c>defaultTools</c> 时的默认工具集，与 pi 一致（<c>read</c>/<c>bash</c>/<c>edit</c>/<c>write</c>），
-	/// 另外保留 PiDeck 依赖的原生 <c>todo</c> 与 <c>ask_question</c>。
-	/// pi 默认关闭的 <c>grep</c>/<c>find</c>/<c>ls</c> 需要 <c>--tools</c> 或 <c>defaultTools</c> 显式开启。
-	/// <c>tool_search</c> 也在默认集：MCP 工具默认是 codemode exposure，没有它就只能靠 codemode
-	/// 发现；关掉它和关掉其它工具一样写 <c>-tool_search</c>。
-	public static readonly string[] DefaultToolNames = ["read", "bash", "edit", "write", "todo", "ask_question", "tool_search"];
+	/// 未配置 <c>defaultTools</c> 时的默认工具集，与 pi 一致（<c>read</c>/<c>bash</c>/<c>edit</c>/<c>write</c>）。
+	/// pi 默认关闭的 <c>grep</c>/<c>find</c>/<c>ls</c>、内置扩展 <c>codemode</c>/<c>tool_search</c>
+	/// 以及 PiDeck 原生 <c>todo</c>/<c>ask_question</c> 需要 <c>--tools</c> 或 <c>defaultTools</c> 显式开启；
+	/// MCP 的 deferred 工具由会话自动打开 <c>tool_search</c>。
+	public static readonly string[] DefaultToolNames = ["read", "bash", "edit", "write"];
+
+	/// <summary>默认工具集的不变集合，避免会话构造时反复建立哈希表。</summary>
+	public static FrozenSet<string> DefaultToolNameSet { get; } = [with(StringComparer.Ordinal), .. DefaultToolNames];
+
+	/// Desktop（PiDeck 兼容界面）的默认工具集：在 pi 默认集上保留界面依赖的
+	/// <c>todo</c>/<c>ask_question</c> 与查找 MCP 工具用的 <c>tool_search</c>。
+	/// CLI 不使用这一个，必须与 pi 的默认工具面保持一致。
+	public static readonly string[] DesktopDefaultToolNames = [.. DefaultToolNames, "todo", "ask_question", "tool_search"];
+
+	/// <summary>Desktop 默认工具集的不变集合。</summary>
+	public static FrozenSet<string> DesktopDefaultToolNameSet { get; } = [with(StringComparer.Ordinal), .. DesktopDefaultToolNames];
 
 	public static string GlobalPath(string? agentDir = null) =>
 		Path.Combine(agentDir ?? SessionPaths.GetAgentDir(), "settings.json");
