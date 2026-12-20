@@ -425,7 +425,7 @@ public sealed class FoldItem
 	}
 }
 
-/// <summary>折叠策略。默认值与 billion-context 的 <c>defaultConfig</c> 一致。</summary>
+/// <summary>折叠策略。参数面来自 billion-context；默认增长门与紧急线按 PiWeft 行为调整。</summary>
 public sealed record FoldConfig
 {
 	public long ModelContextLimit { get; init; }
@@ -446,7 +446,7 @@ public sealed record FoldConfig
 
 	public double GrowthRatio { get; init; } = 0.05;
 
-	public long GrowthFloor { get; init; } = 50_000;
+	public long GrowthFloor { get; init; } = 20_000;
 
 	public long GrowthCap { get; init; } = 50_000;
 
@@ -454,8 +454,10 @@ public sealed record FoldConfig
 
 	public double MinGrowthRatio { get; init; } = 0.45;
 
-	public double EmergencyThresholdPct { get; init; } = 0.95;
+	/// <summary>紧急提醒线；默认低于截断线，保证硬截断前先给模型一次压缩机会。</summary>
+	public double EmergencyThresholdPct { get; init; } = 0.90;
 
+	/// <summary>一级摘要 token 达到增长门的多少倍时，按体积触发二级蒸馏。</summary>
 	public double Tier2GrowthMultiplier { get; init; } = 1.5;
 
 	public int PromotionThreshold { get; init; } = 5;

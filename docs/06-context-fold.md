@@ -119,11 +119,13 @@ stub 只由原文、工具名与引用决定，同一消息每轮字节相同。
 - 上下文达到窗口的 45%；
 - 自上次 nudge（或上次压缩）以来增长超过增长门 token。
 
-增长门按窗口比例夹在 `growthFloor` / `growthCap` 之间，并封顶到窗口的 1/4；32K 窗口默认上限 8000，200K 窗口仍是 50K。有效增长下限不超过增长门本身，小窗口不会因为固定 20K 下限只能等到高压线。
+增长门按窗口比例夹在 `growthFloor` / `growthCap` 之间，并封顶到窗口的 1/4；默认下限 20000、上限 50000、比例 5%，32K 窗口被封顶到 8000，128K/200K 窗口为 20000，1M 窗口才达到 50000 上限。有效增长下限不超过增长门本身，小窗口不会因为固定 20K 下限只能等到高压线。
+
+达到 `maxContextLimitPct`（默认 75%）高压线后不再等增长门，直接按待压缩量最大的层提示；使用高压措辞，和 90% 紧急线、常态效率提示区分。紧急线默认低于截断线，截断在 95% 执行，截断前模型能先收到一次紧急提醒。
 
 折叠视图的 token 计量优先用最后一条可用助手回复的 usage 锚定（重开后的第一轮、提交改了前缀或 CCR/截断在视图里换过文本时退回估算）。nudge 节流、停滞计数与块存活计数变化时写一条轻量 `piweft-context-fold-meta` 条目；重开或切分支后仍保留提示基线，不重复提示。
 
-`contextFold.modelOverrides` 可按 `provider/modelId` 覆盖任意折叠参数；项目层字段覆盖全局层，未填字段沿用基础设置。
+`contextFold.modelOverrides` 可按 `provider/modelId` 覆盖任意折叠参数；项目层字段覆盖全局层，未填字段沿用基础设置。设置页「按模型覆盖」组可编辑这份 JSON，并显示当前模型命中的覆盖项。工具注册（CCR/确定性折叠/块操作）与系统提示词也按当前模型的有效配置构建，切换模型时一起重建。
 
 块 id 可以简写：`5`、`b5`、`b005` 都指向 `b5`（规范编号不补零）。`endId` 超过最高已发号时自动钳到最后一条真实消息，并在回执里说明；`startId` 仍按未知引用拒绝。
 
@@ -150,21 +152,22 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 | `minCompressRange` | 5000 字符 | 一段区间的最小真实字符数，低于它拒折 |
 | `maxSummaryLength` | 20000 字符 | 单条摘要上限 |
 | `minSummaryLength` | 50 字符 | 摘要下限（多区间按合计算） |
-| `growthFloor` / `growthCap` | 50000 / 50000 | 增长门，自适应值夹在两者之间 |
+| `growthFloor` / `growthCap` | 20000 / 50000 | 增长门，自适应值夹在两者之间；两者相等时 `growthRatio` 不起作用 |
+| `tier2GrowthMultiplier` | 1.5 | 一级摘要 token 达到增长门的多少倍时按体积触发二级蒸馏 |
 | `minContextLimitPct` | 0.45 | 进入 nudge 考虑的最低占比 |
 | `maxContextLimitPct` | 0.75 | 高压提醒线 |
-| `emergencyThresholdPct` | 0.95 | 紧急提醒线 |
+| `emergencyThresholdPct` | 0.90 | 紧急提醒线，默认低于截断线 |
 | `truncateThreshold` | 0.95 | 应急截断线 |
 | `preserveAnchorMessages` | 4 | 每条摘要机械追加的用户原话条数上限 |
 | `preserveAnchorTokens` | 960 | 原话锚点的 token 预算，夹在区间体积 1/5 以内 |
 | `auditConstraints` | true | 窄语法约束审计（开关极性翻转、幽灵引用） |
 | `ccrEnabled` | false | 大工具结果换成 `[acp-stored]` 占位符，按引用取回 |
 | `ccrMinToolTokens` | 4000 | 触发占位符的最小工具结果 token 数 |
-| `ccrMaxHeadChars` | 96 | 占位符里保留的单行预览字符数 |
+| `ccrMaxHeadChars` | 96 | 占位符里保留的单行预览字符数，0 表示不保留预览 |
 | `deterministicFoldEnabled` | false | 已消费的大工具结果换成零模型确定性 `[acp-compact]` stub |
 | `deterministicFoldMinToolTokens` | 2000 | 触发确定性 stub 的最小工具结果 token 数 |
 | `promotionThreshold` | 5 | 块存活多少轮后算老世代 |
-| `neverPreserveRecentTools` | 内置名单 | 不占最近区保护名额的大输出工具（留空列表可取消内置例外） |
+| `neverPreserveRecentTools` | 内置名单 | 不占最近区保护名额的大输出工具；内置名单为 decompress、search_context、read、bash、powershell，设置页默认显示这份名单，清空列表取消全部例外 |
 | `preserveRecentTools` | 空 | 从上面的例外名单里减掉的工具名 |
 | `blockOpsEnabled` | false | 启用 `acp_retire` / `acp_restore` / `acp_rewrite` / `acp_pin` / `acp_unpin` / `acp_observe` / `acp_unobserve` / `acp_hide` / `acp_unhide` |
 | `leanPrompts` | false | 启用精简提示词包，压缩规则、系统提示与工具说明换成 lean 版 |
@@ -185,7 +188,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 }
 ```
 
-设置页保存其它设置时不会覆盖这个块。
+设置页保存其它设置时不会覆盖这个块。数字字段在离开输入框或按 Enter 时校验并保存；跨字段约束（摘要上下限、提醒/紧急/截断顺序、增长上下限、二级/三级触发数量）不满足时拒绝保存并提示原因。
 
 ## 与自动压缩的关系
 

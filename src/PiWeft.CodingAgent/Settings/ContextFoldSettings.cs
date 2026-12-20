@@ -1,4 +1,5 @@
 using PiWeft.Ai;
+using PiWeft.CodingAgent.ContextFold;
 
 namespace PiWeft.CodingAgent.Settings;
 
@@ -25,6 +26,9 @@ public sealed record ContextFoldModelOverride
 
 	/// <summary>tier-2 块数量触发 tier-3 凝结。</summary>
 	public int? Tier3Trigger { get; init; }
+
+	/// <summary>一级摘要 token 达到增长门的多少倍时按体积触发二级蒸馏。</summary>
+	public double? Tier2GrowthMultiplier { get; init; }
 
 	/// <summary>最近区保留的消息条数。</summary>
 	public int? PreserveRecentMessages { get; init; }
@@ -103,8 +107,8 @@ public sealed record ContextFoldModelOverride
 }
 
 /// <summary>
-/// 上下文折叠策略，对应 <c>settings.contextFold</c>。默认值与 billion-context 的
-/// <c>defaultConfig</c> 相同；JSON 里只写要改的键。
+/// 上下文折叠策略，对应 <c>settings.contextFold</c>。参数面来自 billion-context，
+/// 默认增长门与紧急线按 PiWeft 行为调整；JSON 里只写要改的键。
 /// </summary>
 public sealed record ContextFoldSettings
 {
@@ -129,6 +133,9 @@ public sealed record ContextFoldSettings
 	/// <summary>tier-2 块数量触发 tier-3 凝结。</summary>
 	public int Tier3Trigger { get; init; } = 2000;
 
+	/// <summary>一级摘要 token 达到增长门的多少倍时按体积触发二级蒸馏。</summary>
+	public double Tier2GrowthMultiplier { get; init; } = 1.5;
+
 	/// <summary>最近区保留的消息条数。</summary>
 	public int PreserveRecentMessages { get; init; } = 3;
 
@@ -145,7 +152,7 @@ public sealed record ContextFoldSettings
 	public int MinSummaryLength { get; init; } = 50;
 
 	/// <summary>增长门下限（token）；自适应值夹在 floor 与 cap 之间。</summary>
-	public long GrowthFloor { get; init; } = 50_000;
+	public long GrowthFloor { get; init; } = 20_000;
 
 	/// <summary>增长门上限（token）。</summary>
 	public long GrowthCap { get; init; } = 50_000;
@@ -165,8 +172,8 @@ public sealed record ContextFoldSettings
 	/// <summary>高压提醒线。</summary>
 	public double MaxContextLimitPct { get; init; } = 0.75;
 
-	/// <summary>紧急提醒线。</summary>
-	public double EmergencyThresholdPct { get; init; } = 0.95;
+	/// <summary>紧急提醒线；默认低于截断线，先提醒再截断。</summary>
+	public double EmergencyThresholdPct { get; init; } = 0.90;
 
 	/// <summary>应急截断线。</summary>
 	public double TruncateThreshold { get; init; } = 0.95;
@@ -204,6 +211,9 @@ public sealed record ContextFoldSettings
 	/// <summary>从内置最近区例外名单里减掉的名字。</summary>
 	public IReadOnlyList<string> PreserveRecentTools { get; init; } = [];
 
+	/// <summary>默认不占最近区保护名额的大输出工具；<see langword="null"/> 时用这份名单。</summary>
+	public static IReadOnlyList<string> DefaultNeverPreserveRecentTools => FoldProtect.NeverPreserveRecentTools;
+
 	/// <summary>按 <c>provider/modelId</c> 覆盖参数。</summary>
 	public IReadOnlyDictionary<string, ContextFoldModelOverride> ModelOverrides { get; init; } =
 		new Dictionary<string, ContextFoldModelOverride>(StringComparer.Ordinal);
@@ -223,6 +233,7 @@ public sealed record ContextFoldSettings
 			LeanPrompts = value.LeanPrompts ?? LeanPrompts,
 			Tier2Trigger = value.Tier2Trigger ?? Tier2Trigger,
 			Tier3Trigger = value.Tier3Trigger ?? Tier3Trigger,
+			Tier2GrowthMultiplier = value.Tier2GrowthMultiplier ?? Tier2GrowthMultiplier,
 			PreserveRecentMessages = value.PreserveRecentMessages ?? PreserveRecentMessages,
 			PreserveRecentTokens = value.PreserveRecentTokens ?? PreserveRecentTokens,
 			MinCompressRange = value.MinCompressRange ?? MinCompressRange,
@@ -258,6 +269,8 @@ public sealed record ContextFoldSettings
 public sealed record ContextFoldFile
 {
 	public bool? TiersEnabled { get; init; }
+
+	public double? Tier2GrowthMultiplier { get; init; }
 
 	public bool? DeterministicFoldEnabled { get; init; }
 
@@ -328,6 +341,8 @@ public sealed record ContextFoldFile
 public sealed record ContextFoldModelOverrideFile
 {
 	public bool? TiersEnabled { get; init; }
+
+	public double? Tier2GrowthMultiplier { get; init; }
 
 	public bool? DeterministicFoldEnabled { get; init; }
 

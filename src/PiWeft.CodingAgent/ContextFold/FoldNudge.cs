@@ -247,6 +247,7 @@ public static class FoldNudge
 		var howTo = config.LeanPrompts ? FoldPrompts.LeanHowToCompress : FoldPrompts.HowToCompressRules;
 		var usage = config.ModelContextLimit > 0 ? tokenCount / (double)config.ModelContextLimit : 0;
 		var isEmergency = usage >= config.EmergencyThresholdPct;
+		var isHighPressure = usage >= config.MaxContextLimitPct;
 		var lines = new List<string>();
 
 		if (nudge.Tier is FoldTier.Tier2 or FoldTier.Tier3)
@@ -255,8 +256,10 @@ public static class FoldNudge
 			var isT2 = tier == FoldTier.Tier2;
 			lines.Add(isEmergency
 				? "[EMERGENCY — TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + "] Context limit reached — distill NOW into a denser summary to reclaim tokens."
-				: "[TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + " TRIGGER]");
-			if (!isEmergency)
+				: isHighPressure
+					? "[HIGH PRESSURE — TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + "] Context usage is high — distill now to reclaim tokens."
+					: "[TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + " TRIGGER]");
+			if (!isEmergency && !isHighPressure)
 			{
 				lines.Insert(0, "This is an efficiency nudge to compress early and keep context lean — not an overflow warning. A separate, stronger alert will appear if the context is actually full.");
 				lines.Insert(1, string.Empty);
@@ -292,6 +295,15 @@ public static class FoldNudge
 		if (isEmergency)
 		{
 			lines.Add("⚠️ Context limit reached — compress now. Prioritize consumed tool outputs.");
+			if (!config.LeanPrompts)
+			{
+				lines.Add(string.Empty);
+				lines.Add(FoldPrompts.CompressPhilosophy);
+			}
+		}
+		else if (isHighPressure)
+		{
+			lines.Add("⚠️ Context pressure is high — compress now. Prioritize consumed tool outputs.");
 			if (!config.LeanPrompts)
 			{
 				lines.Add(string.Empty);

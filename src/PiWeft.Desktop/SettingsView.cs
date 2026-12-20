@@ -611,7 +611,8 @@ public sealed class SettingsView
 					_content.Children(new ContextFoldSection(
 						() => snapshot.AgentDir,
 						() => _saved(ConfigFile.Settings),
-						Toast).View);
+						Toast,
+						() => snapshot.Session?.Model).View);
 					break;
 				case "resources": _content.Children(ResourcesSection()); break;
 				case "session": _content.Children(SessionSection(snapshot.Session)); break;

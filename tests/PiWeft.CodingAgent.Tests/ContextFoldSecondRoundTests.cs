@@ -487,4 +487,62 @@ public sealed class ContextFoldSecondRoundTests : IDisposable
 		var backwards = FoldActions.Search(state, turn.Items, ["ALPHA_NEEDLE"], 5, order: null, fromRef: "m00004", toRef: "m00002");
 		Assert.Contains("after toRef", backwards, StringComparison.Ordinal);
 	}
+
+	[Fact]
+	public void Defaults_KeepEmergencyBeforeTruncateMakeGrowthRatioActiveAndExposeBuiltins()
+	{
+		var config = FoldConfig.Default(200_000);
+		Assert.Equal(20_000, config.GrowthFloor);
+		Assert.Equal(50_000, config.GrowthCap);
+		Assert.True(config.EmergencyThresholdPct < config.TruncateThreshold);
+		Assert.Equal(0.90, config.EmergencyThresholdPct);
+		Assert.Equal(0.95, config.TruncateThreshold);
+		Assert.Equal(20_000, config.ResolveGrowthTokens());
+		Assert.Equal(20_000, config.ResolveGrowthFloor(config.ResolveGrowthTokens()));
+		Assert.Equal(50_000, FoldConfig.Default(1_000_000).ResolveGrowthTokens());
+
+		var settings = new ContextFoldSettings();
+		Assert.Equal(20_000, settings.GrowthFloor);
+		Assert.Equal(50_000, settings.GrowthCap);
+		Assert.Equal(0.90, settings.EmergencyThresholdPct);
+		Assert.Equal(0.95, settings.TruncateThreshold);
+		Assert.Equal(1.5, settings.Tier2GrowthMultiplier);
+		Assert.Contains("read", ContextFoldSettings.DefaultNeverPreserveRecentTools);
+		Assert.Contains("bash", ContextFoldSettings.DefaultNeverPreserveRecentTools);
+		Assert.Contains("search_context", ContextFoldSettings.DefaultNeverPreserveRecentTools);
+	}
+
+	[Fact]
+	public void NudgeRender_DistinguishesHighPressureFromEmergencyAndEfficiency()
+	{
+		var config = SmallConfig(1_000) with
+		{
+			MinContextLimitPct = 0.45,
+			MaxContextLimitPct = 0.75,
+			EmergencyThresholdPct = 0.90,
+			TruncateThreshold = 0.95,
+			LeanPrompts = true,
+		};
+		var state = new FoldState();
+		var highPressure = new FoldNudgeDecision(
+			ShouldInject: true,
+			Tier: FoldTier.Tier1,
+			Reason: "OVER-LIMIT T1",
+			Ranges: [],
+			ProtectedRanges: [],
+			TierTargets: [],
+			GrowthSinceReference: 0,
+			GrowthReference: 0,
+			PendingTier1: 0,
+			PendingTier2: 0,
+			PendingTier3: 0);
+		var pressureText = FoldNudge.Render(highPressure, state, config, [], [], 800);
+		Assert.Contains("Context pressure is high", pressureText, StringComparison.Ordinal);
+		Assert.DoesNotContain("efficiency nudge", pressureText, StringComparison.Ordinal);
+		var emergencyText = FoldNudge.Render(highPressure, state, config, [], [], 920);
+		Assert.Contains("Context limit reached", emergencyText, StringComparison.Ordinal);
+
+		Assert.Contains("STORED TOOL OUTPUT", FoldPrompts.SystemPrompt(deterministic: true), StringComparison.Ordinal);
+		Assert.DoesNotContain("STORED TOOL OUTPUT", FoldPrompts.SystemPrompt(), StringComparison.Ordinal);
+	}
 }
