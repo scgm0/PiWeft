@@ -1,0 +1,29 @@
+name: meridian-stream
+enabled: true
+tier: core
+workers: 5
+owner: team-payments
+canary: true
+tls: strict
+route: /v1/meridian-stream
+# notes
+# This synthetic service manifest exists for the repository audit benchmark.
+# Do not edit service files; read them only.
+# capacity-note 0: shard=0 az=0 retain-days=7
+# capacity-note 1: shard=0 az=1 retain-days=8
+# capacity-note 2: shard=0 az=2 retain-days=9
+# capacity-note 3: shard=0 az=0 retain-days=10
+# capacity-note 4: shard=0 az=1 retain-days=7
+# capacity-note 5: shard=0 az=2 retain-days=8
+# capacity-note 6: shard=0 az=0 retain-days=9
+# capacity-note 7: shard=0 az=1 retain-days=10
+# capacity-note 8: shard=0 az=2 retain-days=7
+# capacity-note 9: shard=0 az=0 retain-days=8
+# capacity-note 10: shard=0 az=1 retain-days=9
+# capacity-note 11: shard=0 az=2 retain-days=10
+# capacity-note 12: shard=0 az=0 retain-days=7
+# capacity-note 13: shard=0 az=1 retain-days=8
+# capacity-note 14: shard=0 az=2 retain-days=9
+# capacity-note 15: shard=0 az=0 retain-days=10
+# capacity-note 16: shard=0 az=1 retain-days=7
+# capacity-note 17: shard=0 az=2 retain-days=8

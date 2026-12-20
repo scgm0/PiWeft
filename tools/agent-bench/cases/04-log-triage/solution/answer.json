@@ -1,0 +1,6 @@
+{
+  "first_error_time": "2026-03-11T09:14:22Z",
+  "request_id": "req-7f3c9a",
+  "retry_attempts": 4,
+  "runbook_action": "ledgerctl unlock --force --name ledger-17"
+}

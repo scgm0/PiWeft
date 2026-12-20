@@ -1,0 +1,6 @@
+{
+  "canary_strict_owner": "team-payments",
+  "enabled_non_experimental_workers": 61,
+  "accepted_adr_superseding_0007": "ADR-0024",
+  "deprecated_active_route": "refunds-v1"
+}

@@ -1,0 +1,12 @@
+date,region,sku,amount,status
+2026-01-03,North,SKU-1,"$1,200.50",paid
+2026-01-03, North ,SKU-2, $300.00 , paid
+2026-01-04,South, SKU-1 ,$450.25,paid
+2026-01-04,South,SKU-1,$-50.25,paid
+2026-01-05,North,,$99.00,paid
+2026-01-05,North,SKU-3,$99.00,void
+
+2026-01-06,East,SKU-9," $1,000.00 ",paid
+2026-01-06,East,SKU-9,-$250.50,paid
+2026-01-07,South,SKU-2,"$ 75.10",paid
+2026-01-08,West,SKU-4,$0.00,paid

@@ -1,0 +1,21 @@
+routes:
+  - name: payments-v1
+    status: active
+    deprecation: null
+    upstream: ledger-gateway
+  - name: refunds-v1
+    status: active
+    deprecation: "2026-09-01"
+    upstream: billing-core
+  - name: legacy-auth
+    status: retired
+    deprecation: "2025-01-01"
+    upstream: identity-edge
+  - name: reports-v2
+    status: active
+    deprecation: null
+    upstream: report-forge
+  - name: webhooks-v1
+    status: active
+    deprecation: null
+    upstream: webhook-fanout

@@ -1,0 +1,22 @@
+# contacts export (synthetic)
+Alice   Smith	< ALICE@Example.com >   2025-01-10
+carol@example.com, Carol White, 2025-01-05
+Bob Jones <bob@example.com> 2025-02-03
+
+alice@example.com, Alice S., 2025-03-01
+Ada Lovelace, Jr. <ada@example.com> 2025-04-02
+dave@example.com, Dave  Brown, 2024-12-31
+eve@example.com, , 2025-05-01
+EVE@example.com, Evelyn, 2025-05-02
+eve@example.com, , 2025-05-03
+frank@example.com, Frank, 2025-05-02
+frank@example.com, Frank O., 2025-05-02
+mike@example.com, Mike, 2025-05-20
+mike@example.com, Mike, 2025-05-19
+zoe@example.com, Zoe, 2025-06-01
+zoe@example.com, Zoe Z., 2025-06-01
+xavier@example.com, Xavier, 2025-06-01
+Grace Hopper <grace@example.com> 2025-02-01
+Grace Hopper <GRACE@EXAMPLE.COM> 2025-02-01
+Nobody <   > 2025-01-01
+, Empty, 2025-01-01

@@ -1,0 +1,365 @@
+2026-03-11T08:55:03Z ERROR gateway request_id=req-a1b2c3 upstream timeout route=/pay
+2026-03-11T08:55:04Z WARN gateway request_id=req-a1b2c3 retrying attempt=1 route=/pay
+2026-03-11T08:58:11Z INFO payment-worker worker started pid=4120 version=2.14.3
+2026-03-11T08:58:12Z INFO payment-worker connected broker=ledger-primary queue=payments
+2026-03-11T08:59:40Z INFO reports-worker batch job started job=r-2201
+2026-03-11T09:02:17Z ERROR reports-worker request_id=req-r001 report render failed format=pdf
+2026-03-11T09:02:18Z WARN reports-worker request_id=req-r001 falling back to html
+2026-03-11T09:03:05Z INFO gateway request_id=req-0b81d4 request accepted route=/checkout
+2026-03-11T09:05:12Z INFO gateway request_id=req-0b81d4 response status=200 ms=41
+2026-03-11T09:07:33Z WARN payment-worker lock wait slow lock=ledger-16 waited_ms=1200
+2026-03-11T09:08:01Z INFO payment-worker request_id=req-3d9a01 payment settled amount=12.40
+2026-03-11T09:10:14Z INFO reports-worker batch job finished job=r-2201 rows=318
+2026-03-11T09:14:19Z INFO payment-worker lock wait lock=ledger-17 waited_ms=900
+2026-03-11T09:14:21Z WARN payment-worker lock wait slow lock=ledger-17 waited_ms=2900
+2026-03-11T09:14:22Z ERROR payment-worker request_id=req-7f3c9a failed to acquire lock lock=ledger-17
+2026-03-11T09:14:22Z INFO payment-worker request_id=req-7f3c9a retry scheduled attempt=1
+2026-03-11T09:14:23Z ERROR payment-worker request_id=req-7f3c9a aborted after retries attempts=4
+2026-03-11T09:14:23Z WARN gateway request_id=req-7f3c9a upstream returned status=503 route=/pay
+2026-03-11T09:15:07Z INFO payment-worker request_id=req-0001007 response status=200 ms=33
+2026-03-11T09:15:14Z INFO reports-worker request_id=req-000200e payment settled amount=0.74
+2026-03-11T09:16:21Z INFO gateway request_id=req-0003015 cache lookup hit key=k-3
+2026-03-11T09:16:28Z INFO payment-worker heartbeat ok queue=reports lag=4
+2026-03-11T09:16:35Z INFO payment-worker lock wait lock=ledger-25 waited_ms=195
+2026-03-11T09:17:42Z INFO gateway batch job progress rows=118 elapsed_ms=98
+2026-03-11T09:17:49Z INFO payment-worker request_id=req-0007031 request accepted route=/refund
+2026-03-11T09:17:56Z INFO reports-worker request_id=req-0008038 response status=200 ms=124
+2026-03-11T09:18:03Z INFO gateway request_id=req-000903f payment settled amount=3.33
+2026-03-11T09:18:10Z INFO payment-worker request_id=req-000a046 cache lookup hit key=k-10
+2026-03-11T09:18:17Z INFO reports-worker heartbeat ok queue=payments lag=11
+2026-03-11T09:19:24Z INFO gateway lock wait lock=ledger-20 waited_ms=398
+2026-03-11T09:19:31Z INFO payment-worker batch job progress rows=139 elapsed_ms=189
+2026-03-11T09:19:38Z INFO reports-worker request_id=req-000e062 request accepted route=/health
+2026-03-11T09:20:45Z INFO payment-worker request_id=req-000f069 response status=200 ms=215
+2026-03-11T09:20:52Z INFO payment-worker request_id=req-0010070 payment settled amount=5.92
+2026-03-11T09:20:59Z WARN reports-worker request_id=req-0011077 cache lookup hit key=k-17
+2026-03-11T09:21:06Z INFO gateway heartbeat ok queue=reports lag=18
+2026-03-11T09:21:13Z INFO payment-worker lock wait lock=ledger-21 waited_ms=601
+2026-03-11T09:21:20Z INFO payment-worker batch job progress rows=160 elapsed_ms=280
+2026-03-11T09:22:27Z INFO gateway request_id=req-0015093 request accepted route=/checkout
+2026-03-11T09:22:34Z INFO payment-worker request_id=req-001609a response status=200 ms=306
+2026-03-11T09:22:41Z INFO reports-worker request_id=req-00170a1 payment settled amount=8.51
+2026-03-11T09:23:48Z INFO gateway request_id=req-00180a8 cache lookup hit key=k-24
+2026-03-11T09:23:55Z INFO payment-worker heartbeat ok queue=payments lag=25
+2026-03-11T09:23:02Z INFO reports-worker lock wait lock=ledger-22 waited_ms=804
+2026-03-11T09:24:09Z INFO gateway batch job progress rows=181 elapsed_ms=371
+2026-03-11T09:24:16Z INFO payment-worker request_id=req-001c0c4 request accepted route=/status
+2026-03-11T09:24:23Z INFO reports-worker request_id=req-001d0cb response status=200 ms=397
+2026-03-11T09:25:30Z INFO payment-worker request_id=req-001e0d2 payment settled amount=11.10
+2026-03-11T09:25:37Z INFO payment-worker request_id=req-001f0d9 cache lookup hit key=k-31
+2026-03-11T09:25:44Z INFO reports-worker heartbeat ok queue=reports lag=32
+2026-03-11T09:26:51Z INFO gateway lock wait lock=ledger-23 waited_ms=1007
+2026-03-11T09:26:58Z WARN payment-worker batch job progress rows=202 elapsed_ms=82
+2026-03-11T09:26:05Z INFO payment-worker request_id=req-00230f5 request accepted route=/pay
+2026-03-11T09:27:12Z INFO gateway request_id=req-00240fc response status=200 ms=108
+2026-03-11T09:27:19Z INFO payment-worker request_id=req-0025103 payment settled amount=13.69
+2026-03-11T09:27:26Z INFO reports-worker request_id=req-002610a cache lookup hit key=k-38
+2026-03-11T09:28:33Z INFO gateway heartbeat ok queue=payments lag=39
+2026-03-11T09:28:40Z INFO payment-worker lock wait lock=ledger-24 waited_ms=1210
+2026-03-11T09:28:47Z INFO reports-worker batch job progress rows=223 elapsed_ms=173
+2026-03-11T09:29:54Z INFO gateway request_id=req-002a126 request accepted route=/refund
+2026-03-11T09:29:01Z INFO payment-worker request_id=req-002b12d response status=200 ms=199
+2026-03-11T09:29:08Z INFO reports-worker request_id=req-002c134 payment settled amount=16.28
+2026-03-11T09:30:15Z INFO payment-worker request_id=req-002d13b cache lookup hit key=k-45
+2026-03-11T09:30:22Z INFO payment-worker heartbeat ok queue=reports lag=6
+2026-03-11T09:30:29Z INFO reports-worker lock wait lock=ledger-25 waited_ms=1413
+2026-03-11T09:31:36Z INFO gateway batch job progress rows=244 elapsed_ms=264
+2026-03-11T09:31:43Z INFO payment-worker request_id=req-0031157 request accepted route=/health
+2026-03-11T09:31:50Z INFO payment-worker request_id=req-003215e response status=200 ms=290
+2026-03-11T09:32:57Z WARN gateway request_id=req-0033165 payment settled amount=18.87
+2026-03-11T09:32:04Z INFO payment-worker request_id=req-003416c cache lookup hit key=k-52
+2026-03-11T09:32:11Z INFO reports-worker heartbeat ok queue=payments lag=13
+2026-03-11T09:33:18Z INFO gateway lock wait lock=ledger-20 waited_ms=1616
+2026-03-11T09:33:25Z INFO payment-worker batch job progress rows=265 elapsed_ms=355
+2026-03-11T09:33:32Z INFO reports-worker request_id=req-0038188 request accepted route=/checkout
+2026-03-11T09:34:39Z INFO gateway request_id=req-003918f response status=200 ms=381
+2026-03-11T09:34:46Z INFO payment-worker request_id=req-003a196 payment settled amount=21.46
+2026-03-11T09:34:53Z INFO reports-worker request_id=req-003b19d cache lookup hit key=k-59
+2026-03-11T09:35:00Z INFO payment-worker heartbeat ok queue=reports lag=20
+2026-03-11T09:35:07Z INFO payment-worker lock wait lock=ledger-21 waited_ms=1819
+2026-03-11T09:35:14Z INFO reports-worker batch job progress rows=286 elapsed_ms=66
+2026-03-11T09:36:21Z INFO gateway request_id=req-003f1b9 request accepted route=/status
+2026-03-11T09:36:28Z INFO payment-worker request_id=req-00401c0 response status=200 ms=92
+2026-03-11T09:36:35Z INFO payment-worker request_id=req-00411c7 payment settled amount=24.05
+2026-03-11T09:37:42Z INFO gateway request_id=req-00421ce cache lookup hit key=k-66
+2026-03-11T09:37:49Z INFO payment-worker heartbeat ok queue=payments lag=27
+2026-03-11T09:37:56Z WARN reports-worker lock wait lock=ledger-22 waited_ms=2022
+2026-03-11T09:38:03Z INFO gateway batch job progress rows=307 elapsed_ms=157
+2026-03-11T09:38:10Z INFO payment-worker request_id=req-00461ea request accepted route=/pay
+2026-03-11T09:38:17Z INFO reports-worker request_id=req-00471f1 response status=200 ms=183
+2026-03-11T09:39:24Z INFO gateway request_id=req-00481f8 payment settled amount=26.64
+2026-03-11T09:39:31Z INFO payment-worker request_id=req-00491ff cache lookup hit key=k-73
+2026-03-11T09:39:38Z INFO reports-worker heartbeat ok queue=reports lag=34
+2026-03-11T09:40:45Z INFO payment-worker lock wait lock=ledger-23 waited_ms=2225
+2026-03-11T09:40:52Z INFO payment-worker batch job progress rows=328 elapsed_ms=248
+2026-03-11T09:40:59Z INFO reports-worker request_id=req-004d21b request accepted route=/refund
+2026-03-11T09:41:06Z INFO gateway request_id=req-004e222 response status=200 ms=274
+2026-03-11T09:41:13Z INFO payment-worker request_id=req-004f229 payment settled amount=29.23
+2026-03-11T09:41:20Z INFO payment-worker request_id=req-0050230 cache lookup hit key=k-80
+2026-03-11T09:42:27Z INFO gateway heartbeat ok queue=payments lag=1
+2026-03-11T09:42:34Z INFO payment-worker lock wait lock=ledger-24 waited_ms=2428
+2026-03-11T09:42:41Z INFO reports-worker batch job progress rows=349 elapsed_ms=339
+2026-03-11T09:43:48Z INFO gateway request_id=req-005424c request accepted route=/health
+2026-03-11T09:43:55Z WARN payment-worker request_id=req-0055253 response status=200 ms=365
+2026-03-11T09:43:02Z INFO reports-worker request_id=req-005625a payment settled amount=31.82
+2026-03-11T09:44:09Z INFO gateway request_id=req-0057261 cache lookup hit key=k-87
+2026-03-11T09:44:16Z INFO payment-worker heartbeat ok queue=reports lag=8
+2026-03-11T09:44:23Z INFO reports-worker lock wait lock=ledger-25 waited_ms=131
+2026-03-11T09:45:30Z INFO payment-worker batch job progress rows=370 elapsed_ms=50
+2026-03-11T09:45:37Z INFO payment-worker request_id=req-005b27d request accepted route=/checkout
+2026-03-11T09:45:44Z INFO reports-worker request_id=req-005c284 response status=200 ms=76
+2026-03-11T09:46:51Z INFO gateway request_id=req-005d28b payment settled amount=34.41
+2026-03-11T09:46:58Z INFO payment-worker request_id=req-005e292 cache lookup hit key=k-94
+2026-03-11T09:46:05Z INFO payment-worker heartbeat ok queue=payments lag=15
+2026-03-11T09:47:12Z INFO gateway lock wait lock=ledger-20 waited_ms=334
+2026-03-11T09:47:19Z INFO payment-worker batch job progress rows=391 elapsed_ms=141
+2026-03-11T09:47:26Z INFO reports-worker request_id=req-00622ae request accepted route=/status
+2026-03-11T09:48:33Z INFO gateway request_id=req-00632b5 response status=200 ms=167
+2026-03-11T09:48:40Z INFO payment-worker request_id=req-00642bc payment settled amount=37.00
+2026-03-11T09:48:47Z INFO reports-worker request_id=req-00652c3 cache lookup hit key=k-101
+2026-03-11T09:49:54Z WARN gateway heartbeat ok queue=reports lag=22
+2026-03-11T09:49:01Z INFO payment-worker lock wait lock=ledger-21 waited_ms=537
+2026-03-11T09:49:08Z INFO reports-worker batch job progress rows=412 elapsed_ms=232
+2026-03-11T09:50:15Z INFO payment-worker request_id=req-00692df request accepted route=/pay
+2026-03-11T09:50:22Z INFO payment-worker request_id=req-006a2e6 response status=200 ms=258
+2026-03-11T09:50:29Z INFO reports-worker request_id=req-006b2ed payment settled amount=39.59
+2026-03-11T09:51:36Z INFO gateway request_id=req-006c2f4 cache lookup hit key=k-108
+2026-03-11T09:51:43Z INFO payment-worker heartbeat ok queue=payments lag=29
+2026-03-11T09:51:50Z INFO payment-worker lock wait lock=ledger-22 waited_ms=740
+2026-03-11T09:52:57Z INFO gateway batch job progress rows=433 elapsed_ms=323
+2026-03-11T09:52:04Z INFO payment-worker request_id=req-0070310 request accepted route=/refund
+2026-03-11T09:52:11Z INFO reports-worker request_id=req-0071317 response status=200 ms=349
+2026-03-11T09:53:18Z INFO gateway request_id=req-007231e payment settled amount=42.18
+2026-03-11T09:53:25Z INFO payment-worker request_id=req-0073325 cache lookup hit key=k-115
+2026-03-11T09:53:32Z INFO reports-worker heartbeat ok queue=reports lag=36
+2026-03-11T09:54:39Z INFO gateway lock wait lock=ledger-23 waited_ms=943
+2026-03-11T09:54:46Z INFO payment-worker batch job progress rows=454 elapsed_ms=34
+2026-03-11T09:54:53Z WARN reports-worker request_id=req-0077341 request accepted route=/health
+2026-03-11T09:55:00Z INFO payment-worker request_id=req-0078348 response status=200 ms=60
+2026-03-11T09:55:07Z INFO payment-worker request_id=req-007934f payment settled amount=44.77
+2026-03-11T09:55:14Z INFO reports-worker request_id=req-007a356 cache lookup hit key=k-122
+2026-03-11T09:56:21Z INFO gateway heartbeat ok queue=payments lag=3
+2026-03-11T09:56:28Z INFO payment-worker lock wait lock=ledger-24 waited_ms=1146
+2026-03-11T09:56:35Z INFO payment-worker batch job progress rows=475 elapsed_ms=125
+2026-03-11T09:57:42Z INFO gateway request_id=req-007e372 request accepted route=/checkout
+2026-03-11T09:57:49Z INFO payment-worker request_id=req-007f379 response status=200 ms=151
+2026-03-11T09:57:56Z INFO reports-worker request_id=req-0080380 payment settled amount=47.36
+2026-03-11T09:58:03Z INFO gateway request_id=req-0081387 cache lookup hit key=k-129
+2026-03-11T09:58:10Z INFO payment-worker heartbeat ok queue=reports lag=10
+2026-03-11T09:58:17Z INFO reports-worker lock wait lock=ledger-25 waited_ms=1349
+2026-03-11T09:59:24Z INFO gateway batch job progress rows=496 elapsed_ms=216
+2026-03-11T09:59:31Z INFO payment-worker request_id=req-00853a3 request accepted route=/status
+2026-03-11T09:59:38Z INFO reports-worker request_id=req-00863aa response status=200 ms=242
+2026-03-11T10:00:45Z INFO payment-worker request_id=req-00873b1 payment settled amount=49.95
+2026-03-11T10:00:52Z WARN payment-worker request_id=req-00883b8 cache lookup hit key=k-136
+2026-03-11T10:00:59Z INFO reports-worker heartbeat ok queue=payments lag=17
+2026-03-11T10:01:06Z INFO gateway lock wait lock=ledger-20 waited_ms=1552
+2026-03-11T10:01:13Z INFO payment-worker batch job progress rows=517 elapsed_ms=307
+2026-03-11T10:01:20Z INFO payment-worker request_id=req-008c3d4 request accepted route=/pay
+2026-03-11T10:02:27Z INFO gateway request_id=req-008d3db response status=200 ms=333
+2026-03-11T10:02:34Z INFO payment-worker request_id=req-008e3e2 payment settled amount=52.54
+2026-03-11T10:02:41Z INFO reports-worker request_id=req-008f3e9 cache lookup hit key=k-143
+2026-03-11T10:03:48Z INFO gateway heartbeat ok queue=reports lag=24
+2026-03-11T10:03:55Z INFO payment-worker lock wait lock=ledger-21 waited_ms=1755
+2026-03-11T10:03:02Z INFO reports-worker batch job progress rows=538 elapsed_ms=398
+2026-03-11T10:04:09Z INFO gateway request_id=req-0093405 request accepted route=/refund
+2026-03-11T10:04:16Z INFO payment-worker request_id=req-009440c response status=200 ms=44
+2026-03-11T10:04:23Z INFO reports-worker request_id=req-0095413 payment settled amount=55.13
+2026-03-11T10:05:30Z INFO payment-worker request_id=req-009641a cache lookup hit key=k-150
+2026-03-11T10:05:37Z INFO payment-worker heartbeat ok queue=payments lag=31
+2026-03-11T10:05:44Z INFO reports-worker lock wait lock=ledger-22 waited_ms=1958
+2026-03-11T10:06:51Z WARN gateway batch job progress rows=559 elapsed_ms=109
+2026-03-11T10:06:58Z INFO payment-worker request_id=req-009a436 request accepted route=/health
+2026-03-11T10:06:05Z INFO payment-worker request_id=req-009b43d response status=200 ms=135
+2026-03-11T10:07:12Z INFO gateway request_id=req-009c444 payment settled amount=57.72
+2026-03-11T10:07:19Z INFO payment-worker request_id=req-009d44b cache lookup hit key=k-157
+2026-03-11T10:07:26Z INFO reports-worker heartbeat ok queue=reports lag=38
+2026-03-11T10:08:33Z INFO gateway lock wait lock=ledger-23 waited_ms=2161
+2026-03-11T10:08:40Z INFO payment-worker batch job progress rows=580 elapsed_ms=200
+2026-03-11T10:08:47Z INFO reports-worker request_id=req-00a1467 request accepted route=/checkout
+2026-03-11T10:09:54Z INFO gateway request_id=req-00a246e response status=200 ms=226
+2026-03-11T10:09:01Z INFO payment-worker request_id=req-00a3475 payment settled amount=60.31
+2026-03-11T10:09:08Z INFO reports-worker request_id=req-00a447c cache lookup hit key=k-164
+2026-03-11T10:10:15Z INFO payment-worker heartbeat ok queue=payments lag=5
+2026-03-11T10:10:22Z INFO payment-worker lock wait lock=ledger-24 waited_ms=2364
+2026-03-11T10:10:29Z INFO reports-worker batch job progress rows=601 elapsed_ms=291
+2026-03-11T10:11:36Z INFO gateway request_id=req-00a8498 request accepted route=/status
+2026-03-11T10:11:43Z INFO payment-worker request_id=req-00a949f response status=200 ms=317
+2026-03-11T10:11:50Z WARN payment-worker request_id=req-00aa4a6 payment settled amount=62.90
+2026-03-11T10:12:57Z INFO gateway request_id=req-00ab4ad cache lookup hit key=k-171
+2026-03-11T10:12:04Z INFO payment-worker heartbeat ok queue=reports lag=12
+2026-03-11T10:12:11Z INFO reports-worker lock wait lock=ledger-25 waited_ms=67
+2026-03-11T10:13:18Z INFO gateway batch job progress rows=622 elapsed_ms=382
+2026-03-11T10:13:25Z INFO payment-worker request_id=req-00af4c9 request accepted route=/pay
+2026-03-11T10:13:32Z INFO reports-worker request_id=req-00b04d0 response status=200 ms=28
+2026-03-11T10:14:39Z INFO gateway request_id=req-00b14d7 payment settled amount=65.49
+2026-03-11T10:14:46Z INFO payment-worker request_id=req-00b24de cache lookup hit key=k-178
+2026-03-11T10:14:53Z INFO reports-worker heartbeat ok queue=payments lag=19
+2026-03-11T10:15:00Z INFO payment-worker lock wait lock=ledger-20 waited_ms=270
+2026-03-11T10:15:07Z INFO payment-worker batch job progress rows=643 elapsed_ms=93
+2026-03-11T10:15:14Z INFO reports-worker request_id=req-00b64fa request accepted route=/refund
+2026-03-11T10:16:21Z INFO gateway request_id=req-00b7501 response status=200 ms=119
+2026-03-11T10:16:28Z INFO payment-worker request_id=req-00b8508 payment settled amount=68.08
+2026-03-11T10:16:35Z INFO payment-worker request_id=req-00b950f cache lookup hit key=k-185
+2026-03-11T10:17:42Z INFO gateway heartbeat ok queue=reports lag=26
+2026-03-11T10:17:49Z WARN payment-worker lock wait lock=ledger-21 waited_ms=473
+2026-03-11T10:17:56Z INFO reports-worker batch job progress rows=664 elapsed_ms=184
+2026-03-11T10:18:03Z INFO gateway request_id=req-00bd52b request accepted route=/health
+2026-03-11T10:18:10Z INFO payment-worker request_id=req-00be532 response status=200 ms=210
+2026-03-11T10:18:17Z INFO reports-worker request_id=req-00bf539 payment settled amount=70.67
+2026-03-11T10:19:24Z INFO gateway request_id=req-00c0540 cache lookup hit key=k-192
+2026-03-11T10:19:31Z INFO payment-worker heartbeat ok queue=payments lag=33
+2026-03-11T10:19:38Z INFO reports-worker lock wait lock=ledger-22 waited_ms=676
+2026-03-11T10:20:45Z INFO payment-worker batch job progress rows=685 elapsed_ms=275
+2026-03-11T10:20:52Z INFO payment-worker request_id=req-00c455c request accepted route=/checkout
+2026-03-11T10:20:59Z INFO reports-worker request_id=req-00c5563 response status=200 ms=301
+2026-03-11T10:21:06Z INFO gateway request_id=req-00c656a payment settled amount=73.26
+2026-03-11T10:21:13Z INFO payment-worker request_id=req-00c7571 cache lookup hit key=k-199
+2026-03-11T10:21:20Z INFO payment-worker heartbeat ok queue=reports lag=0
+2026-03-11T10:22:27Z INFO gateway lock wait lock=ledger-23 waited_ms=879
+2026-03-11T10:22:34Z INFO payment-worker batch job progress rows=706 elapsed_ms=366
+2026-03-11T10:22:41Z INFO reports-worker request_id=req-00cb58d request accepted route=/status
+2026-03-11T10:23:48Z WARN gateway request_id=req-00cc594 response status=200 ms=392
+2026-03-11T10:23:55Z INFO payment-worker request_id=req-00cd59b payment settled amount=75.85
+2026-03-11T10:23:02Z INFO reports-worker request_id=req-00ce5a2 cache lookup hit key=k-206
+2026-03-11T10:24:09Z INFO gateway heartbeat ok queue=payments lag=7
+2026-03-11T10:24:16Z INFO payment-worker lock wait lock=ledger-24 waited_ms=1082
+2026-03-11T10:24:23Z INFO reports-worker batch job progress rows=727 elapsed_ms=77
+2026-03-11T10:25:30Z INFO payment-worker request_id=req-00d25be request accepted route=/pay
+2026-03-11T10:25:37Z INFO payment-worker request_id=req-00d35c5 response status=200 ms=103
+2026-03-11T10:25:44Z INFO reports-worker request_id=req-00d45cc payment settled amount=78.44
+2026-03-11T10:26:51Z INFO gateway request_id=req-00d55d3 cache lookup hit key=k-213
+2026-03-11T10:26:58Z INFO payment-worker heartbeat ok queue=reports lag=14
+2026-03-11T10:26:05Z INFO payment-worker lock wait lock=ledger-25 waited_ms=1285
+2026-03-11T10:27:12Z INFO gateway batch job progress rows=748 elapsed_ms=168
+2026-03-11T10:27:19Z INFO payment-worker request_id=req-00d95ef request accepted route=/refund
+2026-03-11T10:27:26Z INFO reports-worker request_id=req-00da5f6 response status=200 ms=194
+2026-03-11T10:28:33Z INFO gateway request_id=req-00db5fd payment settled amount=81.03
+2026-03-11T10:28:40Z INFO payment-worker request_id=req-00dc604 cache lookup hit key=k-220
+2026-03-11T10:28:47Z WARN reports-worker heartbeat ok queue=payments lag=21
+2026-03-11T10:29:54Z INFO gateway lock wait lock=ledger-20 waited_ms=1488
+2026-03-11T10:29:01Z INFO payment-worker batch job progress rows=769 elapsed_ms=259
+2026-03-11T10:29:08Z INFO reports-worker request_id=req-00e0620 request accepted route=/health
+2026-03-11T10:30:15Z INFO payment-worker request_id=req-00e1627 response status=200 ms=285
+2026-03-11T10:30:22Z INFO payment-worker request_id=req-00e262e payment settled amount=83.62
+2026-03-11T10:30:29Z INFO reports-worker request_id=req-00e3635 cache lookup hit key=k-227
+2026-03-11T10:31:36Z INFO gateway heartbeat ok queue=reports lag=28
+2026-03-11T10:31:43Z INFO payment-worker lock wait lock=ledger-21 waited_ms=1691
+2026-03-11T10:31:50Z INFO payment-worker batch job progress rows=790 elapsed_ms=350
+2026-03-11T10:32:57Z INFO gateway request_id=req-00e7651 request accepted route=/checkout
+2026-03-11T10:32:04Z INFO payment-worker request_id=req-00e8658 response status=200 ms=376
+2026-03-11T10:32:11Z INFO reports-worker request_id=req-00e965f payment settled amount=86.21
+2026-03-11T10:33:18Z INFO gateway request_id=req-00ea666 cache lookup hit key=k-234
+2026-03-11T10:33:25Z INFO payment-worker heartbeat ok queue=payments lag=35
+2026-03-11T10:33:32Z INFO reports-worker lock wait lock=ledger-22 waited_ms=1894
+2026-03-11T10:34:39Z INFO gateway batch job progress rows=811 elapsed_ms=61
+2026-03-11T10:34:46Z WARN payment-worker request_id=req-00ee682 request accepted route=/status
+2026-03-11T10:34:53Z INFO reports-worker request_id=req-00ef689 response status=200 ms=87
+2026-03-11T10:35:00Z INFO payment-worker request_id=req-00f0690 payment settled amount=88.80
+2026-03-11T10:35:07Z INFO payment-worker request_id=req-00f1697 cache lookup hit key=k-241
+2026-03-11T10:35:14Z INFO reports-worker heartbeat ok queue=reports lag=2
+2026-03-11T10:36:21Z INFO gateway lock wait lock=ledger-23 waited_ms=2097
+2026-03-11T10:36:28Z INFO payment-worker batch job progress rows=832 elapsed_ms=152
+2026-03-11T10:36:35Z INFO payment-worker request_id=req-00f56b3 request accepted route=/pay
+2026-03-11T10:37:42Z INFO gateway request_id=req-00f66ba response status=200 ms=178
+2026-03-11T10:37:49Z INFO payment-worker request_id=req-00f76c1 payment settled amount=1.39
+2026-03-11T10:37:56Z INFO reports-worker request_id=req-00f86c8 cache lookup hit key=k-248
+2026-03-11T10:38:03Z INFO gateway heartbeat ok queue=payments lag=9
+2026-03-11T10:38:10Z INFO payment-worker lock wait lock=ledger-24 waited_ms=2300
+2026-03-11T10:38:17Z INFO reports-worker batch job progress rows=853 elapsed_ms=243
+2026-03-11T10:39:24Z INFO gateway request_id=req-00fc6e4 request accepted route=/refund
+2026-03-11T10:39:31Z INFO payment-worker request_id=req-00fd6eb response status=200 ms=269
+2026-03-11T10:39:38Z INFO reports-worker request_id=req-00fe6f2 payment settled amount=3.98
+2026-03-11T10:40:45Z WARN payment-worker request_id=req-00ff6f9 cache lookup hit key=k-255
+2026-03-11T10:40:52Z INFO payment-worker heartbeat ok queue=reports lag=16
+2026-03-11T10:40:59Z INFO reports-worker lock wait lock=ledger-25 waited_ms=2503
+2026-03-11T10:41:06Z INFO gateway batch job progress rows=874 elapsed_ms=334
+2026-03-11T10:41:13Z INFO payment-worker request_id=req-0103715 request accepted route=/health
+2026-03-11T10:41:20Z INFO payment-worker request_id=req-010471c response status=200 ms=360
+2026-03-11T10:42:27Z INFO gateway request_id=req-0105723 payment settled amount=6.57
+2026-03-11T10:42:34Z INFO payment-worker request_id=req-010672a cache lookup hit key=k-262
+2026-03-11T10:42:41Z INFO reports-worker heartbeat ok queue=payments lag=23
+2026-03-11T10:43:48Z INFO gateway lock wait lock=ledger-20 waited_ms=206
+2026-03-11T10:43:55Z INFO payment-worker batch job progress rows=895 elapsed_ms=45
+2026-03-11T10:43:02Z INFO reports-worker request_id=req-010a746 request accepted route=/checkout
+2026-03-11T10:44:09Z INFO gateway request_id=req-010b74d response status=200 ms=71
+2026-03-11T10:44:16Z INFO payment-worker request_id=req-010c754 payment settled amount=9.16
+2026-03-11T10:44:23Z INFO reports-worker request_id=req-010d75b cache lookup hit key=k-269
+2026-03-11T10:45:30Z INFO payment-worker heartbeat ok queue=reports lag=30
+2026-03-11T10:45:37Z INFO payment-worker lock wait lock=ledger-21 waited_ms=409
+2026-03-11T10:45:44Z WARN reports-worker batch job progress rows=916 elapsed_ms=136
+2026-03-11T10:46:51Z INFO gateway request_id=req-0111777 request accepted route=/status
+2026-03-11T10:46:58Z INFO payment-worker request_id=req-011277e response status=200 ms=162
+2026-03-11T10:46:05Z INFO payment-worker request_id=req-0113785 payment settled amount=11.75
+2026-03-11T10:47:12Z INFO gateway request_id=req-011478c cache lookup hit key=k-276
+2026-03-11T10:47:19Z INFO payment-worker heartbeat ok queue=payments lag=37
+2026-03-11T10:47:26Z INFO reports-worker lock wait lock=ledger-22 waited_ms=612
+2026-03-11T10:48:33Z INFO gateway batch job progress rows=937 elapsed_ms=227
+2026-03-11T10:48:40Z INFO payment-worker request_id=req-01187a8 request accepted route=/pay
+2026-03-11T10:48:47Z INFO reports-worker request_id=req-01197af response status=200 ms=253
+2026-03-11T10:49:54Z INFO gateway request_id=req-011a7b6 payment settled amount=14.34
+2026-03-11T10:49:01Z INFO payment-worker request_id=req-011b7bd cache lookup hit key=k-283
+2026-03-11T10:49:08Z INFO reports-worker heartbeat ok queue=reports lag=4
+2026-03-11T10:50:15Z INFO payment-worker lock wait lock=ledger-23 waited_ms=815
+2026-03-11T10:50:22Z INFO payment-worker batch job progress rows=958 elapsed_ms=318
+2026-03-11T10:50:29Z INFO reports-worker request_id=req-011f7d9 request accepted route=/refund
+2026-03-11T10:51:36Z INFO gateway request_id=req-01207e0 response status=200 ms=344
+2026-03-11T10:51:43Z WARN payment-worker request_id=req-01217e7 payment settled amount=16.93
+2026-03-11T10:51:50Z INFO payment-worker request_id=req-01227ee cache lookup hit key=k-290
+2026-03-11T10:52:57Z INFO gateway heartbeat ok queue=payments lag=11
+2026-03-11T10:52:04Z INFO payment-worker lock wait lock=ledger-24 waited_ms=1018
+2026-03-11T10:52:11Z INFO reports-worker batch job progress rows=979 elapsed_ms=29
+2026-03-11T10:53:18Z INFO gateway request_id=req-012680a request accepted route=/health
+2026-03-11T10:53:25Z INFO payment-worker request_id=req-0127811 response status=200 ms=55
+2026-03-11T10:53:32Z INFO reports-worker request_id=req-0128818 payment settled amount=19.52
+2026-03-11T10:54:39Z INFO gateway request_id=req-012981f cache lookup hit key=k-297
+2026-03-11T10:54:46Z INFO payment-worker heartbeat ok queue=reports lag=18
+2026-03-11T10:54:53Z INFO reports-worker lock wait lock=ledger-25 waited_ms=1221
+2026-03-11T10:55:00Z INFO payment-worker batch job progress rows=1000 elapsed_ms=120
+2026-03-11T10:55:07Z INFO payment-worker request_id=req-012d83b request accepted route=/checkout
+2026-03-11T10:55:14Z INFO reports-worker request_id=req-012e842 response status=200 ms=146
+2026-03-11T10:56:21Z INFO gateway request_id=req-012f849 payment settled amount=22.11
+2026-03-11T10:56:28Z INFO payment-worker request_id=req-0130850 cache lookup hit key=k-304
+2026-03-11T10:56:35Z INFO payment-worker heartbeat ok queue=payments lag=25
+2026-03-11T10:57:42Z WARN gateway lock wait lock=ledger-20 waited_ms=1424
+2026-03-11T10:57:49Z INFO payment-worker batch job progress rows=1021 elapsed_ms=211
+2026-03-11T10:57:56Z INFO reports-worker request_id=req-013486c request accepted route=/status
+2026-03-11T10:58:03Z INFO gateway request_id=req-0135873 response status=200 ms=237
+2026-03-11T10:58:10Z INFO payment-worker request_id=req-013687a payment settled amount=24.70
+2026-03-11T10:58:17Z INFO reports-worker request_id=req-0137881 cache lookup hit key=k-311
+2026-03-11T10:59:24Z INFO gateway heartbeat ok queue=reports lag=32
+2026-03-11T10:59:31Z INFO payment-worker lock wait lock=ledger-21 waited_ms=1627
+2026-03-11T10:59:38Z INFO reports-worker batch job progress rows=1042 elapsed_ms=302
+2026-03-11T11:00:45Z INFO payment-worker request_id=req-013b89d request accepted route=/pay
+2026-03-11T11:00:52Z INFO payment-worker request_id=req-013c8a4 response status=200 ms=328
+2026-03-11T11:00:59Z INFO reports-worker request_id=req-013d8ab payment settled amount=27.29
+2026-03-11T11:01:06Z INFO gateway request_id=req-013e8b2 cache lookup hit key=k-318
+2026-03-11T11:01:13Z INFO payment-worker heartbeat ok queue=payments lag=39
+2026-03-11T11:01:20Z INFO payment-worker lock wait lock=ledger-22 waited_ms=1830
+2026-03-11T11:02:27Z INFO gateway batch job progress rows=1063 elapsed_ms=393
+2026-03-11T11:02:34Z INFO payment-worker request_id=req-01428ce request accepted route=/refund
+2026-03-11T11:02:41Z WARN reports-worker request_id=req-01438d5 response status=200 ms=39
+2026-03-11T11:03:48Z INFO gateway request_id=req-01448dc payment settled amount=29.88
+2026-03-11T11:03:55Z INFO payment-worker request_id=req-01458e3 cache lookup hit key=k-325
+2026-03-11T11:03:02Z INFO reports-worker heartbeat ok queue=reports lag=6
+2026-03-11T11:04:09Z INFO gateway lock wait lock=ledger-23 waited_ms=2033
+2026-03-11T11:04:16Z INFO payment-worker batch job progress rows=1084 elapsed_ms=104
+2026-03-11T11:04:23Z INFO reports-worker request_id=req-01498ff request accepted route=/health
+2026-03-11T11:05:30Z INFO payment-worker request_id=req-014a906 response status=200 ms=130
+2026-03-11T11:05:37Z INFO payment-worker request_id=req-014b90d payment settled amount=32.47
+2026-03-11T11:05:44Z INFO reports-worker request_id=req-014c914 cache lookup hit key=k-332
+2026-03-11T11:06:51Z INFO gateway heartbeat ok queue=payments lag=13
+2026-03-11T11:06:58Z INFO payment-worker lock wait lock=ledger-24 waited_ms=2236
+2026-03-11T11:06:05Z INFO payment-worker batch job progress rows=1105 elapsed_ms=195
+2026-03-11T11:07:12Z INFO gateway request_id=req-0150930 request accepted route=/checkout
+2026-03-11T11:07:19Z INFO payment-worker request_id=req-0151937 response status=200 ms=221
+2026-03-11T11:07:26Z INFO reports-worker request_id=req-015293e payment settled amount=35.06
+2026-03-11T11:08:33Z INFO gateway request_id=req-0153945 cache lookup hit key=k-339
+2026-03-11T11:08:40Z WARN payment-worker heartbeat ok queue=reports lag=20
+2026-03-11T10:31:05Z ERROR payment-worker request_id=req-55aa10 lock timeout lock=ledger-22
+2026-03-11T10:31:06Z WARN payment-worker request_id=req-55aa10 retry scheduled attempt=1
+2026-03-12T04:10:57Z ERROR payment-worker request_id=req-9012bc failed to acquire lock lock=ledger-05
+2026-03-12T04:11:01Z ERROR gateway request_id=req-c0ffee upstream timeout route=/refund
+2026-03-12T06:22:40Z ERROR payment-worker request_id=req-bb4481 worker crashed signal=11
+2026-03-12T06:22:41Z INFO payment-worker worker restarting pid=5231
+2026-03-12T07:03:09Z ERROR reports-worker request_id=req-r884 report render failed format=xlsx
