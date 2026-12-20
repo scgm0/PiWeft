@@ -68,5 +68,7 @@ public sealed class ContextFoldSectionTests : IDisposable
 		Assert.Equal(Strings.SettingsContextFoldInvalidTiers, ContextFoldSection.ValidateNumericChange(settings, "tier3Trigger", 500));
 		Assert.Equal(Strings.SettingsContextFoldInvalidRange, ContextFoldSection.ValidateNumericChange(settings, "minContextLimitPct", double.NaN));
 		Assert.Equal(Strings.SettingsContextFoldInvalidRange, ContextFoldSection.ValidateNumericChange(settings, "growthFloor", double.PositiveInfinity));
+		Assert.Equal(Strings.SettingsContextFoldInvalidRange, ContextFoldSection.ValidateNumericChange(settings, "growthFloor", double.NegativeInfinity));
+		Assert.Equal(Strings.SettingsContextFoldInvalidRange, ContextFoldSection.ValidateNumericChange(settings, "minSummaryLength", -1));
 	}
 }

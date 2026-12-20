@@ -6396,7 +6396,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			LeanPrompts = fold.LeanPrompts,
 			Tier2Trigger = Math.Max(1, fold.Tier2Trigger),
 			Tier3Trigger = Math.Max(1, fold.Tier3Trigger),
-			Tier2GrowthMultiplier = Math.Max(0.1, fold.Tier2GrowthMultiplier),
+			Tier2GrowthMultiplier = Math.Max(0.1, FiniteOr(fold.Tier2GrowthMultiplier, 1.5)),
 			PreserveRecentMessages = Math.Max(0, fold.PreserveRecentMessages),
 			PreserveRecentTokens = Math.Max(0, fold.PreserveRecentTokens),
 			MinCompressRangeChars = Math.Max(0, fold.MinCompressRange),
@@ -6405,8 +6405,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			GrowthFloor = growthFloor,
 			GrowthCap = Math.Max(growthFloor, fold.GrowthCap),
 			MinGrowthFloor = Math.Max(1, fold.MinGrowthFloor),
-			GrowthRatio = Math.Max(0, fold.GrowthRatio),
-			MinGrowthRatio = Math.Max(0, fold.MinGrowthRatio),
+			GrowthRatio = Math.Max(0, FiniteOr(fold.GrowthRatio, 0.05)),
+			MinGrowthRatio = Math.Max(0, FiniteOr(fold.MinGrowthRatio, 0.45)),
 			MinContextLimitPct = minPct,
 			MaxContextLimitPct = maxPct,
 			EmergencyThresholdPct = emergencyPct,
@@ -6529,6 +6529,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	private static double Clamp01(double value) => double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
+
+	private static double FiniteOr(double value, double fallback) => double.IsFinite(value) ? value : fallback;
 
 	/// <summary>外部代理的两种可靠痕迹：baseUrl 里的 <c>/bili/</c> 前缀，或代理注入的环境变量。</summary>
 	private static bool UsesExternalBillionContextProxy(Model model) =>

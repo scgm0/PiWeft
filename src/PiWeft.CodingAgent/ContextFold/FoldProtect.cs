@@ -440,7 +440,32 @@ public static class FoldProtect
 		}
 
 		// 配对对称：调用或结果任一半被保护，两半都留，避免跨范围切开工具交换。
-		// 只有带工具调用的条目会参与配对，映射也只建这些；没有交叉时一份都不建。
+		// 先只扫结果与引用是否相交；没有交叉时连 toolItems 列表和三份字典都不建。
+		var crossesPair = false;
+		foreach (var item in items)
+		{
+			if (string.IsNullOrEmpty(item.Ref) || item.Ref == FoldRefs.Blocked)
+			{
+				continue;
+			}
+
+			if (item.ToolCallIds.Count == 0 && item.ToolCallId is not { Length: > 0 })
+			{
+				continue;
+			}
+
+			if (result.Contains(item.Ref))
+			{
+				crossesPair = true;
+				break;
+			}
+		}
+
+		if (!crossesPair)
+		{
+			return result;
+		}
+
 		var toolItems = new List<FoldItem>();
 		foreach (var item in items)
 		{
@@ -455,22 +480,6 @@ public static class FoldProtect
 			}
 
 			toolItems.Add(item);
-		}
-
-		var crossesPair = false;
-		foreach (var item in toolItems)
-		{
-			if (result.Contains(item.Ref!))
-			{
-				crossesPair = true;
-				break;
-			}
-		}
-
-		// 保护区没碰到任何工具交换时整段省掉：这里的三份字典只在要配对时才建。
-		if (!crossesPair)
-		{
-			return result;
 		}
 
 		var itemByRef = new Dictionary<string, FoldItem>(toolItems.Count, StringComparer.Ordinal);

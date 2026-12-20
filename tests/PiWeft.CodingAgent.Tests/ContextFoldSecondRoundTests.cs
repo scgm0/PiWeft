@@ -460,31 +460,52 @@ public sealed class ContextFoldSecondRoundTests : IDisposable
 			turn.RawTokens);
 		Assert.Equal(1, applied.BlocksCreated);
 		engine.Commit(applied.State);
-		var state = engine.State;
+		var snapshot = engine.Snapshot();
+		var state = snapshot.State;
+		var items = snapshot.Items;
+		var view = snapshot.View;
 
-		var all = FoldActions.Search(state, turn.Items, ["ALPHA_NEEDLE"], 10, order: "chronological", view: turn.View);
-		var page = FoldActions.Search(state, turn.Items, ["ALPHA_NEEDLE"], 1, order: "chronological", view: turn.View, offset: 1);
+		var all = FoldActions.Search(state, items, ["ALPHA_NEEDLE"], 10, order: "chronological", view: view);
+		var firstPage = FoldActions.Search(state, items, ["ALPHA_NEEDLE"], 1, order: "chronological", view: view);
+		var page = FoldActions.Search(state, items, ["ALPHA_NEEDLE"], 1, order: "chronological", view: view, offset: 1);
+		Assert.Contains("b1 (T1", firstPage, StringComparison.Ordinal);
 		Assert.Contains("offset 1", page, StringComparison.Ordinal);
+		Assert.Contains("m00002  ", page, StringComparison.Ordinal);
+		Assert.DoesNotContain("b1 (T1", page, StringComparison.Ordinal);
 		Assert.NotEqual(all, page);
 
 		var ranged = FoldActions.Search(
 			state,
-			turn.Items,
+			items,
 			["ALPHA_NEEDLE"],
 			10,
 			order: "chronological",
-			view: turn.View,
+			view: view,
 			fromRef: "m00003",
 			toRef: "m00004");
 		Assert.Contains("m00003", ranged, StringComparison.Ordinal);
 		Assert.Contains("m00004", ranged, StringComparison.Ordinal);
+		Assert.DoesNotContain("\nm00002  ", ranged, StringComparison.Ordinal);
 
-		var outside = FoldActions.Search(state, turn.Items, ["ALPHA_NEEDLE"], 10, order: null, view: turn.View, fromRef: "m00005");
+		var rangedAssistant = FoldActions.Search(
+			state,
+			items,
+			["ALPHA_NEEDLE"],
+			10,
+			order: null,
+			view: view,
+			role: "assistant",
+			fromRef: "m00003",
+			toRef: "m00004");
+		Assert.Contains("m00004", rangedAssistant, StringComparison.Ordinal);
+		Assert.DoesNotContain("m00002", rangedAssistant, StringComparison.Ordinal);
+
+		var outside = FoldActions.Search(state, items, ["ALPHA_NEEDLE"], 10, order: null, view: view, fromRef: "m00005");
 		Assert.Contains("No matches", outside, StringComparison.Ordinal);
 
-		var bad = FoldActions.Search(state, turn.Items, ["ALPHA_NEEDLE"], 5, order: null, fromRef: "bad");
+		var bad = FoldActions.Search(state, items, ["ALPHA_NEEDLE"], 5, order: null, fromRef: "bad");
 		Assert.Contains("FAILED", bad, StringComparison.Ordinal);
-		var backwards = FoldActions.Search(state, turn.Items, ["ALPHA_NEEDLE"], 5, order: null, fromRef: "m00004", toRef: "m00002");
+		var backwards = FoldActions.Search(state, items, ["ALPHA_NEEDLE"], 5, order: null, fromRef: "m00004", toRef: "m00002");
 		Assert.Contains("after toRef", backwards, StringComparison.Ordinal);
 	}
 

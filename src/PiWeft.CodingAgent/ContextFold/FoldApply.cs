@@ -392,38 +392,7 @@ public static class FoldApply
 		}
 	}
 
-	private static FoldState Clone(FoldState source)
-	{
-		var clone = new FoldState
-		{
-			NextBlockId = source.NextBlockId,
-			NextRunId = source.NextRunId,
-			TokensCompressed = source.TokensCompressed,
-			CompressionCount = source.CompressionCount,
-			PrefixRewriteTokens = source.PrefixRewriteTokens,
-			LastCacheReadTokens = source.LastCacheReadTokens,
-			LastCacheWriteTokens = source.LastCacheWriteTokens,
-		};
-		clone.Blocks.AddRange(source.Blocks.Select(static block => block.Clone()));
-		clone.PinnedMessageIds.AddRange(source.PinnedMessageIds);
-		clone.HiddenMessageIds.AddRange(source.HiddenMessageIds);
-		clone.Observations.AddRange(source.Observations);
-		clone.NextObservationId = source.NextObservationId;
-		clone.Nudge.BaselineTokens = source.Nudge.BaselineTokens;
-		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
-		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;
-		clone.Nudge.EstimateHoldStreak = source.Nudge.EstimateHoldStreak;
-		clone.Nudge.LastT1FirePending = source.Nudge.LastT1FirePending;
-		clone.Nudge.T1HarvestStall = source.Nudge.T1HarvestStall;
-		clone.Nudge.TerminalStreak = source.Nudge.TerminalStreak;
-		clone.Nudge.TerminalEscapeFired = source.Nudge.TerminalEscapeFired;
-		foreach (var (tier, value) in source.Nudge.LastShownByTier)
-		{
-			clone.Nudge.LastShownByTier[tier] = value;
-		}
-
-		return clone;
-	}
+	private static FoldState Clone(FoldState source) => source.Clone();
 
 	private static FoldCompressResult Result(
 		FoldState state,

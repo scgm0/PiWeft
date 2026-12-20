@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Compaction;
 
@@ -388,7 +387,10 @@ public static class FoldPrune
 			state.ObservationViewCacheKey = key;
 		}
 
-		var insertAt = view.FindIndex(static entry => entry.Message is UserMessage);
+		// 不能改调用方传进来的 items：无块路径会直接复用同一份列表，插入会把合成观察混进原始投影。
+		var result = new List<FoldItem>(view.Count + 1);
+		result.AddRange(view);
+		var insertAt = result.FindIndex(static entry => entry.Message is UserMessage);
 		if (insertAt >= 0)
 		{
 			insertAt++;
@@ -396,14 +398,14 @@ public static class FoldPrune
 		else
 		{
 			insertAt = 0;
-			while (insertAt < view.Count && view[insertAt].Kind == FoldKind.System)
+			while (insertAt < result.Count && result[insertAt].Kind == FoldKind.System)
 			{
 				insertAt++;
 			}
 		}
 
-		view.Insert(Math.Clamp(insertAt, 0, view.Count), item);
-		return view;
+		result.Insert(Math.Clamp(insertAt, 0, result.Count), item);
+		return result;
 	}
 
 	private static long ObservationKey(FoldState state)
@@ -411,8 +413,10 @@ public static class FoldPrune
 		var hash = unchecked((long)1469598103934665603UL);
 		foreach (var observation in state.Observations)
 		{
-			hash = unchecked((hash ^ RuntimeHelpers.GetHashCode(observation)) * 1099511628211L);
+			hash = unchecked((hash ^ observation.Id.GetHashCode(StringComparison.Ordinal)) * 1099511628211L);
 			hash = unchecked((hash ^ observation.Text.Length) * 1099511628211L);
+			hash = unchecked((hash ^ observation.Text.GetHashCode(StringComparison.Ordinal)) * 1099511628211L);
+			hash = unchecked((hash ^ (observation.Ref?.GetHashCode(StringComparison.Ordinal) ?? 0)) * 1099511628211L);
 		}
 
 		return unchecked((hash ^ state.Observations.Count) * 1099511628211L);

@@ -26,7 +26,6 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	/// <summary>工具侧把“读快照→应用→落盘”当成一次事务时用的锁。</summary>
 	public Lock SyncRoot { get; } = new();
 	private FoldState? _state;
-	private string? _foldMarker;
 	private FoldRefMap? _refs;
 	private SessionManager? _cachedSession;
 	private SessionManager? _refsSession;
@@ -54,7 +53,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private FoldState? _statusBlocksState;
 	private int _stateBranchCount;
 	private string? _stateLastEntryId;
-	private string? _staleUsageAnchorId;
+	private int _usageAnchorCutoffIndex;
 	private bool _skipUsageAnchorOnce;
 	private bool _metaDirty;
 	private string _lastDecisionReason = string.Empty;
@@ -139,13 +138,25 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 		var loaded = FoldStore.LoadWithMarker(branch);
 		_state = loaded.State;
-		_foldMarker = loaded.Marker;
 		_cachedSession = manager;
 		_stateBranchCount = branch.Count;
 		_stateLastEntryId = branch.Count > 0 ? branch[^1].Id : null;
+		// 换会话、切分支或重载状态后，旧会话的界面/锚定/失败提示缓存全部作废。
+		_lastTurn = null;
+		_lastTurnRevision = -1;
+		_status = null;
+		_statusInitialized = false;
+		_statusRevision = -1;
+		_statusBlocks = null;
+		_statusBlocksState = null;
+		_usageAnchorValiditySession = null;
+		_usageAnchorValidityRevision = -1;
+		_usageAnchorValid = false;
+		_usageAnchorCutoffIndex = 0;
 		// 重开或切分支后最后一条 usage 可能属于旧投影，先按估算跑一轮，等下一份实测 usage。
 		_skipUsageAnchorOnce = true;
-		_staleUsageAnchorId = null;
+		_lastDecisionReason = string.Empty;
+		_lastFoldFailure = string.Empty;
 		_lastRawItems = null;
 	}
 
@@ -254,19 +265,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			TryPersistMeta(manager);
 		}
 
-		List<Message> rendered = [with(capacity: turn.View.Count + 1)];
-		foreach (var item in turn.View)
-		{
-			// 有引用的条目优先走 Tagged 缓存：命中时连 ViewMessage 的占位符克隆都不用再分配。
-			var message = item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item))
-				: FoldCcr.ViewMessage(item);
-			if (message is not null)
-			{
-				rendered.Add(message);
-			}
-		}
-
+		var rendered = RenderItems(turn.View, extraCapacity: 1);
 		if (nudgeText.Length > 0)
 		{
 			rendered.Add(new UserMessage
@@ -281,7 +280,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		return rendered;
 	}
 
-	/// <summary>缓存保温用：只渲染请求视图，不注入 nudge，也不推进任何状态。</summary>
+	/// <summary>缓存保温用：只渲染请求视图，不注入 nudge，不推进 nudge 节流与存活计数；投影缺失的块仍会停用。</summary>
 	public IReadOnlyList<Message> WarmView(IReadOnlyList<Message> messages, IReadOnlyList<string?> entryIds)
 	{
 		var manager = CurrentSession();
@@ -331,18 +330,22 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
 		}
 
-		var rendered = new List<Message>(turn.View.Count);
-		foreach (var item in turn.View)
-		{
-			var message = FoldCcr.ViewMessage(item);
-			if (message is null)
-			{
-				continue;
-			}
+		return RenderItems(turn.View, extraCapacity: 0);
+	}
 
-			rendered.Add(item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item)) ?? message
-				: message);
+	private static List<Message> RenderItems(IReadOnlyList<FoldItem> view, int extraCapacity)
+	{
+		List<Message> rendered = [with(capacity: view.Count + extraCapacity)];
+		foreach (var item in view)
+		{
+			// 有引用的条目优先走 Tagged 缓存：命中时连 ViewMessage 的占位符克隆都不用再分配。
+			var message = item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
+				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item))
+				: FoldCcr.ViewMessage(item);
+			if (message is not null)
+			{
+				rendered.Add(message);
+			}
 		}
 
 		return rendered;
@@ -397,7 +400,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			// 重开或换会话时没有上一轮请求的数值：先按当前分支算一次完整快照，
 			// 但不能顺手改 nudge 节流，否则界面看一眼就会把该注入的提示吞掉。
 			StatusRecomputes++;
-			_ = SnapshotLocked(manager, updateNudge: false);
+			_ = SnapshotLocked(manager);
 			return _status;
 		}
 	}
@@ -458,17 +461,12 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		{
 			// acp_status / search_context / decompress 都走这里。工具描述让模型压缩前先看状态，
 			// 若在这里推进 LastNudgeShownTokens，下一次请求的增长就从当前值算起，提示被吞掉一轮。
-			return SnapshotLocked(manager, updateNudge: false);
+			return SnapshotLocked(manager);
 		}
 	}
 
-	private FoldTurn SnapshotLocked(SessionManager manager, bool updateNudge)
+	private FoldTurn SnapshotLocked(SessionManager manager)
 	{
-		if (updateNudge && _lastTurn is { } turn && ReferenceEquals(_cachedSession, manager) && _lastTurnRevision == manager.Revision)
-		{
-			return turn;
-		}
-
 		EnsureState(manager);
 		EnsureRefs(manager);
 		SnapshotBuilds++;
@@ -494,16 +492,8 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			viewTokens = Math.Max(0, viewPure + delta);
 		}
 
-		var nudge = updateNudge
-			? FoldNudge.Decide(_state, current, view, recommendation, viewTokens)
-			: new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
+		var nudge = new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
 		var snapshot = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
-		if (updateNudge)
-		{
-			_lastTurn = snapshot;
-			_lastTurnRevision = manager.Revision;
-		}
-
 		_status = StatusOf(_state, rawTokens, snapshot.ViewTokens);
 		_statusInitialized = true;
 		_statusRevision = manager.Revision;
@@ -531,7 +521,6 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var lastRawItems = _lastRawItems;
 			_state = state;
 			_cachedSession = manager;
-			_foldMarker = marker;
 			var branch = manager.GetBranch();
 			_stateBranchCount = branch.Count;
 			_stateLastEntryId = branch.Count > 0 ? branch[^1].Id : null;
@@ -539,16 +528,17 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			_lastTurnRevision = -1;
 			_statusInitialized = false;
 			_metaDirty = false;
-			// 提交改变了前缀：旧的 usage 锚点不再代表新视图，等下一份助手用量再说。
-			// 原始投影不因折叠提交改变，用最近一次快照的条目找锚点，省掉一次整份投影加视图重建。
+			// 提交改变了前缀：所有已存在 assistant 的 usage 都测于旧投影，不能只看最新一条；
+			// 记住原始投影的最大引用号，下次锚点必须来自更晚的新消息。
+			// 原始投影不因折叠提交改变，直接用最近一次快照的条目，省掉一次整份投影加视图重建。
 			if (lastRawItems is not null)
 			{
-				_staleUsageAnchorId = LastUsageItemId(lastRawItems);
+				_usageAnchorCutoffIndex = LastRefIndex(lastRawItems);
 				_skipUsageAnchorOnce = false;
 			}
 			else
 			{
-				_staleUsageAnchorId = null;
+				_usageAnchorCutoffIndex = 0;
 				_skipUsageAnchorOnce = true;
 			}
 		}
@@ -624,8 +614,11 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			return null;
 		}
 
-		if (_staleUsageAnchorId is { Length: > 0 } stale &&
-			string.Equals(stale, view[anchorIndex].Id, StringComparison.Ordinal))
+		var anchorItem = view[anchorIndex];
+		if (_usageAnchorCutoffIndex > 0 &&
+			(anchorItem.Ref is not { Length: > 0 } anchorReference ||
+				!FoldRefs.TryParse(anchorReference, out var anchorReferenceIndex) ||
+				anchorReferenceIndex <= _usageAnchorCutoffIndex))
 		{
 			return null;
 		}
@@ -668,13 +661,14 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		}
 	}
 
+	private SessionManager? _usageAnchorValiditySession;
 	private long _usageAnchorValidityRevision = -1;
 	private bool _usageAnchorValid;
 
 	private bool UsageAnchorValid(SessionManager manager)
 	{
 		var revision = manager.Revision;
-		if (_usageAnchorValidityRevision == revision)
+		if (ReferenceEquals(_usageAnchorValiditySession, manager) && _usageAnchorValidityRevision == revision)
 		{
 			return _usageAnchorValid;
 		}
@@ -682,10 +676,12 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var lastRelevant = manager.FindFromLeaf(static entry => entry switch
 		{
 			CompactionEntry or ContextEditEntry => true,
+			CustomEntry { CustomType: FoldStore.EntryType } => true,
 			SessionMessageEntry { Message: AssistantMessage assistant } => IsUsableUsage(assistant),
 			_ => false,
 		});
 		_usageAnchorValid = lastRelevant is SessionMessageEntry { Message: AssistantMessage };
+		_usageAnchorValiditySession = manager;
 		_usageAnchorValidityRevision = revision;
 		return _usageAnchorValid;
 	}
@@ -702,17 +698,20 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		return result;
 	}
 
-	private static string? LastUsageItemId(IReadOnlyList<FoldItem> items)
+	private static int LastRefIndex(IReadOnlyList<FoldItem> items)
 	{
-		for (var index = items.Count - 1; index >= 0; index--)
+		var last = 0;
+		for (var index = 0; index < items.Count; index++)
 		{
-			if (items[index].Message is AssistantMessage assistant && IsUsableUsage(assistant))
+			if (items[index].Ref is { Length: > 0 } reference &&
+				FoldRefs.TryParse(reference, out var refIndex) &&
+				refIndex > last)
 			{
-				return items[index].Id;
+				last = refIndex;
 			}
 		}
 
-		return null;
+		return last;
 	}
 
 	private static NudgeMark CaptureNudgeMark(FoldNudgeState nudge) =>

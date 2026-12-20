@@ -12,12 +12,12 @@ internal static class FoldMediaRefs
 
 	public static string Apply(string summary, IReadOnlyList<string> refs)
 	{
+		var baseText = Strip(summary).TrimEnd();
 		if (refs.Count == 0)
 		{
-			return summary;
+			return baseText;
 		}
 
-		var baseText = Strip(summary).TrimEnd();
 		var section = Marker + "\n" + string.Join("\n", refs.Select(static reference => "- " + reference));
 		return baseText.Length == 0 ? section : baseText + "\n\n" + section;
 	}

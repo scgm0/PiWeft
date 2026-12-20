@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using PiWeft.Ai;
+using PiWeft.CodingAgent.Tools;
 
 namespace PiWeft.CodingAgent.ContextFold;
 
@@ -20,21 +21,21 @@ internal static class FoldCcr
 	// 静态查找表用 Frozen：每个工具结果每轮都要查一次，构建一次换更快的读取。
 	private static readonly FrozenSet<string> AcpTools = new[]
 	{
-		FoldItems.CompressToolName,
-		FoldItems.DecompressToolName,
-		FoldItems.SearchToolName,
-		FoldItems.StatusToolName,
-		"acp_handoff",
-		"acp_retire",
-		"acp_restore",
-		"acp_rewrite",
-		"acp_pin",
-		"acp_unpin",
-		"acp_observe",
-		"acp_unobserve",
-		"acp_hide",
-		"acp_unhide",
-		RetrieveToolName,
+		ContextFoldTools.Compress,
+		ContextFoldTools.Decompress,
+		ContextFoldTools.SearchContext,
+		ContextFoldTools.Status,
+		ContextFoldTools.Handoff,
+		ContextFoldTools.RetireBlock,
+		ContextFoldTools.RestoreBlock,
+		ContextFoldTools.RewriteBlock,
+		ContextFoldTools.PinMessage,
+		ContextFoldTools.UnpinMessage,
+		ContextFoldTools.Observe,
+		ContextFoldTools.Unobserve,
+		ContextFoldTools.Hide,
+		ContextFoldTools.Unhide,
+		ContextFoldTools.Retrieve,
 	}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
 	private static readonly FrozenDictionary<string, string> KindByTool = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)

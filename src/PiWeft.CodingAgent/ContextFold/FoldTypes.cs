@@ -29,7 +29,7 @@ public enum FoldKind
 }
 
 /// <summary>
-/// 一个压缩块。覆盖范围按会话条目 id 记录，引用号每轮按条目顺序重算。
+/// 一个压缩块。覆盖范围按会话条目 id 记录，引用号按会话文件追加顺序稳定发放。
 /// </summary>
 public sealed class FoldBlock
 {
@@ -133,6 +133,9 @@ public sealed class FoldBlock
 		};
 		clone._summaryTokenSource = _summaryTokenSource;
 		clone._summaryTokens = _summaryTokens;
+		clone.ViewItem = ViewItem;
+		clone.ViewItemSummaryKey = ViewItemSummaryKey;
+		clone.ViewItemTopicKey = ViewItemTopicKey;
 		return clone;
 	}
 }
@@ -179,7 +182,7 @@ public sealed class FoldState
 
 	public int NextObservationId { get; set; } = 1;
 
-	/// <summary>观察视图条目缓存；键包含列表引用/顺序与内容摘要，列表一变就重建。</summary>
+	/// <summary>观察视图条目缓存；键包含观察 id/ref/正文摘要与数量，账本一变就重建。</summary>
 	internal FoldItem? ObservationViewCache { get; set; }
 
 	internal long ObservationViewCacheKey { get; set; } = long.MinValue;
@@ -213,6 +216,42 @@ public sealed class FoldState
 	private int _indexedBlocks;
 	private HashSet<string>? _covered;
 	private long _coveredFingerprint = -1;
+
+	/// <summary>复制状态供单次操作提交；缓存条目在同一摘要/观察内容下继续复用。</summary>
+	internal FoldState Clone()
+	{
+		var clone = new FoldState
+		{
+			NextBlockId = NextBlockId,
+			NextRunId = NextRunId,
+			TokensCompressed = TokensCompressed,
+			CompressionCount = CompressionCount,
+			PrefixRewriteTokens = PrefixRewriteTokens,
+			LastCacheReadTokens = LastCacheReadTokens,
+			LastCacheWriteTokens = LastCacheWriteTokens,
+			NextObservationId = NextObservationId,
+			ObservationViewCache = ObservationViewCache,
+			ObservationViewCacheKey = ObservationViewCacheKey,
+		};
+		clone.Blocks.AddRange(Blocks.Select(static block => block.Clone()));
+		clone.PinnedMessageIds.AddRange(PinnedMessageIds);
+		clone.HiddenMessageIds.AddRange(HiddenMessageIds);
+		clone.Observations.AddRange(Observations);
+		clone.Nudge.BaselineTokens = Nudge.BaselineTokens;
+		clone.Nudge.LastNudgeShownTokens = Nudge.LastNudgeShownTokens;
+		clone.Nudge.LastPerMessageNudgeTokens = Nudge.LastPerMessageNudgeTokens;
+		clone.Nudge.EstimateHoldStreak = Nudge.EstimateHoldStreak;
+		clone.Nudge.LastT1FirePending = Nudge.LastT1FirePending;
+		clone.Nudge.T1HarvestStall = Nudge.T1HarvestStall;
+		clone.Nudge.TerminalStreak = Nudge.TerminalStreak;
+		clone.Nudge.TerminalEscapeFired = Nudge.TerminalEscapeFired;
+		foreach (var (tier, value) in Nudge.LastShownByTier)
+		{
+			clone.Nudge.LastShownByTier[tier] = value;
+		}
+
+		return clone;
+	}
 
 	/// <summary>按块 id 取块。块只追加、id 不变，所以按数量判断索引是否过期。</summary>
 	public FoldBlock? BlockById(string blockId)

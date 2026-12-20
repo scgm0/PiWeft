@@ -59,7 +59,7 @@ public static class FoldNudge
 		long t3 = 0;
 		foreach (var block in state.Blocks)
 		{
-			if (!block.Active || string.IsNullOrEmpty(block.Summary))
+			if (!IsSummaryBlock(block))
 			{
 				continue;
 			}
@@ -238,12 +238,14 @@ public static class FoldNudge
 			terminal);
 	}
 
+	private static bool IsSummaryBlock(FoldBlock block) => block.Active && !string.IsNullOrEmpty(block.Summary);
+
 	private static List<FoldBlock> BlocksAtTier(FoldState state, FoldTier tier)
 	{
 		var blocks = new List<FoldBlock>();
 		foreach (var block in state.Blocks)
 		{
-			if (block.Active && !string.IsNullOrEmpty(block.Summary) && block.Tier == tier)
+			if (IsSummaryBlock(block) && block.Tier == tier)
 			{
 				blocks.Add(block);
 			}

@@ -818,7 +818,7 @@ public static class FoldActions
 			}
 
 			var text = item.Text;
-			if (text.Contains(TruncationMarker, StringComparison.Ordinal))
+			if (text.Length <= 4000 || text.Contains(TruncationMarker, StringComparison.Ordinal))
 			{
 				continue;
 			}
@@ -1259,7 +1259,8 @@ public static class FoldActions
 			return new StateOpOutcome("[acp_hide FAILED: the opening user message is pinned and cannot be hidden.]", false, null);
 		}
 
-		var lastUser = items.LastOrDefault(static candidate => candidate.Message is UserMessage);
+		// 最新用户消息按手写消息判定，与 LastUserAnchor 同口径；注入的 user 消息不替真实提问挡隐藏。
+		var lastUser = items.LastOrDefault(static candidate => candidate.IsAuthoredUser);
 		if (lastUser is not null && string.Equals(lastUser.Id, item.Id, StringComparison.Ordinal))
 		{
 			return new StateOpOutcome("[acp_hide FAILED: the latest user message cannot be hidden.]", false, null);
@@ -1382,36 +1383,5 @@ public static class FoldActions
 			: Path.GetFullPath(Path.Combine(cwd ?? Directory.GetCurrentDirectory(), expanded));
 	}
 
-	private static FoldState Clone(FoldState source)
-	{
-		var clone = new FoldState
-		{
-			NextBlockId = source.NextBlockId,
-			NextRunId = source.NextRunId,
-			TokensCompressed = source.TokensCompressed,
-			CompressionCount = source.CompressionCount,
-			PrefixRewriteTokens = source.PrefixRewriteTokens,
-			LastCacheReadTokens = source.LastCacheReadTokens,
-			LastCacheWriteTokens = source.LastCacheWriteTokens,
-		};
-		clone.Blocks.AddRange(source.Blocks.Select(static block => block.Clone()));
-		clone.PinnedMessageIds.AddRange(source.PinnedMessageIds);
-		clone.HiddenMessageIds.AddRange(source.HiddenMessageIds);
-		clone.Observations.AddRange(source.Observations);
-		clone.NextObservationId = source.NextObservationId;
-		clone.Nudge.BaselineTokens = source.Nudge.BaselineTokens;
-		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
-		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;
-		clone.Nudge.EstimateHoldStreak = source.Nudge.EstimateHoldStreak;
-		clone.Nudge.LastT1FirePending = source.Nudge.LastT1FirePending;
-		clone.Nudge.T1HarvestStall = source.Nudge.T1HarvestStall;
-		clone.Nudge.TerminalStreak = source.Nudge.TerminalStreak;
-		clone.Nudge.TerminalEscapeFired = source.Nudge.TerminalEscapeFired;
-		foreach (var (tier, value) in source.Nudge.LastShownByTier)
-		{
-			clone.Nudge.LastShownByTier[tier] = value;
-		}
-
-		return clone;
-	}
+	private static FoldState Clone(FoldState source) => source.Clone();
 }
