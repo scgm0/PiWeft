@@ -83,6 +83,36 @@ public static class FoldText
 	/// <summary>清理助手消息里的标签回显；工具调用参数与工具结果 details 不做清洗。</summary>
 	public static AssistantMessage StripTags(AssistantMessage message) => AcpTags.Clean(message);
 
+	/// <summary>贴标签会复制到的第一段文本长度；工具结果与系统消息不复制，返回 0。</summary>
+	internal static int FirstTaggedTextLength(Message message) => message switch
+	{
+		UserMessage user => FirstTextLength(user.Content),
+		CustomMessage custom => FirstTextLength(custom.Content),
+		AssistantMessage assistant => FirstTextLength(assistant.Content),
+		_ => 0,
+	};
+
+	private static int FirstTextLength(MessageContent content) =>
+		content.IsText ? content.Text?.Length ?? 0 : FirstTextLength(content.Blocks);
+
+	private static int FirstTextLength(IReadOnlyList<ContentBlock>? blocks)
+	{
+		if (blocks is null)
+		{
+			return 0;
+		}
+
+		for (var index = 0; index < blocks.Count; index++)
+		{
+			if (blocks[index] is TextContent text)
+			{
+				return text.TextLength;
+			}
+		}
+
+		return 0;
+	}
+
 	/// <summary>把标签插到消息的第一段文本前。没有文本块的消息原样返回。</summary>
 	public static Message WithTag(Message message, string reference, long tokens, string type)
 	{

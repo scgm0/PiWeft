@@ -869,6 +869,7 @@ public static class FoldActions
 			}
 
 			result[index] = replacement;
+			item.ClearTaggedCache();
 			remaining -= tokens - replacement.Tokens;
 		}
 

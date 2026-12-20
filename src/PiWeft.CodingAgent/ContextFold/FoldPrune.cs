@@ -35,6 +35,10 @@ public static class FoldPrune
 					{
 						filtered.Add(item);
 					}
+					else
+					{
+						item.ClearTaggedCache();
+					}
 				}
 
 				list = filtered;
@@ -174,11 +178,13 @@ public static class FoldPrune
 
 			if (hiddenIds is not null && hiddenIds.Contains(item.Id))
 			{
+				item.ClearTaggedCache();
 				continue;
 			}
 
 			if (covered.Contains(item.Id))
 			{
+				item.ClearTaggedCache();
 				continue;
 			}
 
@@ -232,6 +238,7 @@ public static class FoldPrune
 				!openCalls.Contains(resultCall))
 			{
 				droppedResults++;
+				item.ClearTaggedCache();
 				stripped ??= [.. view.Take(index)];
 				continue;
 			}

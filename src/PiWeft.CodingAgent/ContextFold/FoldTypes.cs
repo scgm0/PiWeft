@@ -438,6 +438,10 @@ public sealed class FoldItem
 	/// <summary>造 <see cref="MaskedView"/> 时的前缀上限；设置改了就重建。</summary>
 	internal int MaskedViewHeadChars { get; set; } = -1;
 
+	// 大消息的标签副本不常驻：整段正文再留一份会让历史稳态堆接近翻倍，
+	// 延迟存储的大正文也会因为贴标签被解成常驻 UTF-16。小消息仍缓存，避免每轮克隆。
+	internal const int TaggedCacheMaxChars = 4096;
+
 	private string? _tagReference;
 	private string? _tagType;
 	private long _tagTokens;
@@ -464,12 +468,26 @@ public sealed class FoldItem
 		}
 
 		// 视图正文可能已被 CCR 换成占位符：贴标签要贴在那份正文上。
-		_taggedMessage = FoldText.WithTag(FoldCcr.ViewMessage(this) ?? Message, reference, tokens, type);
+		var view = FoldCcr.ViewMessage(this) ?? Message;
+		var tagged = FoldText.WithTag(view, reference, tokens, type);
 		_tagReference = reference;
 		_tagType = type;
 		_tagTokens = tokens;
-		return _taggedMessage;
+		_taggedMessage = FoldText.FirstTaggedTextLength(view) <= TaggedCacheMaxChars ? tagged : null;
+		return tagged;
 	}
+
+	/// <summary>丢弃标签副本；消息被覆盖、隐藏或截断后不再渲染，留着只会钉住整段正文。</summary>
+	internal void ClearTaggedCache()
+	{
+		_taggedMessage = null;
+		_tagReference = null;
+		_tagType = null;
+		_tagTokens = 0;
+	}
+
+	/// <summary>诊断用：当前是否持有标签副本。</summary>
+	internal bool HasTaggedCache => _taggedMessage is not null;
 }
 
 /// <summary>折叠策略。参数面来自 billion-context；默认增长门与紧急线按 PiWeft 行为调整。</summary>
