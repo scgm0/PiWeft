@@ -123,7 +123,8 @@ internal sealed class SmoothScroll : IDisposable
 		_clock.TickCallback = Advance;
 		view.MouseWheel += RouteWheel;
 		view.MouseDown += OnMouseDown;
-		view.KeyDown += OnKeyDown;
+		// 多行文本框自己用方向键、翻页与 Home/End 移动光标；键盘滚动只属于视口容器。
+		if (_text is null) view.KeyDown += OnKeyDown;
 		if (_viewport is not null) _viewport.ScrollChanged += OnScrollChanged;
 		if (_text is not null) _text.ScrollOffsetChanged += OnTextScrollChanged;
 		if (_verticalBar is not null)
@@ -843,7 +844,7 @@ internal sealed class SmoothScroll : IDisposable
 		_clock.TickCallback = null;
 		_view.MouseWheel -= RouteWheel;
 		_view.MouseDown -= OnMouseDown;
-		_view.KeyDown -= OnKeyDown;
+		if (_text is null) _view.KeyDown -= OnKeyDown;
 		if (_viewport is not null) _viewport.ScrollChanged -= OnScrollChanged;
 		if (_text is not null) _text.ScrollOffsetChanged -= OnTextScrollChanged;
 		if (_verticalBar is not null)
