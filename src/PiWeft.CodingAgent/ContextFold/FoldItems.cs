@@ -29,11 +29,25 @@ public static class FoldItems
 		Dictionary<string, FoldItem>? cache = null,
 		HashSet<string>? seenScratch = null)
 	{
+		var syntheticKeys = 0;
+		return Build(messages, entryIds, refs, cache, seenScratch, ref syntheticKeys);
+	}
+
+	/// <summary>引擎路径：跟踪宿主合成条目的缓存数，避免每轮为回收而整表扫描。</summary>
+	internal static List<FoldItem> Build(
+		IReadOnlyList<Message> messages,
+		IReadOnlyList<string?> entryIds,
+		FoldRefMap refs,
+		Dictionary<string, FoldItem>? cache,
+		HashSet<string>? seenScratch,
+		ref int syntheticCacheKeys)
+	{
 		var items = new List<FoldItem>(messages.Count);
 		HashSet<string>? seen = null;
+		var nonSyntheticSeen = 0;
 		if (cache is not null)
 		{
-			seen = seenScratch ?? new HashSet<string>(messages.Count, StringComparer.Ordinal);
+			seen = seenScratch ?? [with(messages.Count, StringComparer.Ordinal)];
 			seen.Clear();
 		}
 		for (var index = 0; index < messages.Count; index++)
@@ -43,6 +57,7 @@ public static class FoldItems
 			var id = entryId ?? "$synthetic:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
 			// 系统提示没有条目 id，但它的 token 估算要序列化整份工具声明；同样按引用缓存。
 			var cacheKey = entryId ?? id;
+			var isSyntheticKey = cacheKey.StartsWith("$synthetic:", StringComparison.Ordinal);
 			var reference = refs.RefOf(entryId);
 
 			if (cache is not null)
@@ -56,6 +71,11 @@ public static class FoldItems
 					slot.Ref = reference;
 					items.Add(slot);
 					seen!.Add(cacheKey);
+					if (!isSyntheticKey)
+					{
+						nonSyntheticSeen++;
+					}
+
 					continue;
 				}
 			}
@@ -79,12 +99,23 @@ public static class FoldItems
 			if (cache is not null)
 			{
 				// 上面已经查过一次；这里只写不查，别再哈希一遍。
-				CollectionsMarshal.GetValueRefOrAddDefault(cache, cacheKey, out _) = item;
+				CollectionsMarshal.GetValueRefOrAddDefault(cache, cacheKey, out var existed) = item;
 				seen!.Add(cacheKey);
+				if (isSyntheticKey)
+				{
+					if (!existed)
+					{
+						syntheticCacheKeys++;
+					}
+				}
+				else
+				{
+					nonSyntheticSeen++;
+				}
 			}
 		}
 
-		if (cache is not null && cache.Count != seen!.Count)
+		if (cache is not null && cache.Count - syntheticCacheKeys != nonSyntheticSeen)
 		{
 			// 分支切换/压缩会让一批条目离开投影；只在这种情况下回收，常规追加不付扫描成本。
 			var stale = new List<string>();
@@ -92,7 +123,7 @@ public static class FoldItems
 			{
 				// 宿主注入的系统提示只在 Transform 视图里出现，Snapshot 看不到它；
 				// 不能因为这一轮没出现就丢掉它的缓存（否则每轮都重新序列化工具声明）。
-				if (!key.StartsWith("$synthetic:", StringComparison.Ordinal) && !seen.Contains(key))
+				if (!key.StartsWith("$synthetic:", StringComparison.Ordinal) && !seen!.Contains(key))
 				{
 					stale.Add(key);
 				}

@@ -914,8 +914,15 @@ public static class ContextFoldTools
 			(value.GetValueKind() == System.Text.Json.JsonValueKind.String &&
 				string.Equals(value.GetValue<string>(), "true", StringComparison.OrdinalIgnoreCase)));
 
-	private static int Number(JsonObject arguments, string name, int fallback) =>
-		arguments[name] is JsonValue value && value.GetValueKind() == System.Text.Json.JsonValueKind.Number
-			? (int)value.GetValue<double>()
-			: fallback;
+	private static int Number(JsonObject arguments, string name, int fallback)
+	{
+		if (arguments[name] is not JsonValue value ||
+			value.GetValueKind() != System.Text.Json.JsonValueKind.Number ||
+			!value.TryGetValue<double>(out var parsed) || !double.IsFinite(parsed))
+		{
+			return fallback;
+		}
+
+		return (int)Math.Clamp(parsed, int.MinValue, int.MaxValue);
+	}
 }

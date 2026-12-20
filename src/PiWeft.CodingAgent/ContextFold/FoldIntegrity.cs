@@ -13,6 +13,12 @@ public static class FoldIntegrity
 		IReadOnlySet<string> foldedIds,
 		IReadOnlySet<string> invisibleIds)
 	{
+		// 没有候选折叠时不可能切开任何配对；每轮都算推荐，先挡住这层扫描。
+		if (foldedIds.Count == 0)
+		{
+			return [];
+		}
+
 		var callItemByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
 		var resultItemByCallId = new Dictionary<string, string>(StringComparer.Ordinal);
 		// 条目表只在真的发生撤回时才需要：多数范围整段配对，一次都用不上。

@@ -192,7 +192,7 @@ internal sealed class ContextFoldSection
 		void Commit()
 		{
 			if (!double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ||
-			    parsed is < 0 or > 100)
+			    !double.IsFinite(parsed) || parsed is < 0 or > 100)
 			{
 				_toast(Strings.SettingsContextFoldInvalid, ToastKind.Error);
 				box.Text(FormatPercent(value));
@@ -233,7 +233,7 @@ internal sealed class ContextFoldSection
 		void Commit()
 		{
 			if (!double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ||
-			    parsed < min || parsed > max)
+			    !double.IsFinite(parsed) || parsed < min || parsed > max)
 			{
 				_toast(Strings.SettingsContextFoldInvalid, ToastKind.Error);
 				box.Text(value.ToString("0.###", CultureInfo.InvariantCulture));
@@ -482,6 +482,11 @@ internal sealed class ContextFoldSection
 	/// <summary>校验一次数值修改后的跨字段约束；通过返回 null，否则返回给用户的原因。</summary>
 	internal static string? ValidateNumericChange(ContextFoldSettings settings, string key, double newValue)
 	{
+		if (!double.IsFinite(newValue) || newValue < 0)
+		{
+			return Strings.SettingsContextFoldInvalidRange;
+		}
+
 		double Get(string name) => string.Equals(name, key, StringComparison.Ordinal) ? newValue : name switch
 		{
 			"maxSummaryLength" => settings.MaxSummaryLength,

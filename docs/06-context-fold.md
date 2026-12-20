@@ -108,7 +108,7 @@ stub 只由原文、工具名与引用决定，同一消息每轮字节相同。
 | `acp_pin` | 钉住可见消息引用（`ref` 或 `refs[]`），折叠候选、CCR 占位与应急截断都跳过它。 |
 | `acp_unpin` | 解除钉住，消息恢复可折叠。 |
 | `acp_observe` / `acp_unobserve` | 记录或删除一条跨折叠保留的事实、约束或决定（`text` 最多 800 字符，最多 64 条，可选 `ref` 指向来源消息）。观察由引擎注入每个请求视图，`search_context` 可命中文内关键词，`acp_status` 与交接简报列出。 |
-| `acp_hide` / `acp_unhide` | 把一条可见消息从请求视图隐藏或恢复。隐藏不删除原文，`search_context` 仍能命中并标 `hidden`；开场用户消息不能隐藏。 |
+| `acp_hide` / `acp_unhide` | 把一条可见消息从请求视图隐藏或恢复。隐藏不删除原文，`search_context` 仍能命中并标 `hidden`；开场与最新一条用户消息不能隐藏。 |
 
 `acp_status` 把块分成 resident 与 retired 两栏。统计弹层里 active 块可停用/恢复，有上一版摘要的块可回滚。`acp_handoff` 始终注册，不依赖 `blockOpsEnabled`；它只读当前状态生成一页交接简报，适合换到新会话时作为首条用户消息。`decompress` 后块变为 inactive，不能再 retire/restore/rewrite，需要重新 `compress`。默认关闭，避免模型在普通压缩里误操作。
 
@@ -204,7 +204,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 - 摘要与状态写在 `custom` 会话条目里（每次变更一份完整快照）。快照正文用 Brotli 压缩后 base64 存放。打开会话时 `SessionJsonReader` 不为这类条目解析 `data`，只留行偏移；`FoldStore` 第一次要状态（统计、下一轮请求、恢复分支）时才回读最后一份，旧快照始终不解析。正文仍在文件里，格式与 pi 无关，写回或 fork 前会先按偏移读回。不放在旁挂状态文件，分支、fork、恢复都不需要额外同步。
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
 - `search_context` 已有 BM25、字符 bigram fuzzy、英文词干、CJK 二元组分词、子串回退，以及按正文内容缓存的 2 MiB / 256 条有界 LRU 文档特征；超过 128 KiB 的单条正文不建全量词表，只为当前查询计数，超过 2 MB 跳过 fuzzy。检索升级落在 `offset` 翻页、`fromRef`/`toRef` 区间过滤与观察命中。没有加向量/语义检索：项目规则不新增第三方依赖，现有 provider 接口也没有统一 embedding 能力；需要语义召回时由宿主侧实现。
-- 请求视图按条目缓存：消息对象、正文、token 估算、ACP 标签、CCR 占位符与摘要消息都不每轮重建，块 id 索引与覆盖集合按状态指纹复用。360 条消息的会话上组装一轮视图约 0.9 ms、0.22 MB 分配，逐项重建时是 4.3 ms、0.7 MB。
+- 请求视图按条目缓存：消息对象、正文、token 估算、ACP 标签类型、CCR 占位符、确定性 stub、摘要消息与观察视图条目都不每轮重建，块 id 索引、覆盖集合与状态块数组按状态复用。提交折叠状态后直接用最近一次快照的原始条目定位 usage 锚点，不再为刷新统计整份重投影。360 条消息的会话上组装一轮视图约 0.9 ms、0.22 MB 分配，逐项重建时是 4.3 ms、0.7 MB。热路径用 C# 15 集合表达式参数预分配集合，项目目标 `net11.0` 默认启用 Runtime Async 与 JIT 优化。
 - `acp_retire` / `acp_restore` / `acp_rewrite` / `acp_pin` / `acp_unpin` / `acp_observe` / `acp_unobserve` / `acp_hide` / `acp_unhide` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。CCR 只做了上游「到达时替换 + 按引用取回」这一半：原文留在会话里，没有单独的 content store，也没有把大件导出成文件再用 read 分页，需要落盘时靠 `acp_retrieve` 的 `toFile`。没有 `absorb` / `crush`。缓存侧只记折叠前缀重写与最近助手 cache 读/写，没有上游完整的账本账务。压缩摘要仍由主模型在 `compress` 调用里写；没有单独的小模型摘要通道。离线质量基准放在 `tests/PiWeft.CodingAgent.Tests/ContextFoldQualityBenchmarkTests.cs`，用脚本会话校验锚点、目标/文件继承、幽灵引用、观察保留与压缩比。
 
 ## 没有移植的部分

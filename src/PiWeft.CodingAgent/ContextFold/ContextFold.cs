@@ -35,7 +35,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private string? _refsLastEntryId;
 	private long _lastTurnRevision = -1;
 	private readonly Dictionary<string, FoldItem> _itemCache = new(StringComparer.Ordinal);
+	private int _syntheticCacheKeys;
 	private readonly HashSet<string> _seenKeys = new(StringComparer.Ordinal);
+	private readonly HashSet<string> _presentIds = new(StringComparer.Ordinal);
 	private SessionManager? _itemSession;
 	private FoldStatus? _status;
 	private bool _statusInitialized;
@@ -43,7 +45,13 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 	/// 测试与诊断用：真正落到整份重算的次数。缓存命中时不该增长。
 	internal long StatusRecomputes;
+
+	/// <summary>诊断用：工具/状态路径完整重算的累计次数；Commit 不再触发它。</summary>
+	internal long SnapshotBuilds;
 	private FoldTurn? _lastTurn;
+	private IReadOnlyList<FoldItem>? _lastRawItems;
+	private FoldBlock[]? _statusBlocks;
+	private FoldState? _statusBlocksState;
 	private int _stateBranchCount;
 	private string? _stateLastEntryId;
 	private string? _staleUsageAnchorId;
@@ -138,6 +146,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		// 重开或切分支后最后一条 usage 可能属于旧投影，先按估算跑一轮，等下一份实测 usage。
 		_skipUsageAnchorOnce = true;
 		_staleUsageAnchorId = null;
+		_lastRawItems = null;
 	}
 
 	private void EnsureRefs(SessionManager manager)
@@ -219,6 +228,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			_skipUsageAnchorOnce = false;
+			_lastRawItems = items;
 			RecordCacheUsage(_state, view);
 
 			nudgeText = FoldNudge.Render(nudge, _state, current, view, items, viewTokens);
@@ -244,18 +254,17 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			TryPersistMeta(manager);
 		}
 
-		var rendered = new List<Message>(turn.View.Count + 1);
+		List<Message> rendered = [with(capacity: turn.View.Count + 1)];
 		foreach (var item in turn.View)
 		{
-			var message = FoldCcr.ViewMessage(item);
-			if (message is null)
+			// 有引用的条目优先走 Tagged 缓存：命中时连 ViewMessage 的占位符克隆都不用再分配。
+			var message = item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
+				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item))
+				: FoldCcr.ViewMessage(item);
+			if (message is not null)
 			{
-				continue;
+				rendered.Add(message);
 			}
-
-			rendered.Add(item.Ref is { Length: > 0 } reference && item.Kind != FoldKind.Summary
-				? item.Tagged(reference, item.Tokens, FoldText.TypeName(item)) ?? message
-				: message);
 		}
 
 		if (nudgeText.Length > 0)
@@ -393,21 +402,48 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		}
 	}
 
-	private static FoldStatus? StatusOf(FoldState state, long rawTokens, long viewTokens) =>
-		state.Blocks.Count == 0
-			? null
-			: new FoldStatus(
-				state.ActiveBlocks.Count(static block => !block.Retired),
-				state.Blocks.Count,
-				state.TokensCompressed,
-				rawTokens,
-				viewTokens,
-				state.CompressionCount,
-				state.ActiveBlocks.Count(static block => block.Retired),
-				[.. state.Blocks],
-				state.PrefixRewriteTokens,
-				state.LastCacheReadTokens,
-				state.LastCacheWriteTokens);
+	private FoldStatus? StatusOf(FoldState state, long rawTokens, long viewTokens)
+	{
+		if (state.Blocks.Count == 0)
+		{
+			return null;
+		}
+
+		if (_statusBlocks is null || !ReferenceEquals(_statusBlocksState, state) || _statusBlocks.Length != state.Blocks.Count)
+		{
+			_statusBlocks = [.. state.Blocks];
+			_statusBlocksState = state;
+		}
+
+		var active = 0;
+		var retired = 0;
+		foreach (var block in state.Blocks)
+		{
+			if (!block.Active)
+			{
+				continue;
+			}
+
+			active++;
+			if (block.Retired)
+			{
+				retired++;
+			}
+		}
+
+		return new FoldStatus(
+			active - retired,
+			state.Blocks.Count,
+			state.TokensCompressed,
+			rawTokens,
+			viewTokens,
+			state.CompressionCount,
+			retired,
+			_statusBlocks,
+			state.PrefixRewriteTokens,
+			state.LastCacheReadTokens,
+			state.LastCacheWriteTokens);
+	}
 
 	/// <summary>工具侧使用：当前分支上的完整投影（未剪枝）与推荐。只读，不推进 nudge 节流。</summary>
 	public FoldTurn Snapshot()
@@ -435,10 +471,12 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 		EnsureState(manager);
 		EnsureRefs(manager);
+		SnapshotBuilds++;
 		var current = config();
 		var projection = manager.BuildProjectedMessages();
 		var ids = manager.BuildProjectedMessageIds();
 		var items = ItemsFor(manager, projection, ids);
+		_lastRawItems = items;
 		SyncBlocks(_state, items);
 		var covered = _state.CoveredMessageIds();
 		var recommendation = FoldRanges.Build(items, _state, current, covered);
@@ -490,6 +528,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var marker = FoldStore.Save(manager, state);
 		lock (_gate)
 		{
+			var lastRawItems = _lastRawItems;
 			_state = state;
 			_cachedSession = manager;
 			_foldMarker = marker;
@@ -501,11 +540,17 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			_statusInitialized = false;
 			_metaDirty = false;
 			// 提交改变了前缀：旧的 usage 锚点不再代表新视图，等下一份助手用量再说。
-			_skipUsageAnchorOnce = true;
-			// 提交改变了视图；按新状态重算一次 raw/view，别让统计面板继续显示提交前的比值。
-			var snapshot = SnapshotLocked(manager, updateNudge: false);
-			_staleUsageAnchorId = LastUsageItemId(snapshot.Items);
-			_skipUsageAnchorOnce = false;
+			// 原始投影不因折叠提交改变，用最近一次快照的条目找锚点，省掉一次整份投影加视图重建。
+			if (lastRawItems is not null)
+			{
+				_staleUsageAnchorId = LastUsageItemId(lastRawItems);
+				_skipUsageAnchorOnce = false;
+			}
+			else
+			{
+				_staleUsageAnchorId = null;
+				_skipUsageAnchorOnce = true;
+			}
 		}
 	}
 
@@ -694,25 +739,42 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		if (!ReferenceEquals(_itemSession, manager))
 		{
 			_itemCache.Clear();
+			_syntheticCacheKeys = 0;
 			_itemSession = manager;
 		}
 
-		return FoldItems.Build(messages, entryIds, _refs!, _itemCache, _seenKeys);
+		return FoldItems.Build(messages, entryIds, _refs!, _itemCache, _seenKeys, ref _syntheticCacheKeys);
 	}
 
 	private SessionManager? CurrentSession() => session();
 
-	private static void SyncBlocks(FoldState state, IReadOnlyList<FoldItem> items)
+	private void SyncBlocks(FoldState state, IReadOnlyList<FoldItem> items)
 	{
 		if (state.Blocks.Count == 0)
 		{
 			return;
 		}
 
-		var present = new HashSet<string>(items.Count, StringComparer.Ordinal);
-		foreach (var item in items)
+		var hasActive = false;
+		foreach (var block in state.Blocks)
 		{
-			present.Add(item.Id);
+			if (block.Active)
+			{
+				hasActive = true;
+				break;
+			}
+		}
+
+		if (!hasActive)
+		{
+			return;
+		}
+
+		var present = _presentIds;
+		present.Clear();
+		for (var index = 0; index < items.Count; index++)
+		{
+			present.Add(items[index].Id);
 		}
 
 		foreach (var block in state.Blocks)
@@ -723,7 +785,17 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			// 块覆盖的条目全部离开投影（宿主压缩或分支改写）时停用；内容还在状态里，可解压。
-			if (!block.EffectiveMessageIds.Any(present.Contains))
+			var stillPresent = false;
+			foreach (var id in block.EffectiveMessageIds)
+			{
+				if (present.Contains(id))
+				{
+					stillPresent = true;
+					break;
+				}
+			}
+
+			if (!stillPresent)
 			{
 				block.Active = false;
 			}

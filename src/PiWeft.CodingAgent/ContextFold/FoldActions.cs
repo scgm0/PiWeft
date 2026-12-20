@@ -498,10 +498,17 @@ public static class FoldActions
 				continue;
 			}
 
-			var itemRefIndex = item.Index + 1;
-			if (fromIndex is { } low && itemRefIndex < low || toIndex is { } high && itemRefIndex > high)
+			if (fromIndex is not null || toIndex is not null)
 			{
-				continue;
+				if (item.Ref is not { Length: > 0 } itemReference || !FoldRefs.TryParse(itemReference, out var itemRefIndex))
+				{
+					continue;
+				}
+
+				if (fromIndex is { } low && itemRefIndex < low || toIndex is { } high && itemRefIndex > high)
+				{
+					continue;
+				}
 			}
 
 			if (toolFilter is { Length: > 0 } wantedTool &&
@@ -782,12 +789,7 @@ public static class FoldActions
 
 		var target = config.TruncateThreshold * limit * 0.9;
 		var remaining = (double)tokenCount;
-		var result = new List<FoldItem>(view.Count);
-		for (var index = 0; index < view.Count; index++)
-		{
-			var item = view[index];
-			result.Add(item);
-		}
+		var result = new List<FoldItem>(view);
 
 		var candidates = new List<(int Index, FoldItem Item, long Tokens)>();
 		for (var index = 0; index < Math.Max(0, protectedIndex); index++)
@@ -809,8 +811,14 @@ public static class FoldActions
 				continue;
 			}
 
+			// TextLength 不解码延迟正文：大部分短消息不必为了判断长度而物化全文。
+			if (item.TextLength <= 4000)
+			{
+				continue;
+			}
+
 			var text = item.Text;
-			if (text.Length <= 4000 || text.Contains(TruncationMarker, StringComparison.Ordinal))
+			if (text.Contains(TruncationMarker, StringComparison.Ordinal))
 			{
 				continue;
 			}
@@ -1249,6 +1257,12 @@ public static class FoldActions
 		if (firstUser is not null && string.Equals(firstUser.Id, item.Id, StringComparison.Ordinal))
 		{
 			return new StateOpOutcome("[acp_hide FAILED: the opening user message is pinned and cannot be hidden.]", false, null);
+		}
+
+		var lastUser = items.LastOrDefault(static candidate => candidate.Message is UserMessage);
+		if (lastUser is not null && string.Equals(lastUser.Id, item.Id, StringComparison.Ordinal))
+		{
+			return new StateOpOutcome("[acp_hide FAILED: the latest user message cannot be hidden.]", false, null);
 		}
 
 		if (input.HiddenMessageIds.Contains(item.Id, StringComparer.Ordinal))

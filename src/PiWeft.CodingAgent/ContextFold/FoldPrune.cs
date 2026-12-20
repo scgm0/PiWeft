@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Compaction;
 
@@ -28,7 +29,16 @@ public static class FoldPrune
 			if (state.HiddenMessageIds.Count > 0)
 			{
 				var earlyHiddenIds = new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal);
-				list = list.Where(item => !earlyHiddenIds.Contains(item.Id)).ToList();
+				List<FoldItem> filtered = [with(capacity: list.Count)];
+				foreach (var item in list)
+				{
+					if (!earlyHiddenIds.Contains(item.Id))
+					{
+						filtered.Add(item);
+					}
+				}
+
+				list = filtered;
 			}
 
 			var protectedRefs = zoneRefs ?? FoldProtect.ComputeProtectedRefs(items, state, config, covered);
@@ -58,7 +68,7 @@ public static class FoldPrune
 			lastUserIndex = index;
 		}
 
-		var visibleCompressCalls = new HashSet<string>(StringComparer.Ordinal);
+		HashSet<string>? visibleCompressCalls = null;
 		foreach (var item in items)
 		{
 			if (!item.IsCompressTool)
@@ -66,6 +76,7 @@ public static class FoldPrune
 				continue;
 			}
 
+			visibleCompressCalls ??= new HashSet<string>(StringComparer.Ordinal);
 			foreach (var callId in item.ToolCallIds)
 			{
 				visibleCompressCalls.Add(callId);
@@ -101,7 +112,7 @@ public static class FoldPrune
 			}
 
 			if (block.CompressCallId is { Length: > 0 } originating &&
-				visibleCompressCalls.Contains(originating))
+				visibleCompressCalls?.Contains(originating) == true)
 			{
 				continue;
 			}
@@ -141,7 +152,7 @@ public static class FoldPrune
 
 		anchors.Sort(static (left, right) => left.InsertAt.CompareTo(right.InsertAt));
 
-		var view = new List<FoldItem>(items.Count + anchors.Count);
+		List<FoldItem> view = [with(capacity: items.Count + anchors.Count)];
 		HashSet<string>? hiddenIds = state.HiddenMessageIds.Count > 0
 			? new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal)
 			: null;
@@ -341,34 +352,41 @@ public static class FoldPrune
 			return view;
 		}
 
-		var builder = new System.Text.StringBuilder("OBSERVATIONS (engine-filled durable facts; preserve and re-check when distilling)\n");
-		foreach (var observation in state.Observations)
+		var key = ObservationKey(state);
+		var item = state.ObservationViewCache;
+		if (item is null || state.ObservationViewCacheKey != key)
 		{
-			builder.Append("- [").Append(observation.Id).Append("] ").Append(observation.Text);
-			if (observation.Ref is { Length: > 0 } reference)
+			var builder = new System.Text.StringBuilder("OBSERVATIONS (engine-filled durable facts; preserve and re-check when distilling)\n");
+			foreach (var observation in state.Observations)
 			{
-				builder.Append(" (").Append(reference).Append(')');
+				builder.Append("- [").Append(observation.Id).Append("] ").Append(observation.Text);
+				if (observation.Ref is { Length: > 0 } reference)
+				{
+					builder.Append(" (").Append(reference).Append(')');
+				}
+
+				builder.Append('\n');
 			}
 
-			builder.Append('\n');
+			var text = builder.ToString().TrimEnd();
+			var message = new UserMessage
+			{
+				Content = MessageContent.FromText(text),
+				CustomType = "context-fold-observations",
+				Display = false,
+				Timestamp = 0,
+			};
+			item = new FoldItem
+			{
+				Id = "acp_observations",
+				Message = message,
+				Kind = FoldKind.Summary,
+				Text = text,
+				Tokens = Compaction.ContextTokens.EstimateTokens(message),
+			};
+			state.ObservationViewCache = item;
+			state.ObservationViewCacheKey = key;
 		}
-
-		var text = builder.ToString().TrimEnd();
-		var message = new UserMessage
-		{
-			Content = MessageContent.FromText(text),
-			CustomType = "context-fold-observations",
-			Display = false,
-			Timestamp = 0,
-		};
-		var item = new FoldItem
-		{
-			Id = "acp_observations",
-			Message = message,
-			Kind = FoldKind.Summary,
-			Text = text,
-			Tokens = Compaction.ContextTokens.EstimateTokens(message),
-		};
 
 		var insertAt = view.FindIndex(static entry => entry.Message is UserMessage);
 		if (insertAt >= 0)
@@ -386,6 +404,18 @@ public static class FoldPrune
 
 		view.Insert(Math.Clamp(insertAt, 0, view.Count), item);
 		return view;
+	}
+
+	private static long ObservationKey(FoldState state)
+	{
+		var hash = unchecked((long)1469598103934665603UL);
+		foreach (var observation in state.Observations)
+		{
+			hash = unchecked((hash ^ RuntimeHelpers.GetHashCode(observation)) * 1099511628211L);
+			hash = unchecked((hash ^ observation.Text.Length) * 1099511628211L);
+		}
+
+		return unchecked((hash ^ state.Observations.Count) * 1099511628211L);
 	}
 
 	/// <summary>渲染一条摘要消息（仅请求视图，不写会话文件）。</summary>

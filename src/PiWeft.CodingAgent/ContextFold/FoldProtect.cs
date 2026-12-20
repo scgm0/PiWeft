@@ -494,26 +494,28 @@ public static class FoldProtect
 			}
 		}
 
-		// 先快照一轮已保护区：遍历中往同一个集合加元素会抛。
-		var pending = new List<string>(result);
-		foreach (var reference in pending)
+		// 并行工具调用要把整组配对都保护起来：一个结果进了保护区，
+		// 同一条 assistant 上的其它调用与结果也得跟着进来，不能只补一层。
+		var pending = new Queue<string>(result);
+		while (pending.Count > 0)
 		{
+			var reference = pending.Dequeue();
 			if (!itemByRef.TryGetValue(reference, out var item))
 			{
 				continue;
 			}
 
 			if (item.ToolCallId is { Length: > 0 } resultCall &&
-				callRefByCallId.TryGetValue(resultCall, out var callRef))
+				callRefByCallId.TryGetValue(resultCall, out var callRef) && result.Add(callRef))
 			{
-				result.Add(callRef);
+				pending.Enqueue(callRef);
 			}
 
 			foreach (var call in item.ToolCallIds)
 			{
-				if (resultRefByCallId.TryGetValue(call, out var pairRef))
+				if (resultRefByCallId.TryGetValue(call, out var pairRef) && result.Add(pairRef))
 				{
-					result.Add(pairRef);
+					pending.Enqueue(pairRef);
 				}
 			}
 		}

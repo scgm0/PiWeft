@@ -33,7 +33,7 @@ public static class FoldText
 			: tokens.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
 	/// <summary>标签里的 type：正文用 text，工具结果用 tool:名字。</summary>
-	public static string TypeName(FoldItem item) => item.Kind switch
+	public static string TypeName(FoldItem item) => item.TypeNameCache ??= item.Kind switch
 	{
 		FoldKind.ToolResult => "tool:" + (string.IsNullOrEmpty(item.ToolName) ? "tool" : item.ToolName),
 		FoldKind.System => "system",

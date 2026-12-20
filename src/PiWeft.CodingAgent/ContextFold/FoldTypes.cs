@@ -179,6 +179,11 @@ public sealed class FoldState
 
 	public int NextObservationId { get; set; } = 1;
 
+	/// <summary>观察视图条目缓存；键包含列表引用/顺序与内容摘要，列表一变就重建。</summary>
+	internal FoldItem? ObservationViewCache { get; set; }
+
+	internal long ObservationViewCacheKey { get; set; } = long.MinValue;
+
 	/// <summary>用户或模型隐藏、不进入请求视图的消息条目 id。</summary>
 	public List<string> HiddenMessageIds { get; } = [];
 
@@ -384,6 +389,9 @@ public sealed class FoldItem
 
 	/// <summary>确定性折叠 stub 副本；只由正文与体积决定，造一次就复用。</summary>
 	internal FoldItem? DeterministicView { get; set; }
+
+	/// <summary>ACP 标签的 type 字段缓存；工具结果每轮渲染都会用到。</summary>
+	internal string? TypeNameCache { get; set; }
 
 	/// <summary>CCR 占位符副本：占位符只由正文与体积决定，同一消息只需造一次。</summary>
 	internal FoldItem? MaskedView { get; set; }
