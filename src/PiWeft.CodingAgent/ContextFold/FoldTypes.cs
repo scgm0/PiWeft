@@ -168,6 +168,9 @@ public sealed class FoldState
 {
 	public List<FoldBlock> Blocks { get; } = [];
 
+	/// <summary>被用户或模型钉住的消息条目 id；折叠、CCR 与截断都跳过它们。</summary>
+	public List<string> PinnedMessageIds { get; } = [];
+
 	public FoldNudgeState Nudge { get; } = new();
 
 	public int NextBlockId { get; set; } = 1;
@@ -318,8 +321,17 @@ public sealed class FoldItem
 	/// <summary>视图里真正渲染的正文；CCR 占位符存在时它与消息原文不同。</summary>
 	public string? MaskedText { get; init; }
 
-	/// <summary>该条目已被换成占位符；原文仍在 <see cref="Message"/> 上，可回取。</summary>
+	/// <summary>该条目已被换成占位符或截断视图；原文仍在 <see cref="Message"/> 上，可回取。</summary>
 	public bool IsMasked => MaskedText is not null;
+
+	/// <summary>占位符保留消息里的非文本块（截断视图）；CCR 占位符会整体换成文本。</summary>
+	public bool MaskedPreserveBlocks { get; init; }
+
+	/// <summary>视图被截断前的原消息；只有截断条目带，回取原文时用它。</summary>
+	public Message? OriginalMessage { get; init; }
+
+	/// <summary>CCR 的大工具结果占位符；截断条目不算在内。</summary>
+	public bool IsCcrStored => IsMasked && !MaskedPreserveBlocks;
 
 	public string? ToolName { get; init; }
 
@@ -463,7 +475,7 @@ public sealed record FoldConfig
 
 	public static FoldConfig Default(long modelContextLimit) => new() { ModelContextLimit = modelContextLimit };
 
-	/// <summary>自适应增长门：窗口比例夹在 [floor, cap]。</summary>
+	/// <summary>自适应增长门：窗口比例夹在 [floor, cap]，小窗口再封顶到窗口的 1/4，避免固定 50K 增长门永远到不了。</summary>
 	public long ResolveGrowthTokens()
 	{
 		if (ModelContextLimit <= 0)
@@ -471,11 +483,14 @@ public sealed record FoldConfig
 			return GrowthFloor;
 		}
 
-		return Math.Min(GrowthCap, Math.Max(GrowthFloor, (long)Math.Round(ModelContextLimit * GrowthRatio)));
+		var configured = Math.Min(GrowthCap, Math.Max(GrowthFloor, (long)Math.Round(ModelContextLimit * GrowthRatio)));
+		var windowCeiling = Math.Max(1, (long)Math.Round(ModelContextLimit * 0.25));
+		return Math.Min(configured, windowCeiling);
 	}
 
+	/// <summary>有效增长下限不能高过增长门本身，否则 45% 提醒线在小窗口里永远达不到。</summary>
 	public long ResolveGrowthFloor(long growthTokens) =>
-		Math.Max(MinGrowthFloor, (long)(MinGrowthRatio * growthTokens));
+		Math.Min(Math.Max(MinGrowthFloor, (long)(MinGrowthRatio * growthTokens)), Math.Max(1, growthTokens));
 
 	public long ResolveMinPressureBenefit() =>
 		Math.Max(5_000, (long)Math.Round(ModelContextLimit * 0.01));

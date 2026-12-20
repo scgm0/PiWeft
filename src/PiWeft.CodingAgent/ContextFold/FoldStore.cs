@@ -18,6 +18,9 @@ public static class FoldStore
 {
 	public const string EntryType = SessionFormat.ContextFoldEntryType;
 
+	/// <summary>轻量提示状态条目；与快照分开存，nudge 触发时只追加这一小段，不重写整份状态。</summary>
+	public const string MetaEntryType = "piweft-context-fold-meta";
+
 	private static readonly JsonWriterOptions PayloadJson = new()
 	{
 		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -51,11 +54,137 @@ public static class FoldStore
 				continue;
 			}
 
+			ApplyMeta(branch, index, state);
 			Compact(branch, snapshot.Marker);
 			return (state, snapshot.Marker);
 		}
 
-		return (new FoldState(), null);
+		var empty = new FoldState();
+		ApplyMeta(branch, -1, empty);
+		return (empty, null);
+	}
+
+	/// <summary>把 nudge 节流与块存活状态追加成一条小 meta 条目；与上一份相同则跳过。</summary>
+	public static string SaveMeta(SessionManager session, FoldState state)
+	{
+		var data = BuildMeta(state);
+		var branch = session.GetBranch();
+		// 只和「最新快照之后」的上一份 meta 去重；更早的 meta 会被新快照盖掉，不能复用它的 id。
+		for (var index = branch.Count - 1; index >= 0; index--)
+		{
+			if (branch[index] is not CustomEntry custom)
+			{
+				continue;
+			}
+
+			if (string.Equals(custom.CustomType, EntryType, StringComparison.Ordinal))
+			{
+				break;
+			}
+
+			if (!string.Equals(custom.CustomType, MetaEntryType, StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			if (custom.Data is JsonObject previous &&
+				string.Equals(previous.ToJsonString(), data.ToJsonString(), StringComparison.Ordinal))
+			{
+				return custom.Id;
+			}
+
+			break;
+		}
+
+		return session.AppendCustom(MetaEntryType, data);
+	}
+
+	private static JsonObject BuildMeta(FoldState state)
+	{
+		var nudge = new JsonObject
+		{
+			["baselineTokens"] = state.Nudge.BaselineTokens,
+			["lastNudgeShownTokens"] = state.Nudge.LastNudgeShownTokens,
+			["lastPerMessageNudgeTokens"] = state.Nudge.LastPerMessageNudgeTokens,
+			["estimateHoldStreak"] = state.Nudge.EstimateHoldStreak,
+			["lastT1FirePending"] = state.Nudge.LastT1FirePending,
+			["t1HarvestStall"] = state.Nudge.T1HarvestStall,
+			["terminalStreak"] = state.Nudge.TerminalStreak,
+			["terminalEscapeFired"] = state.Nudge.TerminalEscapeFired,
+		};
+		var tiers = new JsonObject();
+		foreach (var (tier, value) in state.Nudge.LastShownByTier)
+		{
+			tiers[tier.ToString(System.Globalization.CultureInfo.InvariantCulture)] = value;
+		}
+
+		nudge["lastShownByTier"] = tiers;
+		var survival = new JsonObject();
+		foreach (var block in state.Blocks)
+		{
+			if (!block.Active && block.SurvivedCount == 0 && !block.OldGeneration)
+			{
+				continue;
+			}
+
+			survival[block.BlockId] = new JsonObject
+			{
+				["survivedCount"] = block.SurvivedCount,
+				["oldGeneration"] = block.OldGeneration,
+			};
+		}
+
+		return new JsonObject
+		{
+			["kind"] = "meta",
+			["nudge"] = nudge,
+			["survival"] = survival,
+		};
+	}
+
+	private static void ApplyMeta(IReadOnlyList<SessionEntry> branch, int snapshotIndex, FoldState state)
+	{
+		for (var index = branch.Count - 1; index > snapshotIndex; index--)
+		{
+			if (!TryMeta(branch[index], out var data))
+			{
+				continue;
+			}
+
+			if (data["nudge"] is JsonObject nudge)
+			{
+				ReadNudge(nudge, state.Nudge);
+			}
+
+			if (data["survival"] is JsonObject survival)
+			{
+				foreach (var (blockId, value) in survival)
+				{
+					if (value is JsonObject block && state.BlockById(blockId) is { } target)
+					{
+						target.SurvivedCount = (int)Number(block, "survivedCount", target.SurvivedCount);
+						target.OldGeneration = Bool(block, "oldGeneration");
+					}
+				}
+			}
+
+			return;
+		}
+	}
+
+	private static bool TryMeta(SessionEntry entry, out JsonObject data)
+	{
+		data = null!;
+		if (entry is not CustomEntry custom ||
+			!string.Equals(custom.CustomType, MetaEntryType, StringComparison.Ordinal) ||
+			custom.Data is not JsonObject payload ||
+			!string.Equals(Text(payload, "kind"), "meta", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		data = payload;
+		return true;
 	}
 
 	private static bool TryReadState(SnapshotRef snapshot, out FoldState state)
@@ -127,6 +256,7 @@ public static class FoldStore
 		}
 
 		json.WriteEndArray();
+		WriteArray(json, "pinnedMessageIds", state.PinnedMessageIds);
 		json.WriteNumber("nextBlockId", state.NextBlockId);
 		json.WriteNumber("nextRunId", state.NextRunId);
 		json.WriteNumber("tokensCompressed", state.TokensCompressed);
@@ -330,31 +460,39 @@ public static class FoldStore
 			}
 		}
 
+		state.PinnedMessageIds.AddRange(ReadArray(data, "pinnedMessageIds"));
+
 		if (data["nudge"] is JsonObject nudge)
 		{
-			state.Nudge.BaselineTokens = Number(nudge, "baselineTokens", 0);
-			state.Nudge.LastNudgeShownTokens = Number(nudge, "lastNudgeShownTokens", 0);
-			state.Nudge.LastPerMessageNudgeTokens = Number(nudge, "lastPerMessageNudgeTokens", 0);
-			state.Nudge.EstimateHoldStreak = (int)Number(nudge, "estimateHoldStreak", 0);
-			state.Nudge.LastT1FirePending = Number(nudge, "lastT1FirePending", 0);
-			state.Nudge.T1HarvestStall = Bool(nudge, "t1HarvestStall");
-			state.Nudge.TerminalStreak = (int)Number(nudge, "terminalStreak", 0);
-			state.Nudge.TerminalEscapeFired = Bool(nudge, "terminalEscapeFired");
-			if (nudge["lastShownByTier"] is JsonObject tiers)
-			{
-				foreach (var (key, value) in tiers)
-				{
-					if (int.TryParse(key, out var tier) && value is JsonValue stamp)
-					{
-						state.Nudge.LastShownByTier[tier] = stamp.TryGetValue<long>(out var wide)
-							? wide
-							: stamp.TryGetValue<int>(out var narrow) ? narrow : 0;
-					}
-				}
-			}
+			ReadNudge(nudge, state.Nudge);
 		}
 
 		return state;
+	}
+
+	private static void ReadNudge(JsonObject nudge, FoldNudgeState target)
+	{
+		target.BaselineTokens = Number(nudge, "baselineTokens", 0);
+		target.LastNudgeShownTokens = Number(nudge, "lastNudgeShownTokens", 0);
+		target.LastPerMessageNudgeTokens = Number(nudge, "lastPerMessageNudgeTokens", 0);
+		target.EstimateHoldStreak = (int)Number(nudge, "estimateHoldStreak", 0);
+		target.LastT1FirePending = Number(nudge, "lastT1FirePending", 0);
+		target.T1HarvestStall = Bool(nudge, "t1HarvestStall");
+		target.TerminalStreak = (int)Number(nudge, "terminalStreak", 0);
+		target.TerminalEscapeFired = Bool(nudge, "terminalEscapeFired");
+		target.LastShownByTier.Clear();
+		if (nudge["lastShownByTier"] is JsonObject tiers)
+		{
+			foreach (var (key, value) in tiers)
+			{
+				if (int.TryParse(key, out var tier) && value is JsonValue stamp)
+				{
+					target.LastShownByTier[tier] = stamp.TryGetValue<long>(out var wide)
+						? wide
+						: stamp.TryGetValue<int>(out var narrow) ? narrow : 0;
+				}
+			}
+		}
 	}
 
 	private static FoldBlock ReadBlock(JsonObject json) => new()

@@ -12,6 +12,9 @@ public sealed record StatisticRow(string Group, string Label, string Value, stri
 {
 	/// <summary>摘要块行对应的块 id；非块行为 null。</summary>
 	public string? BlockId { get; init; }
+
+	/// <summary>可回滚摘要的块 id；没有上一版摘要时为 null。</summary>
+	public string? RollbackBlockId { get; init; }
 }
 
 /// <param name="SystemTokens">系统提示词与上下文文件占的部分。</param>
@@ -248,6 +251,7 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 						$"{block.StartRef}–{block.EndRef}\n{PiWeft.CodingAgent.ContextFold.FoldReport.Preview(block.Summary, 400)}")
 					{
 						BlockId = block.Active ? block.BlockId : null,
+						RollbackBlockId = block.Active && !string.IsNullOrWhiteSpace(block.PreviousSummary) ? block.BlockId : null,
 					});
 				}
 

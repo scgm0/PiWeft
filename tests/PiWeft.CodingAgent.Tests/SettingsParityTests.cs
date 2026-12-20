@@ -395,6 +395,33 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void ContextFoldNewKeysAndModelOverridesMergePerLayer()
+	{
+		WriteGlobal("""
+			{"contextFold":{"neverPreserveRecentTools":["skill"],"preserveRecentTools":["read"],"modelOverrides":{"p/m":{"preserveRecentMessages":8,"ccrEnabled":true,"protectedTools":["skill"]}}}}
+			""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Equal(["skill"], settings.ContextFold.NeverPreserveRecentTools);
+		Assert.Equal(["read"], settings.ContextFold.PreserveRecentTools);
+		var model = new Model { Provider = "p", Id = "m" };
+		var effective = settings.ContextFold.ForModel(model);
+		Assert.Equal(8, effective.PreserveRecentMessages);
+		Assert.True(effective.CcrEnabled);
+		Assert.Equal(["skill"], effective.ProtectedTools);
+		Assert.Equal(3, settings.ContextFold.ForModel(new Model { Provider = "p", Id = "other" }).PreserveRecentMessages);
+
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"contextFold":{"preserveRecentTools":["bash"],"modelOverrides":{"p/m":{"preserveRecentMessages":5}}}}""");
+		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+		Assert.Equal(["skill"], merged.ContextFold.NeverPreserveRecentTools);
+		Assert.Equal(["bash"], merged.ContextFold.PreserveRecentTools);
+		var mergedModel = merged.ContextFold.ForModel(model);
+		Assert.Equal(5, mergedModel.PreserveRecentMessages);
+		Assert.True(mergedModel.CcrEnabled);
+	}
+
+	[Fact]
 	public void ShellKillContainerOnExitIsOffByDefaultAndMergesPerLayer()
 	{
 		WriteGlobal("{}");

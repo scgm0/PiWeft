@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using PiWeft.Ai;
+using PiWeft.CodingAgent.Compaction;
 using PiWeft.CodingAgent.Session;
 
 namespace PiWeft.CodingAgent.ContextFold;
@@ -45,6 +46,24 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private FoldTurn? _lastTurn;
 	private int _stateBranchCount;
 	private string? _stateLastEntryId;
+	private string? _staleUsageAnchorId;
+	private bool _skipUsageAnchorOnce;
+	private bool _metaDirty;
+	private string _lastDecisionReason = string.Empty;
+
+	private readonly record struct NudgeMark(
+		long Baseline,
+		long LastNudgeShown,
+		long LastPerMessage,
+		long LastT1FirePending,
+		bool T1HarvestStall,
+		int TerminalStreak,
+		bool TerminalEscapeFired,
+		int TierCount,
+		long Tier1,
+		long Tier2,
+		long Tier3,
+		int EstimateHoldStreak);
 
 	/// <summary>当前分支的折叠状态；消息追加不会让它重新读盘。</summary>
 	public FoldState State
@@ -67,6 +86,18 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 	/// <summary>最近一次请求的折叠结果；还没跑过请求时按需计算。</summary>
 	public FoldTurn? LastTurn => _lastTurn;
+
+	/// <summary>最近一次请求的 nudge 决策原因，供 acp_status 与诊断读取。</summary>
+	public string LastDecisionReason
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _lastDecisionReason;
+			}
+		}
+	}
 
 	/// <summary>当前模型对应的折叠策略。</summary>
 	public FoldConfig CurrentConfig => config();
@@ -103,6 +134,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		_cachedSession = manager;
 		_stateBranchCount = branch.Count;
 		_stateLastEntryId = branch.Count > 0 ? branch[^1].Id : null;
+		// 重开或切分支后最后一条 usage 可能属于旧投影，先按估算跑一轮，等下一份实测 usage。
+		_skipUsageAnchorOnce = true;
+		_staleUsageAnchorId = null;
 	}
 
 	private void EnsureRefs(SessionManager manager)
@@ -157,21 +191,33 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var current = config();
 			var items = ItemsFor(manager, messages, entryIds);
 			SyncBlocks(_state, items);
-			AdvanceSurvival(_state, current.PromotionThreshold);
+			var generationChanged = AdvanceSurvival(_state, current.PromotionThreshold);
 			var covered = _state.CoveredMessageIds();
 
 			var recommendation = FoldRanges.Build(items, _state, current, covered);
-			var rawTokens = FoldItems.SumTokens(items);
+			var rawPure = FoldItems.SumTokens(items);
 			var warnings = new List<string>();
 			var view = FoldPrune.BuildView(items, _state, current, warnings, covered, recommendation.ZoneRefs);
-			var viewTokens = FoldItems.SumTokens(view);
+			var viewPure = FoldItems.SumTokens(view);
+			var delta = MeasureUsageDelta(manager, view, viewPure, current) ?? 0;
+			var rawTokens = Math.Max(0, rawPure + delta);
+			var viewTokens = Math.Max(0, viewPure + delta);
 			if (FoldActions.ShouldTruncate(current, viewTokens))
 			{
-				view = FoldActions.Truncate(view, current, viewTokens);
-				viewTokens = FoldItems.SumTokens(view);
+				view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation));
+				viewPure = FoldItems.SumTokens(view);
+				viewTokens = Math.Max(0, viewPure + delta);
 			}
 
+			var nudgeMark = CaptureNudgeMark(_state.Nudge);
 			var nudge = FoldNudge.Decide(_state, current, view, recommendation, viewTokens);
+			_lastDecisionReason = nudge.Reason;
+			if (generationChanged || nudgeMark != CaptureNudgeMark(_state.Nudge))
+			{
+				_metaDirty = true;
+			}
+
+			_skipUsageAnchorOnce = false;
 
 			nudgeText = FoldNudge.Render(nudge, _state, current, view, items, viewTokens);
 			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
@@ -183,6 +229,11 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			_status = StatusOf(_state, turn.RawTokens, turn.ViewTokens);
 			_statusInitialized = true;
 			_statusRevision = revision;
+		}
+
+		if (Volatile.Read(ref _metaDirty))
+		{
+			TryPersistMeta(manager);
 		}
 
 		var rendered = new List<Message>(turn.View.Count + 1);
@@ -244,13 +295,20 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var nudge = new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
 			var warnings = new List<string>();
 			// 保温不需要推荐，但保护区必须真算：空集合会把最近区的大输出也换掉。
-			var view = FoldPrune.BuildView(items, _state, current, warnings, covered);
-			var rawTokens = FoldItems.SumTokens(items);
-			var viewTokens = FoldItems.SumTokens(view);
+			var zoneRefs = FoldProtect.ComputeProtectedRefs(items, _state, current, covered);
+			var view = FoldPrune.BuildView(items, _state, current, warnings, covered, zoneRefs);
+			var rawPure = FoldItems.SumTokens(items);
+			var viewPure = FoldItems.SumTokens(view);
+			var delta = MeasureUsageDelta(manager, view, viewPure, current) ?? 0;
+			var rawTokens = Math.Max(0, rawPure + delta);
+			var viewTokens = Math.Max(0, viewPure + delta);
 			if (FoldActions.ShouldTruncate(current, viewTokens))
 			{
-				view = FoldActions.Truncate(view, current, viewTokens);
-				viewTokens = FoldItems.SumTokens(view);
+				// 保温只急用保护区：真到截断线时再算推荐表拿硬保护工具，避免每轮付两次扫描。
+				var emergencyProtection = TruncateProtection(FoldRanges.Build(items, _state, current, covered));
+				view = FoldActions.Truncate(view, current, viewTokens, emergencyProtection);
+				viewPure = FoldItems.SumTokens(view);
+				viewTokens = Math.Max(0, viewPure + delta);
 			}
 
 			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
@@ -354,14 +412,18 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		SyncBlocks(_state, items);
 		var covered = _state.CoveredMessageIds();
 		var recommendation = FoldRanges.Build(items, _state, current, covered);
-		var rawTokens = FoldItems.SumTokens(items);
+		var rawPure = FoldItems.SumTokens(items);
 		var warnings = new List<string>();
 		var view = FoldPrune.BuildView(items, _state, current, warnings, covered, recommendation.ZoneRefs);
-		var viewTokens = FoldItems.SumTokens(view);
+		var viewPure = FoldItems.SumTokens(view);
+		var delta = MeasureUsageDelta(manager, view, viewPure, current) ?? 0;
+		var rawTokens = Math.Max(0, rawPure + delta);
+		var viewTokens = Math.Max(0, viewPure + delta);
 		if (FoldActions.ShouldTruncate(current, viewTokens))
 		{
-			view = FoldActions.Truncate(view, current, viewTokens);
-			viewTokens = FoldItems.SumTokens(view);
+			view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation));
+			viewPure = FoldItems.SumTokens(view);
+			viewTokens = Math.Max(0, viewPure + delta);
 		}
 
 		var nudge = updateNudge
@@ -401,10 +463,178 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			_lastTurn = null;
 			_lastTurnRevision = -1;
 			_statusInitialized = false;
+			_metaDirty = false;
+			// 提交改变了前缀：旧的 usage 锚点不再代表新视图，等下一份助手用量再说。
+			_skipUsageAnchorOnce = true;
 			// 提交改变了视图；按新状态重算一次 raw/view，别让统计面板继续显示提交前的比值。
-			_ = SnapshotLocked(manager, updateNudge: false);
+			var snapshot = SnapshotLocked(manager, updateNudge: false);
+			_staleUsageAnchorId = LastUsageItemId(snapshot.Items);
+			_skipUsageAnchorOnce = false;
 		}
 	}
+
+	/// <summary>把 nudge 节流与块存活状态写进轻量 meta 条目，重启后不丢提示状态。</summary>
+	private void TryPersistMeta(SessionManager manager)
+	{
+		try
+		{
+			lock (SyncRoot)
+			{
+				lock (_gate)
+				{
+					if (!ReferenceEquals(_cachedSession, manager) || _state is null)
+					{
+						_metaDirty = false;
+						return;
+					}
+
+					FoldStore.SaveMeta(manager, _state);
+					_metaDirty = false;
+					// meta 条目也会推进会话修订号；它不改投影与界面数值，缓存的快照仍是最新的。
+					var revision = manager.Revision;
+					if (_lastTurn is not null)
+					{
+						_lastTurnRevision = revision;
+					}
+
+					if (_statusInitialized)
+					{
+						_statusRevision = revision;
+					}
+				}
+			}
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+		{
+			// 提示状态持久化失败不影响当前请求；下一次成功提交会带完整快照。
+		}
+	}
+
+	/// <summary>
+	/// 用最后一条可用助手用量校正折叠后的 token 估算。CCR/截断在视图里换过文本、
+	/// 重开或提交改了前缀时跳过，避免把旧的 usage 当当前请求大小。
+	/// </summary>
+	private long? MeasureUsageDelta(SessionManager manager, IReadOnlyList<FoldItem> view, long pureView, FoldConfig config)
+	{
+		if (_skipUsageAnchorOnce || pureView <= 0 || config.CcrEnabled || view.Any(static item => item.IsMasked))
+		{
+			return null;
+		}
+
+		if (!UsageAnchorValid(manager))
+		{
+			return null;
+		}
+
+		var anchorIndex = -1;
+		AssistantMessage? anchor = null;
+		for (var index = view.Count - 1; index >= 0; index--)
+		{
+			if (view[index].Message is AssistantMessage assistant && IsUsableUsage(assistant))
+			{
+				anchorIndex = index;
+				anchor = assistant;
+				break;
+			}
+		}
+
+		if (anchor is null || anchorIndex < 0)
+		{
+			return null;
+		}
+
+		if (_staleUsageAnchorId is { Length: > 0 } stale &&
+			string.Equals(stale, view[anchorIndex].Id, StringComparison.Ordinal))
+		{
+			return null;
+		}
+
+		var measured = ContextTokens.CalculateContextTokens(anchor.Usage);
+		if (measured <= 0)
+		{
+			return null;
+		}
+
+		long trailing = 0;
+		for (var index = anchorIndex + 1; index < view.Count; index++)
+		{
+			trailing += view[index].Tokens;
+		}
+
+		var delta = measured + trailing - pureView;
+		if (Math.Abs(delta) > Math.Max(4_000, pureView / 2))
+		{
+			return null;
+		}
+
+		return delta;
+	}
+
+	private static bool IsUsableUsage(AssistantMessage assistant) =>
+		assistant.StopReason is not (StopReason.Aborted or StopReason.Error) &&
+		ContextTokens.CalculateContextTokens(assistant.Usage) > 0;
+
+	private long _usageAnchorValidityRevision = -1;
+	private bool _usageAnchorValid;
+
+	private bool UsageAnchorValid(SessionManager manager)
+	{
+		var revision = manager.Revision;
+		if (_usageAnchorValidityRevision == revision)
+		{
+			return _usageAnchorValid;
+		}
+
+		var lastRelevant = manager.FindFromLeaf(static entry => entry switch
+		{
+			CompactionEntry or ContextEditEntry => true,
+			SessionMessageEntry { Message: AssistantMessage assistant } => IsUsableUsage(assistant),
+			_ => false,
+		});
+		_usageAnchorValid = lastRelevant is SessionMessageEntry { Message: AssistantMessage };
+		_usageAnchorValidityRevision = revision;
+		return _usageAnchorValid;
+	}
+
+	private static IReadOnlySet<string> TruncateProtection(FoldRecommendation recommendation)
+	{
+		if (recommendation.ProtectedIds.Count == 0)
+		{
+			return recommendation.ZoneRefs;
+		}
+
+		var result = new HashSet<string>(recommendation.ZoneRefs, StringComparer.Ordinal);
+		result.UnionWith(recommendation.ProtectedIds);
+		return result;
+	}
+
+	private static string? LastUsageItemId(IReadOnlyList<FoldItem> items)
+	{
+		for (var index = items.Count - 1; index >= 0; index--)
+		{
+			if (items[index].Message is AssistantMessage assistant && IsUsableUsage(assistant))
+			{
+				return items[index].Id;
+			}
+		}
+
+		return null;
+	}
+
+	private static NudgeMark CaptureNudgeMark(FoldNudgeState nudge) =>
+		new(
+			nudge.BaselineTokens,
+			nudge.LastNudgeShownTokens,
+			nudge.LastPerMessageNudgeTokens,
+			nudge.LastT1FirePending,
+			nudge.T1HarvestStall,
+			nudge.TerminalStreak,
+			nudge.TerminalEscapeFired,
+			nudge.LastShownByTier.Count,
+			nudge.LastShownByTier.GetValueOrDefault(1),
+			nudge.LastShownByTier.GetValueOrDefault(2),
+			nudge.LastShownByTier.GetValueOrDefault(3),
+			nudge.EstimateHoldStreak);
 
 	/// <summary>按条目 id 复用上一个修订的折叠条目，只有新消息与变了消息才重建。</summary>
 	private List<FoldItem> ItemsFor(
@@ -451,13 +681,14 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		}
 	}
 
-	private static void AdvanceSurvival(FoldState state, int threshold)
+	private static bool AdvanceSurvival(FoldState state, int threshold)
 	{
 		if (threshold < 1)
 		{
-			return;
+			return false;
 		}
 
+		var changed = false;
 		foreach (var block in state.Blocks)
 		{
 			if (!block.Active)
@@ -466,10 +697,13 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			block.SurvivedCount++;
-			if (block.SurvivedCount >= threshold)
+			if (block.SurvivedCount >= threshold && !block.OldGeneration)
 			{
 				block.OldGeneration = true;
+				changed = true;
 			}
 		}
+
+		return changed;
 	}
 }

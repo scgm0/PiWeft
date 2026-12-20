@@ -18,7 +18,8 @@ public static class FoldReport
 		string? viewMode,
 		string? toolFilter,
 		string? sort,
-		int limit)
+		int limit,
+		string? decisionReason = null)
 	{
 		if (string.Equals(scope, "compressed", StringComparison.OrdinalIgnoreCase))
 		{
@@ -36,7 +37,7 @@ public static class FoldReport
 			return UncompressedRanges(view, state, sort, limit);
 		}
 
-		return Overview(state, config, view, recommendation, contextTokens, limit);
+		return Overview(state, config, view, recommendation, contextTokens, limit, decisionReason);
 	}
 
 	private static string Overview(
@@ -45,11 +46,17 @@ public static class FoldReport
 		IReadOnlyList<FoldItem> view,
 		FoldRecommendation recommendation,
 		long contextTokens,
-		int limit)
+		int limit,
+		string? decisionReason = null)
 	{
 		var lines = new List<string>();
 		var usage = config.ModelContextLimit > 0 ? contextTokens / (double)config.ModelContextLimit : 0;
 		lines.Add($"CONTEXT — {FoldText.FormatK(contextTokens)} / {(config.ModelContextLimit > 0 ? FoldText.FormatK(config.ModelContextLimit) : "?")} ({Math.Round(usage * 100)}%)");
+		if (!string.IsNullOrWhiteSpace(decisionReason))
+		{
+			lines.Add($"LAST NUDGE DECISION — {decisionReason}");
+		}
+
 		lines.Add(string.Empty);
 
 		var tally = Tally(view);
@@ -61,10 +68,16 @@ public static class FoldReport
 			lines.Add($"  Top tools: {string.Join(", ", tally.TopTools.Select(pair => $"{pair.Key} ({Percent(pair.Value, visibleTotal)}%)"))}");
 		}
 
-		if (view.Any(static item => item.IsMasked))
+		if (view.Any(static item => item.IsCcrStored))
 		{
-			var stored = view.Count(static item => item.IsMasked);
+			var stored = view.Count(static item => item.IsCcrStored);
 			lines.Add($"  {stored} tool result(s) stored behind [acp-stored] placeholders — {FoldCcr.RetrieveToolName}(blockId: \"m00423\") returns one.");
+		}
+
+		if (view.Any(static item => item.IsMasked && !item.IsCcrStored))
+		{
+			var truncated = view.Count(static item => item.IsMasked && !item.IsCcrStored);
+			lines.Add($"  {truncated} message(s) truncated for context space — {FoldCcr.RetrieveToolName}(blockId: \"m00423\") returns the original.");
 		}
 
 		var blocks = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();

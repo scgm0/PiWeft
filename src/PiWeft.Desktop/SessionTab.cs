@@ -371,7 +371,7 @@ public sealed partial class SessionTab : IDisposable
 
 		Session = session;
 		Title = title;
-		_statisticsPanel = new SessionStatisticsPanel(() => _ = CompactAsync(), FoldContext, DecompressBlock);
+		_statisticsPanel = new SessionStatisticsPanel(() => _ = CompactAsync(), FoldContext, DecompressBlock, RollbackBlock);
 		_statisticsPanel.Closed += FocusComposer;
 		_usageSummary = new ProviderUsageSummary(() => Session.Model, () => Session.Cwd, ConfigureProviderUsage);
 		_statisticsPanel.SetUsage(_usageSummary);
@@ -3591,6 +3591,45 @@ public sealed partial class SessionTab : IDisposable
 		_statisticsDisplay = null;
 		ShowStatistics();
 		Notify(Strings.StatisticsDecompressed(blockId));
+	}
+
+	/// <summary>恢复摘要块改写前的上一版摘要；覆盖的消息与 token 记账不变。</summary>
+	public void RollbackBlock(string blockId)
+	{
+		if (_disposed || IsStreaming || Session.IsCompacting || Session.Fold is not { } fold || string.IsNullOrWhiteSpace(blockId))
+		{
+			return;
+		}
+
+		FoldActions.BlockOpOutcome outcome;
+		try
+		{
+			lock (fold.SyncRoot)
+			{
+				var turn = fold.Snapshot();
+				outcome = FoldActions.RevertRewrite(turn.State, blockId);
+				if (outcome.State is { } state)
+				{
+					fold.Commit(state);
+				}
+			}
+		}
+		catch (Exception exception)
+		{
+			AppLog.Failure(AppLog.For<SessionTab>(), "Roll back fold block", exception);
+			Notify(exception.Message);
+			return;
+		}
+
+		if (!outcome.Ok)
+		{
+			Notify(outcome.Text);
+			return;
+		}
+
+		_statisticsDisplay = null;
+		ShowStatistics();
+		Notify(Strings.StatisticsRolledBack(blockId));
 	}
 
 	/// <summary>把固定的折叠指令发给模型。摘要由模型写，桌面只负责发起。</summary>

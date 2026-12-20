@@ -23,6 +23,8 @@ internal static class FoldCcr
 		"acp_retire",
 		"acp_restore",
 		"acp_rewrite",
+		"acp_pin",
+		"acp_unpin",
 		RetrieveToolName,
 	}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
@@ -163,12 +165,20 @@ internal static class FoldCcr
 	/// <summary>占位符只改视图里渲染的正文，消息本体仍是原文（检索与回取都靠它）。</summary>
 	public static Message? ViewMessage(FoldItem item)
 	{
-		if (item.MaskedText is not { } text || item.Message is not ToolResultMessage original)
+		if (item.MaskedText is not { } text || item.Message is null)
 		{
 			return item.Message;
 		}
 
-		return original with { Content = [new TextContent { Text = text }] };
+		// 截断条目的 Message 已是裁好的渲染视图（保留非文本块），原文在 OriginalMessage。
+		if (item.MaskedPreserveBlocks)
+		{
+			return item.Message;
+		}
+
+		return item.Message is ToolResultMessage original
+			? original with { Content = [new TextContent { Text = text }] }
+			: item.Message;
 	}
 
 	/// <summary>把一段原文压成一行预览：折叠空白并按上限截断。</summary>

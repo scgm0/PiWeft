@@ -21,6 +21,10 @@ public static class ContextFoldTools
 
 	public const string RewriteBlock = "acp_rewrite";
 
+	public const string PinMessage = "acp_pin";
+
+	public const string UnpinMessage = "acp_unpin";
+
 	public const string Retrieve = FoldCcr.RetrieveToolName;
 
 	public static IReadOnlyList<BuiltinTool> Create(
@@ -91,6 +95,9 @@ public static class ContextFoldTools
 							["description"] = "Up to 4 queries in one call; results come back section by section",
 						},
 						["order"] = new JsonObject { ["type"] = "string", ["description"] = "\"chronological\" orders hits oldest first instead of by score" },
+						["tool"] = new JsonObject { ["type"] = "string", ["description"] = "Only folded messages whose tool name matches" },
+						["role"] = new JsonObject { ["type"] = "string", ["description"] = "Only hits of this role: user, assistant, tool, or summary" },
+						["blockId"] = new JsonObject { ["type"] = "string", ["description"] = "Only hits owned by this block (e.g. b3)" },
 						["limit"] = new JsonObject { ["type"] = "number", ["description"] = "Max results (default 5)" },
 					},
 				},
@@ -177,14 +184,39 @@ public static class ContextFoldTools
 								["items"] = new JsonObject { ["type"] = "string" },
 								["description"] = "Rewrite this batch with the same summary (e.g. [\"b1\", \"b2\"])",
 							},
-							["summary"] = new JsonObject { ["type"] = "string", ["description"] = "Replacement summary; keeps the previous version for one rollback" },
+							["summary"] = new JsonObject { ["type"] = "string", ["description"] = "Replacement summary; keeps the previous version for rollback" },
+							["revert"] = new JsonObject { ["type"] = "boolean", ["description"] = "Restore the previous summary instead of writing a new one" },
 						},
-						["required"] = new JsonArray("summary"),
+						["required"] = new JsonArray("blockId"),
 					},
 					Execute = invocation => Task.FromResult(Rewrite_Execute(fold(), invocation)),
 				},
 				lean ? string.Empty : "Replace an active block's summary",
-				lean ? [] : ["Use acp_rewrite when the stored summary is stale or wrong; the covered messages and token accounting do not change."]),
+				lean ? [] : ["Use acp_rewrite when the stored summary is stale or wrong; revert:true restores the previous version."]),
+			new BuiltinTool(
+				new AgentTool
+				{
+					Name = PinMessage,
+					Label = "Pin message",
+					PlanAccess = ToolPlanAccess.Allowed,
+					Description = lean ? FoldPrompts.LeanPinToolDescription : FoldPrompts.PinToolDescription,
+					Parameters = PinParameters(),
+					Execute = invocation => Task.FromResult(Pin_Execute(fold(), invocation)),
+				},
+				lean ? string.Empty : "Pin a message ref so folding and CCR keep it visible",
+				lean ? [] : ["Use acp_pin for constraints or current-step artifacts that must stay visible; use acp_unpin when done."]),
+			new BuiltinTool(
+				new AgentTool
+				{
+					Name = UnpinMessage,
+					Label = "Unpin message",
+					PlanAccess = ToolPlanAccess.Allowed,
+					Description = lean ? FoldPrompts.LeanUnpinToolDescription : FoldPrompts.UnpinToolDescription,
+					Parameters = PinParameters(),
+					Execute = invocation => Task.FromResult(Unpin_Execute(fold(), invocation)),
+				},
+				lean ? string.Empty : "Unpin a message ref",
+				lean ? [] : ["Use acp_unpin when a pinned message no longer needs protection."]),
 		];
 	}
 
@@ -253,6 +285,21 @@ public static class ContextFoldTools
 		var outcome = FoldActions.Retrieve(turn.View, reference.Trim(), toFile, cwd);
 		return outcome.Ok ? AgentToolResult.Text(outcome.Text) : AgentToolResult.Error(outcome.Text);
 	}
+
+	private static JsonObject PinParameters() => new()
+	{
+		["type"] = "object",
+		["properties"] = new JsonObject
+		{
+			["ref"] = new JsonObject { ["type"] = "string", ["description"] = "Message ref (e.g. m00123)" },
+			["refs"] = new JsonObject
+			{
+				["type"] = "array",
+				["items"] = new JsonObject { ["type"] = "string" },
+				["description"] = "Several message refs in one call (e.g. [\"m00123\", \"m00140\"])",
+			},
+		},
+	};
 
 	private static JsonObject BlockIdParameters() => new()
 	{
@@ -394,7 +441,10 @@ public static class ContextFoldTools
 			queries,
 			Math.Clamp(limit, 1, 50),
 			Text(invocation.Arguments, "order"),
-			turn.View));
+			turn.View,
+			Text(invocation.Arguments, "tool"),
+			Text(invocation.Arguments, "role"),
+			Text(invocation.Arguments, "blockId")));
 	}
 
 	private static AgentToolResult Status_Execute(FoldEngine? fold, AgentToolInvocation invocation)
@@ -416,7 +466,8 @@ public static class ContextFoldTools
 			Text(invocation.Arguments, "view"),
 			Text(invocation.Arguments, "tool"),
 			Text(invocation.Arguments, "sort"),
-			Math.Clamp(Number(invocation.Arguments, "limit", 30), 1, 500));
+			Math.Clamp(Number(invocation.Arguments, "limit", 30), 1, 500),
+			fold.LastDecisionReason);
 		return AgentToolResult.Text(text);
 	}
 
@@ -437,14 +488,114 @@ public static class ContextFoldTools
 			return AgentToolResult.Error("No active session for the acp_rewrite tool.");
 		}
 
+		if (Bool(invocation.Arguments, "revert"))
+		{
+			return BlockOp_Execute(fold, invocation, "acp_rewrite",
+				static (state, blockId) => FoldActions.RevertRewrite(state, blockId));
+		}
+
 		var summary = Text(invocation.Arguments, "summary");
 		if (string.IsNullOrWhiteSpace(summary))
 		{
-			return AgentToolResult.Error("[acp_rewrite FAILED: summary is required]");
+			return AgentToolResult.Error("[acp_rewrite FAILED: summary is required unless revert:true]");
 		}
 
 		return BlockOp_Execute(fold, invocation, "acp_rewrite",
 			(state, blockId) => FoldActions.Rewrite(state, blockId, summary, fold.CurrentConfig.MaxSummaryChars));
+	}
+
+	private static AgentToolResult Pin_Execute(FoldEngine? fold, AgentToolInvocation invocation) =>
+		Pin_Execute(fold, invocation, "acp_pin", static (state, items, reference) => FoldActions.Pin(state, items, reference));
+
+	private static AgentToolResult Unpin_Execute(FoldEngine? fold, AgentToolInvocation invocation) =>
+		Pin_Execute(fold, invocation, "acp_unpin", static (state, items, reference) => FoldActions.Unpin(state, items, reference));
+
+	private static AgentToolResult Pin_Execute(
+		FoldEngine? fold,
+		AgentToolInvocation invocation,
+		string toolName,
+		Func<FoldState, IReadOnlyList<FoldItem>, string, FoldActions.PinOutcome> operation)
+	{
+		if (fold is null)
+		{
+			return AgentToolResult.Error($"No active session for the {toolName} tool.");
+		}
+
+		var refs = PinRefs(invocation.Arguments, toolName, out var inputError);
+		if (inputError.Length > 0)
+		{
+			return AgentToolResult.Error(inputError);
+		}
+
+		var lines = new List<string>();
+		var allOk = true;
+		lock (fold.SyncRoot)
+		{
+			var turn = fold.Snapshot();
+			var state = turn.State;
+			var changed = false;
+			foreach (var reference in refs)
+			{
+				var outcome = operation(state, turn.Items, reference);
+				lines.Add(outcome.Text);
+				allOk &= outcome.Ok;
+				if (outcome.State is { } next)
+				{
+					state = next;
+					changed = true;
+				}
+			}
+
+			if (changed)
+			{
+				fold.Commit(state);
+			}
+		}
+
+		var text = string.Join("\n", lines);
+		return allOk ? AgentToolResult.Text(text) : AgentToolResult.Error(text);
+	}
+
+	private const int MaxPinBatch = 50;
+
+	private static IReadOnlyList<string> PinRefs(JsonObject arguments, string toolName, out string error)
+	{
+		error = string.Empty;
+		var refs = new List<string>();
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		void Add(JsonNode? node)
+		{
+			if (node is not JsonValue value || !value.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
+			{
+				return;
+			}
+
+			var reference = text.Trim();
+			if (seen.Add(reference))
+			{
+				refs.Add(reference);
+			}
+		}
+
+		Add(arguments["ref"]);
+		if (arguments["refs"] is JsonArray array)
+		{
+			foreach (var node in array)
+			{
+				Add(node);
+			}
+		}
+
+		if (refs.Count == 0)
+		{
+			error = $"[{toolName} FAILED: ref or refs[] is required]";
+		}
+		else if (refs.Count > MaxPinBatch)
+		{
+			error = $"[{toolName} FAILED: at most {MaxPinBatch} refs per call; split the batch.]";
+		}
+
+		return refs;
 	}
 
 	private static AgentToolResult BlockOp_Execute(

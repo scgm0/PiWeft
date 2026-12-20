@@ -122,6 +122,37 @@ public sealed class SessionStatisticsPanelTests
 	}
 
 	[Fact]
+	public void FoldBlockRowsExposeARollbackActionWhenAPreviousSummaryExists()
+	{
+		var rolledBack = string.Empty;
+		using var panel = new SessionStatisticsPanel(static () => { }, decompressBlock: _ => { }, rollbackBlock: id => rolledBack = id);
+		var block = new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = "parser",
+			Summary = "new summary",
+			PreviousSummary = "old summary",
+			Active = true,
+			StartRef = "m00001",
+			EndRef = "m00010",
+			CompressedTokens = 5_000,
+		};
+		block.EffectiveMessageIds.AddRange(["m00001", "m00010"]);
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(1, 1, 5_000, 12_000, 4_000, 1, Blocks: [block]),
+		};
+
+		panel.ShowDetails();
+		panel.Update(display, false);
+		Assert.Equal(2, panel.BlockActions.Count);
+		ImagePreviewTests.Click(panel.BlockActions[0]);
+		Assert.Equal("b1", rolledBack);
+	}
+
+	[Fact]
 	public void FoldDetailsMakesTheHundredBlockCapExplicit()
 	{
 		var blocks = Enumerable.Range(1, 101).Select(index => new FoldBlock

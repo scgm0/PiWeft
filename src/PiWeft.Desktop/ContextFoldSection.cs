@@ -87,6 +87,8 @@ internal sealed class ContextFoldSection
 				[
 					List(Strings.SettingsContextFoldProtectedTools, Strings.SettingsContextFoldProtectedToolsHint, _settings.ProtectedTools, "protectedTools"),
 					List(Strings.SettingsContextFoldProtectedLatest, Strings.SettingsContextFoldProtectedLatestHint, _settings.ProtectedLatestTools, "protectedLatestTools"),
+					List(Strings.SettingsContextFoldNeverPreserveRecent, Strings.SettingsContextFoldNeverPreserveRecentHint, _settings.NeverPreserveRecentTools ?? [], "neverPreserveRecentTools"),
+					List(Strings.SettingsContextFoldPreserveRecentTools, Strings.SettingsContextFoldPreserveRecentToolsHint, _settings.PreserveRecentTools, "preserveRecentTools"),
 				])),
 			SettingsUi.Group(
 				"list-checks",

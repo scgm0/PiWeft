@@ -1011,7 +1011,68 @@ public sealed record CodingAgentSettings
 			ProtectedLatestTools = project?.ProtectedLatestTools is { } projectLatest
 				? [.. projectLatest]
 				: global?.ProtectedLatestTools is { } globalLatest ? [.. globalLatest] : defaults.ProtectedLatestTools,
+			NeverPreserveRecentTools = project?.NeverPreserveRecentTools is { } projectNever
+				? [.. projectNever]
+				: global?.NeverPreserveRecentTools is { } globalNever ? [.. globalNever] : defaults.NeverPreserveRecentTools,
+			PreserveRecentTools = project?.PreserveRecentTools is { } projectPreserve
+				? [.. projectPreserve]
+				: global?.PreserveRecentTools is { } globalPreserve ? [.. globalPreserve] : defaults.PreserveRecentTools,
+			ModelOverrides = MergeContextFoldOverrides(global?.ModelOverrides, project?.ModelOverrides),
 		};
+	}
+
+	private static IReadOnlyDictionary<string, ContextFoldModelOverride> MergeContextFoldOverrides(
+		Dictionary<string, ContextFoldModelOverrideFile>? global,
+		Dictionary<string, ContextFoldModelOverrideFile>? project)
+	{
+		var result = new Dictionary<string, ContextFoldModelOverride>(StringComparer.Ordinal);
+		foreach (var source in new[] { global, project })
+		{
+			if (source is null)
+			{
+				continue;
+			}
+
+			foreach (var (modelId, value) in source)
+			{
+				result.TryGetValue(modelId, out var existing);
+				result[modelId] = new ContextFoldModelOverride
+				{
+					TiersEnabled = value.TiersEnabled ?? existing?.TiersEnabled,
+					BlockOpsEnabled = value.BlockOpsEnabled ?? existing?.BlockOpsEnabled,
+					LeanPrompts = value.LeanPrompts ?? existing?.LeanPrompts,
+					Tier2Trigger = value.Tier2Trigger ?? existing?.Tier2Trigger,
+					Tier3Trigger = value.Tier3Trigger ?? existing?.Tier3Trigger,
+					PreserveRecentMessages = value.PreserveRecentMessages ?? existing?.PreserveRecentMessages,
+					PreserveRecentTokens = value.PreserveRecentTokens ?? existing?.PreserveRecentTokens,
+					MinCompressRange = value.MinCompressRange ?? existing?.MinCompressRange,
+					MaxSummaryLength = value.MaxSummaryLength ?? existing?.MaxSummaryLength,
+					MinSummaryLength = value.MinSummaryLength ?? existing?.MinSummaryLength,
+					GrowthFloor = value.GrowthFloor ?? existing?.GrowthFloor,
+					GrowthCap = value.GrowthCap ?? existing?.GrowthCap,
+					MinGrowthFloor = value.MinGrowthFloor ?? existing?.MinGrowthFloor,
+					GrowthRatio = value.GrowthRatio ?? existing?.GrowthRatio,
+					MinGrowthRatio = value.MinGrowthRatio ?? existing?.MinGrowthRatio,
+					MinContextLimitPct = value.MinContextLimitPct ?? existing?.MinContextLimitPct,
+					MaxContextLimitPct = value.MaxContextLimitPct ?? existing?.MaxContextLimitPct,
+					EmergencyThresholdPct = value.EmergencyThresholdPct ?? existing?.EmergencyThresholdPct,
+					TruncateThreshold = value.TruncateThreshold ?? existing?.TruncateThreshold,
+					PromotionThreshold = value.PromotionThreshold ?? existing?.PromotionThreshold,
+					PreserveAnchorMessages = value.PreserveAnchorMessages ?? existing?.PreserveAnchorMessages,
+					PreserveAnchorTokens = value.PreserveAnchorTokens ?? existing?.PreserveAnchorTokens,
+					AuditConstraints = value.AuditConstraints ?? existing?.AuditConstraints,
+					CcrEnabled = value.CcrEnabled ?? existing?.CcrEnabled,
+					CcrMinToolTokens = value.CcrMinToolTokens ?? existing?.CcrMinToolTokens,
+					CcrMaxHeadChars = value.CcrMaxHeadChars ?? existing?.CcrMaxHeadChars,
+					ProtectedTools = value.ProtectedTools is { } protectedTools ? [.. protectedTools] : existing?.ProtectedTools,
+					ProtectedLatestTools = value.ProtectedLatestTools is { } protectedLatest ? [.. protectedLatest] : existing?.ProtectedLatestTools,
+					NeverPreserveRecentTools = value.NeverPreserveRecentTools is { } neverPreserve ? [.. neverPreserve] : existing?.NeverPreserveRecentTools,
+					PreserveRecentTools = value.PreserveRecentTools is { } preserveRecent ? [.. preserveRecent] : existing?.PreserveRecentTools,
+				};
+			}
+		}
+
+		return result;
 	}
 
 	private static NoticeSettings MergeNotices(SettingsFile? global, SettingsFile? project) => new()

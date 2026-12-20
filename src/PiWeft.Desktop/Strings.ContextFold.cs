@@ -16,7 +16,7 @@ public static partial class Strings
 	public const string SettingsContextFoldLean = "精简提示词";
 	public const string SettingsContextFoldLeanHint = "用 lean prompt 包替换完整压缩规则、系统提示与工具说明；新会话或重启后生效。";
 	public const string SettingsContextFoldBlockOps = "块操作工具";
-	public const string SettingsContextFoldBlockOpsHint = "注册 acp_retire、acp_restore、acp_rewrite，让模型可以停用、恢复或改写摘要块。";
+	public const string SettingsContextFoldBlockOpsHint = "注册 acp_retire、acp_restore、acp_rewrite（含 revert）、acp_pin、acp_unpin，让模型可以停用、恢复或改写摘要块，钉住关键消息。";
 	public const string SettingsContextFoldWindow = "保留窗口";
 	public const string SettingsContextFoldLimits = "摘要与触发";
 	public const string SettingsContextFoldThresholds = "提醒与截断";
@@ -60,6 +60,10 @@ public static partial class Strings
 	public const string SettingsContextFoldProtectedToolsHint = "逗号分隔；支持尾部 * 前缀匹配。";
 	public const string SettingsContextFoldProtectedLatest = "保护最新调用";
 	public const string SettingsContextFoldProtectedLatestHint = "逗号分隔；只保护每个工具最近一次调用。";
+	public const string SettingsContextFoldNeverPreserveRecent = "最近区例外工具";
+	public const string SettingsContextFoldNeverPreserveRecentHint = "逗号分隔；这些大输出工具不占最近区保护名额，留空表示没有例外。";
+	public const string SettingsContextFoldPreserveRecentTools = "恢复最近区保护";
+	public const string SettingsContextFoldPreserveRecentToolsHint = "逗号分隔；从上面的例外名单里减掉，让它重新占最近区保护名额。";
 	public const string SettingsContextFoldAudit = "审计与锚点";
 	public const string SettingsContextFoldAnchors = "原话锚点数";
 	public const string SettingsContextFoldAnchorsHint = "每条摘要由引擎逐字贴回的近期用户原话条数上限。";

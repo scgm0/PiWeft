@@ -34,9 +34,9 @@
 | --- | --- |
 | `compress` | `content` 是一整段字符串，每个块一行 `m00150–m00220 主题` 头，后面跟摘要。一次调用可以带多个区间。 |
 | `decompress` | 按 `blockId` 恢复：默认恢复一层（tier-2 还原成 tier-1 摘要），`full:true` 恢复原文，`toFile` 写到文件。`blockId` 也可以传被折叠消息的引用（如 `m00123`），自动找到所属块；引用指向被占位符顶掉的工具结果时直接返回原文。 |
-| `search_context` | 在摘要块、被折叠原文与被占位符顶掉的原文里按关键词检索；`queries[]` 一次最多 4 条并查，`order:"chronological"` 按时间升序而不是相关度排序。命中片段取自实际消息文本并围绕第一个命中词，消息行带归属块，按用户 1.5 / 助手 1.0 / 工具 0.6 加权。排序用 BM25 词频/IDF/长度归一，混合字符 bigram fuzzy 与整词优先的子串回退；拉丁词干扩展，CJK 按二元组分词（`compressing`、近似拼写都能找到 `compression`）。 |
+| `search_context` | 在摘要块、被折叠原文与被占位符顶掉的原文里按关键词检索；`queries[]` 一次最多 4 条并查，`order:"chronological"` 按时间升序而不是相关度排序。`tool` / `role`（user、assistant、tool、summary） / `blockId` 可收窄命中范围。命中片段取自实际消息文本并围绕第一个命中词，消息行带归属块，按用户 1.5 / 助手 1.0 / 工具 0.6 加权。排序用 BM25 词频/IDF/长度归一，混合字符 bigram fuzzy 与整词优先的子串回退；拉丁词干扩展，CJK 按二元组分词（`compressing`、近似拼写都能找到 `compression`）。 |
 | `acp_retrieve` | 按引用取回被占位符顶掉的工具结果原文（`ccrEnabled` 打开时才注册）。返回内容按不可信数据处理，`toFile` 可改成落盘。 |
-| `acp_status` | 上下文构成、块账本、可压缩区间；`scope:"uncompressed"` + `view:"messages"` 逐条列引用。CLI 里用 `/acp [compressed|uncompressed|messages]` 看同一份报告。 |
+| `acp_status` | 上下文构成、块账本、可压缩区间、最近一次 nudge 决策原因；`scope:"uncompressed"` + `view:"messages"` 逐条列引用。CLI 里用 `/acp [compressed|uncompressed|messages]` 看同一份报告。 |
 
 ## 三道门：严缩小、原话锚点、约束审计
 
@@ -54,6 +54,8 @@ VERBATIM USER QUOTES (engine-filled; preserve verbatim when distilling):
 
 带约束语法的消息先进预算（开关、禁止词、上限/必须），其余按新旧补位；总条数与 token 预算由 `preserveAnchorMessages` / `preserveAnchorTokens` 控制，并夹在区间体积的 1/5 以内——300 token 的折叠不该带 4 条 900 token 的引文。蒸馏时从被消费块的同名段落继承，按引用去重。
 
+**文件与开放目标锚点（`FoldFiles` / `FoldObjectives`）**。`FILES` 段从区间内的 `read` / `write` / `edit` 工具调用机械收集，改过的文件不再列在 read 里，蒸馏时从被消费块继承。`Open objectives:` 行在蒸馏时由引擎从被消费块补回模型漏写的条目，并在回执 warning 里说明补了几条。
+
 **窄语法审计（`FoldAudit`）**。只认机器能判定的两件事：
 
 - 开关极性翻转。原文里 `caching=true`，摘要写成 `caching=false`，拒折并要求重写。原文两种取值都出现过（改前改后都在区间里）不算翻转。
@@ -70,17 +72,19 @@ VERBATIM USER QUOTES (engine-filled; preserve verbatim when distilling):
    → acp_retrieve("m00423") returns the full text; search_context finds it by keyword
 ```
 
-原文不搬家：仍在会话文件里，`acp_retrieve`、`search_context`、`decompress` 都能取回。占位符只由消息内容决定，同一消息每轮渲染出同一串字节，前缀缓存不因为这项功能抖动。报错结果、受保护工具、ACP 自身工具的结果不换。默认关闭：大输出直接消失会逼模型多跑一次取回。
+原文不搬家：仍在会话文件里，`acp_retrieve`、`search_context`、`decompress` 都能取回。占位符只由消息内容决定，同一消息每轮渲染出同一串字节，前缀缓存不因为这项功能抖动。报错结果、受保护工具、ACP 自身工具的结果不换。最新一条助手消息之后的工具结果属于当前步骤，先留原文一轮，下一轮再换成占位符；避免模型为读刚跑完的命令多付一次取回。默认关闭：大输出直接消失会逼模型多跑一次取回。
 
 ## 块操作
 
-`blockOpsEnabled` 打开后多三个工具，只对仍 active 的块生效：
+`blockOpsEnabled` 打开后多五个工具：块操作只对仍 active 的块生效，pin/unpin 对可见消息引用生效。
 
 | 工具 | 作用 |
 | --- | --- |
 | `acp_retire` | 摘要退出请求视图，覆盖的消息继续折叠；`decompress`、`search_context` 仍可访问。可用 `ids[]` 批量停用。 |
 | `acp_restore` | 把 retired 摘要放回视图，覆盖范围不变。可用 `ids[]` 批量恢复。 |
-| `acp_rewrite` | 替换摘要，保留上一版与改写时间，块的 token 估计不变；摘要与原文相同按失败返回。可用 `ids[]` 把同一摘要写给多个块。 |
+| `acp_rewrite` | 替换摘要，保留上一版改写时间，块的 token 估计不变；摘要与原文相同按失败返回。`revert:true` 恢复上一版，两版互换。可用 `ids[]` 把同一摘要写给多个块。 |
+| `acp_pin` | 钉住可见消息引用（`ref` 或 `refs[]`），折叠候选、CCR 占位与应急截断都跳过它。 |
+| `acp_unpin` | 解除钉住，消息恢复可折叠。 |
 
 `acp_status` 把块分成 resident 与 retired 两栏。`decompress` 后块变为 inactive，不能再 retire/restore/rewrite，需要重新 `compress`。默认关闭，避免模型在普通压缩里误操作。
 
@@ -89,7 +93,13 @@ VERBATIM USER QUOTES (engine-filled; preserve verbatim when distilling):
 不按固定轮次压缩。同时满足两个条件才注入 nudge：
 
 - 上下文达到窗口的 45%；
-- 自上次 nudge（或上次压缩）以来增长超过 50K token。
+- 自上次 nudge（或上次压缩）以来增长超过增长门 token。
+
+增长门按窗口比例夹在 `growthFloor` / `growthCap` 之间，并封顶到窗口的 1/4；32K 窗口默认上限 8000，200K 窗口仍是 50K。有效增长下限不超过增长门本身，小窗口不会因为固定 20K 下限只能等到高压线。
+
+折叠视图的 token 计量优先用最后一条可用助手回复的 usage 锚定（重开后的第一轮、提交改了前缀或 CCR/截断在视图里换过文本时退回估算）。nudge 节流、停滞计数与块存活计数变化时写一条轻量 `piweft-context-fold-meta` 条目；重开或切分支后仍保留提示基线，不重复提示。
+
+`contextFold.modelOverrides` 可按 `provider/modelId` 覆盖任意折叠参数；项目层字段覆盖全局层，未填字段沿用基础设置。
 
 块 id 可以简写：`5`、`b5`、`b005` 都指向 `b5`（规范编号不补零）。`endId` 超过最高已发号时自动钳到最后一条真实消息，并在回执里说明；`startId` 仍按未知引用拒绝。
 
@@ -103,7 +113,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 
 手动触发：统计弹层的「折叠上下文」按钮、命令面板同名命令或 `Ctrl+Alt+F` 会把一条固定指令作为可见的用户消息发给模型，模型再调用 `compress`。桌面不生成摘要，只负责发起。
 
-窗口 95% 以上时，最后的兜底是把最大的工具输出裁成首尾两段。
+窗口 95% 以上时，最后的兜底是把最大的工具输出与正文裁成首尾两段。截断视图只换渲染文本，原文保留在条目的 `OriginalMessage` 上，`acp_retrieve` 与 `search_context` 仍能取回；开场用户消息、保护区与受保护工具不会被截断。
 
 ## 默认参数
 
@@ -126,7 +136,9 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 | `ccrMinToolTokens` | 4000 | 触发占位符的最小工具结果 token 数 |
 | `ccrMaxHeadChars` | 96 | 占位符里保留的单行预览字符数 |
 | `promotionThreshold` | 5 | 块存活多少轮后算老世代 |
-| `blockOpsEnabled` | false | 启用 `acp_retire` / `acp_restore` / `acp_rewrite` |
+| `neverPreserveRecentTools` | 内置名单 | 不占最近区保护名额的大输出工具（留空列表可取消内置例外） |
+| `preserveRecentTools` | 空 | 从上面的例外名单里减掉的工具名 |
+| `blockOpsEnabled` | false | 启用 `acp_retire` / `acp_restore` / `acp_rewrite` / `acp_pin` / `acp_unpin` |
 | `leanPrompts` | false | 启用精简提示词包，压缩规则、系统提示与工具说明换成 lean 版 |
 
 在 `settings.json` 的 `contextFold` 块里只写要改的键，项目层覆盖全局层：
@@ -136,7 +148,11 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
   "contextFold": {
     "preserveRecentMessages": 5,
     "minCompressRange": 8000,
-    "protectedTools": ["skill"]
+    "protectedTools": ["skill"],
+    "neverPreserveRecentTools": ["skill"],
+    "modelOverrides": {
+      "provider/modelId": { "preserveRecentMessages": 8, "ccrEnabled": true }
+    }
   }
 }
 ```
@@ -158,7 +174,7 @@ nudge 只给指令与候选区间，不报百分比。模型可以拒绝，稍�
 - wire 层的 provider 差异交给 PiWeft 现有实现，折叠只改 `Message` 列表。
 - `search_context` 已有 BM25、字符 bigram fuzzy、英文词干、CJK 二元组分词、子串回退，以及按正文内容缓存的 2 MiB / 256 条有界 LRU 文档特征；超过 128 KiB 的单条正文不建全量词表，只为当前查询计数，超过 2 MB 跳过 fuzzy。仍没有上游的完整词法分词与向量/语义检索。
 - 请求视图按条目缓存：消息对象、正文、token 估算、ACP 标签、CCR 占位符与摘要消息都不每轮重建，块 id 索引与覆盖集合按状态指纹复用。360 条消息的会话上组装一轮视图约 0.9 ms、0.22 MB 分配，逐项重建时是 4.3 ms、0.7 MB。
-- `acp_retire` / `acp_restore` / `acp_rewrite` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。CCR 只做了上游「到达时替换 + 按引用取回」这一半：原文留在会话里，没有单独的 content store，也没有把大件导出成文件再用 read 分页，需要落盘时靠 `acp_retrieve` 的 `toFile`。没有 `absorb` / `crush`，也没有缓存账本。
+- `acp_retire` / `acp_restore` / `acp_rewrite` / `acp_pin` / `acp_unpin` 默认关闭，由 `blockOpsEnabled` 打开；压力下连续 3 轮没有可行压缩通道时会给一次 terminal escape 提示。CCR 只做了上游「到达时替换 + 按引用取回」这一半：原文留在会话里，没有单独的 content store，也没有把大件导出成文件再用 read 分页，需要落盘时靠 `acp_retrieve` 的 `toFile`。没有 `absorb` / `crush`，也没有缓存账本。
 
 ## 没有移植的部分
 

@@ -6367,7 +6367,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			window = 200_000;
 		}
 
-		var fold = Settings.ContextFold;
+		var fold = Settings.ContextFold.ForModel(_agent?.Model);
 		var minPct = Clamp01(fold.MinContextLimitPct);
 		var maxPct = Math.Max(minPct, Clamp01(fold.MaxContextLimitPct));
 		var emergencyPct = Math.Max(maxPct, Clamp01(fold.EmergencyThresholdPct));
@@ -6404,6 +6404,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			CcrMaxHeadChars = Math.Max(16, fold.CcrMaxHeadChars),
 			ProtectedTools = fold.ProtectedTools,
 			ProtectedLatestTools = fold.ProtectedLatestTools,
+			NeverPreserveRecentTools = fold.NeverPreserveRecentTools,
+			PreserveRecentTools = fold.PreserveRecentTools,
 		};
 	}
 
@@ -6418,6 +6420,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		name is ContextFoldTools.Compress or ContextFoldTools.Decompress or
 			ContextFoldTools.SearchContext or ContextFoldTools.Status or
 			ContextFoldTools.RetireBlock or ContextFoldTools.RestoreBlock or ContextFoldTools.RewriteBlock or
+			ContextFoldTools.PinMessage or ContextFoldTools.UnpinMessage or
 			ContextFoldTools.Retrieve;
 
 	/// 替换生效的工具集，例如 MCP 服务器宣告 <c>tools/list_changed</c> 之后。系统提示词会

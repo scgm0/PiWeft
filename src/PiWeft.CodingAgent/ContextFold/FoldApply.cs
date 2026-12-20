@@ -169,9 +169,19 @@ public static class FoldApply
 				compressedTokens += consumedBlock.SummaryTokens;
 			}
 
+			var summary = entry.Spec.Summary.Trim();
+			// 开放目标行在蒸馏时机械继承；模型漏抄的从被消费块补回来，并留一条 warning 让它知道。
+			summary = FoldObjectives.Apply(summary, FoldObjectives.Collect(consumedBlocks), out var carriedObjectives);
+			if (carriedObjectives > 0)
+			{
+				warnings.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] engine carried forward {carriedObjectives} open objective(s) omitted from the summary.");
+			}
+
+			// 文件清单由宿主从工具调用机械收集；改过的文件不再列在 read 里。
+			summary = FoldFiles.Apply(summary, FoldFiles.Collect(directItems, consumedBlocks));
 			// 图片引用由宿主机械补齐，不依赖模型照抄；蒸馏时从被消费块的摘要里继承。
-			var summary = FoldMediaRefs.Apply(
-				entry.Spec.Summary.Trim(),
+			summary = FoldMediaRefs.Apply(
+				summary,
 				FoldMediaRefs.Collect(directItems, consumedBlocks));
 			// 用户原话同样机械追加：模型把一句约束转述错，任务目标就位移了。
 			summary = FoldAnchors.Apply(summary, FoldAnchors.Collect(directItems, consumedBlocks, config, compressedTokens));
@@ -391,6 +401,7 @@ public static class FoldApply
 			CompressionCount = source.CompressionCount,
 		};
 		clone.Blocks.AddRange(source.Blocks.Select(static block => block.Clone()));
+		clone.PinnedMessageIds.AddRange(source.PinnedMessageIds);
 		clone.Nudge.BaselineTokens = source.Nudge.BaselineTokens;
 		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
 		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;
