@@ -378,6 +378,19 @@ public static class FoldProtect
 	{
 		var result = new HashSet<string>(StringComparer.Ordinal);
 		covered ??= state.CoveredMessageIds();
+		if (state.PinnedMessageIds.Count > 0 || state.HiddenMessageIds.Count > 0)
+		{
+			var pinned = new HashSet<string>(state.PinnedMessageIds, StringComparer.Ordinal);
+			var hidden = new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal);
+			foreach (var item in items)
+			{
+				if ((pinned.Contains(item.Id) || hidden.Contains(item.Id)) && item.Ref is { Length: > 0 } pinnedRef)
+				{
+					result.Add(pinnedRef);
+				}
+			}
+		}
+
 		var patterns = neverPreserve ?? EffectiveNeverPreserve(config);
 		var visible = new List<FoldItem>();
 		foreach (var item in items)
@@ -427,7 +440,32 @@ public static class FoldProtect
 		}
 
 		// 配对对称：调用或结果任一半被保护，两半都留，避免跨范围切开工具交换。
-		// 只有带工具调用的条目会参与配对，映射也只建这些；没有交叉时一份都不建。
+		// 先只扫结果与引用是否相交；没有交叉时连 toolItems 列表和三份字典都不建。
+		var crossesPair = false;
+		foreach (var item in items)
+		{
+			if (string.IsNullOrEmpty(item.Ref) || item.Ref == FoldRefs.Blocked)
+			{
+				continue;
+			}
+
+			if (item.ToolCallIds.Count == 0 && item.ToolCallId is not { Length: > 0 })
+			{
+				continue;
+			}
+
+			if (result.Contains(item.Ref))
+			{
+				crossesPair = true;
+				break;
+			}
+		}
+
+		if (!crossesPair)
+		{
+			return result;
+		}
+
 		var toolItems = new List<FoldItem>();
 		foreach (var item in items)
 		{
@@ -442,22 +480,6 @@ public static class FoldProtect
 			}
 
 			toolItems.Add(item);
-		}
-
-		var crossesPair = false;
-		foreach (var item in toolItems)
-		{
-			if (result.Contains(item.Ref!))
-			{
-				crossesPair = true;
-				break;
-			}
-		}
-
-		// 保护区没碰到任何工具交换时整段省掉：这里的三份字典只在要配对时才建。
-		if (!crossesPair)
-		{
-			return result;
 		}
 
 		var itemByRef = new Dictionary<string, FoldItem>(toolItems.Count, StringComparer.Ordinal);
@@ -481,26 +503,28 @@ public static class FoldProtect
 			}
 		}
 
-		// 先快照一轮已保护区：遍历中往同一个集合加元素会抛。
-		var pending = new List<string>(result);
-		foreach (var reference in pending)
+		// 并行工具调用要把整组配对都保护起来：一个结果进了保护区，
+		// 同一条 assistant 上的其它调用与结果也得跟着进来，不能只补一层。
+		var pending = new Queue<string>(result);
+		while (pending.Count > 0)
 		{
+			var reference = pending.Dequeue();
 			if (!itemByRef.TryGetValue(reference, out var item))
 			{
 				continue;
 			}
 
 			if (item.ToolCallId is { Length: > 0 } resultCall &&
-				callRefByCallId.TryGetValue(resultCall, out var callRef))
+				callRefByCallId.TryGetValue(resultCall, out var callRef) && result.Add(callRef))
 			{
-				result.Add(callRef);
+				pending.Enqueue(callRef);
 			}
 
 			foreach (var call in item.ToolCallIds)
 			{
-				if (resultRefByCallId.TryGetValue(call, out var pairRef))
+				if (resultRefByCallId.TryGetValue(call, out var pairRef) && result.Add(pairRef))
 				{
-					result.Add(pairRef);
+					pending.Enqueue(pairRef);
 				}
 			}
 		}

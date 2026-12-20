@@ -89,6 +89,51 @@ public sealed class ContextFoldIntegrationTests : IDisposable
 	}
 
 	[Fact]
+	public void ModelOverridesRebuildToolsAndPromptAcrossSetModel()
+	{
+		var fold = new ContextFoldSettings
+		{
+			ModelOverrides = new Dictionary<string, ContextFoldModelOverride>(StringComparer.Ordinal)
+			{
+				["test/test-model"] = new()
+				{
+					BlockOpsEnabled = true,
+					CcrEnabled = false,
+					DeterministicFoldEnabled = true,
+					LeanPrompts = true,
+					Tier2GrowthMultiplier = 2.5,
+				},
+			},
+		};
+		using var session = CreateSession(["+builtin:context-fold"], fold, ScriptedSessions.Model());
+
+		var tools = session.Tools.ToDictionary(static tool => tool.Name, StringComparer.Ordinal);
+		Assert.Contains("acp_retrieve", tools.Keys);
+		Assert.Contains("acp_retire", tools.Keys);
+		Assert.Contains("acp_observe", tools.Keys);
+		Assert.Contains("acp_hide", tools.Keys);
+		Assert.Equal(FoldPrompts.LeanRetrieveToolDescription, tools["acp_retrieve"].Description);
+		Assert.Contains("STORED TOOL OUTPUT", session.CurrentSystemPrompt, StringComparison.Ordinal);
+		Assert.Contains("BLOCK LIFECYCLE", session.CurrentSystemPrompt, StringComparison.Ordinal);
+		Assert.Equal(2.5, session.Fold!.CurrentConfig.Tier2GrowthMultiplier);
+
+		// 换到没有覆盖的模型：工具和提示词一起回到基础配置。
+		session.SetModel(ScriptedSessions.Model("other-model"));
+		var fallback = session.Tools.Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal);
+		Assert.DoesNotContain("acp_retrieve", fallback);
+		Assert.DoesNotContain("acp_retire", fallback);
+		Assert.DoesNotContain("STORED TOOL OUTPUT", session.CurrentSystemPrompt, StringComparison.Ordinal);
+		Assert.DoesNotContain("BLOCK LIFECYCLE", session.CurrentSystemPrompt, StringComparison.Ordinal);
+		Assert.Equal(1.5, session.Fold!.CurrentConfig.Tier2GrowthMultiplier);
+
+		// 切回有覆盖的模型：按模型覆盖重新生效。
+		session.SetModel(ScriptedSessions.Model());
+		Assert.Contains("acp_retrieve", session.Tools.Select(static tool => tool.Name));
+		Assert.Contains("STORED TOOL OUTPUT", session.CurrentSystemPrompt, StringComparison.Ordinal);
+		Assert.Equal(2.5, session.Fold!.CurrentConfig.Tier2GrowthMultiplier);
+	}
+
+	[Fact]
 	public void Builtin_RegistersToolsAndPromptWhenEnabled()
 	{
 		using var session = CreateSession(["+builtin:context-fold"]);

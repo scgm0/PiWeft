@@ -17,6 +17,8 @@ public static class FoldItems
 
 	public const string StatusToolName = "acp_status";
 
+	private const string PinnedSyntheticKey = "$synthetic:head";
+
 	/// <summary>
 	/// 消息与条目 id 一一对齐。系统提示是宿主注入的，没有条目 id，也不参与压缩。
 	/// <paramref name="cache"/> 按条目 id 复用上一个修订的条目：历史消息的 token 估算与
@@ -29,11 +31,24 @@ public static class FoldItems
 		Dictionary<string, FoldItem>? cache = null,
 		HashSet<string>? seenScratch = null)
 	{
+		var syntheticKeys = 0;
+		return Build(messages, entryIds, refs, cache, seenScratch, ref syntheticKeys);
+	}
+
+	/// <summary>引擎路径：跟踪宿主合成条目的缓存数，避免每轮为回收而整表扫描。</summary>
+	internal static List<FoldItem> Build(
+		IReadOnlyList<Message> messages,
+		IReadOnlyList<string?> entryIds,
+		FoldRefMap refs,
+		Dictionary<string, FoldItem>? cache,
+		HashSet<string>? seenScratch,
+		ref int syntheticCacheKeys)
+	{
 		var items = new List<FoldItem>(messages.Count);
 		HashSet<string>? seen = null;
 		if (cache is not null)
 		{
-			seen = seenScratch ?? new HashSet<string>(messages.Count, StringComparer.Ordinal);
+			seen = seenScratch ?? [with(messages.Count, StringComparer.Ordinal)];
 			seen.Clear();
 		}
 		for (var index = 0; index < messages.Count; index++)
@@ -41,8 +56,15 @@ public static class FoldItems
 			var message = messages[index];
 			var entryId = index < entryIds.Count ? entryIds[index] : null;
 			var id = entryId ?? "$synthetic:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-			// 系统提示没有条目 id，但它的 token 估算要序列化整份工具声明；同样按引用缓存。
-			var cacheKey = entryId ?? id;
+			// 系统提示没有条目 id，但它的 token 估算要序列化整份工具声明；头部按固定键缓存，
+			// 其它合成消息按消息身份缓存，位置变化或旧动态消息离场后参与回收。
+			// CompactionEntry 会投影出系统检查点与摘要两条消息且共用 entry id，检查点加后缀避免互相覆盖缓存槽。
+			var isPinnedSynthetic = entryId is null && index == 0;
+			var cacheKey = entryId is not null
+				? message is SystemMessage ? entryId + "\u001fcheckpoint" : entryId
+				: isPinnedSynthetic
+					? PinnedSyntheticKey
+					: "$synthetic:msg:" + RuntimeHelpers.GetHashCode(message).ToString(System.Globalization.CultureInfo.InvariantCulture);
 			var reference = refs.RefOf(entryId);
 
 			if (cache is not null)
@@ -55,7 +77,11 @@ public static class FoldItems
 					slot.Index = index;
 					slot.Ref = reference;
 					items.Add(slot);
-					seen!.Add(cacheKey);
+					if (!isPinnedSynthetic)
+					{
+						seen!.Add(cacheKey);
+					}
+
 					continue;
 				}
 			}
@@ -79,20 +105,30 @@ public static class FoldItems
 			if (cache is not null)
 			{
 				// 上面已经查过一次；这里只写不查，别再哈希一遍。
-				CollectionsMarshal.GetValueRefOrAddDefault(cache, cacheKey, out _) = item;
-				seen!.Add(cacheKey);
+				CollectionsMarshal.GetValueRefOrAddDefault(cache, cacheKey, out var existed) = item;
+				if (isPinnedSynthetic)
+				{
+					if (!existed)
+					{
+						syntheticCacheKeys++;
+					}
+				}
+				else
+				{
+					seen!.Add(cacheKey);
+				}
 			}
 		}
 
-		if (cache is not null && cache.Count != seen!.Count)
+		if (cache is not null && cache.Count - syntheticCacheKeys != seen!.Count)
 		{
 			// 分支切换/压缩会让一批条目离开投影；只在这种情况下回收，常规追加不付扫描成本。
 			var stale = new List<string>();
 			foreach (var key in cache.Keys)
 			{
-				// 宿主注入的系统提示只在 Transform 视图里出现，Snapshot 看不到它；
+				// 宿主头部提示词只在 Transform 视图里出现，Snapshot 看不到它；
 				// 不能因为这一轮没出现就丢掉它的缓存（否则每轮都重新序列化工具声明）。
-				if (!key.StartsWith("$synthetic:", StringComparison.Ordinal) && !seen.Contains(key))
+				if (!string.Equals(key, PinnedSyntheticKey, StringComparison.Ordinal) && !seen!.Contains(key))
 				{
 					stale.Add(key);
 				}

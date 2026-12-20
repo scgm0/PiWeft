@@ -395,6 +395,46 @@ public sealed class SettingsParityTests : IDisposable
 	}
 
 	[Fact]
+	public void ContextFoldNewKeysAndModelOverridesMergePerLayer()
+	{
+		WriteGlobal("""
+			{"contextFold":{"neverPreserveRecentTools":["skill"],"preserveRecentTools":["read"],"deterministicFoldEnabled":true,"deterministicFoldMinToolTokens":1234,"tier2GrowthMultiplier":2.5,"modelOverrides":{"p/m":{"preserveRecentMessages":8,"ccrEnabled":true,"deterministicFoldEnabled":false,"deterministicFoldMinToolTokens":999,"tier2GrowthMultiplier":3,"protectedTools":["skill"]}}}}
+			""");
+
+		var settings = CodingAgentSettings.Load(Project, AgentDir, includeProject: false);
+		Assert.Equal(["skill"], settings.ContextFold.NeverPreserveRecentTools);
+		Assert.Equal(["read"], settings.ContextFold.PreserveRecentTools);
+		Assert.True(settings.ContextFold.DeterministicFoldEnabled);
+		Assert.Equal(1234, settings.ContextFold.DeterministicFoldMinToolTokens);
+		Assert.Equal(2.5, settings.ContextFold.Tier2GrowthMultiplier);
+		var model = new Model { Provider = "p", Id = "m" };
+		var effective = settings.ContextFold.ForModel(model);
+		Assert.Equal(8, effective.PreserveRecentMessages);
+		Assert.True(effective.CcrEnabled);
+		Assert.False(effective.DeterministicFoldEnabled);
+		Assert.Equal(999, effective.DeterministicFoldMinToolTokens);
+		Assert.Equal(3, effective.Tier2GrowthMultiplier);
+		Assert.Equal(["skill"], effective.ProtectedTools);
+		var otherModel = settings.ContextFold.ForModel(new Model { Provider = "p", Id = "other" });
+		Assert.Equal(3, otherModel.PreserveRecentMessages);
+		Assert.True(otherModel.DeterministicFoldEnabled);
+		Assert.Equal(1234, otherModel.DeterministicFoldMinToolTokens);
+		Assert.Equal(2.5, otherModel.Tier2GrowthMultiplier);
+
+		Directory.CreateDirectory(Path.Combine(Project, ".pi"));
+		File.WriteAllText(Path.Combine(Project, ".pi", "settings.json"), """{"contextFold":{"preserveRecentTools":["bash"],"modelOverrides":{"p/m":{"preserveRecentMessages":5}}}}""");
+		var merged = CodingAgentSettings.Load(Project, AgentDir, includeProject: true);
+		Assert.Equal(["skill"], merged.ContextFold.NeverPreserveRecentTools);
+		Assert.Equal(["bash"], merged.ContextFold.PreserveRecentTools);
+		var mergedModel = merged.ContextFold.ForModel(model);
+		Assert.Equal(5, mergedModel.PreserveRecentMessages);
+		Assert.True(mergedModel.CcrEnabled);
+		Assert.False(mergedModel.DeterministicFoldEnabled);
+		Assert.Equal(999, mergedModel.DeterministicFoldMinToolTokens);
+		Assert.Equal(3, mergedModel.Tier2GrowthMultiplier);
+	}
+
+	[Fact]
 	public void ShellKillContainerOnExitIsOffByDefaultAndMergesPerLayer()
 	{
 		WriteGlobal("{}");

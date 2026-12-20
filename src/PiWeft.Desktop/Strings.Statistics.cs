@@ -73,6 +73,15 @@ public static partial class Strings
 	public const string StatisticsFoldNone = "未折叠";
 	public const string StatisticsFoldNoneHint = "折叠已启用，还没有摘要块。用弹层底部的「折叠上下文」或命令面板让模型压缩旧区间。";
 	public const string StatisticsDecompressBlockHint = "把这块覆盖的原文恢复到请求视图；原文很大时，下一次请求会占用更多上下文。";
+	public const string StatisticsRollbackBlockHint = "恢复这块改写前的上一版摘要。";
+	public const string StatisticsRetireBlockHint = "停用该块：摘要退出视图，覆盖的消息仍隐藏且可恢复。";
+	public const string StatisticsRestoreBlockHint = "把停用的摘要块恢复到请求视图。";
+	public const string StatisticsFoldDecision = "最近决策";
+	public const string StatisticsFoldCache = "折叠缓存";
+	public const string StatisticsFoldCacheHint = "折叠提交重写的估算前缀 token 合计；末次读/写来自最近一次助手用量。";
+	public static string StatisticsRolledBack(string blockId) => $"已恢复 {blockId} 的上一版摘要。";
+	public static string StatisticsRetired(string blockId) => $"已停用 {blockId} 的摘要。";
+	public static string StatisticsRestored(string blockId) => $"已恢复 {blockId} 的摘要。";
 	public const string StatisticsCopy = "复制统计";
 	public const string StatisticsCopyHint = "复制当前弹层里的统计行";
 	public const string StatisticsCopied = "统计已复制";

@@ -3,7 +3,7 @@ namespace PiWeft.Desktop;
 public static partial class Strings
 {
 	public const string SettingsContextFold = "上下文折叠";
-	public const string SettingsContextFoldHint = "按 billion-context 的规则把旧消息折成摘要块。默认关闭；开启后模型可用 compress、decompress、search_context、acp_status 四个工具。";
+	public const string SettingsContextFoldHint = "按 billion-context 的规则把旧消息折成摘要块。默认关闭；开启后模型可用 compress、decompress、search_context、acp_status、acp_handoff，按需注册 acp_retrieve 与块操作工具。";
 	public const string SettingsContextFoldConfigHint = "写入全局 settings.json 的 contextFold。项目 .pi/settings.json 仍可覆盖；新会话或重启后生效。";
 	public const string SettingsContextFoldSaved = "已保存，新会话或重启后生效。";
 	public const string SettingsContextFoldSaveFailed = "保存失败：";
@@ -16,7 +16,7 @@ public static partial class Strings
 	public const string SettingsContextFoldLean = "精简提示词";
 	public const string SettingsContextFoldLeanHint = "用 lean prompt 包替换完整压缩规则、系统提示与工具说明；新会话或重启后生效。";
 	public const string SettingsContextFoldBlockOps = "块操作工具";
-	public const string SettingsContextFoldBlockOpsHint = "注册 acp_retire、acp_restore、acp_rewrite，让模型可以停用、恢复或改写摘要块。";
+	public const string SettingsContextFoldBlockOpsHint = "注册 acp_retire、acp_restore、acp_rewrite（含 revert）、acp_pin、acp_unpin、acp_observe、acp_unobserve、acp_hide、acp_unhide，让模型可以管理摘要块、钉住或隐藏消息并记录观察。";
 	public const string SettingsContextFoldWindow = "保留窗口";
 	public const string SettingsContextFoldLimits = "摘要与触发";
 	public const string SettingsContextFoldThresholds = "提醒与截断";
@@ -31,11 +31,13 @@ public static partial class Strings
 	public const string SettingsContextFoldMaxSummary = "摘要上限";
 	public const string SettingsContextFoldMaxSummaryHint = "单条摘要的最大字符数。";
 	public const string SettingsContextFoldMinSummary = "摘要下限";
-	public const string SettingsContextFoldMinSummaryHint = "多条摘要合计的最小字符数。";
+	public const string SettingsContextFoldMinSummaryHint = "单条摘要与批量合计的最小字符数。";
 	public const string SettingsContextFoldTier2 = "二级触发";
 	public const string SettingsContextFoldTier2Hint = "一级块达到这个数量后蒸馏到二级。";
 	public const string SettingsContextFoldTier3 = "三级触发";
 	public const string SettingsContextFoldTier3Hint = "二级块达到这个数量后凝结到三级。";
+	public const string SettingsContextFoldTier2Growth = "二级体积倍数";
+	public const string SettingsContextFoldTier2GrowthHint = "一级摘要 token 达到增长门的多少倍时按体积触发二级蒸馏，默认 1.5。";
 	public const string SettingsContextFoldGrowthFloor = "增长门下限";
 	public const string SettingsContextFoldGrowthFloorHint = "自适应增长门的下限，单位 token。";
 	public const string SettingsContextFoldGrowthCap = "增长门上限";
@@ -43,7 +45,7 @@ public static partial class Strings
 	public const string SettingsContextFoldMinGrowthFloor = "最小增长下限";
 	public const string SettingsContextFoldMinGrowthFloorHint = "增长门允许的最小值，单位 token。";
 	public const string SettingsContextFoldGrowthRatio = "增长比例";
-	public const string SettingsContextFoldGrowthRatioHint = "按上下文窗口比例计算增长门。";
+	public const string SettingsContextFoldGrowthRatioHint = "按上下文窗口比例计算增长门；上下限相等时该比例不起作用。";
 	public const string SettingsContextFoldMinGrowthRatio = "最小增长比例";
 	public const string SettingsContextFoldMinGrowthRatioHint = "增长门占窗口比例的下限。";
 	public const string SettingsContextFoldMinContext = "提醒下限";
@@ -51,15 +53,19 @@ public static partial class Strings
 	public const string SettingsContextFoldMaxContext = "提醒上限";
 	public const string SettingsContextFoldMaxContextHint = "高压提醒的比例线。";
 	public const string SettingsContextFoldEmergency = "紧急提醒";
-	public const string SettingsContextFoldEmergencyHint = "紧急提醒的比例线。";
+	public const string SettingsContextFoldEmergencyHint = "紧急提醒的比例线，应低于截断线。";
 	public const string SettingsContextFoldTruncate = "截断线";
-	public const string SettingsContextFoldTruncateHint = "超过此比例后允许应急截断。";
+	public const string SettingsContextFoldTruncateHint = "超过此比例后允许应急截断，不应低于紧急提醒。";
 	public const string SettingsContextFoldPromotion = "提升阈值";
 	public const string SettingsContextFoldPromotionHint = "块存活多少轮后算老世代。";
 	public const string SettingsContextFoldProtectedTools = "硬保护工具";
 	public const string SettingsContextFoldProtectedToolsHint = "逗号分隔；支持尾部 * 前缀匹配。";
 	public const string SettingsContextFoldProtectedLatest = "保护最新调用";
 	public const string SettingsContextFoldProtectedLatestHint = "逗号分隔；只保护每个工具最近一次调用。";
+	public const string SettingsContextFoldNeverPreserveRecent = "最近区例外工具";
+	public const string SettingsContextFoldNeverPreserveRecentHint = "逗号分隔。默认使用内置名单：decompress、search_context、read、bash、powershell；清空表示没有例外。";
+	public const string SettingsContextFoldPreserveRecentTools = "恢复最近区保护";
+	public const string SettingsContextFoldPreserveRecentToolsHint = "逗号分隔；从上面的例外名单里减掉，让它重新占最近区保护名额。";
 	public const string SettingsContextFoldAudit = "审计与锚点";
 	public const string SettingsContextFoldAnchors = "原话锚点数";
 	public const string SettingsContextFoldAnchorsHint = "每条摘要由引擎逐字贴回的近期用户原话条数上限。";
@@ -73,4 +79,23 @@ public static partial class Strings
 	public const string SettingsContextFoldCcrMinHint = "工具结果达到多少 token 才换成占位符。";
 	public const string SettingsContextFoldCcrHead = "占位符预览";
 	public const string SettingsContextFoldCcrHeadHint = "占位符里保留的单行预览字符数。";
+	public const string SettingsContextFoldDeterministic = "零模型折叠";
+	public const string SettingsContextFoldDeterministicHint = "已消费的大工具结果不调用模型，直接换成确定性 stub；原文可用 acp_retrieve 取回。";
+	public const string SettingsContextFoldDeterministicMin = "确定性折叠阈值";
+	public const string SettingsContextFoldDeterministicMinHint = "工具结果达到多少 token 才换成确定性 stub。";
+	public const string SettingsContextFoldModelOverrides = "按模型覆盖";
+	public const string SettingsContextFoldModelOverridesHint = "按 provider/modelId 覆盖全局折叠参数；未填字段沿用上面的基础设置。JSON 对象，键形如 \"provider/model\"。";
+	public const string SettingsContextFoldModelOverridesApply = "应用模型覆盖";
+	public const string SettingsContextFoldModelOverridesPlaceholder = "{\n  \"provider/model\": { \"preserveRecentMessages\": 8 }\n}";
+	public const string SettingsContextFoldModelOverridesCurrent = "当前模型";
+	public const string SettingsContextFoldModelOverridesNone = "没有活动会话模型；覆盖仍按 provider/modelId 保存。";
+	public const string SettingsContextFoldModelOverridesInvalid = "模型覆盖必须是 JSON 对象，键非空，值只能包含已有字段。";
+	public const string SettingsContextFoldValidation = "配置未保存：";
+	public const string SettingsContextFoldInvalidRange = "摘要下限不能高于上限。";
+	public const string SettingsContextFoldInvalidThreshold = "提醒下限不能高于提醒上限。";
+	public const string SettingsContextFoldInvalidEmergency = "提醒上限不能高于紧急提醒线。";
+	public const string SettingsContextFoldInvalidTruncate = "紧急提醒线不能高于截断线。";
+	public const string SettingsContextFoldInvalidGrowth = "增长门下限不能高于上限。";
+	public const string SettingsContextFoldInvalidMinGrowth = "最小增长下限不能高于增长门上限。";
+	public const string SettingsContextFoldInvalidTiers = "二级触发数量不能高于三级触发数量。";
 }

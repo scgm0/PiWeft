@@ -52,13 +52,14 @@ public static class FoldNudge
 			}
 		}
 
-		var tier1Blocks = new List<FoldBlock>();
-		var tier2Blocks = new List<FoldBlock>();
+		// 每轮都会走这段：只累计数量与体积，目标块列表到真要注入 T2/T3 提示时再收集。
+		var tier1Count = 0;
+		var tier2Count = 0;
 		long t2 = 0;
 		long t3 = 0;
 		foreach (var block in state.Blocks)
 		{
-			if (!block.Active || string.IsNullOrEmpty(block.Summary))
+			if (!IsSummaryBlock(block))
 			{
 				continue;
 			}
@@ -66,12 +67,12 @@ public static class FoldNudge
 			var tokens = block.SummaryTokens;
 			if (block.Tier == FoldTier.Tier1)
 			{
-				tier1Blocks.Add(block);
+				tier1Count++;
 				t2 += tokens;
 			}
 			else if (block.Tier == FoldTier.Tier2)
 			{
-				tier2Blocks.Add(block);
+				tier2Count++;
 				t3 += tokens;
 			}
 		}
@@ -88,45 +89,60 @@ public static class FoldNudge
 		var tier2Threshold = (long)Math.Round(growthTokens * config.Tier2GrowthMultiplier);
 
 		var tier2Ready = config.TiersEnabled && CadenceMet(state, FoldTier.Tier2, tokenCount, growthFloor) &&
-			(tier1Blocks.Count >= config.Tier2Trigger || (t2 >= tier2Threshold && t2 > t1));
+			(tier1Count >= config.Tier2Trigger || (t2 >= tier2Threshold && t2 > t1));
 		var tier3Ready = config.TiersEnabled && CadenceMet(state, FoldTier.Tier3, tokenCount, growthFloor) &&
-			(tier2Blocks.Count >= config.Tier3Trigger || (t3 >= tier2Threshold && t3 > t2 && t3 > t1));
+			(tier2Count >= config.Tier3Trigger || (t3 >= tier2Threshold && t3 > t2 && t3 > t1));
 
 		FoldTier? tier = null;
 		var reason = string.Empty;
 		if (pressure)
 		{
-			var candidates = new List<(FoldTier Tier, long Pending)> { (FoldTier.Tier1, t1) };
+			var bestTier = FoldTier.Tier1;
+			var bestPending = t1;
 			if (config.TiersEnabled)
 			{
-				candidates.Add((FoldTier.Tier2, t2));
-				candidates.Add((FoldTier.Tier3, t3));
-			}
-
-			var best = candidates.OrderByDescending(static candidate => candidate.Pending).First();
-			// T1 上次只收了一小截：让攒够量的 T2/T3 先走，别在同一个空转通道上继续提示。
-			if (state.Nudge.T1HarvestStall)
-			{
-				var distill = candidates
-					.Where(candidate => candidate.Tier != FoldTier.Tier1 && candidate.Pending >= Math.Max(minBenefit, growthTokens))
-					.OrderByDescending(static candidate => candidate.Pending)
-					.FirstOrDefault();
-				if (distill.Pending > 0)
+				if (t2 > bestPending)
 				{
-					best = distill;
+					bestTier = FoldTier.Tier2;
+					bestPending = t2;
+				}
+
+				if (t3 > bestPending)
+				{
+					bestTier = FoldTier.Tier3;
+					bestPending = t3;
 				}
 			}
 
-			if (best.Pending >= minBenefit)
+			// T1 上次只收了一小截：让攒够量的 T2/T3 先走，别在同一个空转通道上继续提示。
+			if (state.Nudge.T1HarvestStall && config.TiersEnabled)
 			{
-				tier = best.Tier;
+				var floor = Math.Max(minBenefit, growthTokens);
+				FoldTier? distillTier = t2 >= floor ? FoldTier.Tier2 : null;
+				var distillPending = t2 >= floor ? t2 : 0;
+				if (t3 >= floor && t3 > distillPending)
+				{
+					distillTier = FoldTier.Tier3;
+					distillPending = t3;
+				}
+
+				if (distillTier is { } chosen && distillPending > 0)
+				{
+					bestTier = chosen;
+					bestPending = distillPending;
+				}
+			}
+
+			if (bestPending >= minBenefit)
+			{
+				tier = bestTier;
 				reason = (emergency ? "EMERGENCY" : "OVER-LIMIT") +
-					$" T{(int)best.Tier}: max pending {best.Pending}, usage {Math.Round(usage * 100)}%";
+					$" T{(int)bestTier}: max pending {bestPending}, usage {Math.Round(usage * 100)}%";
 			}
 			else
 			{
 				reason = (emergency ? "EMERGENCY" : "OVER-LIMIT") +
-					$": usage {Math.Round(usage * 100)}% but max pending {best.Pending} < min benefit {minBenefit} tokens";
+					$": usage {Math.Round(usage * 100)}% but max pending {bestPending} < min benefit {minBenefit} tokens";
 			}
 		}
 		else if (growthReady)
@@ -140,12 +156,12 @@ public static class FoldNudge
 			else if (tier2Ready)
 			{
 				tier = FoldTier.Tier2;
-				reason = $"T2 distill ready: {tier1Blocks.Count} tier-1 blocks ({t2} tokens), usage {Math.Round(usage * 100)}%";
+				reason = $"T2 distill ready: {tier1Count} tier-1 blocks ({t2} tokens), usage {Math.Round(usage * 100)}%";
 			}
 			else if (tier3Ready)
 			{
 				tier = FoldTier.Tier3;
-				reason = $"T3 condense ready: {tier2Blocks.Count} tier-2 blocks ({t3} tokens), usage {Math.Round(usage * 100)}%";
+				reason = $"T3 condense ready: {tier2Count} tier-2 blocks ({t3} tokens), usage {Math.Round(usage * 100)}%";
 			}
 			else
 			{
@@ -200,10 +216,10 @@ public static class FoldNudge
 			}
 		}
 
-		var targets = tier switch
+		IReadOnlyList<FoldBlock> targets = tier switch
 		{
-			FoldTier.Tier2 => tier1Blocks,
-			FoldTier.Tier3 => tier2Blocks,
+			FoldTier.Tier2 => BlocksAtTier(state, FoldTier.Tier1),
+			FoldTier.Tier3 => BlocksAtTier(state, FoldTier.Tier2),
 			_ => [],
 		};
 
@@ -220,6 +236,22 @@ public static class FoldNudge
 			t2,
 			t3,
 			terminal);
+	}
+
+	private static bool IsSummaryBlock(FoldBlock block) => block.Active && !string.IsNullOrEmpty(block.Summary);
+
+	private static List<FoldBlock> BlocksAtTier(FoldState state, FoldTier tier)
+	{
+		var blocks = new List<FoldBlock>();
+		foreach (var block in state.Blocks)
+		{
+			if (IsSummaryBlock(block) && block.Tier == tier)
+			{
+				blocks.Add(block);
+			}
+		}
+
+		return blocks;
 	}
 
 	/// <summary>渲染 nudge 文本：哲学、构成、压缩规则、候选区间。</summary>
@@ -240,14 +272,15 @@ public static class FoldNudge
 		{
 			var terminalUsage = config.ModelContextLimit > 0 ? tokenCount / (double)config.ModelContextLimit : 0;
 			return "⚠️ CONTEXT FLOOR — usage " + Math.Round(terminalUsage * 100) +
-				"% with no compressible range above the benefit floor. Compression cannot reduce this context below the limit; start a new session or use native compaction. Do not keep calling compress on the same content.";
+				"% with no compressible range above the benefit floor. Compression cannot reduce this context below the limit; start a new session, call acp_handoff for a structured handoff, or use native compaction. Do not keep calling compress on the same content.";
 		}
 
 		var breakdown = Breakdown(view, nudge.GrowthSinceReference);
 		var howTo = config.LeanPrompts ? FoldPrompts.LeanHowToCompress : FoldPrompts.HowToCompressRules;
 		var usage = config.ModelContextLimit > 0 ? tokenCount / (double)config.ModelContextLimit : 0;
 		var isEmergency = usage >= config.EmergencyThresholdPct;
-		var lines = new List<string>();
+		var isHighPressure = usage >= config.MaxContextLimitPct;
+		List<string> lines = [with(capacity: 12)];
 
 		if (nudge.Tier is FoldTier.Tier2 or FoldTier.Tier3)
 		{
@@ -255,8 +288,10 @@ public static class FoldNudge
 			var isT2 = tier == FoldTier.Tier2;
 			lines.Add(isEmergency
 				? "[EMERGENCY — TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + "] Context limit reached — distill NOW into a denser summary to reclaim tokens."
-				: "[TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + " TRIGGER]");
-			if (!isEmergency)
+				: isHighPressure
+					? "[HIGH PRESSURE — TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + "] Context usage is high — distill now to reclaim tokens."
+					: "[TIER " + (isT2 ? "2 DISTILLATION" : "3 CONDENSATION") + " TRIGGER]");
+			if (!isEmergency && !isHighPressure)
 			{
 				lines.Insert(0, "This is an efficiency nudge to compress early and keep context lean — not an overflow warning. A separate, stronger alert will appear if the context is actually full.");
 				lines.Insert(1, string.Empty);
@@ -292,6 +327,15 @@ public static class FoldNudge
 		if (isEmergency)
 		{
 			lines.Add("⚠️ Context limit reached — compress now. Prioritize consumed tool outputs.");
+			if (!config.LeanPrompts)
+			{
+				lines.Add(string.Empty);
+				lines.Add(FoldPrompts.CompressPhilosophy);
+			}
+		}
+		else if (isHighPressure)
+		{
+			lines.Add("⚠️ Context pressure is high — compress now. Prioritize consumed tool outputs.");
 			if (!config.LeanPrompts)
 			{
 				lines.Add(string.Empty);

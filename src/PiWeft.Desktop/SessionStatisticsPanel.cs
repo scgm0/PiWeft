@@ -20,6 +20,9 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private readonly List<TextBlock> _values = [];
 	private readonly List<Button> _blockActions = [];
 	private readonly Action<string>? _decompressBlock;
+	private readonly Action<string>? _rollbackBlock;
+	private readonly Action<string>? _retireBlock;
+	private readonly Action<string>? _restoreBlock;
 	private string? _rowSignature;
 	private bool _busy;
 	private readonly TextBlock _percent = new();
@@ -42,9 +45,12 @@ public sealed class SessionStatisticsPanel : IDisposable
 	private bool _showDetails;
 	private bool _open;
 
-	public SessionStatisticsPanel(Action compact, Action? fold = null, Action<string>? decompressBlock = null)
+	public SessionStatisticsPanel(Action compact, Action? fold = null, Action<string>? decompressBlock = null, Action<string>? rollbackBlock = null, Action<string>? retireBlock = null, Action<string>? restoreBlock = null)
 	{
 		_decompressBlock = decompressBlock;
+		_rollbackBlock = rollbackBlock;
+		_retireBlock = retireBlock;
+		_restoreBlock = restoreBlock;
 		_fold = AppIcons.PrimaryButton("package", Strings.StatisticsFoldAction, fold ?? (static () => { }))
 			.HoverTip(Strings.StatisticsFoldActionHint)
 			.Height(AppTheme.ControlHeightSm)
@@ -284,7 +290,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 		// 行集合会变（例如上下文折叠第一次出现「摘要块」行）：按分组+标签判断，
 		// 变了整块重建，不能只往旧的 _values 里写字——多一行会越界，标签也会错位。
 		// BlockId 也进签名：解压后块从 active 变成 consumed，行标签不变但操作按钮要撤掉。
-		var signature = string.Join("\u001f", rows.Select(static row => row.Group + "\u001e" + row.Label + "\u001e" + (row.BlockId ?? string.Empty)));
+		var signature = string.Join("\u001f", rows.Select(static row => row.Group + "\u001e" + row.Label + "\u001e" + (row.BlockId ?? string.Empty) + "\u001e" + (row.RollbackBlockId ?? string.Empty) + "\u001e" + (row.RetireBlockId ?? string.Empty) + "\u001e" + (row.RestoreBlockId ?? string.Empty)));
 		if (_rowSignature != signature)
 		{
 			_rowSignature = signature;
@@ -309,6 +315,42 @@ public sealed class SessionStatisticsPanel : IDisposable
 				_values.Add(value);
 				var right = new StackPanel().Orientation(Orientation.Horizontal).Spacing(4)
 					.VerticalAlignment(VerticalAlignment.Center).Children(value);
+				if (row.RollbackBlockId is { } rollbackId && _rollbackBlock is not null)
+				{
+					var rollback = AppIcons.Button("rotate-ccw", Strings.StatisticsRollbackBlockHint,
+							() => _rollbackBlock(rollbackId))
+						.Width(22).Height(22).MinWidth(22).MinHeight(22).Padding(0)
+						.Focusable(false);
+					rollback.IsEnabled = !_busy;
+					rollback.Opacity(_busy ? 0.45 : 1.0);
+					_blockActions.Add(rollback);
+					right.Children(rollback);
+				}
+
+				if (row.RetireBlockId is { } retireId && _retireBlock is not null)
+				{
+					var retire = AppIcons.Button("square-slash", Strings.StatisticsRetireBlockHint,
+							() => _retireBlock(retireId))
+						.Width(22).Height(22).MinWidth(22).MinHeight(22).Padding(0)
+						.Focusable(false);
+					retire.IsEnabled = !_busy;
+					retire.Opacity(_busy ? 0.45 : 1.0);
+					_blockActions.Add(retire);
+					right.Children(retire);
+				}
+
+				if (row.RestoreBlockId is { } restoreId && _restoreBlock is not null)
+				{
+					var restore = AppIcons.Button("eye", Strings.StatisticsRestoreBlockHint,
+							() => _restoreBlock(restoreId))
+						.Width(22).Height(22).MinWidth(22).MinHeight(22).Padding(0)
+						.Focusable(false);
+					restore.IsEnabled = !_busy;
+					restore.Opacity(_busy ? 0.45 : 1.0);
+					_blockActions.Add(restore);
+					right.Children(restore);
+				}
+
 				if (row.BlockId is { } blockId && _decompressBlock is not null)
 				{
 					var action = AppIcons.Button("rotate-ccw", Strings.StatisticsDecompressBlockHint,

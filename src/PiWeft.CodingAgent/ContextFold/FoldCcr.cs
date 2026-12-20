@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using PiWeft.Ai;
+using PiWeft.CodingAgent.Tools;
 
 namespace PiWeft.CodingAgent.ContextFold;
 
@@ -20,10 +21,21 @@ internal static class FoldCcr
 	// 静态查找表用 Frozen：每个工具结果每轮都要查一次，构建一次换更快的读取。
 	private static readonly FrozenSet<string> AcpTools = new[]
 	{
-		"acp_retire",
-		"acp_restore",
-		"acp_rewrite",
-		RetrieveToolName,
+		ContextFoldTools.Compress,
+		ContextFoldTools.Decompress,
+		ContextFoldTools.SearchContext,
+		ContextFoldTools.Status,
+		ContextFoldTools.Handoff,
+		ContextFoldTools.RetireBlock,
+		ContextFoldTools.RestoreBlock,
+		ContextFoldTools.RewriteBlock,
+		ContextFoldTools.PinMessage,
+		ContextFoldTools.UnpinMessage,
+		ContextFoldTools.Observe,
+		ContextFoldTools.Unobserve,
+		ContextFoldTools.Hide,
+		ContextFoldTools.Unhide,
+		ContextFoldTools.Retrieve,
 	}.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
 	private static readonly FrozenDictionary<string, string> KindByTool = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -44,6 +56,10 @@ internal static class FoldCcr
 		["fetch"] = "web fetch",
 		["curl"] = "web fetch",
 	}.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>是否是引擎自身的工具，结果不再折叠。</summary>
+	public static bool IsAcpTool(string? toolName) =>
+		toolName is { Length: > 0 } name && AcpTools.Contains(name);
 
 	/// <summary>工具名到人类可读类别的映射；未知工具统一叫 tool result。</summary>
 	public static string KindLabel(string? toolName) =>
@@ -66,7 +82,7 @@ internal static class FoldCcr
 		for (var index = 0; index < items.Count; index++)
 		{
 			var item = items[index];
-			if (item.IsSynthetic || item.Kind != FoldKind.ToolResult || item.Message is not ToolResultMessage toolResult)
+			if (item.IsSynthetic || item.IsMasked || item.Kind != FoldKind.ToolResult || item.Message is not ToolResultMessage toolResult)
 			{
 				continue;
 			}
@@ -90,7 +106,7 @@ internal static class FoldCcr
 				continue;
 			}
 
-			if (item.IsCompressTool || (toolResult.ToolName is { Length: > 0 } toolName && AcpTools.Contains(toolName)))
+			if (item.IsCompressTool || IsAcpTool(toolResult.ToolName))
 			{
 				continue;
 			}
@@ -163,12 +179,20 @@ internal static class FoldCcr
 	/// <summary>占位符只改视图里渲染的正文，消息本体仍是原文（检索与回取都靠它）。</summary>
 	public static Message? ViewMessage(FoldItem item)
 	{
-		if (item.MaskedText is not { } text || item.Message is not ToolResultMessage original)
+		if (item.MaskedText is not { } text || item.Message is null)
 		{
 			return item.Message;
 		}
 
-		return original with { Content = [new TextContent { Text = text }] };
+		// 截断条目的 Message 已是裁好的渲染视图（保留非文本块），原文在 OriginalMessage。
+		if (item.MaskedPreserveBlocks)
+		{
+			return item.Message;
+		}
+
+		return item.Message is ToolResultMessage original
+			? original with { Content = [new TextContent { Text = text }] }
+			: item.Message;
 	}
 
 	/// <summary>把一段原文压成一行预览：折叠空白并按上限截断。</summary>

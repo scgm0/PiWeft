@@ -621,7 +621,8 @@ public sealed partial class CodingAgentSession : IDisposable
 				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");
 			}
 
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled))
+			var initialFold = Settings.ContextFold.ForModel(options.Model);
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, initialFold.BlockOpsEnabled, initialFold.LeanPrompts, initialFold.CcrEnabled, initialFold.DeterministicFoldEnabled, BuildFoldHandoffExtras))
 			{
 				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
 				{
@@ -907,6 +908,9 @@ public sealed partial class CodingAgentSession : IDisposable
 			Options = _streamOptions,
 		});
 
+		// 恢复会话模型后按最终模型重建一次折叠工具：构造早期只有默认模型，
+		// 会话文件记录的模型可能命中不同的 modelOverrides。
+		ReplaceContextFoldTools();
 		// codemode 的重绑与提示词重建统一交给 ApplyTools：它读 _fullTools，
 		// 构造期的扩展工具与 /reload 后的新工具都能进脚本描述。
 		// 扩展工具在 LoadExtensions 里并入 _fullTools；初始的 AgentOptions.Tools 还没应用
@@ -2825,12 +2829,14 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 它是全篇最长的一节（十几 KB），留在中段等于每个请求重发一遍。
 		if (_contextFold is not null)
 		{
+			var fold = EffectiveContextFold();
 			var staticSections = new Dictionary<string, string?>(StringComparer.Ordinal)
 			{
 				["context_fold"] = FoldPrompts.SystemPrompt(
-					Settings.ContextFold.BlockOpsEnabled,
-					Settings.ContextFold.LeanPrompts,
-					Settings.ContextFold.CcrEnabled),
+					fold.BlockOpsEnabled,
+					fold.LeanPrompts,
+					fold.CcrEnabled,
+					fold.DeterministicFoldEnabled),
 			};
 			// 用户覆盖优先：显式覆盖能改文案，置 null 能整段去掉。
 			if (overrides is not null)
@@ -5571,7 +5577,16 @@ public sealed partial class CodingAgentSession : IDisposable
 		_agent.SetModel(model);
 		// 提示词里的 model 章节跟着换：留着旧名字会让模型以为还是上一个。
 		_systemPromptSections = _systemPromptSections with { Model = model };
-		RefreshSystemPrompt();
+		if (_contextFold is not null)
+		{
+			// modelOverrides 可能改变工具注册（CCR/确定性折叠/块操作）与提示词章节，必须一起刷新。
+			ReplaceContextFoldTools();
+			ApplyTools();
+		}
+		else
+		{
+			RefreshSystemPrompt();
+		}
 		DispatchExtension("model_select", new JsonObject
 		{
 			["model"] = PiJson.SerializeModelNode(model),
@@ -6421,7 +6436,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			window = 200_000;
 		}
 
-		var fold = Settings.ContextFold;
+		var fold = EffectiveContextFold();
 		var minPct = Clamp01(fold.MinContextLimitPct);
 		var maxPct = Math.Max(minPct, Clamp01(fold.MaxContextLimitPct));
 		var emergencyPct = Math.Max(maxPct, Clamp01(fold.EmergencyThresholdPct));
@@ -6435,6 +6450,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			LeanPrompts = fold.LeanPrompts,
 			Tier2Trigger = Math.Max(1, fold.Tier2Trigger),
 			Tier3Trigger = Math.Max(1, fold.Tier3Trigger),
+			Tier2GrowthMultiplier = Math.Max(0.1, FiniteOr(fold.Tier2GrowthMultiplier, 1.5)),
 			PreserveRecentMessages = Math.Max(0, fold.PreserveRecentMessages),
 			PreserveRecentTokens = Math.Max(0, fold.PreserveRecentTokens),
 			MinCompressRangeChars = Math.Max(0, fold.MinCompressRange),
@@ -6443,8 +6459,8 @@ public sealed partial class CodingAgentSession : IDisposable
 			GrowthFloor = growthFloor,
 			GrowthCap = Math.Max(growthFloor, fold.GrowthCap),
 			MinGrowthFloor = Math.Max(1, fold.MinGrowthFloor),
-			GrowthRatio = Math.Max(0, fold.GrowthRatio),
-			MinGrowthRatio = Math.Max(0, fold.MinGrowthRatio),
+			GrowthRatio = Math.Max(0, FiniteOr(fold.GrowthRatio, 0.05)),
+			MinGrowthRatio = Math.Max(0, FiniteOr(fold.MinGrowthRatio, 0.45)),
 			MinContextLimitPct = minPct,
 			MaxContextLimitPct = maxPct,
 			EmergencyThresholdPct = emergencyPct,
@@ -6455,13 +6471,120 @@ public sealed partial class CodingAgentSession : IDisposable
 			AuditConstraints = fold.AuditConstraints,
 			CcrEnabled = fold.CcrEnabled,
 			CcrMinToolTokens = Math.Max(1, fold.CcrMinToolTokens),
-			CcrMaxHeadChars = Math.Max(16, fold.CcrMaxHeadChars),
+			CcrMaxHeadChars = Math.Max(0, fold.CcrMaxHeadChars),
+			DeterministicFoldEnabled = fold.DeterministicFoldEnabled,
+			DeterministicFoldMinToolTokens = Math.Max(1, fold.DeterministicFoldMinToolTokens),
 			ProtectedTools = fold.ProtectedTools,
 			ProtectedLatestTools = fold.ProtectedLatestTools,
+			NeverPreserveRecentTools = fold.NeverPreserveRecentTools,
+			PreserveRecentTools = fold.PreserveRecentTools,
 		};
 	}
 
+	private string BuildFoldHandoffExtras()
+	{
+		var lines = new List<string>();
+		if (WorkingDirectory is { Length: > 0 } directory)
+		{
+			lines.Add("- Working directory: `" + directory + "`");
+		}
+
+		if (Session.SessionFile is { Length: > 0 } sessionFile)
+		{
+			lines.Add("- Session file: `" + sessionFile + "`");
+		}
+
+		lines.Add("- Model: " + Model.Provider + "/" + Model.Id);
+		var goal = Goal;
+		if (goal.Enabled || goal.Objective.Length > 0)
+		{
+			lines.Add("- Goal: [" + goal.Phase + "] " + goal.Objective);
+			if (goal.BlockReason is { Length: > 0 } block)
+			{
+				lines.Add("- Goal block: " + block);
+			}
+		}
+
+		var plan = ActivePlanSteps;
+		if (plan.Count > 0)
+		{
+			lines.Add("- Plan:");
+			foreach (var step in plan)
+			{
+				lines.Add("  - [" + (step.Completed ? "x" : " ") + "] " + step.Step + ". " + step.Text);
+			}
+		}
+
+		var todos = CurrentTodo().ActivePlan?.Items ?? [];
+		if (todos.Count > 0)
+		{
+			lines.Add("- Todos:");
+			foreach (var todo in todos)
+			{
+				lines.Add("  - #" + todo.Id + " [" + todo.Status + "] " + todo.Text);
+			}
+		}
+
+		var runs = Subagents?.Runs ?? [];
+		if (runs.Count > 0)
+		{
+			lines.Add("- Subagents:");
+			var start = Math.Max(0, runs.Count - 8);
+			for (var index = start; index < runs.Count; index++)
+			{
+				var run = runs[index];
+				lines.Add("  - " + run.Name + " (" + run.Agent + ") [" + run.State + "] " + run.Label);
+			}
+		}
+
+		if (lines.Count == 0)
+		{
+			return string.Empty;
+		}
+
+		lines.Insert(0, "## Session progress");
+		return string.Join('\n', lines);
+	}
+
+	private ContextFoldSettings EffectiveContextFold() =>
+		Settings.ContextFold.ForModel(_agent?.Model ?? _systemPromptSections.Model);
+
+	private List<BuiltinTool> BuildContextFoldTools()
+	{
+		if (_contextFold is null)
+		{
+			return [];
+		}
+
+		var fold = EffectiveContextFold();
+		return [.. ContextFoldTools.Create(
+			() => _contextFold,
+			() => WorkingDirectory,
+			() => PlanModeEnabled,
+			fold.BlockOpsEnabled,
+			fold.LeanPrompts,
+			fold.CcrEnabled,
+			fold.DeterministicFoldEnabled,
+			BuildFoldHandoffExtras)];
+	}
+
+	private void ReplaceContextFoldTools()
+	{
+		if (_contextFold is null)
+		{
+			return;
+		}
+
+		var fresh = BuildContextFoldTools();
+		_fullTools = [.. _fullTools.Where(static tool => !IsContextFoldTool(tool.Tool.Name)), .. fresh];
+		// /reload 会从 _builtinTools 重建工具表；这里不同步的话模型切换后的折叠工具会被旧配置盖回去。
+		_builtinTools = [.. _builtinTools.Where(static tool => !IsContextFoldTool(tool.Tool.Name)), .. fresh];
+		_toolSearchIndex = null;
+	}
+
 	private static double Clamp01(double value) => double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
+
+	private static double FiniteOr(double value, double fallback) => double.IsFinite(value) ? value : fallback;
 
 	/// <summary>外部代理的两种可靠痕迹：baseUrl 里的 <c>/bili/</c> 前缀，或代理注入的环境变量。</summary>
 	private static bool UsesExternalBillionContextProxy(Model model) =>
@@ -6472,7 +6595,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		name is ContextFoldTools.Compress or ContextFoldTools.Decompress or
 			ContextFoldTools.SearchContext or ContextFoldTools.Status or
 			ContextFoldTools.RetireBlock or ContextFoldTools.RestoreBlock or ContextFoldTools.RewriteBlock or
-			ContextFoldTools.Retrieve;
+			ContextFoldTools.PinMessage or ContextFoldTools.UnpinMessage or ContextFoldTools.Observe or
+			ContextFoldTools.Unobserve or ContextFoldTools.Hide or ContextFoldTools.Unhide or
+			ContextFoldTools.Handoff or ContextFoldTools.Retrieve;
 
 	/// 替换生效的工具集，例如 MCP 服务器宣告 <c>tools/list_changed</c> 之后。系统提示词会
 	/// 用新的工具声明重建，未变动的工具沿用已有的措辞。
@@ -6576,8 +6701,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
 		if (_contextFold is not null)
 		{
-			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled)
-				.Select(static tool => tool.Tool)];
+			tools = [.. tools, .. BuildContextFoldTools().Select(static tool => tool.Tool)];
 		}
 
 		// 同样把占位 todo 工具换成绑定到本会话的版本，保持提示词与执行一致。

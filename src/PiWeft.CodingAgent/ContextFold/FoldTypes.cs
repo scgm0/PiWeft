@@ -29,7 +29,7 @@ public enum FoldKind
 }
 
 /// <summary>
-/// 一个压缩块。覆盖范围按会话条目 id 记录，引用号每轮按条目顺序重算。
+/// 一个压缩块。覆盖范围按会话条目 id 记录，引用号按会话文件追加顺序稳定发放。
 /// </summary>
 public sealed class FoldBlock
 {
@@ -133,6 +133,9 @@ public sealed class FoldBlock
 		};
 		clone._summaryTokenSource = _summaryTokenSource;
 		clone._summaryTokens = _summaryTokens;
+		clone.ViewItem = ViewItem;
+		clone.ViewItemSummaryKey = ViewItemSummaryKey;
+		clone.ViewItemTopicKey = ViewItemTopicKey;
 		return clone;
 	}
 }
@@ -163,10 +166,29 @@ public sealed class FoldNudgeState
 	public bool TerminalEscapeFired { get; set; }
 }
 
+/// <summary>一条模型可维护的持久观察，脱离消息折叠后仍注入视图。</summary>
+public sealed record FoldObservation(string Id, string Text, string? Ref);
+
 /// <summary>折叠状态：块账本 + 下一批 id + 累计统计。</summary>
 public sealed class FoldState
 {
 	public List<FoldBlock> Blocks { get; } = [];
+
+	/// <summary>被用户或模型钉住的消息条目 id；折叠、CCR 与截断都跳过它们。</summary>
+	public List<string> PinnedMessageIds { get; } = [];
+
+	/// <summary>跨折叠保留的观察与事实。</summary>
+	public List<FoldObservation> Observations { get; } = [];
+
+	public int NextObservationId { get; set; } = 1;
+
+	/// <summary>观察视图条目缓存；键包含观察 id/ref/正文摘要与数量，账本一变就重建。</summary>
+	internal FoldItem? ObservationViewCache { get; set; }
+
+	internal long ObservationViewCacheKey { get; set; } = long.MinValue;
+
+	/// <summary>用户或模型隐藏、不进入请求视图的消息条目 id。</summary>
+	public List<string> HiddenMessageIds { get; } = [];
 
 	public FoldNudgeState Nudge { get; } = new();
 
@@ -178,6 +200,15 @@ public sealed class FoldState
 
 	public int CompressionCount { get; set; }
 
+	/// <summary>历次提交折叠时被重写前缀的估算 token 合计。</summary>
+	public long PrefixRewriteTokens { get; set; }
+
+	/// <summary>最近一次请求的缓存命中读数。</summary>
+	public long LastCacheReadTokens { get; set; }
+
+	/// <summary>最近一次请求的缓存写入读数。</summary>
+	public long LastCacheWriteTokens { get; set; }
+
 	public IEnumerable<FoldBlock> ActiveBlocks => Blocks.Where(static block => block.Active);
 
 	private Dictionary<string, FoldBlock>? _index;
@@ -185,6 +216,42 @@ public sealed class FoldState
 	private int _indexedBlocks;
 	private HashSet<string>? _covered;
 	private long _coveredFingerprint = -1;
+
+	/// <summary>复制状态供单次操作提交；缓存条目在同一摘要/观察内容下继续复用。</summary>
+	internal FoldState Clone()
+	{
+		var clone = new FoldState
+		{
+			NextBlockId = NextBlockId,
+			NextRunId = NextRunId,
+			TokensCompressed = TokensCompressed,
+			CompressionCount = CompressionCount,
+			PrefixRewriteTokens = PrefixRewriteTokens,
+			LastCacheReadTokens = LastCacheReadTokens,
+			LastCacheWriteTokens = LastCacheWriteTokens,
+			NextObservationId = NextObservationId,
+			ObservationViewCache = ObservationViewCache,
+			ObservationViewCacheKey = ObservationViewCacheKey,
+		};
+		clone.Blocks.AddRange(Blocks.Select(static block => block.Clone()));
+		clone.PinnedMessageIds.AddRange(PinnedMessageIds);
+		clone.HiddenMessageIds.AddRange(HiddenMessageIds);
+		clone.Observations.AddRange(Observations);
+		clone.Nudge.BaselineTokens = Nudge.BaselineTokens;
+		clone.Nudge.LastNudgeShownTokens = Nudge.LastNudgeShownTokens;
+		clone.Nudge.LastPerMessageNudgeTokens = Nudge.LastPerMessageNudgeTokens;
+		clone.Nudge.EstimateHoldStreak = Nudge.EstimateHoldStreak;
+		clone.Nudge.LastT1FirePending = Nudge.LastT1FirePending;
+		clone.Nudge.T1HarvestStall = Nudge.T1HarvestStall;
+		clone.Nudge.TerminalStreak = Nudge.TerminalStreak;
+		clone.Nudge.TerminalEscapeFired = Nudge.TerminalEscapeFired;
+		foreach (var (tier, value) in Nudge.LastShownByTier)
+		{
+			clone.Nudge.LastShownByTier[tier] = value;
+		}
+
+		return clone;
+	}
 
 	/// <summary>按块 id 取块。块只追加、id 不变，所以按数量判断索引是否过期。</summary>
 	public FoldBlock? BlockById(string blockId)
@@ -318,8 +385,23 @@ public sealed class FoldItem
 	/// <summary>视图里真正渲染的正文；CCR 占位符存在时它与消息原文不同。</summary>
 	public string? MaskedText { get; init; }
 
-	/// <summary>该条目已被换成占位符；原文仍在 <see cref="Message"/> 上，可回取。</summary>
+	/// <summary>该条目已被换成占位符或截断视图；原文仍在 <see cref="Message"/> 上，可回取。</summary>
 	public bool IsMasked => MaskedText is not null;
+
+	/// <summary>占位符保留消息里的非文本块（截断视图）；CCR 占位符会整体换成文本。</summary>
+	public bool MaskedPreserveBlocks { get; init; }
+
+	/// <summary>视图被截断前的原消息；只有截断条目带，回取原文时用它。</summary>
+	public Message? OriginalMessage { get; init; }
+
+	/// <summary>确定性折叠占位符：无模型折叠大工具结果为可回取 stub。</summary>
+	public bool MaskedDeterministic { get; init; }
+
+	/// <summary>CCR 的大工具结果占位符；截断与确定性折叠不算在内。</summary>
+	public bool IsCcrStored => IsMasked && !MaskedPreserveBlocks && !MaskedDeterministic;
+
+	/// <summary>零模型确定性折叠 stub。</summary>
+	public bool IsDeterministicStored => IsMasked && MaskedDeterministic;
 
 	public string? ToolName { get; init; }
 
@@ -344,11 +426,21 @@ public sealed class FoldItem
 
 	public bool IsSynthetic => Kind is FoldKind.Summary or FoldKind.Nudge;
 
+	/// <summary>确定性折叠 stub 副本；只由正文与体积决定，造一次就复用。</summary>
+	internal FoldItem? DeterministicView { get; set; }
+
+	/// <summary>ACP 标签的 type 字段缓存；工具结果每轮渲染都会用到。</summary>
+	internal string? TypeNameCache { get; set; }
+
 	/// <summary>CCR 占位符副本：占位符只由正文与体积决定，同一消息只需造一次。</summary>
 	internal FoldItem? MaskedView { get; set; }
 
 	/// <summary>造 <see cref="MaskedView"/> 时的前缀上限；设置改了就重建。</summary>
 	internal int MaskedViewHeadChars { get; set; } = -1;
+
+	// 大消息的标签副本不常驻：整段正文再留一份会让历史稳态堆接近翻倍，
+	// 延迟存储的大正文也会因为贴标签被解成常驻 UTF-16。小消息仍缓存，避免每轮克隆。
+	internal const int TaggedCacheMaxChars = 4096;
 
 	private string? _tagReference;
 	private string? _tagType;
@@ -376,15 +468,29 @@ public sealed class FoldItem
 		}
 
 		// 视图正文可能已被 CCR 换成占位符：贴标签要贴在那份正文上。
-		_taggedMessage = FoldText.WithTag(FoldCcr.ViewMessage(this) ?? Message, reference, tokens, type);
+		var view = FoldCcr.ViewMessage(this) ?? Message;
+		var tagged = FoldText.WithTag(view, reference, tokens, type);
 		_tagReference = reference;
 		_tagType = type;
 		_tagTokens = tokens;
-		return _taggedMessage;
+		_taggedMessage = FoldText.FirstTaggedTextLength(view) <= TaggedCacheMaxChars ? tagged : null;
+		return tagged;
 	}
+
+	/// <summary>丢弃标签副本；消息被覆盖、隐藏或截断后不再渲染，留着只会钉住整段正文。</summary>
+	internal void ClearTaggedCache()
+	{
+		_taggedMessage = null;
+		_tagReference = null;
+		_tagType = null;
+		_tagTokens = 0;
+	}
+
+	/// <summary>诊断用：当前是否持有标签副本。</summary>
+	internal bool HasTaggedCache => _taggedMessage is not null;
 }
 
-/// <summary>折叠策略。默认值与 billion-context 的 <c>defaultConfig</c> 一致。</summary>
+/// <summary>折叠策略。参数面来自 billion-context；默认增长门与紧急线按 PiWeft 行为调整。</summary>
 public sealed record FoldConfig
 {
 	public long ModelContextLimit { get; init; }
@@ -405,7 +511,7 @@ public sealed record FoldConfig
 
 	public double GrowthRatio { get; init; } = 0.05;
 
-	public long GrowthFloor { get; init; } = 50_000;
+	public long GrowthFloor { get; init; } = 20_000;
 
 	public long GrowthCap { get; init; } = 50_000;
 
@@ -413,8 +519,10 @@ public sealed record FoldConfig
 
 	public double MinGrowthRatio { get; init; } = 0.45;
 
-	public double EmergencyThresholdPct { get; init; } = 0.95;
+	/// <summary>紧急提醒线；默认低于截断线，保证硬截断前先给模型一次压缩机会。</summary>
+	public double EmergencyThresholdPct { get; init; } = 0.90;
 
+	/// <summary>一级摘要 token 达到增长门的多少倍时，按体积触发二级蒸馏。</summary>
 	public double Tier2GrowthMultiplier { get; init; } = 1.5;
 
 	public int PromotionThreshold { get; init; } = 5;
@@ -446,6 +554,12 @@ public sealed record FoldConfig
 	/// <summary>触发占位符的最小工具结果 token 数。</summary>
 	public int CcrMinToolTokens { get; init; } = 4_000;
 
+	/// <summary>是否把已消费的大工具结果换成零模型确定性 stub。</summary>
+	public bool DeterministicFoldEnabled { get; init; }
+
+	/// <summary>零模型确定性 stub 的最小工具结果 token 数。</summary>
+	public int DeterministicFoldMinToolTokens { get; init; } = 2_000;
+
 	/// <summary>占位符里保留的单行预览字符数。</summary>
 	public int CcrMaxHeadChars { get; init; } = 96;
 
@@ -463,7 +577,7 @@ public sealed record FoldConfig
 
 	public static FoldConfig Default(long modelContextLimit) => new() { ModelContextLimit = modelContextLimit };
 
-	/// <summary>自适应增长门：窗口比例夹在 [floor, cap]。</summary>
+	/// <summary>自适应增长门：窗口比例夹在 [floor, cap]，小窗口再封顶到窗口的 1/4，避免固定 50K 增长门永远到不了。</summary>
 	public long ResolveGrowthTokens()
 	{
 		if (ModelContextLimit <= 0)
@@ -471,11 +585,14 @@ public sealed record FoldConfig
 			return GrowthFloor;
 		}
 
-		return Math.Min(GrowthCap, Math.Max(GrowthFloor, (long)Math.Round(ModelContextLimit * GrowthRatio)));
+		var configured = Math.Min(GrowthCap, Math.Max(GrowthFloor, (long)Math.Round(ModelContextLimit * GrowthRatio)));
+		var windowCeiling = Math.Max(1, (long)Math.Round(ModelContextLimit * 0.25));
+		return Math.Min(configured, windowCeiling);
 	}
 
+	/// <summary>有效增长下限不能高过增长门本身，否则 45% 提醒线在小窗口里永远达不到。</summary>
 	public long ResolveGrowthFloor(long growthTokens) =>
-		Math.Max(MinGrowthFloor, (long)(MinGrowthRatio * growthTokens));
+		Math.Min(Math.Max(MinGrowthFloor, (long)(MinGrowthRatio * growthTokens)), Math.Max(1, growthTokens));
 
 	public long ResolveMinPressureBenefit() =>
 		Math.Max(5_000, (long)Math.Round(ModelContextLimit * 0.01));
@@ -540,7 +657,10 @@ public sealed record FoldStatus(
 	long ViewTokens,
 	int Compressions,
 	int RetiredBlocks = 0,
-	IReadOnlyList<FoldBlock>? Blocks = null);
+	IReadOnlyList<FoldBlock>? Blocks = null,
+	long PrefixRewriteTokens = 0,
+	long LastCacheReadTokens = 0,
+	long LastCacheWriteTokens = 0);
 
 /// <summary>一次 <c>compress</c> 的结果。</summary>
 public sealed record FoldCompressResult(

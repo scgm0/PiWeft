@@ -112,35 +112,43 @@ public static class FoldRanges
 		}
 
 		// 会被完整性规则撤回的消息不参与推荐：否则提示的范围一提交就被拒。
-		var folded = new HashSet<string>(candidates.Select(static candidate => candidate.Item.Id), StringComparer.Ordinal);
-		var withdrawn = FoldIntegrity.ComputeWithdrawals(items, folded, covered);
-		if (withdrawn.Count > 0)
+		if (candidates.Count > 0)
 		{
-			var kept = new List<Candidate>(candidates.Count);
-			var gapPending = false;
-			var pendingHard = false;
+			var folded = new HashSet<string>(candidates.Count, StringComparer.Ordinal);
 			foreach (var candidate in candidates)
 			{
-				if (withdrawn.Contains(candidate.Item.Id))
-				{
-					gapPending = true;
-					pendingHard |= candidate.GapHard;
-					continue;
-				}
-
-				kept.Add(gapPending
-					? new Candidate
-					{
-						Item = candidate.Item,
-						GapBefore = true,
-						GapHard = pendingHard || candidate.GapHard,
-					}
-					: candidate);
-				gapPending = false;
-				pendingHard = false;
+				folded.Add(candidate.Item.Id);
 			}
 
-			candidates = kept;
+			var withdrawn = FoldIntegrity.ComputeWithdrawals(items, folded, covered);
+			if (withdrawn.Count > 0)
+			{
+				var kept = new List<Candidate>(candidates.Count);
+				var gapPending = false;
+				var pendingHard = false;
+				foreach (var candidate in candidates)
+				{
+					if (withdrawn.Contains(candidate.Item.Id))
+					{
+						gapPending = true;
+						pendingHard |= candidate.GapHard;
+						continue;
+					}
+
+					kept.Add(gapPending
+						? new Candidate
+						{
+							Item = candidate.Item,
+							GapBefore = true,
+							GapHard = pendingHard || candidate.GapHard,
+						}
+						: candidate);
+					gapPending = false;
+					pendingHard = false;
+				}
+
+				candidates = kept;
+			}
 		}
 
 		var ranges = new List<FoldRange>();

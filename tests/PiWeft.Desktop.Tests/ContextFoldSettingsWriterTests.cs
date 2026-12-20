@@ -46,6 +46,24 @@ public sealed class ContextFoldSettingsWriterTests : IDisposable
 	}
 
 	[Fact]
+	public void Tier2GrowthMultiplierAndModelOverridesRoundTrip()
+	{
+		Assert.True(ContextFoldSettingsWriter.TrySet(
+			AgentDir, "tier2GrowthMultiplier", JsonValue.Create(2.5), out var error), error);
+		Assert.True(ContextFoldSettingsWriter.TrySet(
+			AgentDir,
+			"modelOverrides",
+			JsonNode.Parse("{\"p/m\":{\"tier2GrowthMultiplier\":3,\"preserveRecentMessages\":8}}"),
+			out error), error);
+
+		var loaded = ContextFoldSettingsWriter.Load(AgentDir);
+		Assert.Equal(2.5, loaded.Tier2GrowthMultiplier);
+		var model = loaded.ForModel(new PiWeft.Ai.Model { Provider = "p", Id = "m" });
+		Assert.Equal(3, model.Tier2GrowthMultiplier);
+		Assert.Equal(8, model.PreserveRecentMessages);
+	}
+
+	[Fact]
 	public void LoadIgnoresProjectOverride()
 	{
 		var projectDir = Path.Combine(_root, "project");

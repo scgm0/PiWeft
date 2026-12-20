@@ -1,4 +1,5 @@
 using PiWeft.Ai;
+using PiWeft.CodingAgent.Compaction;
 
 namespace PiWeft.CodingAgent.ContextFold;
 
@@ -23,11 +24,33 @@ public static class FoldPrune
 		if (state.Blocks.Count == 0)
 		{
 			covered ??= state.CoveredMessageIds();
-			return FoldCcr.Apply(
-				items as List<FoldItem> ?? [.. items],
-				config,
-				zoneRefs ?? FoldProtect.ComputeProtectedRefs(items, state, config, covered),
-				out _);
+			var list = items as List<FoldItem> ?? [.. items];
+			if (state.HiddenMessageIds.Count > 0)
+			{
+				var earlyHiddenIds = new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal);
+				List<FoldItem> filtered = [with(capacity: list.Count)];
+				foreach (var item in list)
+				{
+					if (!earlyHiddenIds.Contains(item.Id))
+					{
+						filtered.Add(item);
+					}
+					else
+					{
+						item.ClearTaggedCache();
+					}
+				}
+
+				list = filtered;
+			}
+
+			var protectedRefs = zoneRefs ?? FoldProtect.ComputeProtectedRefs(items, state, config, covered);
+			var repaired = WithObservations(RepairToolPairs(list, warnings), state);
+			var earlyExposed = config.CcrEnabled || config.DeterministicFoldEnabled
+				? WithCurrentStepToolResults(repaired, protectedRefs)
+				: protectedRefs;
+			var earlyDeterministic = FoldDeterministic.Apply(repaired, config, earlyExposed, out _);
+			return FoldCcr.Apply(earlyDeterministic, config, earlyExposed, out _);
 		}
 
 		covered ??= state.CoveredMessageIds();
@@ -48,7 +71,7 @@ public static class FoldPrune
 			lastUserIndex = index;
 		}
 
-		var visibleCompressCalls = new HashSet<string>(StringComparer.Ordinal);
+		HashSet<string>? visibleCompressCalls = null;
 		foreach (var item in items)
 		{
 			if (!item.IsCompressTool)
@@ -56,6 +79,7 @@ public static class FoldPrune
 				continue;
 			}
 
+			visibleCompressCalls ??= new HashSet<string>(StringComparer.Ordinal);
 			foreach (var callId in item.ToolCallIds)
 			{
 				visibleCompressCalls.Add(callId);
@@ -91,7 +115,7 @@ public static class FoldPrune
 			}
 
 			if (block.CompressCallId is { Length: > 0 } originating &&
-				visibleCompressCalls.Contains(originating))
+				visibleCompressCalls?.Contains(originating) == true)
 			{
 				continue;
 			}
@@ -131,7 +155,10 @@ public static class FoldPrune
 
 		anchors.Sort(static (left, right) => left.InsertAt.CompareTo(right.InsertAt));
 
-		var view = new List<FoldItem>(items.Count + anchors.Count);
+		List<FoldItem> view = [with(capacity: items.Count + anchors.Count)];
+		HashSet<string>? hiddenIds = state.HiddenMessageIds.Count > 0
+			? new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal)
+			: null;
 		var anchorIndex = 0;
 		for (var index = 0; index < items.Count; index++)
 		{
@@ -149,8 +176,15 @@ public static class FoldPrune
 				continue;
 			}
 
+			if (hiddenIds is not null && hiddenIds.Contains(item.Id))
+			{
+				item.ClearTaggedCache();
+				continue;
+			}
+
 			if (covered.Contains(item.Id))
 			{
+				item.ClearTaggedCache();
 				continue;
 			}
 
@@ -163,12 +197,37 @@ public static class FoldPrune
 			anchorIndex++;
 		}
 
-		// 前向剔除：调用被折掉的结果不能在视图里单独出现，严格上游会拒。
-		var openCalls = new HashSet<string>(StringComparer.Ordinal);
-		var stripped = new List<FoldItem>(view.Count);
-		var droppedResults = 0;
+		// 确定性折叠先跑，CCR 再处理剩下的；原文仍在条目上供回取。
+		var stripped = WithObservations(RepairToolPairs(view, warnings), state);
+		var exposed = config.CcrEnabled || config.DeterministicFoldEnabled
+			? WithCurrentStepToolResults(stripped, zoneRefs)
+			: zoneRefs;
+		var deterministic = FoldDeterministic.Apply(stripped, config, exposed, out _);
+		return FoldCcr.Apply(deterministic, config, exposed, out _);
+	}
+
+	/// <summary>
+	/// 调用与结果必须成对：前向剔除无调用的结果；反向给无结果的调用补不可用占位，
+	/// 避免分支改写、宿主投影或空折叠态留下孤立的 tool_use 被严格上游拒绝。
+	/// </summary>
+	private static List<FoldItem> RepairToolPairs(IReadOnlyList<FoldItem> view, List<string> warnings)
+	{
+		var resultCalls = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var item in view)
 		{
+			if (item.Kind == FoldKind.ToolResult && item.ToolCallId is { Length: > 0 } present)
+			{
+				resultCalls.Add(present);
+			}
+		}
+
+		var openCalls = new HashSet<string>(StringComparer.Ordinal);
+		List<FoldItem>? stripped = null;
+		var droppedResults = 0;
+		var missingResults = 0;
+		for (var index = 0; index < view.Count; index++)
+		{
+			var item = view[index];
 			foreach (var callId in item.ToolCallIds)
 			{
 				openCalls.Add(callId);
@@ -179,10 +238,42 @@ public static class FoldPrune
 				!openCalls.Contains(resultCall))
 			{
 				droppedResults++;
+				item.ClearTaggedCache();
+				stripped ??= [.. view.Take(index)];
 				continue;
 			}
 
+			if (item.Message is not AssistantMessage assistant)
+			{
+				stripped?.Add(item);
+				continue;
+			}
+
+			List<ToolCall>? missing = null;
+			foreach (var block in assistant.Content)
+			{
+				if (block is not ToolCall call || call.Id.Length == 0 || resultCalls.Contains(call.Id))
+				{
+					continue;
+				}
+
+				(missing ??= []).Add(call);
+			}
+
+			if (missing is null)
+			{
+				stripped?.Add(item);
+				continue;
+			}
+
+			stripped ??= [.. view.Take(index)];
 			stripped.Add(item);
+			foreach (var call in missing)
+			{
+				resultCalls.Add(call.Id);
+				missingResults++;
+				stripped.Add(OrphanToolResult(item, call));
+			}
 		}
 
 		if (droppedResults > 0)
@@ -190,8 +281,152 @@ public static class FoldPrune
 			warnings.Add($"{droppedResults} tool result(s) had no visible call after folding and were left out of the view.");
 		}
 
-		// CCR 在剪枝之后跑：大体积工具结果换成占位符，原文仍在条目上供回取。
-		return FoldCcr.Apply(stripped, config, zoneRefs, out _);
+		if (missingResults > 0)
+		{
+			warnings.Add($"{missingResults} tool call(s) had no visible result after folding; inserted unavailable placeholders.");
+		}
+
+		return stripped ?? (view as List<FoldItem> ?? [.. view]);
+	}
+
+	/// <summary>孤儿工具调用的占位结果；只进请求视图，不写会话文件。</summary>
+	private static FoldItem OrphanToolResult(FoldItem assistantItem, ToolCall call)
+	{
+		var message = new ToolResultMessage
+		{
+			ToolCallId = call.Id,
+			ToolName = call.Name,
+			Content = [new TextContent { Text = "[tool result unavailable: removed from the folded context]" }],
+			IsError = true,
+			Timestamp = assistantItem.Message?.Timestamp ?? 0,
+		};
+		return new FoldItem
+		{
+			Id = "$fold-orphan-tool-result:" + call.Id,
+			Message = message,
+			Kind = FoldKind.ToolResult,
+			ToolName = call.Name,
+			ToolCallId = call.Id,
+			Tokens = ContextTokens.EstimateTokens(message),
+			Index = assistantItem.Index,
+		};
+	}
+
+	/// <summary>
+	/// 最新一条助手消息之后的工具结果属于当前步骤，刚产生的输出先留原文一轮，
+	/// 下一轮再交给 CCR 换占位符；避免模型为读刚跑完的命令多付一次 acp_retrieve。
+	/// </summary>
+	private static IReadOnlySet<string> WithCurrentStepToolResults(
+		IReadOnlyList<FoldItem> view,
+		IReadOnlySet<string> protectedRefs)
+	{
+		var lastAssistant = -1;
+		for (var index = view.Count - 1; index >= 0; index--)
+		{
+			if (view[index].Message is AssistantMessage)
+			{
+				lastAssistant = index;
+				break;
+			}
+		}
+
+		if (lastAssistant < 0)
+		{
+			return protectedRefs;
+		}
+
+		HashSet<string>? merged = null;
+		for (var index = lastAssistant + 1; index < view.Count; index++)
+		{
+			var item = view[index];
+			if (item.Kind != FoldKind.ToolResult || item.Ref is not { Length: > 0 } reference || protectedRefs.Contains(reference))
+			{
+				continue;
+			}
+
+			merged ??= new HashSet<string>(protectedRefs, StringComparer.Ordinal);
+			merged.Add(reference);
+		}
+
+		return merged ?? protectedRefs;
+	}
+
+	private static List<FoldItem> WithObservations(List<FoldItem> view, FoldState state)
+	{
+		if (state.Observations.Count == 0)
+		{
+			return view;
+		}
+
+		var key = ObservationKey(state);
+		var item = state.ObservationViewCache;
+		if (item is null || state.ObservationViewCacheKey != key)
+		{
+			var builder = new System.Text.StringBuilder("OBSERVATIONS (engine-filled durable facts; preserve and re-check when distilling)\n");
+			foreach (var observation in state.Observations)
+			{
+				builder.Append("- [").Append(observation.Id).Append("] ").Append(observation.Text);
+				if (observation.Ref is { Length: > 0 } reference)
+				{
+					builder.Append(" (").Append(reference).Append(')');
+				}
+
+				builder.Append('\n');
+			}
+
+			var text = builder.ToString().TrimEnd();
+			var message = new UserMessage
+			{
+				Content = MessageContent.FromText(text),
+				CustomType = "context-fold-observations",
+				Display = false,
+				Timestamp = 0,
+			};
+			item = new FoldItem
+			{
+				Id = "acp_observations",
+				Message = message,
+				Kind = FoldKind.Summary,
+				Text = text,
+				Tokens = Compaction.ContextTokens.EstimateTokens(message),
+			};
+			state.ObservationViewCache = item;
+			state.ObservationViewCacheKey = key;
+		}
+
+		// 不能改调用方传进来的 items：无块路径会直接复用同一份列表，插入会把合成观察混进原始投影。
+		var result = new List<FoldItem>(view.Count + 1);
+		result.AddRange(view);
+		var insertAt = result.FindIndex(static entry => entry.Message is UserMessage);
+		if (insertAt >= 0)
+		{
+			insertAt++;
+		}
+		else
+		{
+			insertAt = 0;
+			while (insertAt < result.Count && result[insertAt].Kind == FoldKind.System)
+			{
+				insertAt++;
+			}
+		}
+
+		result.Insert(Math.Clamp(insertAt, 0, result.Count), item);
+		return result;
+	}
+
+	private static long ObservationKey(FoldState state)
+	{
+		var hash = unchecked((long)1469598103934665603UL);
+		foreach (var observation in state.Observations)
+		{
+			hash = unchecked((hash ^ observation.Id.GetHashCode(StringComparison.Ordinal)) * 1099511628211L);
+			hash = unchecked((hash ^ observation.Text.Length) * 1099511628211L);
+			hash = unchecked((hash ^ observation.Text.GetHashCode(StringComparison.Ordinal)) * 1099511628211L);
+			hash = unchecked((hash ^ (observation.Ref?.GetHashCode(StringComparison.Ordinal) ?? 0)) * 1099511628211L);
+		}
+
+		return unchecked((hash ^ state.Observations.Count) * 1099511628211L);
 	}
 
 	/// <summary>渲染一条摘要消息（仅请求视图，不写会话文件）。</summary>
