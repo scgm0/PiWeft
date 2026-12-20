@@ -139,9 +139,16 @@ public sealed class ContextFoldQualityBenchmarkTests : IDisposable
 
 		var unknownRefs = FoldAudit.UnknownRefs(tier2.Summary, snapshot.Items);
 		Assert.Empty(unknownRefs);
-		Assert.Single(distilled.State.Observations);
+		var observation = Assert.Single(distilled.State.Observations);
+		Assert.Equal("Keep no third-party dependencies", observation.Text);
+		var distilledView = FoldPrune.BuildView(snapshot.Items, distilled.State, config, []);
+		var observationItem = distilledView.Single(static item => item.Id == "acp_observations");
+		Assert.Contains("Keep no third-party dependencies", FoldText.FullText(observationItem.Message!), StringComparison.Ordinal);
 		var summaryTokens = FoldReport.SummaryTokens(tier2);
+		var firstSummaryTokens = FoldReport.SummaryTokens(firstBlock);
 		var leafTokens = firstBlock.CompressedTokens + Assert.Single(second.Created).CompressedTokens;
+		Assert.True(firstBlock.CompressedTokens >= firstSummaryTokens * 15,
+			$"leaf block summary ~{firstSummaryTokens} tokens vs ~{firstBlock.CompressedTokens} original tokens; expected at least 15x shrink");
 		Assert.True(summaryTokens < tier2.CompressedTokens,
 			$"distilled summary ~{summaryTokens} tokens must stay below replaced summaries ~{tier2.CompressedTokens}");
 		Assert.True(leafTokens >= summaryTokens * 15,

@@ -169,17 +169,21 @@ public sealed class ContextFoldOptimizationTests : IDisposable
 			CompressedTokens = 100,
 			Active = true,
 		});
+		var rangesBefore = engine.RecommendationBuilds;
 		engine.Commit(state);
 
 		Assert.Equal(before, engine.SnapshotBuilds);
+		Assert.Equal(rangesBefore, engine.RecommendationBuilds);
 		var status = engine.Status();
 		Assert.NotNull(status);
 		Assert.Equal(before, engine.SnapshotBuilds);
 		Assert.Equal(0, engine.StatusRecomputes);
+		Assert.Equal(rangesBefore, engine.RecommendationBuilds);
 		Assert.Equal(1, status.ActiveBlocks);
 
 		var fresh = engine.Snapshot();
 		Assert.Equal(before + 1, engine.SnapshotBuilds);
+		Assert.Equal(rangesBefore + 1, engine.RecommendationBuilds);
 		Assert.Equal(fresh.RawTokens, status.RawTokens);
 		Assert.Equal(fresh.ViewTokens, status.ViewTokens);
 
@@ -190,13 +194,70 @@ public sealed class ContextFoldOptimizationTests : IDisposable
 	}
 
 	[Fact]
-	public void WarmView_MatchesTransformViewWithFoldedBlock()
+	public void WarmView_MatchesTransformViewWithCoveredContentCcrAndHidden()
 	{
 		var session = SessionManager.InMemory(_root);
-		var openingId = session.AppendMessage(User("opening question"));
-		session.AppendMessage(Assistant("first answer"));
+		session.AppendMessage(User("opening question"));
+		var callId = session.AppendMessage(Call("r1", "read"));
+		var resultId = session.AppendMessage(Result("r1", "read", new string('r', 5_000) + " COVERED_TOOL_NEEDLE"));
+		var hiddenId = session.AppendMessage(Assistant("hidden assistant detail"));
+		session.AppendMessage(Call("r2", "bash"));
+		session.AppendMessage(Result("r2", "bash", new string('s', 5_000) + " UNCOVERED_TOOL_NEEDLE"));
+		session.AppendMessage(Assistant("second answer"));
 		session.AppendMessage(User("current question"));
-		var engine = Engine(session, Config());
+		var config = Config() with
+		{
+			CcrEnabled = true,
+			CcrMinToolTokens = 100,
+			DeterministicFoldEnabled = true,
+			DeterministicFoldMinToolTokens = 100,
+		};
+		var engine = Engine(session, config);
+		var snapshot = engine.Snapshot();
+		var callRef = snapshot.Items.Single(static item => item.ToolCallIds.Contains("r1")).Ref!;
+		var resultRef = snapshot.Items.Single(static item => item.ToolCallId == "r1").Ref!;
+		var hiddenRef = snapshot.Items.Single(item => item.Id == hiddenId).Ref!;
+		var hidden = FoldActions.Hide(snapshot.State, snapshot.Items, hiddenRef);
+		Assert.True(hidden.Ok, hidden.Text);
+		var state = hidden.State!;
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Summary = "folded non-opening tool range",
+			DirectMessageIds = [callId, resultId],
+			EffectiveMessageIds = [callId, resultId],
+			StartRef = callRef,
+			EndRef = resultRef,
+			CompressedTokens = 1_000,
+			Active = true,
+		});
+		engine.Commit(state);
+
+		var (messages, ids) = Projection(session);
+		var warm = engine.WarmView(messages, ids);
+		var transformed = engine.Transform(messages, ids, out var nudge);
+		Assert.Equal(string.Empty, nudge);
+		Assert.Equal(transformed.Count, warm.Count);
+		var warmText = string.Join("\n", warm.Select(FoldText.FullText));
+		var transformedText = string.Join("\n", transformed.Select(FoldText.FullText));
+		Assert.Equal(transformedText, warmText);
+		Assert.Contains("folded non-opening tool range", warmText, StringComparison.Ordinal);
+		Assert.DoesNotContain("COVERED_TOOL_NEEDLE", warmText, StringComparison.Ordinal);
+		Assert.DoesNotContain("hidden assistant detail", warmText, StringComparison.Ordinal);
+		Assert.DoesNotContain("UNCOVERED_TOOL_NEEDLE", warmText, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void StatusAfterCommit_MatchesSnapshotWhenTruncating()
+	{
+		var session = SessionManager.InMemory(_root);
+		var openingId = session.AppendMessage(User("opening"));
+		session.AppendMessage(Assistant(new string('x', 20_000)));
+		session.AppendMessage(User("current"));
+		var config = Config() with { ModelContextLimit = 2_000, TruncateThreshold = 0.9 };
+		var engine = Engine(session, config);
 		var snapshot = engine.Snapshot();
 		var state = snapshot.State;
 		state.Blocks.Add(new FoldBlock
@@ -214,15 +275,36 @@ public sealed class ContextFoldOptimizationTests : IDisposable
 		});
 		engine.Commit(state);
 
-		var (messages, ids) = Projection(session);
-		var warm = engine.WarmView(messages, ids);
-		var transformed = engine.Transform(messages, ids, out var nudge);
-		Assert.Equal(string.Empty, nudge);
-		Assert.Equal(transformed.Count, warm.Count);
-		for (var index = 0; index < transformed.Count; index++)
-		{
-			Assert.Equal(FoldText.FullText(transformed[index]), FoldText.FullText(warm[index]));
-		}
+		var buildsBefore = engine.SnapshotBuilds;
+		var rangesBefore = engine.RecommendationBuilds;
+		var status = engine.Status();
+		Assert.NotNull(status);
+		Assert.Equal(buildsBefore, engine.SnapshotBuilds);
+		Assert.Equal(rangesBefore + 1, engine.RecommendationBuilds);
+		var fresh = engine.Snapshot();
+		Assert.Equal(buildsBefore + 1, engine.SnapshotBuilds);
+		Assert.Equal(fresh.RawTokens, status.RawTokens);
+		Assert.Equal(fresh.ViewTokens, status.ViewTokens);
+	}
+
+	[Fact]
+	public void Commit_DoesNotReuseRawItemsFromAnotherSessionWithSameRevision()
+	{
+		var sessionA = SessionManager.InMemory(_root);
+		sessionA.AppendMessage(User("opening A"));
+		SessionManager current = sessionA;
+		var engine = new FoldEngine(() => current, () => Config());
+		_ = engine.Snapshot();
+		var sessionB = SessionManager.InMemory(_root);
+		sessionB.AppendMessage(User("opening B"));
+		Assert.Equal(sessionA.Revision, sessionB.Revision);
+		current = sessionB;
+		var buildsBefore = engine.SnapshotBuilds;
+
+		engine.Commit(new FoldState());
+		_ = engine.Status();
+
+		Assert.Equal(buildsBefore + 1, engine.SnapshotBuilds);
 	}
 
 	[Fact]

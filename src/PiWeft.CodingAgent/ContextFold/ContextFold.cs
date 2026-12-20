@@ -47,6 +47,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 
 	/// <summary>诊断用：工具/状态路径完整重算的累计次数；Commit 不再触发它。</summary>
 	internal long SnapshotBuilds;
+
+	/// <summary>诊断用：完整推荐表构建次数；提交后的统计缓存刷新未触发截断时不该增长。</summary>
+	internal long RecommendationBuilds;
 	private FoldTurn? _lastTurn;
 	private IReadOnlyList<FoldItem>? _lastRawItems;
 	private long _lastRawItemsRevision = -1;
@@ -217,7 +220,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var generationChanged = AdvanceSurvival(_state, current.PromotionThreshold);
 			var covered = _state.CoveredMessageIds();
 
-			var recommendation = FoldRanges.Build(items, _state, current, covered);
+			var recommendation = BuildRecommendation(items, _state, current, covered);
 			var built = BuildViewCore(manager, _state, current, items, covered, recommendation);
 			var view = built.View;
 			var viewTokens = built.ViewTokens;
@@ -365,15 +368,26 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			EnsureState(manager);
+			var revision = manager.Revision;
 			// 提交折叠状态只改视图，原始投影条目没变；桌面提交后的统计刷新复用这份条目重算视图，
 			// 不重建投影与完整推荐表。
-			if (_lastRawItems is { } rawItems && _lastRawItemsRevision == manager.Revision && _state is { } cached)
+			if (ReferenceEquals(_cachedSession, manager) &&
+				_lastRawItems is { } rawItems &&
+				_lastRawItemsRevision == revision &&
+				_state is { } cached)
 			{
 				SyncBlocks(cached, rawItems);
 				var current = config();
 				var covered = cached.CoveredMessageIds();
 				var built = BuildViewCore(manager, cached, current, rawItems, covered, recommendation: null);
-				var revision = manager.Revision;
+				// 构建期间若有新条目，旧视图不能挂在旧修订号上冒充最新；回退完整快照。
+				if (manager.Revision != revision)
+				{
+					StatusRecomputes++;
+					_ = SnapshotLocked(manager);
+					return _status;
+				}
+
 				_status = StatusOf(cached, built.RawTokens, built.ViewTokens);
 				_statusInitialized = true;
 				_statusRevision = revision;
@@ -453,6 +467,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		EnsureState(manager);
 		EnsureRefs(manager);
 		SnapshotBuilds++;
+		// 先读修订号再把数值配给它：构建期间发生追加时缓存旧数值配旧修订，下一轮自动重算，
+		// 不会出现旧快照被当成新修订的缓存命中。
+		var revision = manager.Revision;
 		var current = config();
 		var projection = manager.BuildProjectedMessages();
 		var ids = manager.BuildProjectedMessageIds();
@@ -460,10 +477,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		_lastRawItems = items;
 		SyncBlocks(_state, items);
 		var covered = _state.CoveredMessageIds();
-		var recommendation = FoldRanges.Build(items, _state, current, covered);
+		var recommendation = BuildRecommendation(items, _state, current, covered);
 		var built = BuildViewCore(manager, _state, current, items, covered, recommendation);
 		var snapshot = new FoldTurn(_state, recommendation, EmptyNudge, items, built.View, built.RawTokens, built.ViewTokens);
-		var revision = manager.Revision;
 		_lastRawItemsRevision = revision;
 		_status = StatusOf(_state, built.RawTokens, built.ViewTokens);
 		_statusInitialized = true;
@@ -497,12 +513,22 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var viewTokens = Math.Max(0, viewPure + delta);
 		if (FoldActions.ShouldTruncate(current, viewTokens))
 		{
-			view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation ?? FoldRanges.Build(items, state, current, covered)));
+			view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation ?? BuildRecommendation(items, state, current, covered)));
 			viewPure = FoldItems.SumTokens(view);
 			viewTokens = Math.Max(0, viewPure + delta);
 		}
 
 		return new FoldViewResult(view, rawTokens, viewTokens);
+	}
+
+	private FoldRecommendation BuildRecommendation(
+		IReadOnlyList<FoldItem> items,
+		FoldState state,
+		FoldConfig current,
+		IReadOnlySet<string> covered)
+	{
+		RecommendationBuilds++;
+		return FoldRanges.Build(items, state, current, covered);
 	}
 
 	/// <summary>工具改完状态后落盘并刷新缓存。</summary>
@@ -520,15 +546,38 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			state.PrefixRewriteTokens += previousViewTokens;
 		}
 
-		var rawRevision = manager.Revision;
-		var rawValid = _lastRawItems is not null && _lastRawItemsRevision == rawRevision;
+		// 在落盘前一次取齐缓存条目、会话身份、修订号与分支尾；Save 可能写盘较慢，
+		// 期间若有并发追加，下面用这些值核对，不能把旧条目直接标成新修订。
+		IReadOnlyList<FoldItem>? rawItems = null;
+		long rawRevision = -1;
+		var rawBranchCount = -1;
+		string? rawLastEntryId = null;
+		lock (_gate)
+		{
+			var revision = manager.Revision;
+			if (ReferenceEquals(_cachedSession, manager) &&
+				_lastRawItems is { } cached &&
+				_lastRawItemsRevision == revision)
+			{
+				var rawBranch = manager.GetBranch();
+				rawItems = cached;
+				rawRevision = revision;
+				rawBranchCount = rawBranch.Count;
+				rawLastEntryId = rawBranch.Count > 0 ? rawBranch[^1].Id : null;
+			}
+		}
+
 		var marker = FoldStore.Save(manager, state);
 		lock (_gate)
 		{
-			var lastRawItems = rawValid ? _lastRawItems : null;
+			var branch = manager.GetBranch();
+			var rawCurrent = rawItems is not null &&
+				ReferenceEquals(_cachedSession, manager) &&
+				ReferenceEquals(_lastRawItems, rawItems) &&
+				RawStillCurrent(branch, marker, rawRevision, rawBranchCount, rawLastEntryId, manager.Revision);
+			var lastRawItems = rawCurrent ? rawItems : null;
 			_state = state;
 			_cachedSession = manager;
-			var branch = manager.GetBranch();
 			_stateBranchCount = branch.Count;
 			_stateLastEntryId = branch.Count > 0 ? branch[^1].Id : null;
 			_lastTurn = null;
@@ -542,7 +591,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			{
 				_usageAnchorCutoffIndex = LastRefIndex(lastRawItems);
 				_skipUsageAnchorOnce = false;
-				// 快照条目推进修订号但不改原始投影，缓存的原始条目仍对应当前投影。
+				// 只有本次快照或去重路径追加/未追加，原始投影没变，缓存的原始条目仍对应当前投影。
 				_lastRawItemsRevision = manager.Revision;
 			}
 			else
@@ -712,6 +761,35 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		var result = new HashSet<string>(recommendation.ZoneRefs, StringComparer.Ordinal);
 		result.UnionWith(recommendation.ProtectedIds);
 		return result;
+	}
+
+	private static bool RawStillCurrent(
+		IReadOnlyList<SessionEntry> branch,
+		string marker,
+		long rawRevision,
+		int rawBranchCount,
+		string? rawLastEntryId,
+		long currentRevision)
+	{
+		if (branch.Count == rawBranchCount)
+		{
+			return currentRevision == rawRevision &&
+				string.Equals(branch.Count > 0 ? branch[^1].Id : null, rawLastEntryId, StringComparison.Ordinal);
+		}
+
+		// 本次 Save 最多追加一条自己的快照；别的条目或额外修订说明有并发追加。
+		if (branch.Count != rawBranchCount + 1 || currentRevision != rawRevision + 1)
+		{
+			return false;
+		}
+
+		if (rawBranchCount > 0 &&
+			!string.Equals(branch[rawBranchCount - 1].Id, rawLastEntryId, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		return string.Equals(branch[rawBranchCount].Id, marker, StringComparison.Ordinal);
 	}
 
 	private static int LastRefIndex(IReadOnlyList<FoldItem> items)
