@@ -12,6 +12,7 @@ internal sealed class ExecutionProcessView
 	// 展开/收起步骤后「把预览行钉在原位」的收尾：在本帧布局之后立刻执行，
 	// 不能等下一次无关的 ScrollChanged，那时行已移位，会看到一次迟到的跳动。
 	private readonly List<Action> _pendingClamps = [];
+	private readonly List<Action> _clampScratch = [];
 	private readonly TextBlock _header = new();
 	private readonly WrapPanel _stats = new();
 	private readonly StackPanel _toolStat;
@@ -30,10 +31,15 @@ internal sealed class ExecutionProcessView
 	private readonly Expander _fold;
 	private readonly StackPanel _body = new();
 	private readonly Grid _footer;
-	private readonly Dictionary<string, bool> _states = [];
-	private readonly Dictionary<string, Expander> _controls = [];
-	// 组内步骤是虚拟化的：行销毁时按步骤键记住折叠状态，重建后恢复。
-	private readonly Dictionary<string, bool[]> _stepStates = [];
+	private readonly Dictionary<string, bool> _states = [with(StringComparer.Ordinal)];
+	private readonly Dictionary<string, Expander> _controls = [with(StringComparer.Ordinal)];
+	// 组内步骤是虚拟化的：行滚动回收时按步骤键恢复展开；收起组体或执行过程时清空，不保留展开状态。
+	private readonly Dictionary<string, bool[]> _stepStates = [with(StringComparer.Ordinal)];
+	// 收起/删除路径上收集待移除键的复用缓冲：这些路径会一次处理整组步骤，不能每次用 LINQ 分配临时数组。
+	private readonly List<string> _keyScratch = [];
+	// 遍历展开器用的复用缓冲：步骤行绑定与吸顶挂载在流式期反复走到这里。
+	private readonly List<Expander> _expanderScratch = [];
+	private readonly List<Element> _expanderTreeScratch = [];
 	private readonly List<Slot> _slots = [];
 	// Nodes() 的复用缓冲：流式期每帧都会重建节点列表，不能每次都新建对象。
 	private readonly List<Node> _nodes = [];
@@ -103,7 +109,11 @@ internal sealed class ExecutionProcessView
 		View.Tag = this;
 		_fold.ExpandedChanged += expanded =>
 		{
-			if (!expanded) return;
+			if (!expanded)
+			{
+				CollapseContents();
+				return;
+			}
 			Build();
 			// 收起期间内容不参与视觉树，动画与秒表会停；展开后整棵内容重新测量，
 			// 各控件的 MeasureContent 负责把它们重新挂回帧泵/计时器。
@@ -158,9 +168,14 @@ internal sealed class ExecutionProcessView
 	private void RunPendingClamps()
 	{
 		if (_pendingClamps.Count == 0) return;
-		var pending = _pendingClamps.ToArray();
+		_clampScratch.Clear();
+		_clampScratch.AddRange(CollectionsMarshal.AsSpan(_pendingClamps));
 		_pendingClamps.Clear();
-		foreach (var apply in pending) apply();
+		try
+		{
+			for (var index = 0; index < _clampScratch.Count; index++) _clampScratch[index]();
+		}
+		finally { _clampScratch.Clear(); }
 	}
 
 	private void QueuePendingClamp(Action apply)
@@ -179,7 +194,14 @@ internal sealed class ExecutionProcessView
 	{
 		get
 		{
-			var states = new Dictionary<string, bool>(_states);
+			var capacity = _states.Count;
+			foreach (var (_, values) in _stepStates)
+			{
+				for (var index = 0; index < values.Length; index++)
+					if (values[index]) capacity++;
+			}
+			Dictionary<string, bool> states = [with(capacity, StringComparer.Ordinal)];
+			foreach (var (key, expanded) in _states) states[key] = expanded;
 			// 组内步骤是虚拟化的：它们的展开状态按步骤键单独记着，随消息一起带过回收。
 			foreach (var (stepKey, values) in _stepStates)
 			{
@@ -200,7 +222,8 @@ internal sealed class ExecutionProcessView
 			{
 				if (key.StartsWith(StepStatePrefix, StringComparison.Ordinal)) RestoreStepState(key, expanded);
 			}
-			foreach (var (key, control) in _controls.ToArray())
+			// 事件回调只改 _states/_stepStates，不增删 _controls，可以直接遍历。
+			foreach (var (key, control) in _controls)
 				if (_states.TryGetValue(key, out var expanded)) control.IsExpanded = expanded;
 			// 从缓存恢复展开状态不是用户本次的阅读动作：先保持原位置，等读者滚到底
 			// 或显式展开再重新锁底，避免重开组体时被拽到末尾。
@@ -215,20 +238,31 @@ internal sealed class ExecutionProcessView
 	private void RestoreStepState(string key, bool expanded)
 	{
 		if (!expanded) return;
-		var rest = key[StepStatePrefix.Length..];
+		var rest = key.AsSpan(StepStatePrefix.Length);
 		var slash = rest.LastIndexOf('/');
 		if (slash <= 0 || !int.TryParse(rest[(slash + 1)..], out var index) || index < 0) return;
-		var stepKey = rest[..slash];
-		var existing = _stepStates.TryGetValue(stepKey, out var found) ? found : null;
-		var length = Math.Max(index + 1, existing?.Length ?? 0);
-		var array = new bool[length];
-		if (existing is not null) Array.Copy(existing, array, existing.Length);
+		var stepKey = rest[..slash].ToString();
+		if (!_stepStates.TryGetValue(stepKey, out var existing))
+		{
+			var created = new bool[index + 1];
+			created[index] = true;
+			_stepStates[stepKey] = created;
+			return;
+		}
+		if (index < existing.Length)
+		{
+			existing[index] = true;
+			return;
+		}
+		var array = new bool[index + 1];
+		Array.Copy(existing, array, existing.Length);
 		array[index] = true;
 		_stepStates[stepKey] = array;
 	}
 
 	private void SetExpandedWithoutFollowing(Expander expander, bool expanded)
 	{
+		if (expander.IsExpanded == expanded) return;
 		var previous = _focus?.SuppressGrowthFollow ?? false;
 		if (_focus is not null) _focus.SuppressGrowthFollow = true;
 		try { expander.IsExpanded = expanded; }
@@ -279,6 +313,36 @@ internal sealed class ExecutionProcessView
 		if (_fold.IsExpanded) Build();
 	}
 
+	private void CollapseContents()
+	{
+		var previousAutomatic = _automatic;
+		var previousSuppress = _focus?.SuppressLayoutInvalidated ?? false;
+		_automatic = true;
+		if (_focus is not null) _focus.SuppressLayoutInvalidated = true;
+		try
+		{
+			// 收起整个执行过程时把内部组与叶子控件一起折回，组体随之销毁、步骤行一起收起。
+			// 期间的 LayoutInvalidated 由外层 _fold 的收起事件统一补一次，避免每组各做一遍整行重排。
+			foreach (var (key, control) in _controls)
+			{
+				if (key != "run" && control.IsExpanded) SetExpandedWithoutFollowing(control, false);
+			}
+		}
+		finally
+		{
+			_automatic = previousAutomatic;
+			if (_focus is not null) _focus.SuppressLayoutInvalidated = previousSuppress;
+		}
+		_keyScratch.Clear();
+		foreach (var key in _states.Keys)
+		{
+			if (key != "run") _keyScratch.Add(key);
+		}
+		for (var index = 0; index < _keyScratch.Count; index++) _states.Remove(_keyScratch[index]);
+		_keyScratch.Clear();
+		_stepStates.Clear();
+	}
+
 	private void Build()
 	{
 		if (_fold.Content is null)
@@ -314,8 +378,16 @@ internal sealed class ExecutionProcessView
 			UiLifetime.Release(slot.Host);
 			_body.Remove(slot.Host);
 			_slots.RemoveAt(i);
-			foreach (var key in _controls.Keys.Where(key => key.StartsWith(slot.Key + "/", StringComparison.Ordinal) || key == slot.Key).ToArray())
-				_controls.Remove(key);
+			_keyScratch.Clear();
+			var slotKey = slot.Key;
+			foreach (var key in _controls.Keys)
+			{
+				if (key == slotKey || (key.Length > slotKey.Length && key[slotKey.Length] == '/' &&
+					key.StartsWith(slotKey, StringComparison.Ordinal)))
+					_keyScratch.Add(key);
+			}
+			for (var index = 0; index < _keyScratch.Count; index++) _controls.Remove(_keyScratch[index]);
+			_keyScratch.Clear();
 		}
 		for (var i = 0; i < nodeCount; i++)
 		{
@@ -410,13 +482,18 @@ internal sealed class ExecutionProcessView
 			.IsExpanded(false).HoverTip(Strings.ExecutionGroupHint);
 		fold.ExpandedChanged += expanded =>
 		{
-			// 展开时按视口建步骤行；折叠时整块释放，不留不可见的视图占内存。
+			// 展开时按视口建步骤行；折叠时整块释放，并清掉已展开步骤的记录，
+			// 再次展开从全部折叠的步骤行开始。
 			if (expanded)
 			{
 				followOnOpen = _autoExpandingGroup && runningGroup;
 				BuildBody();
 			}
-			else DestroyBody();
+			else
+			{
+				ClearStepStates();
+				DestroyBody();
+			}
 		};
 		// 组头摘要/图标只依赖这一组成员。流式帧里只有正在运行的最新组会变；前面的
 		// 历史组每次 Build 仍会走到这里，若不判重就会每帧重建 HashSet、拼接摘要并重设
@@ -435,7 +512,7 @@ internal sealed class ExecutionProcessView
 
 		Track(key, fold, false, group: true);
 		var host = new Border().Padding(new Thickness(2, 0, 0, 0)).Child(fold);
-		var slot = new Slot(key, host, Update, DestroyBody);
+		var slot = new Slot(key, host, Update, () => { ClearStepStates(); DestroyBody(); });
 		Update(entries, running);
 		return slot;
 
@@ -914,6 +991,20 @@ internal sealed class ExecutionProcessView
 			_pendingClamps.Remove(ApplyAnchorClampFinal);
 		}
 
+		void ClearStepStates()
+		{
+			var keyLength = key.Length;
+			_keyScratch.Clear();
+			foreach (var stepKey in _stepStates.Keys)
+			{
+				if (stepKey.Length > keyLength && stepKey[keyLength] == '/' &&
+					stepKey.StartsWith(key, StringComparison.Ordinal))
+					_keyScratch.Add(stepKey);
+			}
+			for (var index = 0; index < _keyScratch.Count; index++) _stepStates.Remove(_keyScratch[index]);
+			_keyScratch.Clear();
+		}
+
 		void DestroyBody()
 		{
 			if (body is not { } content) return;
@@ -1031,10 +1122,11 @@ internal sealed class ExecutionProcessView
 		return true;
 	}
 
-	private static void AttachSticky(Element root, FrameworkElement rowHost, ScrollViewer body)
+	private void AttachSticky(Element root, FrameworkElement rowHost, ScrollViewer body)
 	{
-		foreach (var expander in Expanders(root))
-			if (expander is StickyExpander sticky) sticky.AttachBody(body, rowHost);
+		var expanders = Expanders(root);
+		for (var index = 0; index < expanders.Count; index++)
+			if (expanders[index] is StickyExpander sticky) sticky.AttachBody(body, rowHost);
 	}
 
 	private static void UnbindStep(Grid host)
@@ -1051,15 +1143,16 @@ internal sealed class ExecutionProcessView
 		// 在测量内部重入，行高缓存可能停在「内容还没建好」的那一版，表现为偶发的高度不对。
 		// 行本来就是新建的，这一轮测量一定会带上新内容，所以恢复期间不触发重排。
 		var restoring = true;
-		var index = 0;
-		foreach (var expander in Expanders(view))
+		var expanders = Expanders(view);
+		for (var position = 0; position < expanders.Count; position++)
 		{
-			var position = index++;
+			var expander = expanders[position];
 			if (_stepStates.TryGetValue(stepKey, out var saved) && position < saved.Length && saved[position])
 				SetExpandedWithoutFollowing(expander, true);
+			var slot = position;
 			expander.ExpandedChanged += expanded =>
 			{
-				RecordStepState(stepKey, position, expanded);
+				RecordStepState(stepKey, slot, expanded);
 				if (restoring) return;
 				// 行内容变高/变矮：组体的行高缓存与可滚范围都要重算。
 				layoutChanged?.Invoke(expanded, expander);
@@ -1070,15 +1163,25 @@ internal sealed class ExecutionProcessView
 
 	private void RecordStepState(string stepKey, int index, bool expanded)
 	{
-		var existing = _stepStates.TryGetValue(stepKey, out var found) ? found : null;
-		if (!expanded)
+		if (_stepStates.TryGetValue(stepKey, out var existing))
 		{
-			if (existing is not null && index < existing.Length) existing[index] = false;
+			if (index < existing.Length)
+			{
+				existing[index] = expanded;
+				if (expanded) return;
+				// 没有展开项时删掉整条记录：清理与快照只遍历真实存在的展开状态。
+				if (Array.IndexOf(existing, true) < 0) _stepStates.Remove(stepKey);
+				return;
+			}
+			if (!expanded) return;
+			var grown = new bool[index + 1];
+			Array.Copy(existing, grown, existing.Length);
+			grown[index] = true;
+			_stepStates[stepKey] = grown;
 			return;
 		}
-		var length = Math.Max(index + 1, existing?.Length ?? 0);
-		var array = new bool[length];
-		if (existing is not null) Array.Copy(existing, array, existing.Length);
+		if (!expanded) return;
+		var array = new bool[index + 1];
 		array[index] = true;
 		_stepStates[stepKey] = array;
 	}
@@ -1107,8 +1210,9 @@ internal sealed class ExecutionProcessView
 			{
 				if (content.Child is { } old) UiLifetime.Release(old);
 				content.Child(_create(value));
-				var index = 0;
-				foreach (var expander in Expanders(host)) Track($"{key}/{index++}", expander, false);
+				var expanders = Expanders(host);
+				for (var expanderIndex = 0; expanderIndex < expanders.Count; expanderIndex++)
+					Track($"{key}/{expanderIndex}", expanders[expanderIndex], false);
 			}
 			previous = value;
 		});
@@ -1116,14 +1220,30 @@ internal sealed class ExecutionProcessView
 		return slot;
 	}
 
-	private static IEnumerable<Expander> Expanders(Element element)
+	/// <summary>收集子树里的展开器；遇到展开器即停止向下，结果按文档顺序写进复用缓冲。</summary>
+	private List<Expander> Expanders(Element root)
 	{
-		if (element is Expander expander) { yield return expander; yield break; }
-		if (element is not IVisualTreeHost tree) yield break;
-		var children = new List<Element>();
-		tree.VisitChildren(child => { children.Add(child); return true; });
-		foreach (var child in children)
-			foreach (var found in Expanders(child)) yield return found;
+		_expanderScratch.Clear();
+		_expanderTreeScratch.Clear();
+		_expanderTreeScratch.Add(root);
+		while (_expanderTreeScratch.Count > 0)
+		{
+			var last = _expanderTreeScratch.Count - 1;
+			var element = _expanderTreeScratch[last];
+			_expanderTreeScratch.RemoveAt(last);
+			if (element is Expander expander)
+			{
+				_expanderScratch.Add(expander);
+				continue;
+			}
+			if (element is not IVisualTreeHost tree) continue;
+			var start = _expanderTreeScratch.Count;
+			tree.VisitChildren(child => { _expanderTreeScratch.Add(child); return true; });
+			// 栈按尾部弹出：把刚压入的子节点反转，保持从左到右的深度优先顺序。
+			if (_expanderTreeScratch.Count - start > 1)
+				CollectionsMarshal.AsSpan(_expanderTreeScratch)[start..].Reverse();
+		}
+		return _expanderScratch;
 	}
 
 	private static string Id(ChatEntry entry, int index) => entry.EntryId ?? $"{entry.Role}/{entry.Timestamp}/{index}";

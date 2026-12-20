@@ -453,7 +453,7 @@ public sealed class ExecutionProcessTests
 	}
 
 	[Fact]
-	public void ProcessAndGroupsAreLazyAndNestedStateSurvivesRecycling()
+	public void ProcessAndGroupsAreLazyAndCollapsingClearsNestedState()
 	{
 		using var focus = new TextFocusScrollGuard(new ScrollViewer());
 		var process = ExecutionProcess.Project([User("first"), Tool("call", "output"), Answer("final", "done")], false)[1];
@@ -487,9 +487,13 @@ public sealed class ExecutionProcessTests
 		Assert.False(restored.IsExpanded);
 		restored.IsExpanded = true;
 		var restoredGroup = Assert.Single(Find<Expander>(restored.Content!), expander => HoverHints.Text(expander) == Strings.ExecutionGroupHint);
-		Assert.True(restoredGroup.IsExpanded);
+		// 收起执行过程不保留内部组与步骤的展开状态，重新展开时从折叠开始。
+		Assert.False(restoredGroup.IsExpanded);
+		restoredGroup.IsExpanded = true;
 		ConversationPerformanceTests.Layout(timeline.View);
-		Assert.True(Assert.Single(Find<Expander>(restoredGroup.Content!), expander => HoverHints.Text(expander) == Strings.ToolExpandHint).IsExpanded);
+		var restoredTool = Assert.Single(Find<Expander>(restoredGroup.Content!), expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		Assert.False(restoredTool.IsExpanded);
+		Assert.Null(restoredTool.Content);
 	}
 
 	[Fact]
@@ -511,8 +515,14 @@ public sealed class ExecutionProcessTests
 		Assert.False(run.IsExpanded);
 		run.IsExpanded = true;
 		ConversationPerformanceTests.Layout(view.View);
-		// 折叠时行被销毁，重新展开后按记住的步骤状态恢复展开。
-		Assert.True(Find<Expander>(view.View).Single(expander => HoverHints.Text(expander) == Strings.ToolExpandHint).IsExpanded);
+		// 折叠时组与步骤行销毁，重新展开后不保留展开状态。
+		var group = Assert.Single(Find<Expander>(run.Content!), expander => HoverHints.Text(expander) == Strings.ExecutionGroupHint);
+		Assert.False(group.IsExpanded);
+		group.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+		var restored = Assert.Single(Find<Expander>(group.Content!), expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		Assert.False(restored.IsExpanded);
+		Assert.Null(restored.Content);
 		UiLifetime.Release(view.View);
 	}
 
@@ -689,29 +699,98 @@ public sealed class ExecutionProcessTests
 
 		var viewport = Assert.Single(Find<ScrollViewer>(group.Content!));
 		var body = SmoothScroll.For(viewport);
-		var expanded = Find<Expander>(viewport).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		var expandedRow = StepRowHosts(viewport).First(host =>
+			Find<Expander>(host).Any(expander => HoverHints.Text(expander) == Strings.ToolExpandHint));
+		var position = (int)expandedRow.Tag!;
+		var expanded = Find<Expander>(expandedRow).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
 		expanded.IsExpanded = true;
 		ConversationPerformanceTests.Layout(view.View);
 		var expandedMax = body.MaxVerticalOffset;
 		Assert.True(expandedMax > 0);
 
-		// 折叠会销毁组体；再次展开时行按记住的状态重建（恢复发生在虚拟化器的绑定/测量途中）。
+		// 组内滚动回收不是收起组体：行滚出视口释放后再回来，仍按记录恢复展开，
+		// 并且按展开后的内容测量高度（恢复发生在虚拟化器的绑定/测量途中）。
+		viewport.SetScrollOffsets(0, body.MaxVerticalOffset);
+		ConversationPerformanceTests.Layout(view.View);
+		Assert.DoesNotContain(StepRowHosts(viewport), host => (int)host.Tag! == position);
+		viewport.SetScrollOffsets(0, 0);
+		ConversationPerformanceTests.Layout(view.View);
+
+		var restoredRow = StepRowHosts(viewport).First(host => (int)host.Tag! == position);
+		var restored = Find<Expander>(restoredRow).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		Assert.True(restored.IsExpanded);
+		var host = (FrameworkElement)restored.Parent!;
+		Assert.True(host.Bounds.Height > 100, $"restored row kept the collapsed height: {host.Bounds.Height}");
+		Assert.Equal(host.DesiredSize.Height, host.Bounds.Height, 1.0);
+		Assert.True(body.MaxVerticalOffset > 0);
+		Assert.True(body.MaxVerticalOffset >= expandedMax * 0.5);
+		UiLifetime.Release(view.View);
+	}
+
+	[Fact]
+	public void CollapsingAGroupResetsExpandedStepRows()
+	{
+		using var focus = new TextFocusScrollGuard(new ScrollViewer());
+		var tools = Enumerable.Range(0, 40)
+			.Select(i => Tool($"call-{i}", $"output {i}" + string.Concat(Enumerable.Repeat("\nline", 12)))).ToArray();
+		var process = ExecutionProcess.Project([User("first"), .. tools, Answer("final", "done")], false)[1];
+		var view = new ExecutionProcessView(process, entry => new ToolMessageView(entry, focus).View);
+		var run = Assert.Single(Find<Expander>(view.View), expander => HoverHints.Text(expander) == Strings.ExecutionExpandHint);
+		run.IsExpanded = true;
+		var group = Assert.Single(Find<Expander>(run.Content!), expander => HoverHints.Text(expander) == Strings.ExecutionGroupHint);
+		group.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+		var viewport = Assert.Single(Find<ScrollViewer>(group.Content!));
+		var expanded = Find<Expander>(viewport).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		expanded.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+
+		// 收起组体后步骤行一起收起，再次展开不恢复展开状态。
 		group.IsExpanded = false;
 		ConversationPerformanceTests.Layout(view.View);
 		group.IsExpanded = true;
 		ConversationPerformanceTests.Layout(view.View);
 
 		var restoredViewport = Assert.Single(Find<ScrollViewer>(group.Content!));
-		var restoredBody = SmoothScroll.For(restoredViewport);
 		var restored = Find<Expander>(restoredViewport).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
-		Assert.True(restored.IsExpanded);
+		Assert.False(restored.IsExpanded);
+		Assert.Null(restored.Content);
 		var host = (FrameworkElement)restored.Parent!;
-		// 行按展开后的内容测量，不停在折叠时的一行摘要高度。
-		Assert.True(host.Bounds.Height > 100, $"restored row kept the collapsed height: {host.Bounds.Height}");
-		Assert.Equal(host.DesiredSize.Height, host.Bounds.Height, 1.0);
-		// 恢复后的可滚范围仍然覆盖全部步骤（估算值随实测均值变化，只要求它没有塌回折叠态）。
-		Assert.True(restoredBody.MaxVerticalOffset > 0);
-		Assert.True(restoredBody.MaxVerticalOffset >= expandedMax * 0.5);
+		Assert.True(host.Bounds.Height < 100, $"collapsed row kept the expanded height: {host.Bounds.Height}");
+		UiLifetime.Release(view.View);
+	}
+
+	[Fact]
+	public void CollapsingTheRunResetsGroupsAndSteps()
+	{
+		using var focus = new TextFocusScrollGuard(new ScrollViewer());
+		var tools = Enumerable.Range(0, 3).Select(i => Tool($"call-{i}", $"output {i}")).ToArray();
+		var process = ExecutionProcess.Project([User("first"), .. tools, Answer("final", "done")], false)[1];
+		var view = new ExecutionProcessView(process, entry => new ToolMessageView(entry, focus).View);
+		ConversationPerformanceTests.Layout(view.View);
+		var run = Assert.Single(Find<Expander>(view.View), expander => HoverHints.Text(expander) == Strings.ExecutionExpandHint);
+		run.IsExpanded = true;
+		var group = Assert.Single(Find<Expander>(run.Content!), expander => HoverHints.Text(expander) == Strings.ExecutionGroupHint);
+		group.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+		var tool = Find<Expander>(group.Content!).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		tool.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+		Assert.True(tool.IsExpanded);
+
+		// 收起整个执行过程：内部展开的组一起收起，再展开不恢复。
+		run.IsExpanded = false;
+		ConversationPerformanceTests.Layout(view.View);
+		Assert.False(group.IsExpanded);
+		run.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+		var restoredGroup = Assert.Single(Find<Expander>(run.Content!), expander => HoverHints.Text(expander) == Strings.ExecutionGroupHint);
+		Assert.False(restoredGroup.IsExpanded);
+		restoredGroup.IsExpanded = true;
+		ConversationPerformanceTests.Layout(view.View);
+		var restoredTool = Find<Expander>(restoredGroup.Content!).First(expander => HoverHints.Text(expander) == Strings.ToolExpandHint);
+		Assert.False(restoredTool.IsExpanded);
+		Assert.Null(restoredTool.Content);
 		UiLifetime.Release(view.View);
 	}
 
@@ -1481,7 +1560,7 @@ public sealed class ExecutionProcessTests
 		ConversationPerformanceTests.Layout(view.View);
 
 		var rebound = StepRowHosts(viewport).First(host => (int)host.Tag! == position);
-		Assert.True(Find<Expander>(rebound).Any(expander => expander.IsExpanded),
+		Assert.True(Find<Expander>(rebound).Any(expander => HoverHints.Text(expander) == Strings.ToolExpandHint && expander.IsExpanded),
 			$"row {position} must stay expanded: offset={viewport.VerticalOffset:0.#}");
 		Assert.InRange(rebound.Bounds.Y - viewport.Bounds.Y, previewTop - 1, previewTop + 1);
 		UiLifetime.Release(view.View);
@@ -1647,7 +1726,7 @@ public sealed class ExecutionProcessTests
 	}
 
 	[Fact]
-	public void ReopeningAGroupRestoresExpandedThinkingWithoutYankingToTheTail()
+	public void ReopeningAGroupDoesNotRestoreExpandedThinking()
 	{
 		using var focus = new TextFocusScrollGuard(new ScrollViewer());
 		var thinkingText = string.Join('\n', Enumerable.Repeat("思考中的一行内容", 60));
@@ -1665,15 +1744,14 @@ public sealed class ExecutionProcessTests
 		ConversationPerformanceTests.Layout(view.View);
 		Assert.True(SmoothScroll.For(viewport).IsFollowingGrowth);
 
-		// 折叠组体销毁行；再展开时按记录恢复思考的展开状态。恢复不是用户展开，
-		// 不能因为这个动作把读者从组体当前位置拽到思考末尾。
+		// 折叠组体销毁行并清掉展开记录；再展开时思考回到折叠态，也不进入跟底。
 		group.IsExpanded = false;
 		ConversationPerformanceTests.Layout(view.View);
 		group.IsExpanded = true;
 		ConversationPerformanceTests.Layout(view.View);
 		var restoredViewport = Assert.Single(Find<ScrollViewer>(group.Content!));
 		var restoredThinking = Assert.Single(Find<Expander>(restoredViewport));
-		Assert.True(restoredThinking.IsExpanded);
+		Assert.False(restoredThinking.IsExpanded);
 		Assert.False(SmoothScroll.For(restoredViewport).IsFollowingGrowth);
 		UiLifetime.Release(view.View);
 	}

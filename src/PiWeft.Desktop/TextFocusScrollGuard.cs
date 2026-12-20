@@ -53,6 +53,9 @@ internal sealed class TextFocusScrollGuard : IDisposable
 
 	public Action<FrameworkElement>? LayoutInvalidated { get; set; }
 
+	/// <summary>批量收起子折叠时暂缓逐项通知宿主刷新；调用方在批量结束后由外层折叠触发一次刷新。</summary>
+	public bool SuppressLayoutInvalidated { get; set; }
+
 	public Action? FollowConversation { get; set; }
 
 	/// 流式内容的后续帧请求「继续贴底」：只有读者仍停在末尾时才生效。
@@ -120,7 +123,7 @@ internal sealed class TextFocusScrollGuard : IDisposable
 		fold.ExpandedChanged += expanded =>
 		{
 			if (expanded && fold.Content is { } content) TrackTree(content);
-			LayoutInvalidated?.Invoke(fold);
+			if (!SuppressLayoutInvalidated) LayoutInvalidated?.Invoke(fold);
 		};
 		void ReadingIntent()
 		{
