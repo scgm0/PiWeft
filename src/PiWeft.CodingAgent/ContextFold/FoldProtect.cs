@@ -378,12 +378,13 @@ public static class FoldProtect
 	{
 		var result = new HashSet<string>(StringComparer.Ordinal);
 		covered ??= state.CoveredMessageIds();
-		if (state.PinnedMessageIds.Count > 0)
+		if (state.PinnedMessageIds.Count > 0 || state.HiddenMessageIds.Count > 0)
 		{
 			var pinned = new HashSet<string>(state.PinnedMessageIds, StringComparer.Ordinal);
+			var hidden = new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal);
 			foreach (var item in items)
 			{
-				if (pinned.Contains(item.Id) && item.Ref is { Length: > 0 } pinnedRef)
+				if ((pinned.Contains(item.Id) || hidden.Contains(item.Id)) && item.Ref is { Length: > 0 } pinnedRef)
 				{
 					result.Add(pinnedRef);
 				}

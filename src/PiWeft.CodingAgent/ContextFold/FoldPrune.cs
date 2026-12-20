@@ -25,10 +25,19 @@ public static class FoldPrune
 		{
 			covered ??= state.CoveredMessageIds();
 			var list = items as List<FoldItem> ?? [.. items];
+			if (state.HiddenMessageIds.Count > 0)
+			{
+				var earlyHiddenIds = new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal);
+				list = list.Where(item => !earlyHiddenIds.Contains(item.Id)).ToList();
+			}
+
 			var protectedRefs = zoneRefs ?? FoldProtect.ComputeProtectedRefs(items, state, config, covered);
-			var repaired = RepairToolPairs(list, warnings);
-			var ccrProtected = config.CcrEnabled ? WithCurrentStepToolResults(repaired, protectedRefs) : protectedRefs;
-			return FoldCcr.Apply(repaired, config, ccrProtected, out _);
+			var repaired = WithObservations(RepairToolPairs(list, warnings), state);
+			var earlyExposed = config.CcrEnabled || config.DeterministicFoldEnabled
+				? WithCurrentStepToolResults(repaired, protectedRefs)
+				: protectedRefs;
+			var earlyDeterministic = FoldDeterministic.Apply(repaired, config, earlyExposed, out _);
+			return FoldCcr.Apply(earlyDeterministic, config, earlyExposed, out _);
 		}
 
 		covered ??= state.CoveredMessageIds();
@@ -133,6 +142,9 @@ public static class FoldPrune
 		anchors.Sort(static (left, right) => left.InsertAt.CompareTo(right.InsertAt));
 
 		var view = new List<FoldItem>(items.Count + anchors.Count);
+		HashSet<string>? hiddenIds = state.HiddenMessageIds.Count > 0
+			? new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal)
+			: null;
 		var anchorIndex = 0;
 		for (var index = 0; index < items.Count; index++)
 		{
@@ -150,6 +162,11 @@ public static class FoldPrune
 				continue;
 			}
 
+			if (hiddenIds is not null && hiddenIds.Contains(item.Id))
+			{
+				continue;
+			}
+
 			if (covered.Contains(item.Id))
 			{
 				continue;
@@ -164,10 +181,13 @@ public static class FoldPrune
 			anchorIndex++;
 		}
 
-		// CCR 在剪枝之后跑：大体积工具结果换成占位符，原文仍在条目上供回取。
-		var stripped = RepairToolPairs(view, warnings);
-		var exposed = config.CcrEnabled ? WithCurrentStepToolResults(stripped, zoneRefs) : zoneRefs;
-		return FoldCcr.Apply(stripped, config, exposed, out _);
+		// 确定性折叠先跑，CCR 再处理剩下的；原文仍在条目上供回取。
+		var stripped = WithObservations(RepairToolPairs(view, warnings), state);
+		var exposed = config.CcrEnabled || config.DeterministicFoldEnabled
+			? WithCurrentStepToolResults(stripped, zoneRefs)
+			: zoneRefs;
+		var deterministic = FoldDeterministic.Apply(stripped, config, exposed, out _);
+		return FoldCcr.Apply(deterministic, config, exposed, out _);
 	}
 
 	/// <summary>
@@ -312,6 +332,60 @@ public static class FoldPrune
 		}
 
 		return merged ?? protectedRefs;
+	}
+
+	private static List<FoldItem> WithObservations(List<FoldItem> view, FoldState state)
+	{
+		if (state.Observations.Count == 0)
+		{
+			return view;
+		}
+
+		var builder = new System.Text.StringBuilder("OBSERVATIONS (engine-filled durable facts; preserve and re-check when distilling)\n");
+		foreach (var observation in state.Observations)
+		{
+			builder.Append("- [").Append(observation.Id).Append("] ").Append(observation.Text);
+			if (observation.Ref is { Length: > 0 } reference)
+			{
+				builder.Append(" (").Append(reference).Append(')');
+			}
+
+			builder.Append('\n');
+		}
+
+		var text = builder.ToString().TrimEnd();
+		var message = new UserMessage
+		{
+			Content = MessageContent.FromText(text),
+			CustomType = "context-fold-observations",
+			Display = false,
+			Timestamp = 0,
+		};
+		var item = new FoldItem
+		{
+			Id = "acp_observations",
+			Message = message,
+			Kind = FoldKind.Summary,
+			Text = text,
+			Tokens = Compaction.ContextTokens.EstimateTokens(message),
+		};
+
+		var insertAt = view.FindIndex(static entry => entry.Message is UserMessage);
+		if (insertAt >= 0)
+		{
+			insertAt++;
+		}
+		else
+		{
+			insertAt = 0;
+			while (insertAt < view.Count && view[insertAt].Kind == FoldKind.System)
+			{
+				insertAt++;
+			}
+		}
+
+		view.Insert(Math.Clamp(insertAt, 0, view.Count), item);
+		return view;
 	}
 
 	/// <summary>渲染一条摘要消息（仅请求视图，不写会话文件）。</summary>

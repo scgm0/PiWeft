@@ -15,6 +15,12 @@ public sealed record StatisticRow(string Group, string Label, string Value, stri
 
 	/// <summary>可回滚摘要的块 id；没有上一版摘要时为 null。</summary>
 	public string? RollbackBlockId { get; init; }
+
+	/// <summary>可停用的活动块 id。</summary>
+	public string? RetireBlockId { get; init; }
+
+	/// <summary>可恢复的停用块 id。</summary>
+	public string? RestoreBlockId { get; init; }
 }
 
 /// <param name="SystemTokens">系统提示词与上下文文件占的部分。</param>
@@ -36,6 +42,9 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 
 	/// <summary>折叠扩展是否启用。没有摘要块时 <see cref="Fold"/> 为 null，但手动折叠入口仍要可见。</summary>
 	public bool FoldAvailable { get; init; }
+
+	/// <summary>最近一次请求的 nudge 决策原因；没有折叠引擎时为空。</summary>
+	public string FoldDecisionReason { get; init; } = string.Empty;
 
 	public double? ContextPercent => ContextWindow > 0 ? 100.0 * ContextTokens / ContextWindow : null;
 
@@ -96,6 +105,7 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 			Breakdown = breakdown,
 			Fold = fold,
 			FoldAvailable = session.Fold is not null,
+			FoldDecisionReason = session.Fold?.LastDecisionReason ?? string.Empty,
 		};
 	}
 
@@ -234,6 +244,15 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 				? $"{fold.ActiveBlocks}/{fold.TotalBlocks}{retired} · {Compact(fold.RawTokens)}→{Compact(fold.ViewTokens)}"
 				: $"{fold.ActiveBlocks}/{fold.TotalBlocks}{retired} · {Compact(fold.TokensCompressed)}";
 			rows.Insert(1, new(Strings.StatisticsUsage, Strings.StatisticsFold, value, Strings.StatisticsFoldHint));
+			if (includeBlocks && !string.IsNullOrWhiteSpace(FoldDecisionReason))
+			{
+				var decision = FoldDecisionReason.Length > 110 ? FoldDecisionReason[..110] + "…" : FoldDecisionReason;
+				rows.Insert(2, new(Strings.StatisticsUsage, Strings.StatisticsFoldDecision, decision, FoldDecisionReason));
+				rows.Insert(3, new(Strings.StatisticsUsage, Strings.StatisticsFoldCache,
+					$"重写 {Compact(fold.PrefixRewriteTokens)} · 读 {Compact(fold.LastCacheReadTokens)} / 写 {Compact(fold.LastCacheWriteTokens)}",
+					Strings.StatisticsFoldCacheHint));
+			}
+
 			// 详情页只列最近 100 块：几百块的会话把每一行的摘要预览都建出来，
 			// 弹层的光是一次重排就够慢的；更早的块仍可用 acp_status 查。
 			if (includeBlocks && fold.Blocks is { Count: > 0 } blocks)
@@ -252,6 +271,8 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 					{
 						BlockId = block.Active ? block.BlockId : null,
 						RollbackBlockId = block.Active && !string.IsNullOrWhiteSpace(block.PreviousSummary) ? block.BlockId : null,
+						RetireBlockId = block.Active && !block.Retired ? block.BlockId : null,
+						RestoreBlockId = block.Active && block.Retired ? block.BlockId : null,
 					});
 				}
 

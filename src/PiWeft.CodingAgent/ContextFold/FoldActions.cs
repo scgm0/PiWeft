@@ -292,7 +292,10 @@ public static class FoldActions
 		IReadOnlyList<FoldItem>? view = null,
 		string? tool = null,
 		string? role = null,
-		string? blockId = null)
+		string? blockId = null,
+		int offset = 0,
+		string? fromRef = null,
+		string? toRef = null)
 	{
 		var cleaned = new List<string>();
 		foreach (var query in queries)
@@ -325,12 +328,39 @@ public static class FoldActions
 			? null
 			: state.BlockById(blockId)?.BlockId ?? blockId.Trim();
 
+		int? fromIndex = null;
+		int? toIndex = null;
+		if (!string.IsNullOrWhiteSpace(fromRef))
+		{
+			if (!FoldRefs.TryParse(fromRef.Trim(), out var fromParsed))
+			{
+				return $"[search_context FAILED: fromRef '{fromRef}' is not a message ref (m00123).]";
+			}
+
+			fromIndex = fromParsed;
+		}
+
+		if (!string.IsNullOrWhiteSpace(toRef))
+		{
+			if (!FoldRefs.TryParse(toRef.Trim(), out var toParsed))
+			{
+				return $"[search_context FAILED: toRef '{toRef}' is not a message ref (m00123).]";
+			}
+
+			toIndex = toParsed;
+		}
+
+		if (fromIndex is { } low && toIndex is { } high && low > high)
+		{
+			return $"[search_context FAILED: fromRef '{fromRef}' is after toRef '{toRef}'.]";
+		}
+
 		// 时间序：模型要的是“最早出现的”而不是“最相关的”，归档回查常这么问。
 		var chronological = string.Equals(order, "chronological", StringComparison.OrdinalIgnoreCase);
 		var sections = new List<string>(cleaned.Count);
 		foreach (var query in cleaned)
 		{
-			sections.Add(SearchOne(state, items, view, query, limit, chronological, toolFilter, roleFilter, wantedBlock));
+			sections.Add(SearchOne(state, items, view, query, limit, Math.Max(0, offset), chronological, toolFilter, roleFilter, wantedBlock, fromIndex, toIndex));
 		}
 
 		if (cleaned.Count == 1)
@@ -348,10 +378,13 @@ public static class FoldActions
 		IReadOnlyList<FoldItem>? view,
 		string query,
 		int limit,
+		int offset,
 		bool chronological,
 		string? toolFilter,
 		string? roleFilter,
-		string? wantedBlock)
+		string? wantedBlock,
+		int? fromIndex,
+		int? toIndex)
 	{
 		// 视图里的占位符条目与原文条目是两份对象：按条目 id 把屏蔽状态带过来。
 		var masked = new HashSet<string>(StringComparer.Ordinal);
@@ -365,6 +398,10 @@ public static class FoldActions
 				}
 			}
 		}
+
+		HashSet<string>? hidden = state.HiddenMessageIds.Count > 0
+			? new HashSet<string>(state.HiddenMessageIds, StringComparer.Ordinal)
+			: null;
 
 		var terms = query.Split([' ', '\t', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
 			.Distinct(StringComparer.OrdinalIgnoreCase)
@@ -387,6 +424,11 @@ public static class FoldActions
 			foreach (var block in state.Blocks)
 			{
 				if (wantedBlock is { Length: > 0 } wanted && !string.Equals(block.BlockId, wanted, StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				if (!BlockInRange(block, fromIndex, toIndex))
 				{
 					continue;
 				}
@@ -415,6 +457,32 @@ public static class FoldActions
 			}
 		}
 
+		var observationHits = new List<SearchHit<FoldObservation>>();
+		if (includeBlocks && wantedBlock is null && state.Observations.Count > 0)
+		{
+			foreach (var observation in state.Observations)
+			{
+				if (fromIndex is not null || toIndex is not null)
+				{
+					if (observation.Ref is not { Length: > 0 } observationRef ||
+						!FoldRefs.TryParse(observationRef, out var observationIndex) ||
+						(fromIndex is { } lowObs && observationIndex < lowObs) ||
+						(toIndex is { } highObs && observationIndex > highObs))
+					{
+						continue;
+					}
+				}
+
+				var observationText = "[" + observation.Id + "] " + observation.Text +
+					(observation.Ref is { Length: > 0 } sourceRef ? " (" + sourceRef + ")" : string.Empty);
+				var observationFeatures = FoldSearch.Build(observationText, queryTokens, terms, queryBigrams);
+				if (observationFeatures.HasSignal)
+				{
+					observationHits.Add(new SearchHit<FoldObservation> { Value = observation, Features = observationFeatures });
+				}
+			}
+		}
+
 		var messageHits = new List<SearchHit<FoldItem>>();
 		var covered = state.CoveredMessageIds();
 		foreach (var item in items)
@@ -424,8 +492,14 @@ public static class FoldActions
 				continue;
 			}
 
-			// 被块覆盖的原文与 CCR 占位符后头的原文都可检索：占位符只在视图上省字节。
-			if (!covered.Contains(item.Id) && !masked.Contains(item.Id))
+			// 被块覆盖、占位符后头、被隐藏的原文都可检索：视图屏蔽不等于内容丢失。
+			if (!covered.Contains(item.Id) && !masked.Contains(item.Id) && !(hidden?.Contains(item.Id) ?? false))
+			{
+				continue;
+			}
+
+			var itemRefIndex = item.Index + 1;
+			if (fromIndex is { } low && itemRefIndex < low || toIndex is { } high && itemRefIndex > high)
 			{
 				continue;
 			}
@@ -457,13 +531,19 @@ public static class FoldActions
 			}
 		}
 
-		var featuresToRank = new List<FoldSearch.Features>(blockHits.Count + messageHits.Count);
+		var featuresToRank = new List<FoldSearch.Features>(blockHits.Count + observationHits.Count + messageHits.Count);
 		featuresToRank.AddRange(blockHits.Select(static hit => hit.Features));
+		featuresToRank.AddRange(observationHits.Select(static hit => hit.Features));
 		featuresToRank.AddRange(messageHits.Select(static hit => hit.Features));
 		FoldSearch.Rank(featuresToRank);
 		foreach (var hit in blockHits)
 		{
 			hit.Score = hit.Features.Score;
+		}
+
+		foreach (var hit in observationHits)
+		{
+			hit.Score = hit.Features.Score * 1.3;
 		}
 
 		foreach (var hit in messageHits)
@@ -474,13 +554,19 @@ public static class FoldActions
 		blockHits.Sort(chronological
 			? static (left, right) => BlockOrder(left.Value).CompareTo(BlockOrder(right.Value))
 			: static (left, right) => right.Score.CompareTo(left.Score));
+		observationHits.Sort(chronological
+			? static (left, right) => ObservationOrder(left.Value).CompareTo(ObservationOrder(right.Value))
+			: static (left, right) => right.Score.CompareTo(left.Score));
 		messageHits.Sort(chronological
 			? static (left, right) => left.Value.Index.CompareTo(right.Value.Index)
 			: static (left, right) => right.Score.CompareTo(left.Score));
 
-		if (blockHits.Count == 0 && messageHits.Count == 0)
+		var totalHits = blockHits.Count + observationHits.Count + messageHits.Count;
+		if (totalHits == 0 || offset >= totalHits)
 		{
-			return $"[No matches for \"{query}\" in compressed blocks or folded-away messages.]";
+			return offset > 0
+				? $"[No more matches for \"{query}\" at offset {offset}.]"
+				: $"[No matches for \"{query}\" in compressed blocks or folded-away messages.]";
 		}
 
 		static bool MatchesRole(FoldItem item, string role) => role switch
@@ -493,10 +579,28 @@ public static class FoldActions
 
 		var builder = new StringBuilder();
 		builder.Append("[Search results for \"").Append(query).Append("\" — ")
-			.Append(blockHits.Count).Append(" block(s), ").Append(messageHits.Count).Append(" folded message(s)]");
+			.Append(blockHits.Count).Append(" block(s), ").Append(messageHits.Count).Append(" folded message(s)");
+		if (observationHits.Count > 0)
+		{
+			builder.Append(", ").Append(observationHits.Count).Append(" observation(s)");
+		}
+
+		if (offset > 0)
+		{
+			builder.Append(", offset ").Append(offset);
+		}
+
+		builder.Append(']');
 		var shown = 0;
+		var skipped = 0;
 		foreach (var hit in blockHits)
 		{
+			if (skipped < offset)
+			{
+				skipped++;
+				continue;
+			}
+
 			if (shown++ >= limit)
 			{
 				break;
@@ -516,8 +620,34 @@ public static class FoldActions
 			builder.Append("\n  Use decompress({ blockId: \"").Append(block.BlockId).Append("\" }) for the full content.");
 		}
 
+		foreach (var hit in observationHits)
+		{
+			if (skipped < offset)
+			{
+				skipped++;
+				continue;
+			}
+
+			if (shown++ >= limit)
+			{
+				break;
+			}
+
+			var observation = hit.Value;
+			builder.Append("\n\n").Append('[').Append(observation.Id).Append("]  observation")
+				.Append(observation.Ref is { Length: > 0 } observationRef ? "  (" + observationRef + ")" : string.Empty)
+				.Append("  score ").Append(hit.Score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+				.Append("\n  ").Append(PreviewAround(observation.Text, previewTerms, 600));
+		}
+
 		foreach (var hit in messageHits)
 		{
+			if (skipped < offset)
+			{
+				skipped++;
+				continue;
+			}
+
 			if (shown++ >= limit)
 			{
 				break;
@@ -531,6 +661,7 @@ public static class FoldActions
 				.Append(masked.Contains(item.Id)
 					? "  placeholder → " + FoldCcr.RetrieveToolName + "(\"" + (item.Ref ?? item.Id) + "\")"
 					: string.Empty)
+				.Append(hidden?.Contains(item.Id) == true ? "  hidden" : string.Empty)
 				.Append("  score ").Append(hit.Score.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
 				.Append("\n  ").Append(PreviewAround(text, previewTerms, 600));
 		}
@@ -541,6 +672,33 @@ public static class FoldActions
 	/// <summary>时间序排序用的块起点序号；解析不出起点时排序末位。</summary>
 	private static int BlockOrder(FoldBlock block) =>
 		block.StartRef is { Length: > 0 } start && FoldRefs.TryParse(start, out var index) ? index : int.MaxValue;
+
+	private static int ObservationOrder(FoldObservation observation)
+	{
+		var digits = observation.Id.AsSpan(1);
+		return int.TryParse(digits, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value)
+			? value
+			: int.MaxValue;
+	}
+
+	private static bool BlockInRange(FoldBlock block, int? fromIndex, int? toIndex)
+	{
+		if (fromIndex is null && toIndex is null)
+		{
+			return true;
+		}
+
+		var start = BlockOrder(block);
+		if (start == int.MaxValue)
+		{
+			return false;
+		}
+
+		var end = block.EndRef is { Length: > 0 } endRef && FoldRefs.TryParse(endRef, out var parsedEnd)
+			? parsedEnd
+			: start;
+		return (fromIndex is null || end >= fromIndex.Value) && (toIndex is null || start <= toIndex.Value);
+	}
 
 	private sealed class SearchHit<T>
 	{
@@ -997,6 +1155,163 @@ public static class FoldActions
 		return true;
 	}
 
+	/// <summary>观察/隐藏类工具的回执。</summary>
+	public sealed record StateOpOutcome(string Text, bool Ok, FoldState? State);
+
+	/// <summary>记录一条跨折叠保留的观察或事实。</summary>
+	public static StateOpOutcome Observe(FoldState input, IReadOnlyList<FoldItem> items, string? text, string? reference)
+	{
+		var cleaned = (text ?? string.Empty).Trim();
+		if (cleaned.Length == 0)
+		{
+			return new StateOpOutcome("[acp_observe FAILED: text is required.]", false, null);
+		}
+
+		if (cleaned.Length > MaxObservationChars)
+		{
+			return new StateOpOutcome(
+				$"[acp_observe FAILED: observation is {cleaned.Length} chars, max {MaxObservationChars}. To repair, shorten by {cleaned.Length - MaxObservationChars} chars or split it into independent facts.]",
+				false,
+				null);
+		}
+
+		if (input.Observations.Count >= MaxObservations)
+		{
+			return new StateOpOutcome(
+				$"[acp_observe FAILED: observation ledger is full ({MaxObservations}). To repair, remove stale entries with acp_unobserve first.]",
+				false,
+				null);
+		}
+
+		string? normalizedRef = null;
+		if (!string.IsNullOrWhiteSpace(reference))
+		{
+			if (!FoldRefs.TryParse(reference.Trim(), out var index))
+			{
+				return new StateOpOutcome($"[acp_observe FAILED: '{reference}' is not a message ref (m00123).]", false, null);
+			}
+
+			var canonical = FoldRefs.IndexToRef(index);
+			var source = items.FirstOrDefault(candidate =>
+				string.Equals(candidate.Ref, canonical, StringComparison.OrdinalIgnoreCase));
+			if (source is null)
+			{
+				return new StateOpOutcome($"[acp_observe FAILED: {canonical} does not exist in this session.]", false, null);
+			}
+
+			normalizedRef = source.Ref;
+		}
+
+		var state = Clone(input);
+		var id = "o" + state.NextObservationId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+		state.NextObservationId++;
+		state.Observations.Add(new FoldObservation(id, cleaned, normalizedRef));
+		var refNote = normalizedRef is null ? string.Empty : $" (source {normalizedRef})";
+		return new StateOpOutcome(
+			$"[acp_observe: {id} recorded{refNote} — it stays in every request view across folding until acp_unobserve({id}).]",
+			true,
+			state);
+	}
+
+	/// <summary>删除一条观察。</summary>
+	public static StateOpOutcome Unobserve(FoldState input, string? id)
+	{
+		var normalized = NormalizeObservationId(id);
+		if (normalized is null)
+		{
+			return new StateOpOutcome("[acp_unobserve FAILED: pass an observation id such as o1.]", false, null);
+		}
+
+		if (!input.Observations.Any(observation => string.Equals(observation.Id, normalized, StringComparison.OrdinalIgnoreCase)))
+		{
+			return new StateOpOutcome($"[acp_unobserve FAILED: {normalized} does not exist. Run acp_status to list observations.]", false, null);
+		}
+
+		var state = Clone(input);
+		state.Observations.RemoveAll(observation => string.Equals(observation.Id, normalized, StringComparison.OrdinalIgnoreCase));
+		return new StateOpOutcome($"[acp_unobserve: {normalized} removed.]", true, state);
+	}
+
+	/// <summary>从请求视图隐藏一条消息；原文留在会话里，可搜索、可恢复。</summary>
+	public static StateOpOutcome Hide(FoldState input, IReadOnlyList<FoldItem> items, string reference)
+	{
+		if (!TryResolvePin(input, items, reference, "acp_hide", out var item, out var error))
+		{
+			return new StateOpOutcome(error, false, null);
+		}
+
+		if (item!.Kind is FoldKind.System or FoldKind.Summary)
+		{
+			return new StateOpOutcome($"[acp_hide FAILED: {item.Ref} is a system or summary entry and cannot be hidden.]", false, null);
+		}
+
+		var firstUser = items.FirstOrDefault(static candidate => candidate.Message is UserMessage);
+		if (firstUser is not null && string.Equals(firstUser.Id, item.Id, StringComparison.Ordinal))
+		{
+			return new StateOpOutcome("[acp_hide FAILED: the opening user message is pinned and cannot be hidden.]", false, null);
+		}
+
+		if (input.HiddenMessageIds.Contains(item.Id, StringComparer.Ordinal))
+		{
+			return new StateOpOutcome($"[acp_hide: {item.Ref} is already hidden.]", true, null);
+		}
+
+		var state = Clone(input);
+		state.HiddenMessageIds.Add(item.Id);
+		return new StateOpOutcome(
+			$"[acp_hide: {item.Ref} hidden from the request view — acp_unhide({{ ref: \"{item.Ref}\" }}) restores it; search_context still finds its text.]",
+			true,
+			state);
+	}
+
+	/// <summary>恢复一条被隐藏的消息。</summary>
+	public static StateOpOutcome Unhide(FoldState input, IReadOnlyList<FoldItem> items, string reference)
+	{
+		if (!FoldRefs.TryParse(reference.Trim(), out var index))
+		{
+			return new StateOpOutcome($"[acp_unhide FAILED: '{reference}' is not a message ref (m00123).]", false, null);
+		}
+
+		var canonical = FoldRefs.IndexToRef(index);
+		var item = items.FirstOrDefault(candidate =>
+			string.Equals(candidate.Ref, canonical, StringComparison.OrdinalIgnoreCase));
+		if (item is null)
+		{
+			return new StateOpOutcome($"[acp_unhide FAILED: {canonical} does not exist in this session.]", false, null);
+		}
+
+		if (!input.HiddenMessageIds.Contains(item.Id, StringComparer.Ordinal))
+		{
+			return new StateOpOutcome($"[acp_unhide: {item.Ref} is not hidden.]", false, null);
+		}
+
+		var state = Clone(input);
+		state.HiddenMessageIds.RemoveAll(id => string.Equals(id, item.Id, StringComparison.Ordinal));
+		return new StateOpOutcome($"[acp_unhide: {item.Ref} restored to the request view.]", true, state);
+	}
+
+	private const int MaxObservationChars = 800;
+
+	private const int MaxObservations = 64;
+
+	private static string? NormalizeObservationId(string? id)
+	{
+		if (string.IsNullOrWhiteSpace(id))
+		{
+			return null;
+		}
+
+		var trimmed = id.Trim();
+		var digits = trimmed[0] is 'o' or 'O' ? trimmed[1..] : trimmed;
+		if (digits.Length == 0 || digits.Length > 9 || digits.Any(static character => !char.IsAsciiDigit(character)))
+		{
+			return null;
+		}
+
+		return "o" + int.Parse(digits, System.Globalization.CultureInfo.InvariantCulture)
+			.ToString(System.Globalization.CultureInfo.InvariantCulture);
+	}
+
 	/// <summary>恢复 <c>acp_rewrite</c> 保存的上一版摘要；两版互换以便再恢复。</summary>
 	public static BlockOpOutcome RevertRewrite(FoldState input, string blockId)
 	{
@@ -1061,9 +1376,15 @@ public static class FoldActions
 			NextRunId = source.NextRunId,
 			TokensCompressed = source.TokensCompressed,
 			CompressionCount = source.CompressionCount,
+			PrefixRewriteTokens = source.PrefixRewriteTokens,
+			LastCacheReadTokens = source.LastCacheReadTokens,
+			LastCacheWriteTokens = source.LastCacheWriteTokens,
 		};
 		clone.Blocks.AddRange(source.Blocks.Select(static block => block.Clone()));
 		clone.PinnedMessageIds.AddRange(source.PinnedMessageIds);
+		clone.HiddenMessageIds.AddRange(source.HiddenMessageIds);
+		clone.Observations.AddRange(source.Observations);
+		clone.NextObservationId = source.NextObservationId;
 		clone.Nudge.BaselineTokens = source.Nudge.BaselineTokens;
 		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
 		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;

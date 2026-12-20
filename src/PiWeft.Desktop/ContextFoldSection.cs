@@ -101,6 +101,8 @@ internal sealed class ContextFoldSection
 					Switch(Strings.SettingsContextFoldCcr, Strings.SettingsContextFoldCcrHint, _settings.CcrEnabled, "ccrEnabled"),
 					Int(Strings.SettingsContextFoldCcrMin, Strings.SettingsContextFoldCcrMinHint, _settings.CcrMinToolTokens, 100, 1_000_000, "ccrMinToolTokens"),
 					Int(Strings.SettingsContextFoldCcrHead, Strings.SettingsContextFoldCcrHeadHint, _settings.CcrMaxHeadChars, 0, 2_000, "ccrMaxHeadChars"),
+					Switch(Strings.SettingsContextFoldDeterministic, Strings.SettingsContextFoldDeterministicHint, _settings.DeterministicFoldEnabled, "deterministicFoldEnabled"),
+					Int(Strings.SettingsContextFoldDeterministicMin, Strings.SettingsContextFoldDeterministicMinHint, _settings.DeterministicFoldMinToolTokens, 100, 1_000_000, "deterministicFoldMinToolTokens"),
 				])),
 			new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2).Children(
 				AppIcons.TextButton("rotate-ccw", Strings.SettingsContextFoldReset, Reset),

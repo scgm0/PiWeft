@@ -47,6 +47,10 @@ internal static class FoldCcr
 		["curl"] = "web fetch",
 	}.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
+	/// <summary>是否是引擎自身的工具，结果不再折叠。</summary>
+	public static bool IsAcpTool(string? toolName) =>
+		toolName is { Length: > 0 } name && AcpTools.Contains(name);
+
 	/// <summary>工具名到人类可读类别的映射；未知工具统一叫 tool result。</summary>
 	public static string KindLabel(string? toolName) =>
 		toolName is { Length: > 0 } name && KindByTool.TryGetValue(name, out var mapped) ? mapped : "tool result";
@@ -68,7 +72,7 @@ internal static class FoldCcr
 		for (var index = 0; index < items.Count; index++)
 		{
 			var item = items[index];
-			if (item.IsSynthetic || item.Kind != FoldKind.ToolResult || item.Message is not ToolResultMessage toolResult)
+			if (item.IsSynthetic || item.IsMasked || item.Kind != FoldKind.ToolResult || item.Message is not ToolResultMessage toolResult)
 			{
 				continue;
 			}
@@ -92,7 +96,7 @@ internal static class FoldCcr
 				continue;
 			}
 
-			if (item.IsCompressTool || (toolResult.ToolName is { Length: > 0 } toolName && AcpTools.Contains(toolName)))
+			if (item.IsCompressTool || IsAcpTool(toolResult.ToolName))
 			{
 				continue;
 			}

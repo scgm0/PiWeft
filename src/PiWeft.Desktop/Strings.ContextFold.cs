@@ -77,4 +77,8 @@ public static partial class Strings
 	public const string SettingsContextFoldCcrMinHint = "工具结果达到多少 token 才换成占位符。";
 	public const string SettingsContextFoldCcrHead = "占位符预览";
 	public const string SettingsContextFoldCcrHeadHint = "占位符里保留的单行预览字符数。";
+	public const string SettingsContextFoldDeterministic = "零模型折叠";
+	public const string SettingsContextFoldDeterministicHint = "已消费的大工具结果不调用模型，直接换成确定性 stub；原文可用 acp_retrieve 取回。";
+	public const string SettingsContextFoldDeterministicMin = "确定性折叠阈值";
+	public const string SettingsContextFoldDeterministicMinHint = "工具结果达到多少 token 才换成确定性 stub。";
 }

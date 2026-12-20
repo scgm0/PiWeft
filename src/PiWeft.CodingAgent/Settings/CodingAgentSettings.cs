@@ -1005,6 +1005,8 @@ public sealed record CodingAgentSettings
 			CcrEnabled = project?.CcrEnabled ?? global?.CcrEnabled ?? defaults.CcrEnabled,
 			CcrMinToolTokens = project?.CcrMinToolTokens ?? global?.CcrMinToolTokens ?? defaults.CcrMinToolTokens,
 			CcrMaxHeadChars = project?.CcrMaxHeadChars ?? global?.CcrMaxHeadChars ?? defaults.CcrMaxHeadChars,
+			DeterministicFoldEnabled = project?.DeterministicFoldEnabled ?? global?.DeterministicFoldEnabled ?? defaults.DeterministicFoldEnabled,
+			DeterministicFoldMinToolTokens = project?.DeterministicFoldMinToolTokens ?? global?.DeterministicFoldMinToolTokens ?? defaults.DeterministicFoldMinToolTokens,
 			ProtectedTools = project?.ProtectedTools is { } projectTools
 				? [.. projectTools]
 				: global?.ProtectedTools is { } globalTools ? [.. globalTools] : defaults.ProtectedTools,
@@ -1064,6 +1066,8 @@ public sealed record CodingAgentSettings
 					CcrEnabled = value.CcrEnabled ?? existing?.CcrEnabled,
 					CcrMinToolTokens = value.CcrMinToolTokens ?? existing?.CcrMinToolTokens,
 					CcrMaxHeadChars = value.CcrMaxHeadChars ?? existing?.CcrMaxHeadChars,
+					DeterministicFoldEnabled = value.DeterministicFoldEnabled ?? existing?.DeterministicFoldEnabled,
+					DeterministicFoldMinToolTokens = value.DeterministicFoldMinToolTokens ?? existing?.DeterministicFoldMinToolTokens,
 					ProtectedTools = value.ProtectedTools is { } protectedTools ? [.. protectedTools] : existing?.ProtectedTools,
 					ProtectedLatestTools = value.ProtectedLatestTools is { } protectedLatest ? [.. protectedLatest] : existing?.ProtectedLatestTools,
 					NeverPreserveRecentTools = value.NeverPreserveRecentTools is { } neverPreserve ? [.. neverPreserve] : existing?.NeverPreserveRecentTools,

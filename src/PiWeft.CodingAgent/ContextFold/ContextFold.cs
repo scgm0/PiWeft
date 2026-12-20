@@ -50,6 +50,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private bool _skipUsageAnchorOnce;
 	private bool _metaDirty;
 	private string _lastDecisionReason = string.Empty;
+	private string _lastFoldFailure = string.Empty;
 
 	private readonly record struct NudgeMark(
 		long Baseline,
@@ -218,8 +219,15 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			}
 
 			_skipUsageAnchorOnce = false;
+			RecordCacheUsage(_state, view);
 
 			nudgeText = FoldNudge.Render(nudge, _state, current, view, items, viewTokens);
+			if (nudgeText.Length > 0 && _lastFoldFailure.Length > 0)
+			{
+				nudgeText = $"Previous compress attempt failed; fix and retry: {_lastFoldFailure}\n\n{nudgeText}";
+				_lastFoldFailure = string.Empty;
+			}
+
 			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
 			// 修订号只读一次：两次读取之间若又追加了条目，这一轮的数值就配上了更新的修订号，
 			// 界面会拿旧快照当新的。
@@ -331,6 +339,25 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		return rendered;
 	}
 
+	/// <summary>压缩被拒后记下回执，下一次 nudge 把它带给模型修复。</summary>
+	public void NoteCompressFailure(string receipt)
+	{
+		lock (_gate)
+		{
+			var trimmed = receipt.Trim();
+			_lastFoldFailure = trimmed.Length > 600 ? trimmed[..600] + "…" : trimmed;
+		}
+	}
+
+	/// <summary>成功提交后清掉旧的失败提示。</summary>
+	public void ClearCompressFailure()
+	{
+		lock (_gate)
+		{
+			_lastFoldFailure = string.Empty;
+		}
+	}
+
 	/// <summary>给界面用的只读快照；没有任何块时返回 <see langword="null"/>。</summary>
 	public FoldStatus? Status()
 	{
@@ -377,7 +404,10 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 				viewTokens,
 				state.CompressionCount,
 				state.ActiveBlocks.Count(static block => block.Retired),
-				[.. state.Blocks]);
+				[.. state.Blocks],
+				state.PrefixRewriteTokens,
+				state.LastCacheReadTokens,
+				state.LastCacheWriteTokens);
 
 	/// <summary>工具侧使用：当前分支上的完整投影（未剪枝）与推荐。只读，不推进 nudge 节流。</summary>
 	public FoldTurn Snapshot()
@@ -449,6 +479,12 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		if (manager is null)
 		{
 			throw new InvalidOperationException("No active session for context folding.");
+		}
+
+		var previousViewTokens = _lastTurn?.ViewTokens ?? _status?.ViewTokens ?? 0;
+		if (previousViewTokens > 0)
+		{
+			state.PrefixRewriteTokens += previousViewTokens;
 		}
 
 		var marker = FoldStore.Save(manager, state);
@@ -573,6 +609,19 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	private static bool IsUsableUsage(AssistantMessage assistant) =>
 		assistant.StopReason is not (StopReason.Aborted or StopReason.Error) &&
 		ContextTokens.CalculateContextTokens(assistant.Usage) > 0;
+
+	private static void RecordCacheUsage(FoldState state, IReadOnlyList<FoldItem> view)
+	{
+		for (var index = view.Count - 1; index >= 0; index--)
+		{
+			if (view[index].Message is AssistantMessage assistant && IsUsableUsage(assistant))
+			{
+				state.LastCacheReadTokens = assistant.Usage.CacheRead;
+				state.LastCacheWriteTokens = assistant.Usage.CacheWrite;
+				return;
+			}
+		}
+	}
 
 	private long _usageAnchorValidityRevision = -1;
 	private bool _usageAnchorValid;

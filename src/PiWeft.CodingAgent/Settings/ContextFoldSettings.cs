@@ -8,6 +8,12 @@ public sealed record ContextFoldModelOverride
 	/// <summary>是否启用 tier-2 / tier-3 蒸馏。</summary>
 	public bool? TiersEnabled { get; init; }
 
+	/// <summary>是否把已消费的大工具结果换成零模型确定性 stub。</summary>
+	public bool? DeterministicFoldEnabled { get; init; }
+
+	/// <summary>零模型确定性 stub 的最小工具结果 token 数。</summary>
+	public int? DeterministicFoldMinToolTokens { get; init; }
+
 	/// <summary>是否注册块生命周期工具。</summary>
 	public bool? BlockOpsEnabled { get; init; }
 
@@ -104,6 +110,12 @@ public sealed record ContextFoldSettings
 {
 	/// <summary>是否启用 tier-2 / tier-3 蒸馏。</summary>
 	public bool TiersEnabled { get; init; } = true;
+
+	/// <summary>是否把已消费的大工具结果换成零模型确定性 stub。</summary>
+	public bool DeterministicFoldEnabled { get; init; }
+
+	/// <summary>零模型确定性 stub 的最小工具结果 token 数。</summary>
+	public int DeterministicFoldMinToolTokens { get; init; } = 2_000;
 
 	/// <summary>是否注册块生命周期工具（retire / restore / rewrite）。</summary>
 	public bool BlockOpsEnabled { get; init; }
@@ -232,6 +244,8 @@ public sealed record ContextFoldSettings
 			CcrEnabled = value.CcrEnabled ?? CcrEnabled,
 			CcrMinToolTokens = value.CcrMinToolTokens ?? CcrMinToolTokens,
 			CcrMaxHeadChars = value.CcrMaxHeadChars ?? CcrMaxHeadChars,
+			DeterministicFoldEnabled = value.DeterministicFoldEnabled ?? DeterministicFoldEnabled,
+			DeterministicFoldMinToolTokens = value.DeterministicFoldMinToolTokens ?? DeterministicFoldMinToolTokens,
 			ProtectedTools = value.ProtectedTools is { } protectedTools ? [.. protectedTools] : ProtectedTools,
 			ProtectedLatestTools = value.ProtectedLatestTools is { } protectedLatest ? [.. protectedLatest] : ProtectedLatestTools,
 			NeverPreserveRecentTools = value.NeverPreserveRecentTools is { } neverPreserve ? [.. neverPreserve] : NeverPreserveRecentTools,
@@ -244,6 +258,10 @@ public sealed record ContextFoldSettings
 public sealed record ContextFoldFile
 {
 	public bool? TiersEnabled { get; init; }
+
+	public bool? DeterministicFoldEnabled { get; init; }
+
+	public int? DeterministicFoldMinToolTokens { get; init; }
 
 	public bool? BlockOpsEnabled { get; init; }
 
@@ -310,6 +328,10 @@ public sealed record ContextFoldFile
 public sealed record ContextFoldModelOverrideFile
 {
 	public bool? TiersEnabled { get; init; }
+
+	public bool? DeterministicFoldEnabled { get; init; }
+
+	public int? DeterministicFoldMinToolTokens { get; init; }
 
 	public bool? BlockOpsEnabled { get; init; }
 

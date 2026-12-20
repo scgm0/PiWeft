@@ -60,8 +60,14 @@ internal static class FoldAnchors
 		}
 
 		// 引文预算是区间体积的一小部分：一段 300 token 的折叠不需要 4 条 900 token 的引文。
+		// 蒸馏已有块时摘要体积很小，但已有引文必须按原预算继承，不能被 MinAnchorBudget 误删。
+		var consumed = consumedBlocks as IReadOnlyCollection<FoldBlock> ?? consumedBlocks.ToList();
 		var budget = Math.Min(config.PreserveAnchorTokens, rangeTokens / 5);
-		if (budget < MinAnchorBudget)
+		if (consumed.Count > 0)
+		{
+			budget = config.PreserveAnchorTokens;
+		}
+		else if (budget < MinAnchorBudget)
 		{
 			return [];
 		}

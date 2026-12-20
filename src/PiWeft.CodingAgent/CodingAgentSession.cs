@@ -610,7 +610,7 @@ public sealed partial class CodingAgentSession : IDisposable
 				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");
 			}
 
-			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled))
+			foreach (var tool in ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled, Settings.ContextFold.DeterministicFoldEnabled, BuildFoldHandoffExtras))
 			{
 				if (builtins.All(existing => !string.Equals(existing.Tool.Name, tool.Tool.Name, StringComparison.Ordinal)))
 				{
@@ -6402,11 +6402,78 @@ public sealed partial class CodingAgentSession : IDisposable
 			CcrEnabled = fold.CcrEnabled,
 			CcrMinToolTokens = Math.Max(1, fold.CcrMinToolTokens),
 			CcrMaxHeadChars = Math.Max(16, fold.CcrMaxHeadChars),
+			DeterministicFoldEnabled = fold.DeterministicFoldEnabled,
+			DeterministicFoldMinToolTokens = Math.Max(1, fold.DeterministicFoldMinToolTokens),
 			ProtectedTools = fold.ProtectedTools,
 			ProtectedLatestTools = fold.ProtectedLatestTools,
 			NeverPreserveRecentTools = fold.NeverPreserveRecentTools,
 			PreserveRecentTools = fold.PreserveRecentTools,
 		};
+	}
+
+	private string BuildFoldHandoffExtras()
+	{
+		var lines = new List<string>();
+		if (WorkingDirectory is { Length: > 0 } directory)
+		{
+			lines.Add("- Working directory: `" + directory + "`");
+		}
+
+		if (Session.SessionFile is { Length: > 0 } sessionFile)
+		{
+			lines.Add("- Session file: `" + sessionFile + "`");
+		}
+
+		lines.Add("- Model: " + Model.Provider + "/" + Model.Id);
+		var goal = Goal;
+		if (goal.Enabled || goal.Objective.Length > 0)
+		{
+			lines.Add("- Goal: [" + goal.Phase + "] " + goal.Objective);
+			if (goal.BlockReason is { Length: > 0 } block)
+			{
+				lines.Add("- Goal block: " + block);
+			}
+		}
+
+		var plan = ActivePlanSteps;
+		if (plan.Count > 0)
+		{
+			lines.Add("- Plan:");
+			foreach (var step in plan)
+			{
+				lines.Add("  - [" + (step.Completed ? "x" : " ") + "] " + step.Step + ". " + step.Text);
+			}
+		}
+
+		var todos = CurrentTodo().ActivePlan?.Items ?? [];
+		if (todos.Count > 0)
+		{
+			lines.Add("- Todos:");
+			foreach (var todo in todos)
+			{
+				lines.Add("  - #" + todo.Id + " [" + todo.Status + "] " + todo.Text);
+			}
+		}
+
+		var runs = Subagents?.Runs ?? [];
+		if (runs.Count > 0)
+		{
+			lines.Add("- Subagents:");
+			var start = Math.Max(0, runs.Count - 8);
+			for (var index = start; index < runs.Count; index++)
+			{
+				var run = runs[index];
+				lines.Add("  - " + run.Name + " (" + run.Agent + ") [" + run.State + "] " + run.Label);
+			}
+		}
+
+		if (lines.Count == 0)
+		{
+			return string.Empty;
+		}
+
+		lines.Insert(0, "## Session progress");
+		return string.Join('\n', lines);
 	}
 
 	private static double Clamp01(double value) => double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
@@ -6420,8 +6487,9 @@ public sealed partial class CodingAgentSession : IDisposable
 		name is ContextFoldTools.Compress or ContextFoldTools.Decompress or
 			ContextFoldTools.SearchContext or ContextFoldTools.Status or
 			ContextFoldTools.RetireBlock or ContextFoldTools.RestoreBlock or ContextFoldTools.RewriteBlock or
-			ContextFoldTools.PinMessage or ContextFoldTools.UnpinMessage or
-			ContextFoldTools.Retrieve;
+			ContextFoldTools.PinMessage or ContextFoldTools.UnpinMessage or ContextFoldTools.Observe or
+			ContextFoldTools.Unobserve or ContextFoldTools.Hide or ContextFoldTools.Unhide or
+			ContextFoldTools.Handoff or ContextFoldTools.Retrieve;
 
 	/// 替换生效的工具集，例如 MCP 服务器宣告 <c>tools/list_changed</c> 之后。系统提示词会
 	/// 用新的工具声明重建，未变动的工具沿用已有的措辞。
@@ -6487,7 +6555,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		tools = [.. tools.Where(static tool => !IsContextFoldTool(tool.Name))];
 		if (_contextFold is not null)
 		{
-			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled)
+			tools = [.. tools, .. ContextFoldTools.Create(() => _contextFold, () => WorkingDirectory, () => PlanModeEnabled, Settings.ContextFold.BlockOpsEnabled, Settings.ContextFold.LeanPrompts, Settings.ContextFold.CcrEnabled, Settings.ContextFold.DeterministicFoldEnabled, BuildFoldHandoffExtras)
 				.Select(static tool => tool.Tool)];
 		}
 

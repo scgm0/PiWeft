@@ -257,10 +257,30 @@ public static class FoldStore
 
 		json.WriteEndArray();
 		WriteArray(json, "pinnedMessageIds", state.PinnedMessageIds);
+		WriteArray(json, "hiddenMessageIds", state.HiddenMessageIds);
 		json.WriteNumber("nextBlockId", state.NextBlockId);
+		json.WriteNumber("nextObservationId", state.NextObservationId);
+		json.WriteStartArray("observations");
+		foreach (var observation in state.Observations)
+		{
+			json.WriteStartObject();
+			json.WriteString("id", observation.Id);
+			json.WriteString("text", observation.Text);
+			if (observation.Ref is { Length: > 0 } observationRef)
+			{
+				json.WriteString("ref", observationRef);
+			}
+
+			json.WriteEndObject();
+		}
+
+		json.WriteEndArray();
 		json.WriteNumber("nextRunId", state.NextRunId);
 		json.WriteNumber("tokensCompressed", state.TokensCompressed);
 		json.WriteNumber("compressionCount", state.CompressionCount);
+		json.WriteNumber("prefixRewriteTokens", state.PrefixRewriteTokens);
+		json.WriteNumber("lastCacheReadTokens", state.LastCacheReadTokens);
+		json.WriteNumber("lastCacheWriteTokens", state.LastCacheWriteTokens);
 		json.WriteStartObject("nudge");
 		json.WriteNumber("baselineTokens", state.Nudge.BaselineTokens);
 		json.WriteNumber("lastNudgeShownTokens", state.Nudge.LastNudgeShownTokens);
@@ -451,6 +471,9 @@ public static class FoldStore
 			NextRunId = (int)Number(data, "nextRunId", 1),
 			TokensCompressed = Number(data, "tokensCompressed", 0),
 			CompressionCount = (int)Number(data, "compressionCount", 0),
+			PrefixRewriteTokens = Number(data, "prefixRewriteTokens", 0),
+			LastCacheReadTokens = Number(data, "lastCacheReadTokens", 0),
+			LastCacheWriteTokens = Number(data, "lastCacheWriteTokens", 0),
 		};
 		foreach (var node in blocks)
 		{
@@ -461,6 +484,18 @@ public static class FoldStore
 		}
 
 		state.PinnedMessageIds.AddRange(ReadArray(data, "pinnedMessageIds"));
+		state.HiddenMessageIds.AddRange(ReadArray(data, "hiddenMessageIds"));
+		state.NextObservationId = (int)Number(data, "nextObservationId", 1);
+		if (data["observations"] is JsonArray observations)
+		{
+			foreach (var node in observations)
+			{
+				if (node is JsonObject observation && Text(observation, "id") is { Length: > 0 } id)
+				{
+					state.Observations.Add(new FoldObservation(id, Text(observation, "text") ?? string.Empty, Text(observation, "ref")));
+				}
+			}
+		}
 
 		if (data["nudge"] is JsonObject nudge)
 		{

@@ -124,7 +124,7 @@ public static class FoldApply
 		if (!hasBlockBoundary && config.MinCompressRangeChars > 0 && totalChars < config.MinCompressRangeChars)
 		{
 			errors.Add($"[Compression FAILED: total compressible content too small ({totalChars} chars across {accepted.Count} range(s), min {config.MinCompressRangeChars}). " +
-				"Combine more messages into the range(s) to meet the threshold.]");
+				$"To repair, add at least {config.MinCompressRangeChars - totalChars} more chars: extend the range(s) or combine more messages into one compress call.]");
 			return Result(state, 0, 0, errors, warnings, noop: false);
 		}
 
@@ -204,7 +204,8 @@ public static class FoldApply
 			var summaryTokens = Compaction.ContextTokens.EstimateTextTokens(summary);
 			if (compressedTokens >= ShrinkGateFloor && summaryTokens >= compressedTokens)
 			{
-				summaryErrors.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] summary would not shrink the range (~{summaryTokens} tokens vs ~{compressedTokens} replaced); write a shorter summary or fold a larger range.");
+				summaryErrors.Add($"[{entry.Spec.StartRef}..{entry.Spec.EndRef}] summary would not shrink the range (~{summaryTokens} tokens vs ~{compressedTokens} replaced; needs ≤ ~{Math.Max(1, compressedTokens - 1)} tokens); " +
+					$"to repair, shorten the summary by ~{Math.Max(1, summaryTokens - compressedTokens + 1)} tokens or fold a larger range.");
 			}
 
 			prepared.Add(new Prepared(entry.Spec, entry.Projection, direct, directItems, consumedBlocks, compressedTokens, summary));
@@ -382,12 +383,12 @@ public static class FoldApply
 
 		if (config.MaxSummaryChars > 0 && summary.Length > config.MaxSummaryChars)
 		{
-			errors.Add($"{range} summary too long ({summary.Length} chars, max {config.MaxSummaryChars}).");
+			errors.Add($"{range} summary too long ({summary.Length} chars, max {config.MaxSummaryChars}); to repair, shorten it by at least {summary.Length - config.MaxSummaryChars} chars.");
 		}
 
 		if (config.MinSummaryChars > 0 && single && summary.Length < config.MinSummaryChars)
 		{
-			errors.Add($"{range} summary too short ({summary.Length} chars, min {config.MinSummaryChars}).");
+			errors.Add($"{range} summary too short ({summary.Length} chars, min {config.MinSummaryChars}); to repair, add at least {config.MinSummaryChars - summary.Length} chars.");
 		}
 	}
 
@@ -399,9 +400,15 @@ public static class FoldApply
 			NextRunId = source.NextRunId,
 			TokensCompressed = source.TokensCompressed,
 			CompressionCount = source.CompressionCount,
+			PrefixRewriteTokens = source.PrefixRewriteTokens,
+			LastCacheReadTokens = source.LastCacheReadTokens,
+			LastCacheWriteTokens = source.LastCacheWriteTokens,
 		};
 		clone.Blocks.AddRange(source.Blocks.Select(static block => block.Clone()));
 		clone.PinnedMessageIds.AddRange(source.PinnedMessageIds);
+		clone.HiddenMessageIds.AddRange(source.HiddenMessageIds);
+		clone.Observations.AddRange(source.Observations);
+		clone.NextObservationId = source.NextObservationId;
 		clone.Nudge.BaselineTokens = source.Nudge.BaselineTokens;
 		clone.Nudge.LastNudgeShownTokens = source.Nudge.LastNudgeShownTokens;
 		clone.Nudge.LastPerMessageNudgeTokens = source.Nudge.LastPerMessageNudgeTokens;

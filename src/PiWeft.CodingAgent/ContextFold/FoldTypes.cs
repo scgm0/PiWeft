@@ -163,6 +163,9 @@ public sealed class FoldNudgeState
 	public bool TerminalEscapeFired { get; set; }
 }
 
+/// <summary>一条模型可维护的持久观察，脱离消息折叠后仍注入视图。</summary>
+public sealed record FoldObservation(string Id, string Text, string? Ref);
+
 /// <summary>折叠状态：块账本 + 下一批 id + 累计统计。</summary>
 public sealed class FoldState
 {
@@ -170,6 +173,14 @@ public sealed class FoldState
 
 	/// <summary>被用户或模型钉住的消息条目 id；折叠、CCR 与截断都跳过它们。</summary>
 	public List<string> PinnedMessageIds { get; } = [];
+
+	/// <summary>跨折叠保留的观察与事实。</summary>
+	public List<FoldObservation> Observations { get; } = [];
+
+	public int NextObservationId { get; set; } = 1;
+
+	/// <summary>用户或模型隐藏、不进入请求视图的消息条目 id。</summary>
+	public List<string> HiddenMessageIds { get; } = [];
 
 	public FoldNudgeState Nudge { get; } = new();
 
@@ -180,6 +191,15 @@ public sealed class FoldState
 	public long TokensCompressed { get; set; }
 
 	public int CompressionCount { get; set; }
+
+	/// <summary>历次提交折叠时被重写前缀的估算 token 合计。</summary>
+	public long PrefixRewriteTokens { get; set; }
+
+	/// <summary>最近一次请求的缓存命中读数。</summary>
+	public long LastCacheReadTokens { get; set; }
+
+	/// <summary>最近一次请求的缓存写入读数。</summary>
+	public long LastCacheWriteTokens { get; set; }
 
 	public IEnumerable<FoldBlock> ActiveBlocks => Blocks.Where(static block => block.Active);
 
@@ -330,8 +350,14 @@ public sealed class FoldItem
 	/// <summary>视图被截断前的原消息；只有截断条目带，回取原文时用它。</summary>
 	public Message? OriginalMessage { get; init; }
 
-	/// <summary>CCR 的大工具结果占位符；截断条目不算在内。</summary>
-	public bool IsCcrStored => IsMasked && !MaskedPreserveBlocks;
+	/// <summary>确定性折叠占位符：无模型折叠大工具结果为可回取 stub。</summary>
+	public bool MaskedDeterministic { get; init; }
+
+	/// <summary>CCR 的大工具结果占位符；截断与确定性折叠不算在内。</summary>
+	public bool IsCcrStored => IsMasked && !MaskedPreserveBlocks && !MaskedDeterministic;
+
+	/// <summary>零模型确定性折叠 stub。</summary>
+	public bool IsDeterministicStored => IsMasked && MaskedDeterministic;
 
 	public string? ToolName { get; init; }
 
@@ -355,6 +381,9 @@ public sealed class FoldItem
 	public bool IsTool => Kind == FoldKind.ToolResult;
 
 	public bool IsSynthetic => Kind is FoldKind.Summary or FoldKind.Nudge;
+
+	/// <summary>确定性折叠 stub 副本；只由正文与体积决定，造一次就复用。</summary>
+	internal FoldItem? DeterministicView { get; set; }
 
 	/// <summary>CCR 占位符副本：占位符只由正文与体积决定，同一消息只需造一次。</summary>
 	internal FoldItem? MaskedView { get; set; }
@@ -458,6 +487,12 @@ public sealed record FoldConfig
 	/// <summary>触发占位符的最小工具结果 token 数。</summary>
 	public int CcrMinToolTokens { get; init; } = 4_000;
 
+	/// <summary>是否把已消费的大工具结果换成零模型确定性 stub。</summary>
+	public bool DeterministicFoldEnabled { get; init; }
+
+	/// <summary>零模型确定性 stub 的最小工具结果 token 数。</summary>
+	public int DeterministicFoldMinToolTokens { get; init; } = 2_000;
+
 	/// <summary>占位符里保留的单行预览字符数。</summary>
 	public int CcrMaxHeadChars { get; init; } = 96;
 
@@ -555,7 +590,10 @@ public sealed record FoldStatus(
 	long ViewTokens,
 	int Compressions,
 	int RetiredBlocks = 0,
-	IReadOnlyList<FoldBlock>? Blocks = null);
+	IReadOnlyList<FoldBlock>? Blocks = null,
+	long PrefixRewriteTokens = 0,
+	long LastCacheReadTokens = 0,
+	long LastCacheWriteTokens = 0);
 
 /// <summary>一次 <c>compress</c> 的结果。</summary>
 public sealed record FoldCompressResult(

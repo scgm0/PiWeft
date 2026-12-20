@@ -57,6 +57,11 @@ public static class FoldReport
 			lines.Add($"LAST NUDGE DECISION — {decisionReason}");
 		}
 
+		if (state.PrefixRewriteTokens > 0 || state.LastCacheReadTokens > 0 || state.LastCacheWriteTokens > 0)
+		{
+			lines.Add($"CACHE — last request read {FoldText.FormatK(state.LastCacheReadTokens)}, write {FoldText.FormatK(state.LastCacheWriteTokens)}; fold prefix rewrites {FoldText.FormatK(state.PrefixRewriteTokens)}");
+		}
+
 		lines.Add(string.Empty);
 
 		var tally = Tally(view);
@@ -74,10 +79,31 @@ public static class FoldReport
 			lines.Add($"  {stored} tool result(s) stored behind [acp-stored] placeholders — {FoldCcr.RetrieveToolName}(blockId: \"m00423\") returns one.");
 		}
 
-		if (view.Any(static item => item.IsMasked && !item.IsCcrStored))
+		if (view.Any(static item => item.IsDeterministicStored))
 		{
-			var truncated = view.Count(static item => item.IsMasked && !item.IsCcrStored);
+			var stubbed = view.Count(static item => item.IsDeterministicStored);
+			lines.Add($"  {stubbed} tool result(s) replaced by deterministic [acp-compact] stubs — {FoldCcr.RetrieveToolName}(blockId: \"m00423\") returns the original.");
+		}
+
+		if (view.Any(static item => item.IsMasked && !item.IsCcrStored && !item.IsDeterministicStored))
+		{
+			var truncated = view.Count(static item => item.IsMasked && !item.IsCcrStored && !item.IsDeterministicStored);
 			lines.Add($"  {truncated} message(s) truncated for context space — {FoldCcr.RetrieveToolName}(blockId: \"m00423\") returns the original.");
+		}
+
+		if (state.HiddenMessageIds.Count > 0)
+		{
+			lines.Add($"HIDDEN — {state.HiddenMessageIds.Count} message(s) omitted from the view; search_context still finds them, acp_unhide restores one.");
+		}
+
+		if (state.Observations.Count > 0)
+		{
+			lines.Add($"OBSERVATIONS — {state.Observations.Count} durable fact(s), injected into every view; acp_unobserve removes one");
+			foreach (var observation in state.Observations.Take(Math.Max(1, limit)))
+			{
+				var source = observation.Ref is { Length: > 0 } observationRef ? $" ({observationRef})" : string.Empty;
+				lines.Add($"  [{observation.Id}] {observation.Text}{source}");
+			}
 		}
 
 		var blocks = state.ActiveBlocks.OrderBy(static block => NumericPart(block.BlockId)).ToList();

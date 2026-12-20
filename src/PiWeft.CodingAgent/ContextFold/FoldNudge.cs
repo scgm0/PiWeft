@@ -240,7 +240,7 @@ public static class FoldNudge
 		{
 			var terminalUsage = config.ModelContextLimit > 0 ? tokenCount / (double)config.ModelContextLimit : 0;
 			return "⚠️ CONTEXT FLOOR — usage " + Math.Round(terminalUsage * 100) +
-				"% with no compressible range above the benefit floor. Compression cannot reduce this context below the limit; start a new session or use native compaction. Do not keep calling compress on the same content.";
+				"% with no compressible range above the benefit floor. Compression cannot reduce this context below the limit; start a new session, call acp_handoff for a structured handoff, or use native compaction. Do not keep calling compress on the same content.";
 		}
 
 		var breakdown = Breakdown(view, nudge.GrowthSinceReference);

@@ -153,6 +153,89 @@ public sealed class SessionStatisticsPanelTests
 	}
 
 	[Fact]
+	public void FoldDecisionAndCacheRowsAppearOnlyInDetails()
+	{
+		var block = new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = "parser",
+			Summary = "summary text",
+			Active = true,
+			StartRef = "m00001",
+			EndRef = "m00010",
+			CompressedTokens = 5_000,
+		};
+		block.EffectiveMessageIds.AddRange(["m00001", "m00010"]);
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(1, 1, 5_000, 12_000, 4_000, 1, Blocks: [block], PrefixRewriteTokens: 8_000, LastCacheReadTokens: 3_000, LastCacheWriteTokens: 500),
+			FoldAvailable = true,
+			FoldDecisionReason = "growth 900 >= floor 500",
+		};
+
+		var rows = display.Rows();
+		var decision = rows.Single(row => row.Label == Strings.StatisticsFoldDecision);
+		Assert.Equal("growth 900 >= floor 500", decision.Value);
+		var cache = rows.Single(row => row.Label == Strings.StatisticsFoldCache);
+		Assert.Equal("重写 8K · 读 3K / 写 500", cache.Value);
+		Assert.DoesNotContain(display.OverviewRows(), row => row.Label == Strings.StatisticsFoldDecision);
+		Assert.DoesNotContain(display.OverviewRows(), row => row.Label == Strings.StatisticsFoldCache);
+	}
+
+	[Fact]
+	public void FoldBlockRowsExposeRetireAndRestoreActions()
+	{
+		var retired = string.Empty;
+		var restored = string.Empty;
+		using var panel = new SessionStatisticsPanel(
+			static () => { },
+			decompressBlock: _ => { },
+			retireBlock: id => retired = id,
+			restoreBlock: id => restored = id);
+		var active = new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = "active",
+			Summary = "summary",
+			Active = true,
+			StartRef = "m00001",
+			EndRef = "m00010",
+			CompressedTokens = 1_000,
+		};
+		active.EffectiveMessageIds.AddRange(["m00001", "m00010"]);
+		var retiredBlock = new FoldBlock
+		{
+			BlockId = "b2",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Topic = "retired",
+			Summary = "summary",
+			Active = true,
+			Retired = true,
+			StartRef = "m00011",
+			EndRef = "m00020",
+			CompressedTokens = 1_000,
+		};
+		retiredBlock.EffectiveMessageIds.AddRange(["m00011", "m00020"]);
+		var display = new SessionStatisticsDisplay(new SessionStatistics(), 4_000, 200_000, 3)
+		{
+			Fold = new FoldStatus(2, 2, 2_000, 12_000, 4_000, 2, RetiredBlocks: 1, Blocks: [active, retiredBlock]),
+		};
+
+		panel.ShowDetails();
+		panel.Update(display, false);
+		Assert.Equal(4, panel.BlockActions.Count);
+		ImagePreviewTests.Click(panel.BlockActions[0]);
+		Assert.Equal("b1", retired);
+		ImagePreviewTests.Click(panel.BlockActions[2]);
+		Assert.Equal("b2", restored);
+	}
+
+	[Fact]
 	public void FoldDetailsMakesTheHundredBlockCapExplicit()
 	{
 		var blocks = Enumerable.Range(1, 101).Select(index => new FoldBlock
