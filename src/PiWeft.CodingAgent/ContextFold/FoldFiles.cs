@@ -11,27 +11,11 @@ internal static class FoldFiles
 	/// <summary>解析下级块或摘要里的文件清单行，返回 <c>- read: path</c> / <c>- modified: path</c> 原行。</summary>
 	public static IReadOnlyList<string> Parse(string summary)
 	{
-		var lines = summary.Split('\n');
-		var start = Array.FindIndex(lines, static line => string.Equals(line.Trim(), Marker, StringComparison.Ordinal));
-		if (start < 0)
+		var bodies = FoldSections.BulletBodies(summary, Marker);
+		var result = new List<string>(bodies.Count);
+		foreach (var body in bodies)
 		{
-			return [];
-		}
-
-		var result = new List<string>();
-		for (var index = start + 1; index < lines.Length; index++)
-		{
-			var line = lines[index];
-			if (!line.StartsWith("- ", StringComparison.Ordinal))
-			{
-				break;
-			}
-
-			var body = line[2..].Trim();
-			if (body.Length > 0)
-			{
-				result.Add(line.Trim());
-			}
+			result.Add("- " + body);
 		}
 
 		return result;
@@ -86,21 +70,5 @@ internal static class FoldFiles
 	}
 
 	/// <summary>去掉摘要里的文件清单段。</summary>
-	public static string Strip(string summary)
-	{
-		var lines = summary.Split('\n');
-		var start = Array.FindIndex(lines, static line => string.Equals(line.Trim(), Marker, StringComparison.Ordinal));
-		if (start < 0)
-		{
-			return summary;
-		}
-
-		var end = start + 1;
-		while (end < lines.Length && lines[end].StartsWith("- ", StringComparison.Ordinal))
-		{
-			end++;
-		}
-
-		return string.Join("\n", lines[..start].Concat(lines[end..])).TrimEnd();
-	}
+	public static string Strip(string summary) => FoldSections.Strip(summary, Marker);
 }

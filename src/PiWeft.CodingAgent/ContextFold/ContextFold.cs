@@ -49,6 +49,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 	internal long SnapshotBuilds;
 	private FoldTurn? _lastTurn;
 	private IReadOnlyList<FoldItem>? _lastRawItems;
+	private long _lastRawItemsRevision = -1;
 	private FoldBlock[]? _statusBlocks;
 	private FoldState? _statusBlocksState;
 	private int _stateBranchCount;
@@ -158,6 +159,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		_lastDecisionReason = string.Empty;
 		_lastFoldFailure = string.Empty;
 		_lastRawItems = null;
+		_lastRawItemsRevision = -1;
 	}
 
 	private void EnsureRefs(SessionManager manager)
@@ -216,19 +218,9 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var covered = _state.CoveredMessageIds();
 
 			var recommendation = FoldRanges.Build(items, _state, current, covered);
-			var rawPure = FoldItems.SumTokens(items);
-			var warnings = new List<string>();
-			var view = FoldPrune.BuildView(items, _state, current, warnings, covered, recommendation.ZoneRefs);
-			var viewPure = FoldItems.SumTokens(view);
-			var delta = MeasureUsageDelta(manager, view, viewPure, current) ?? 0;
-			var rawTokens = Math.Max(0, rawPure + delta);
-			var viewTokens = Math.Max(0, viewPure + delta);
-			if (FoldActions.ShouldTruncate(current, viewTokens))
-			{
-				view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation));
-				viewPure = FoldItems.SumTokens(view);
-				viewTokens = Math.Max(0, viewPure + delta);
-			}
+			var built = BuildViewCore(manager, _state, current, items, covered, recommendation);
+			var view = built.View;
+			var viewTokens = built.ViewTokens;
 
 			var nudgeMark = CaptureNudgeMark(_state.Nudge);
 			var nudge = FoldNudge.Decide(_state, current, view, recommendation, viewTokens);
@@ -249,12 +241,13 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 				_lastFoldFailure = string.Empty;
 			}
 
-			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
+			turn = new FoldTurn(_state, recommendation, nudge, items, view, built.RawTokens, viewTokens);
 			// 修订号只读一次：两次读取之间若又追加了条目，这一轮的数值就配上了更新的修订号，
 			// 界面会拿旧快照当新的。
 			var revision = manager.Revision;
 			_lastTurn = turn;
 			_lastTurnRevision = revision;
+			_lastRawItemsRevision = revision;
 			_status = StatusOf(_state, turn.RawTokens, turn.ViewTokens);
 			_statusInitialized = true;
 			_statusRevision = revision;
@@ -289,7 +282,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			return messages;
 		}
 
-		FoldTurn turn;
+		IReadOnlyList<FoldItem> view;
 		lock (_gate)
 		{
 			EnsureState(manager);
@@ -300,37 +293,11 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			var items = ItemsFor(manager, messages, entryIds);
 			SyncBlocks(_state, items);
 			var covered = _state.CoveredMessageIds();
-			// 保温只渲染视图：候选区间是 nudge/status 的输入，这里不需要。
-			var recommendation = new FoldRecommendation
-			{
-				Compressible = [],
-				Protected = [],
-				ZoneRefs = [],
-				ProtectedIds = [],
-			};
-			var nudge = new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
-			var warnings = new List<string>();
-			// 保温不需要推荐，但保护区必须真算：空集合会把最近区的大输出也换掉。
-			var zoneRefs = FoldProtect.ComputeProtectedRefs(items, _state, current, covered);
-			var view = FoldPrune.BuildView(items, _state, current, warnings, covered, zoneRefs);
-			var rawPure = FoldItems.SumTokens(items);
-			var viewPure = FoldItems.SumTokens(view);
-			var delta = MeasureUsageDelta(manager, view, viewPure, current) ?? 0;
-			var rawTokens = Math.Max(0, rawPure + delta);
-			var viewTokens = Math.Max(0, viewPure + delta);
-			if (FoldActions.ShouldTruncate(current, viewTokens))
-			{
-				// 保温只急用保护区：真到截断线时再算推荐表拿硬保护工具，避免每轮付两次扫描。
-				var emergencyProtection = TruncateProtection(FoldRanges.Build(items, _state, current, covered));
-				view = FoldActions.Truncate(view, current, viewTokens, emergencyProtection);
-				viewPure = FoldItems.SumTokens(view);
-				viewTokens = Math.Max(0, viewPure + delta);
-			}
-
-			turn = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
+			// 保温不需要推荐；真到截断线时公共构建函数再算推荐表拿硬保护工具。
+			view = BuildViewCore(manager, _state, current, items, covered, recommendation: null).View;
 		}
 
-		return RenderItems(turn.View, extraCapacity: 0);
+		return RenderItems(view, extraCapacity: 0);
 	}
 
 	private static List<Message> RenderItems(IReadOnlyList<FoldItem> view, int extraCapacity)
@@ -394,6 +361,22 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 				_status = StatusOf(state, last.RawTokens, last.ViewTokens);
 				_statusInitialized = true;
 				_statusRevision = manager.Revision;
+				return _status;
+			}
+
+			EnsureState(manager);
+			// 提交折叠状态只改视图，原始投影条目没变；桌面提交后的统计刷新复用这份条目重算视图，
+			// 不重建投影与完整推荐表。
+			if (_lastRawItems is { } rawItems && _lastRawItemsRevision == manager.Revision && _state is { } cached)
+			{
+				SyncBlocks(cached, rawItems);
+				var current = config();
+				var covered = cached.CoveredMessageIds();
+				var built = BuildViewCore(manager, cached, current, rawItems, covered, recommendation: null);
+				var revision = manager.Revision;
+				_status = StatusOf(cached, built.RawTokens, built.ViewTokens);
+				_statusInitialized = true;
+				_statusRevision = revision;
 				return _status;
 			}
 
@@ -478,26 +461,48 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		SyncBlocks(_state, items);
 		var covered = _state.CoveredMessageIds();
 		var recommendation = FoldRanges.Build(items, _state, current, covered);
-		var rawPure = FoldItems.SumTokens(items);
+		var built = BuildViewCore(manager, _state, current, items, covered, recommendation);
+		var snapshot = new FoldTurn(_state, recommendation, EmptyNudge, items, built.View, built.RawTokens, built.ViewTokens);
+		var revision = manager.Revision;
+		_lastRawItemsRevision = revision;
+		_status = StatusOf(_state, built.RawTokens, built.ViewTokens);
+		_statusInitialized = true;
+		_statusRevision = revision;
+		return snapshot;
+	}
+
+	private static readonly FoldNudgeDecision EmptyNudge = new(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
+
+	private readonly record struct FoldViewResult(IReadOnlyList<FoldItem> View, long RawTokens, long ViewTokens);
+
+	// 请求、保温、快照与提交后的统计刷新共用同一套保护区/截断/usage 校正，避免算出差值。
+	private FoldViewResult BuildViewCore(
+		SessionManager manager,
+		FoldState state,
+		FoldConfig current,
+		IReadOnlyList<FoldItem> items,
+		IReadOnlySet<string> covered,
+		FoldRecommendation? recommendation)
+	{
 		var warnings = new List<string>();
-		var view = FoldPrune.BuildView(items, _state, current, warnings, covered, recommendation.ZoneRefs);
+		// 没有推荐表时保护区仍必须真算：空集合会把最近区的大输出也换掉。
+		var zoneRefs = recommendation is not null
+			? recommendation.ZoneRefs
+			: FoldProtect.ComputeProtectedRefs(items, state, current, covered);
+		var view = FoldPrune.BuildView(items, state, current, warnings, covered, zoneRefs);
+		var rawPure = FoldItems.SumTokens(items);
 		var viewPure = FoldItems.SumTokens(view);
 		var delta = MeasureUsageDelta(manager, view, viewPure, current) ?? 0;
 		var rawTokens = Math.Max(0, rawPure + delta);
 		var viewTokens = Math.Max(0, viewPure + delta);
 		if (FoldActions.ShouldTruncate(current, viewTokens))
 		{
-			view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation));
+			view = FoldActions.Truncate(view, current, viewTokens, TruncateProtection(recommendation ?? FoldRanges.Build(items, state, current, covered)));
 			viewPure = FoldItems.SumTokens(view);
 			viewTokens = Math.Max(0, viewPure + delta);
 		}
 
-		var nudge = new FoldNudgeDecision(false, null, string.Empty, [], [], [], 0, 0, 0, 0, 0);
-		var snapshot = new FoldTurn(_state, recommendation, nudge, items, view, rawTokens, viewTokens);
-		_status = StatusOf(_state, rawTokens, snapshot.ViewTokens);
-		_statusInitialized = true;
-		_statusRevision = manager.Revision;
-		return snapshot;
+		return new FoldViewResult(view, rawTokens, viewTokens);
 	}
 
 	/// <summary>工具改完状态后落盘并刷新缓存。</summary>
@@ -515,10 +520,12 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			state.PrefixRewriteTokens += previousViewTokens;
 		}
 
+		var rawRevision = manager.Revision;
+		var rawValid = _lastRawItems is not null && _lastRawItemsRevision == rawRevision;
 		var marker = FoldStore.Save(manager, state);
 		lock (_gate)
 		{
-			var lastRawItems = _lastRawItems;
+			var lastRawItems = rawValid ? _lastRawItems : null;
 			_state = state;
 			_cachedSession = manager;
 			var branch = manager.GetBranch();
@@ -535,11 +542,15 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 			{
 				_usageAnchorCutoffIndex = LastRefIndex(lastRawItems);
 				_skipUsageAnchorOnce = false;
+				// 快照条目推进修订号但不改原始投影，缓存的原始条目仍对应当前投影。
+				_lastRawItemsRevision = manager.Revision;
 			}
 			else
 			{
 				_usageAnchorCutoffIndex = 0;
 				_skipUsageAnchorOnce = true;
+				_lastRawItems = null;
+				_lastRawItemsRevision = -1;
 			}
 		}
 	}
@@ -566,6 +577,11 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 					if (_lastTurn is not null)
 					{
 						_lastTurnRevision = revision;
+					}
+
+					if (_lastRawItems is not null)
+					{
+						_lastRawItemsRevision = revision;
 					}
 
 					if (_statusInitialized)

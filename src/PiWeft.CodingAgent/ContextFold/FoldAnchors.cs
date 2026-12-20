@@ -147,23 +147,10 @@ internal static class FoldAnchors
 	/// <summary>解析摘要里的锚点段；没有该段时返回空。</summary>
 	public static IReadOnlyList<(int Index, string Ref, string Text)> Parse(string summary)
 	{
-		var lines = summary.Split('\n');
-		var start = Array.FindIndex(lines, static line => string.Equals(line.Trim(), Marker, StringComparison.Ordinal));
-		if (start < 0)
+		var bodies = FoldSections.BulletBodies(summary, Marker);
+		var quotes = new List<(int, string, string)>(bodies.Count);
+		foreach (var body in bodies)
 		{
-			return [];
-		}
-
-		var quotes = new List<(int, string, string)>();
-		for (var lineIndex = start + 1; lineIndex < lines.Length; lineIndex++)
-		{
-			var line = lines[lineIndex];
-			if (!line.StartsWith("- ", StringComparison.Ordinal))
-			{
-				break;
-			}
-
-			var body = line[2..].Trim();
 			var colon = body.IndexOf(": \"", StringComparison.Ordinal);
 			if (colon <= 0 || !body.EndsWith('"'))
 			{
@@ -185,23 +172,7 @@ internal static class FoldAnchors
 	}
 
 	/// <summary>去掉摘要里的锚点段；追加前先剥，避免层层叠加。</summary>
-	public static string Strip(string summary)
-	{
-		var lines = summary.Split('\n');
-		var start = Array.FindIndex(lines, static line => string.Equals(line.Trim(), Marker, StringComparison.Ordinal));
-		if (start < 0)
-		{
-			return summary;
-		}
-
-		var end = start + 1;
-		while (end < lines.Length && lines[end].StartsWith("- ", StringComparison.Ordinal))
-		{
-			end++;
-		}
-
-		return string.Join("\n", lines[..start].Concat(lines[end..])).TrimEnd();
-	}
+	public static string Strip(string summary) => FoldSections.Strip(summary, Marker);
 
 	/// <summary>引文压成单行并按上限截断，换行与缩进不进摘要。</summary>
 	private static string Normalize(string text)

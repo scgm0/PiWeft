@@ -140,6 +140,15 @@ public sealed class ContextFoldQualityBenchmarkTests : IDisposable
 		var unknownRefs = FoldAudit.UnknownRefs(tier2.Summary, snapshot.Items);
 		Assert.Empty(unknownRefs);
 		Assert.Single(distilled.State.Observations);
-		Assert.True(distilled.State.TokensCompressed > FoldReport.SummaryTokens(tier2) * 5);
+		var summaryTokens = FoldReport.SummaryTokens(tier2);
+		var leafTokens = firstBlock.CompressedTokens + Assert.Single(second.Created).CompressedTokens;
+		Assert.True(summaryTokens < tier2.CompressedTokens,
+			$"distilled summary ~{summaryTokens} tokens must stay below replaced summaries ~{tier2.CompressedTokens}");
+		Assert.True(leafTokens >= summaryTokens * 15,
+			$"distilled summary ~{summaryTokens} tokens vs ~{leafTokens} leaf original tokens; expected at least 15x shrink");
+		Assert.InRange(tier2.Summary.Length, 1, 512);
+		Assert.Equal("- read: src/A.cs", Assert.Single(FoldFiles.Parse(tier2.Summary)));
+		Assert.Equal("Open objectives: Finish context fold benchmark (m00001)", Assert.Single(FoldObjectives.Parse(tier2.Summary)));
+		Assert.Single(FoldAnchors.Parse(tier2.Summary));
 	}
 }

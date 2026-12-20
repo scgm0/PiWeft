@@ -145,21 +145,84 @@ public sealed class ContextFoldOptimizationTests : IDisposable
 	}
 
 	[Fact]
-	public void Commit_DoesNotRebuildSnapshotAndStatusRecomputesOnDemand()
+	public void Commit_StatusReusesRawItemsWithoutSnapshotRebuild()
 	{
 		var session = SessionManager.InMemory(_root);
-		session.AppendMessage(User("opening"));
+		var openingId = session.AppendMessage(User("opening"));
 		var engine = Engine(session, Config());
 		var turn = engine.Snapshot();
 		var before = engine.SnapshotBuilds;
 		Assert.Equal(1, before);
 
 		var observed = FoldActions.Observe(turn.State, turn.Items, "commit should reuse raw items", null);
-		engine.Commit(observed.State!);
+		var state = observed.State!;
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Summary = "folded opening summary",
+			DirectMessageIds = [openingId],
+			EffectiveMessageIds = [openingId],
+			StartRef = "m00001",
+			EndRef = "m00001",
+			CompressedTokens = 100,
+			Active = true,
+		});
+		engine.Commit(state);
 
 		Assert.Equal(before, engine.SnapshotBuilds);
-		_ = engine.Status();
+		var status = engine.Status();
+		Assert.NotNull(status);
+		Assert.Equal(before, engine.SnapshotBuilds);
+		Assert.Equal(0, engine.StatusRecomputes);
+		Assert.Equal(1, status.ActiveBlocks);
+
+		var fresh = engine.Snapshot();
 		Assert.Equal(before + 1, engine.SnapshotBuilds);
+		Assert.Equal(fresh.RawTokens, status.RawTokens);
+		Assert.Equal(fresh.ViewTokens, status.ViewTokens);
+
+		// 新消息进来后缓存的原始条目失效，统计刷新必须回到完整快照。
+		session.AppendMessage(User("next question"));
+		_ = engine.Status();
+		Assert.Equal(before + 2, engine.SnapshotBuilds);
+	}
+
+	[Fact]
+	public void WarmView_MatchesTransformViewWithFoldedBlock()
+	{
+		var session = SessionManager.InMemory(_root);
+		var openingId = session.AppendMessage(User("opening question"));
+		session.AppendMessage(Assistant("first answer"));
+		session.AppendMessage(User("current question"));
+		var engine = Engine(session, Config());
+		var snapshot = engine.Snapshot();
+		var state = snapshot.State;
+		state.Blocks.Add(new FoldBlock
+		{
+			BlockId = "b1",
+			RunId = "r1",
+			Tier = FoldTier.Tier1,
+			Summary = "folded opening summary",
+			DirectMessageIds = [openingId],
+			EffectiveMessageIds = [openingId],
+			StartRef = "m00001",
+			EndRef = "m00001",
+			CompressedTokens = 100,
+			Active = true,
+		});
+		engine.Commit(state);
+
+		var (messages, ids) = Projection(session);
+		var warm = engine.WarmView(messages, ids);
+		var transformed = engine.Transform(messages, ids, out var nudge);
+		Assert.Equal(string.Empty, nudge);
+		Assert.Equal(transformed.Count, warm.Count);
+		for (var index = 0; index < transformed.Count; index++)
+		{
+			Assert.Equal(FoldText.FullText(transformed[index]), FoldText.FullText(warm[index]));
+		}
 	}
 
 	[Fact]

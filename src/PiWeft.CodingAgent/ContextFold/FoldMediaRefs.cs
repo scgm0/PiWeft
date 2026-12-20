@@ -55,45 +55,9 @@ internal static class FoldMediaRefs
 		return refs;
 	}
 
-	public static IReadOnlyList<string> Parse(string summary)
-	{
-		var lines = summary.Split('\n');
-		var index = Array.FindIndex(lines, static line => string.Equals(line.Trim(), Marker, StringComparison.Ordinal));
-		if (index < 0)
-		{
-			return [];
-		}
+	public static IReadOnlyList<string> Parse(string summary) => FoldSections.BulletBodies(summary, Marker);
 
-		var refs = new List<string>();
-		for (var lineIndex = index + 1; lineIndex < lines.Length && lines[lineIndex].StartsWith("- ", StringComparison.Ordinal); lineIndex++)
-		{
-			var reference = lines[lineIndex][2..].Trim();
-			if (reference.Length > 0)
-			{
-				refs.Add(reference);
-			}
-		}
-
-		return refs;
-	}
-
-	private static string Strip(string summary)
-	{
-		var lines = summary.Split('\n');
-		var index = Array.FindIndex(lines, static line => string.Equals(line.Trim(), Marker, StringComparison.Ordinal));
-		if (index < 0)
-		{
-			return summary;
-		}
-
-		var end = index + 1;
-		while (end < lines.Length && lines[end].StartsWith("- ", StringComparison.Ordinal))
-		{
-			end++;
-		}
-
-		return string.Join("\n", lines[..index].Concat(lines[end..]));
-	}
+	private static string Strip(string summary) => FoldSections.Strip(summary, Marker);
 
 	private static bool HasImage(Message? message) => message switch
 	{
