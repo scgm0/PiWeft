@@ -202,9 +202,16 @@ public sealed partial class GitView
 		}
 		else
 		{
-			foreach (var row in GitCommitGraph.Build(_graphCommits))
+			var rows = GitCommitGraph.Build(_graphCommits);
+			var laneWidth = GitCommitGraph.LaneWidth;
+			for (var index = 0; index < rows.Count; index++)
 			{
-				content.Children(BuildCommitRow(row));
+				laneWidth = Math.Max(laneWidth, GitCommitGraph.Width(rows[index]));
+			}
+
+			foreach (var row in rows)
+			{
+				content.Children(BuildCommitRow(row, laneWidth));
 			}
 
 			if (_graphCommits.Count >= _graphPage &&
@@ -225,12 +232,11 @@ public sealed partial class GitView
 		return content;
 	}
 
-	private UIElement BuildCommitRow(GitGraphRow row)
+	private UIElement BuildCommitRow(GitGraphRow row, double laneWidth)
 	{
 		var commit = row.Commit;
 		var expanded = _expandedCommits.Contains(commit.Hash);
 		var current = commit.IsHead;
-		var laneWidth = GitCommitGraph.Width(row);
 		var lanes = new CommitGraphLanes();
 		lanes.SetRow(row, current);
 		lanes.Width(laneWidth).Height(GitCommitGraph.RowHeight);
