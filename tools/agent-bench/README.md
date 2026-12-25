@@ -1,6 +1,6 @@
-# Agent 任务基准
+# 内部任务冒烟基准
 
-小规模任务级评测：每题独立工作区，自动判分，按臂统计正确率、token、费用、步数和墙钟。模型只从环境变量读取，仓库里不保存 provider、模型名或凭据。
+内部冒烟/回归：每题独立工作区，自动判分，按臂统计正确率、token、费用、步数和墙钟。它是第二类内部测试，和 `tests/PiWeft.*` 一起保留；外部主评测见 `tools/terminal-bench/`，本目录不能作为对外能力排名。模型只从环境变量读取，仓库里不保存 provider、模型名或凭据。
 
 ## 运行
 
@@ -61,7 +61,7 @@ python3 tools/agent-bench/run_bench.py --label pilot --jobs 3 --repeat 3
 
 ## 局限
 
-- 题目是自建合成题，共 14 题，以中小任务为主，天花板效应仍明显；不能和 DSH-Bench 等公开榜单跨表比较。
+- 题目是自建合成题，共 14 题，以中小任务为主，天花板效应仍明显；pilot6 五臂都 42/42，不能和 Terminal-Bench、DSH-Bench 等公开榜单跨表比较。
 - 只测 CLI 非交互模式；pi / PiWeft 臂关闭技能、扩展、上下文文件与 MCP，DSH 臂用 headless profile 默认工具面（含 skill、web、job、subagent 等）。日常桌面环境的默认配置不同。
 - DSH 两个臂只跑 headless：它不激活 preset 卡片，`dsh-flash-presets` 臂只额外得到运行时 `flash-presets` 行和 lean v3.5 persona 规则文本，预设作用域内的压缩阈值、计划模式、工具面等仍按 headless 默认执行。DSH 臂关闭了标题生成调用，用 `danger-full-access`，并按 DSH 支持的兼容字段生成模型路由。
 - 费用按模型价表估算，不代表账单；缓存读价在不同供应商上可能不同。
