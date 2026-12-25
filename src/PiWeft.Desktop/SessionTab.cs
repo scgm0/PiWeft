@@ -825,7 +825,7 @@ public sealed partial class SessionTab : IDisposable
 			.Children(_chatViewButton, _branchViewButton);
 
 		_status.FontSize(AppTheme.FontSizeMicro).SubtleText().FontFamily(AppTheme.MonoFont)
-			.TextTrimming(TextTrimming.CharacterEllipsis);
+			.TextWrapping(TextWrapping.NoWrap).TextTrimming(TextTrimming.CharacterEllipsis);
 
 		// 标题行：左状态铭牌（等宽小字），右动作簇，不再是一块独立底色的条。
 		// 会话头行（状态铭牌 + 视图切换/搜索/重试）：空会话时整行隐藏，出现第一条消息后再显示。
@@ -2787,6 +2787,19 @@ public sealed partial class SessionTab : IDisposable
 		_worktreeChip.IsVisible(true);
 	}
 
+	/// <summary>状态铭牌的错误摘要：压成一行并限长。</summary>
+	/// <remarks>
+	/// 供应商失败常回整页 HTML，带几十个换行。TextBlock 遇到显式换行会强制多行，把标题行撑高到
+	/// 盖住时间线，右侧动作簇也被拉成竖排；完整错误仍留在错误卡片里。
+	/// </remarks>
+	private const int StatusErrorLimit = 200;
+
+	private static string StatusErrorSummary(string error)
+	{
+		var flat = string.Join(' ', error.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+		return flat.Length <= StatusErrorLimit ? flat : string.Concat(flat.AsSpan(0, StatusErrorLimit), "…");
+	}
+
 	private void Render(bool force = false)
 	{
 		if (_disposed)
@@ -2843,7 +2856,7 @@ public sealed partial class SessionTab : IDisposable
 			var status = $"{Session.Model.Provider} / {Session.Model.Id} · {Strings.ThinkingShort(Session.ThinkingLevel)}";
 			if (_chat.Error is { Length: > 0 } error)
 			{
-				status = $"{status}  ·  {Strings.RoleError}: {error}";
+				status = $"{status}  ·  {Strings.RoleError}: {StatusErrorSummary(error)}";
 			}
 
 			_status.Text(status).HoverTip(status);
@@ -2941,7 +2954,8 @@ public sealed partial class SessionTab : IDisposable
 		if (_chat.TakeRetryNotice() is { } notice)
 		{
 			if (notice.Success) Toasts.Success(View, Strings.RetrySucceeded(notice.Attempt));
-			else NotifyError(Strings.RetryFailed(notice.Attempt, notice.MaxAttempts, notice.FinalError));
+			else NotifyError(Strings.RetryFailed(notice.Attempt, notice.MaxAttempts,
+				notice.FinalError is { Length: > 0 } reason ? StatusErrorSummary(reason) : notice.FinalError));
 		}
 		if (_statisticsPanel.IsOpen)
 		{
