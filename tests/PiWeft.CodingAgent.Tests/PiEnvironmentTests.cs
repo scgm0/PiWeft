@@ -1,11 +1,13 @@
+using System.Net;
+using PiWeft.Ai;
 using PiWeft.CodingAgent.Models;
 using PiWeft.CodingAgent.Settings;
 using Xunit;
 
 namespace PiWeft.CodingAgent.Tests;
 
-/// <c>--offline</c> / <c>PI_OFFLINE</c> 与 <c>settings.httpProxy</c>。
-/// 两者都要在 HTTP 客户端创建前生效：代理来自 <c>HttpClient.DefaultProxy</c> 首次读取时的环境变量。
+/// <c>--offline</c> / <c>PI_OFFLINE</c> 与 <c>settings.httpProxy</c> / <c>httpProxyBypass</c>。
+/// 代理通过 <see cref="HttpProxyRuntime"/> 更新 <see cref="HttpClient.DefaultProxy"/>，保存后可即时生效。
 [Collection("process-environment")]
 public class PiEnvironmentTests : IDisposable
 {
@@ -13,6 +15,11 @@ public class PiEnvironmentTests : IDisposable
 	private readonly string? _offlineEnv = Environment.GetEnvironmentVariable(PiEnvironment.OfflineVariable);
 	private readonly string? _httpProxy = Environment.GetEnvironmentVariable("HTTP_PROXY");
 	private readonly string? _httpsProxy = Environment.GetEnvironmentVariable("HTTPS_PROXY");
+	private readonly string? _httpProxyLower = Environment.GetEnvironmentVariable("http_proxy");
+	private readonly string? _httpsProxyLower = Environment.GetEnvironmentVariable("https_proxy");
+	private readonly string? _noProxy = Environment.GetEnvironmentVariable("NO_PROXY");
+	private readonly string? _noProxyLower = Environment.GetEnvironmentVariable("no_proxy");
+	private readonly string? _scope = Environment.GetEnvironmentVariable(PiEnvironment.ProxyScopeVariable);
 	private readonly bool _offline = PiEnvironment.Offline;
 
 	public void Dispose()
@@ -20,7 +27,13 @@ public class PiEnvironmentTests : IDisposable
 		Environment.SetEnvironmentVariable(PiEnvironment.OfflineVariable, _offlineEnv);
 		Environment.SetEnvironmentVariable("HTTP_PROXY", _httpProxy);
 		Environment.SetEnvironmentVariable("HTTPS_PROXY", _httpsProxy);
+		Environment.SetEnvironmentVariable("http_proxy", _httpProxyLower);
+		Environment.SetEnvironmentVariable("https_proxy", _httpsProxyLower);
+		Environment.SetEnvironmentVariable("NO_PROXY", _noProxy);
+		Environment.SetEnvironmentVariable("no_proxy", _noProxyLower);
+		Environment.SetEnvironmentVariable(PiEnvironment.ProxyScopeVariable, _scope);
 		PiEnvironment.Offline = _offline;
+		PiEnvironment.ResetHttpProxyForTests();
 
 		if (Directory.Exists(_root))
 		{
@@ -37,6 +50,14 @@ public class PiEnvironmentTests : IDisposable
 	{
 		Directory.CreateDirectory(AgentDir);
 		File.WriteAllText(Path.Combine(AgentDir, "settings.json"), json);
+	}
+
+	private static void ClearProxyEnvironment()
+	{
+		foreach (var name in new[] { "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy", PiEnvironment.ProxyScopeVariable })
+		{
+			Environment.SetEnvironmentVariable(name, null);
+		}
 	}
 
 	[Theory]
@@ -92,13 +113,38 @@ public class PiEnvironmentTests : IDisposable
 	[Fact]
 	public void ApplyHttpProxySetsBothEnvironmentVariables()
 	{
-		Environment.SetEnvironmentVariable("HTTP_PROXY", null);
-		Environment.SetEnvironmentVariable("HTTPS_PROXY", null);
+		ClearProxyEnvironment();
 
-		PiEnvironment.ApplyHttpProxy("  http://proxy.local:8080 ");
+		Assert.Null(PiEnvironment.ApplyHttpProxy("  http://proxy.local:8080 "));
 
 		Assert.Equal("http://proxy.local:8080", Environment.GetEnvironmentVariable("HTTP_PROXY"));
 		Assert.Equal("http://proxy.local:8080", Environment.GetEnvironmentVariable("HTTPS_PROXY"));
+		Assert.Equal("http://proxy.local:8080", Environment.GetEnvironmentVariable("http_proxy"));
+		Assert.Equal("http://proxy.local:8080", Environment.GetEnvironmentVariable("https_proxy"));
+		Assert.Equal(PiEnvironment.ProxyScopeModelOnly, Environment.GetEnvironmentVariable(PiEnvironment.ProxyScopeVariable));
+	}
+
+	[Fact]
+	public void ApplyHttpProxyMergesBypassWithSystemEnvironmentAndLoopback()
+	{
+		ClearProxyEnvironment();
+		Environment.SetEnvironmentVariable("NO_PROXY", "corp.local");
+		Environment.SetEnvironmentVariable("no_proxy", "internal.local");
+
+		PiEnvironment.ApplyHttpProxy("proxy.local:8080", "example.com, .corp.local");
+
+		var bypass = Environment.GetEnvironmentVariable("NO_PROXY");
+		Assert.Equal(bypass, Environment.GetEnvironmentVariable("no_proxy"));
+		Assert.NotNull(bypass);
+		var entries = bypass!.Split(',');
+		Assert.Contains("corp.local", entries);
+		Assert.Contains("internal.local", entries);
+		Assert.Contains("example.com", entries);
+		Assert.Contains(".corp.local", entries);
+		Assert.Contains("localhost", entries);
+		Assert.Contains("127.0.0.1", entries);
+		Assert.Contains("::1", entries);
+		Assert.Contains("[::1]", entries);
 	}
 
 	[Fact]
@@ -114,14 +160,82 @@ public class PiEnvironmentTests : IDisposable
 	}
 
 	[Fact]
+	public void ReplacingAndClearingProxyRestoresOriginalEnvironment()
+	{
+		ClearProxyEnvironment();
+		Environment.SetEnvironmentVariable("NO_PROXY", "corp.local");
+
+		PiEnvironment.ApplyHttpProxy("http://first.local:8080", "example.com");
+		Assert.Equal("http://first.local:8080", Environment.GetEnvironmentVariable("HTTP_PROXY"));
+		Assert.NotNull(HttpProxyRuntime.Current);
+
+		PiEnvironment.ApplyHttpProxy("http://second.local:9090");
+		Assert.Equal("http://second.local:9090", Environment.GetEnvironmentVariable("HTTP_PROXY"));
+		Assert.Equal("http://second.local:9090", Environment.GetEnvironmentVariable("HTTPS_PROXY"));
+		var merged = Environment.GetEnvironmentVariable("NO_PROXY")!;
+		Assert.DoesNotContain("example.com", merged);
+
+		PiEnvironment.ApplyHttpProxy(null);
+		Assert.Null(Environment.GetEnvironmentVariable("HTTP_PROXY"));
+		Assert.Null(Environment.GetEnvironmentVariable("HTTPS_PROXY"));
+		Assert.Null(Environment.GetEnvironmentVariable("http_proxy"));
+		Assert.Null(Environment.GetEnvironmentVariable("https_proxy"));
+		Assert.Equal("corp.local", Environment.GetEnvironmentVariable("NO_PROXY"));
+		Assert.Null(Environment.GetEnvironmentVariable(PiEnvironment.ProxyScopeVariable));
+		Assert.Null(HttpProxyRuntime.Current);
+	}
+
+	[Fact]
+	public void InvalidProxyAddressIsRejectedAndClearsPreviousPolicy()
+	{
+		ClearProxyEnvironment();
+
+		Assert.Null(PiEnvironment.ApplyHttpProxy("http://ok.local:8080"));
+		var warning = PiEnvironment.ApplyHttpProxy("socks5://user:secret@127.0.0.1:1080");
+
+		Assert.NotNull(warning);
+		Assert.DoesNotContain("secret", warning, StringComparison.OrdinalIgnoreCase);
+		Assert.Null(Environment.GetEnvironmentVariable("HTTP_PROXY"));
+		Assert.Null(HttpProxyRuntime.Current);
+
+		var invalid = PiEnvironment.ApplyHttpProxy("http://");
+		Assert.NotNull(invalid);
+		Assert.Null(HttpProxyRuntime.Current);
+	}
+
+	[Fact]
+	public void DefaultProxyPolicyHonorsBypassAndLoopback()
+	{
+		ClearProxyEnvironment();
+		PiEnvironment.ApplyHttpProxy("http://user:pass@proxy.local:8080", "example.com");
+
+		var policy = HttpProxyRuntime.Current;
+		Assert.NotNull(policy);
+		var webProxy = policy!.CreateWebProxy();
+		Assert.Equal(new Uri("http://proxy.local:8080/"), webProxy.GetProxy(new Uri("https://api.openai.com/v1")));
+		Assert.Equal(new Uri("https://api.example.com/"), webProxy.GetProxy(new Uri("https://api.example.com/")));
+		Assert.Equal(new Uri("http://127.0.0.1:9000/"), webProxy.GetProxy(new Uri("http://127.0.0.1:9000/")));
+		Assert.True(webProxy.IsBypassed(new Uri("http://localhost:9000/")));
+		Assert.False(webProxy.IsBypassed(new Uri("https://api.openai.com/")));
+		var credentials = Assert.IsType<NetworkCredential>(webProxy.Credentials);
+		Assert.Equal("user", credentials.UserName);
+		Assert.Equal("pass", credentials.Password);
+	}
+
+	[Fact]
 	public void HttpProxyIsGlobalOnly()
 	{
-		WriteGlobal("""{"httpProxy":"http://global:8080"}""");
+		WriteGlobal("""{"httpProxy":"http://global:8080","httpProxyBypass":"example.com"}""");
 		var projectDir = Path.Combine(Project, ".pi");
 		Directory.CreateDirectory(projectDir);
-		File.WriteAllText(Path.Combine(projectDir, "settings.json"), """{"httpProxy":"http://project:9090"}""");
+		File.WriteAllText(Path.Combine(projectDir, "settings.json"),
+			"""{"httpProxy":"http://project:9090","httpProxyBypass":"evil.test"}""");
 
-		Assert.Equal("http://global:8080", CodingAgentSettings.Load(Project, AgentDir).HttpProxy);
+		var settings = CodingAgentSettings.Load(Project, AgentDir);
+		Assert.Equal("http://global:8080", settings.HttpProxy);
+		Assert.Equal("example.com", settings.HttpProxyBypass);
+		Assert.Equal("http://global:8080", CodingAgentSettings.GlobalHttpProxy(AgentDir));
+		Assert.Equal("example.com", CodingAgentSettings.GlobalHttpProxyBypass(AgentDir));
 	}
 
 	[Fact]
@@ -144,7 +258,7 @@ public class PiEnvironmentTests : IDisposable
 		protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 		{
 			onRequest();
-			return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+			return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
 			{
 				Content = new StringContent("{}"),
 			});

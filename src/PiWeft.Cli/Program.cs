@@ -66,8 +66,13 @@ if (logging is not null && CrashLog.TakeUnnotified() is { } crash)
 if (args.Length == 0 || args[0] is not ("--version" or "-v" or "--help" or "-h"))
 {
 	PiWeft.CodingAgent.PiEnvironment.Configure();
-	PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
-		PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy());
+	var proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
+		PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy(),
+		PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxyBypass());
+	if (proxyWarning is not null)
+	{
+		Console.Error.WriteLine($"pi: {proxyWarning}");
+	}
 }
 
 // 子命令（auth/mcp/package）可能跑网络请求或外部进程：未预期的异常转成

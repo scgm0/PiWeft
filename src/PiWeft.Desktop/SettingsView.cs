@@ -60,6 +60,7 @@ public sealed class SettingsView
 	private readonly StackPanel _navigation = new();
 	private readonly Lazy<ConfigurationView> _configuration;
 	private SecuritySection? _security;
+	private NetworkSection? _network;
 	private SoundSection? _sounds;
 	private readonly Grid _main;
 	private readonly TextBlock _sectionTitle = new();
@@ -617,6 +618,16 @@ public sealed class SettingsView
 				case "resources": _content.Children(ResourcesSection()); break;
 				case "session": _content.Children(SessionSection(snapshot.Session)); break;
 				case "security": _content.Children(SecuritySection(snapshot.AgentDir)); break;
+				case "network":
+					_network ??= new NetworkSection(
+						() => _snapshot().AgentDir,
+						() => _saved(ConfigFile.Settings),
+						Toast);
+					_network.Reload();
+					_content.Children(_network.View);
+					Anchor("network.proxy", _network.ProxyAnchor);
+					Anchor("network.bypass", _network.BypassAnchor);
+					break;
 				case "sounds": _content.Children(SoundSection()); break;
 				case "usage":
 					// 面板跨分区保留：切区间、滚动位置与最近一次扫描都不丢；重进由共享缓存核对文件变化。

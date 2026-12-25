@@ -44,6 +44,8 @@ internal static class SettingsSections
 				["提示音", "声音", "通知", "sound"]),
 			new("security", false, Strings.SettingsSecurity, "shield",
 				["安全门", "安全", "权限", "审批", "security"]),
+			new("network", false, Strings.SettingsNetworkProxy, "globe",
+				["网络", "代理", "网络代理", "proxy", "http proxy", "http_proxy", "https_proxy", "no_proxy", "绕过", "bypass"]),
 			new("shortcuts", false, Strings.SettingsShortcuts, "terminal",
 				["快捷键", "按键", "热键", "shortcut", "keybind"]),
 		]),

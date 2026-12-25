@@ -195,6 +195,10 @@ public sealed record CodingAgentSettings
 	/// 只读全局设置：项目配置能把流量导到任意代理，等于让仓库劫持用户请求。
 	public string? HttpProxy { get; init; }
 
+	/// 本端口扩展键 <c>settings.httpProxyBypass</c>：合并进 <c>NO_PROXY</c> 的绕过列表。
+	/// 与 <see cref="HttpProxy"/> 一样只读全局设置，项目配置不能改。
+	public string? HttpProxyBypass { get; init; }
+
 	public string? ShellPath { get; init; }
 
 	public string? ShellCommandPrefix { get; init; }
@@ -344,6 +348,10 @@ public sealed record CodingAgentSettings
 	/// <see cref="Load"/> 会连带读项目设置与安全门；这里只解析一次全局文件，省掉两次多余读取。
 	public static string? GlobalHttpProxy(string? agentDir = null) =>
 		NormalizeHttpProxy(ReadFile(GlobalPath(agentDir))?.HttpProxy);
+
+	/// 只读**全局**设置里的 <c>httpProxyBypass</c>。绕过列表同样不能由项目层决定。
+	public static string? GlobalHttpProxyBypass(string? agentDir = null) =>
+		NormalizeHttpProxy(ReadFile(GlobalPath(agentDir))?.HttpProxyBypass);
 
 	/// 只读**全局**设置里的 <c>defaultProjectTrust</c>。项目设置不能参与这个决策，
 	/// 否则一个项目可以用自己的 settings.json 把自己标成可信。
@@ -1193,6 +1201,7 @@ public sealed record CodingAgentSettings
 		HttpIdleTimeoutMs = NormalizeIdleTimeout(
 			project?.HttpIdleTimeoutMs ?? global?.HttpIdleTimeoutMs ?? DefaultHttpIdleTimeoutMs),
 		HttpProxy = NormalizeHttpProxy(global?.HttpProxy),
+		HttpProxyBypass = NormalizeHttpProxy(global?.HttpProxyBypass),
 		ShellPath = project?.ShellPath ?? global?.ShellPath,
 		ShellCommandPrefix = project?.ShellCommandPrefix ?? global?.ShellCommandPrefix,
 		SessionDir = project?.SessionDir ?? global?.SessionDir,
@@ -1708,6 +1717,8 @@ public sealed record SettingsFile
 	public int? HttpIdleTimeoutMs { get; init; }
 
 	public string? HttpProxy { get; init; }
+
+	public string? HttpProxyBypass { get; init; }
 
 	public string? ShellPath { get; init; }
 

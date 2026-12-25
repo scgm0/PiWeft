@@ -282,7 +282,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 - `pi update` 在 NativeAOT 构建里提示用发行页更新本体；`pi update --extensions` 更新包并报告 npm 版本或 git commit 变化；`--all` 同时提示本体与更新包。
 - 未知长选项按 `--flag=value` / `--flag value` / 布尔 `--flag` 收集，交给扩展；无人注册报错退出 2。短选项立即报错。
 - `-e/--extension`、`-ne/--no-extensions`、`--theme`、`--skill`、`--prompt-template` 已接线；`--use-theme`、`--tui-mode`、`--autocomplete-max-visible` 只提示一次。
-- `settings.httpProxy` 只读全局并写入 `HTTP_PROXY`/`HTTPS_PROXY`；`PI_SHARE_VIEWER_URL` 覆盖 `/share` 查看器。
+- `settings.httpProxy` 与扩展键 `settings.httpProxyBypass` 只读全局。桌面系统设置「网络代理」可配置、测试、清除并即时生效：代理只接受 `http://`/`https://`（缺协议自动补 `http://`），写入 `HTTP_PROXY`/`HTTPS_PROXY` 及其小写形式并设置 `PIDECK_PI_PROXY_SCOPE=model-only`，agent shell 不继承；绕过列表与系统 `NO_PROXY`/`no_proxy`、回环地址合并，回环与 `*.localhost` 始终直连。`PI_SHARE_VIEWER_URL` 覆盖 `/share` 查看器。
 - 显式超时只覆盖等响应头；`httpIdleTimeoutMs` 兜底响应体/错误体，按读取续期，一个流一个定时器。错误体另限 1 MiB。用户中止 → `aborted`，空闲超时 → `error` 且可重试；`SseParser` 的取消必须转异常，避免把半截流当正常结束。
 - `settings.transport` 目前只影响 Codex responses；写错收敛到 `auto`。OpenCode 会话头覆盖压缩、摘要、缓存预热、探测与 Git 摘要。
 - `/share` 只导出当前分支并在链尾追加 `pi.share`（系统提示 + 工具 schema）；优先 `gh gist create`，回退 `GITHUB_TOKEN`/`GH_TOKEN`；Radius 上传 ndjson。`/share --safe`、`/export --safe` 与 RPC `export_html` 的 `safe` 隐藏思考、工具结果与系统提示，抹掉常见凭据与工作目录；上传用的临时文件在 Unix 上 0600。

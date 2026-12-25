@@ -121,10 +121,16 @@ public static class Program
 			AppLog.Warning(AppLog.For<MainWindow>(), "startup migrations failed", exception);
 		}
 
-		// 离线模式与代理必须在建 HTTP 客户端之前生效（见 PiEnvironment 的说明）。
+		// 离线模式与代理在启动时按全局设置装入；代理策略也支持运行中重新应用。
 		PiWeft.CodingAgent.PiEnvironment.Configure();
-		PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
-			PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy());
+		var proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
+			PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy(),
+			PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxyBypass());
+		if (proxyWarning is not null)
+		{
+			AppLog.For<MainWindow>().ZLogWarning($"network proxy: {proxyWarning}");
+			Console.Error.WriteLine($"PiWeft: {proxyWarning}");
+		}
 
 		// 启动期配置：主题模式、内嵌字体、框架内置文案。三者都必须在创建控件之前就位，
 		// 并且对 --self-check 同样生效，便于自检反映真实启动状态。

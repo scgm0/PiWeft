@@ -111,7 +111,7 @@ public static partial class ShellRunner
 	];
 
 	/// PiDeck 的模型专用代理标记：置位时 agent shell 不继承模型请求的代理变量。
-	private const string ProxyScopeVariable = "PIDECK_PI_PROXY_SCOPE";
+	private const string ProxyScopeVariable = PiEnvironment.ProxyScopeVariable;
 
 	private static readonly string[] ProxyEnvironmentNames =
 	[
@@ -277,7 +277,7 @@ public static partial class ShellRunner
 
 		if (string.Equals(
 			Environment.GetEnvironmentVariable(ProxyScopeVariable),
-			"model-only",
+			PiEnvironment.ProxyScopeModelOnly,
 			StringComparison.Ordinal))
 		{
 			foreach (var name in ProxyEnvironmentNames)

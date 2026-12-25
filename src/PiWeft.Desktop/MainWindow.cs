@@ -3685,6 +3685,19 @@ public sealed partial class MainWindow : Window
 	private void ReloadConfiguration(ConfigFile file)
 	{
 		if (file == ConfigFile.Mcp) { _banner.Text(Strings.ConfigMcpRestart); return; }
+		string? proxyWarning = null;
+		if (file == ConfigFile.Settings)
+		{
+			// 直接编辑 settings.json 或网络设置分区保存后都走这里：代理变化要立刻应用到后续请求。
+			proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
+				PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy(),
+				PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxyBypass());
+			if (proxyWarning is not null)
+			{
+				AppLog.For<MainWindow>().ZLogWarning($"network proxy: {proxyWarning}");
+			}
+		}
+
 		try
 		{
 			var (environment, error) = CliEnvironment.CreateForDesktop(_arguments, _cwd);
@@ -3696,7 +3709,7 @@ public sealed partial class MainWindow : Window
 			// models.json 与 auth.json 都改可用模型集合：已打开的标签页也要换模型源，
 			// 其它配置仍只影响新会话。
 			if (file is ConfigFile.Models or ConfigFile.Auth) UpdateSessionModelSources();
-			_banner.Text(file switch
+			_banner.Text(proxyWarning ?? file switch
 			{
 				ConfigFile.Auth => Strings.AuthModelsRefreshed,
 				ConfigFile.Models => Strings.ModelsRefreshed,

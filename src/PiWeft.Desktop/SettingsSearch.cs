@@ -84,6 +84,12 @@ internal static class SettingsSearch
 		new("agent.tools", "agent", Strings.ConfigToolsTitle, ["工具", "tool", "默认工具"]),
 		new("agent.codemode", "agent", Strings.ConfigCodemodeMode, ["codemode", "脚本", "工具"]),
 		new("agent.subagents", "agent", Strings.ConfigSubagentsTitle, ["子代理", "subagent", "委派"]),
+		new("network.proxy", "network", Strings.SettingsNetworkProxyUrl,
+			["代理", "网络", "proxy", "httpProxy", "HTTP_PROXY", "HTTPS_PROXY", "地址", "url"], "network.proxy"),
+		new("network.bypass", "network", Strings.SettingsNetworkProxyBypass,
+			["绕过", "网络", "proxy", "NO_PROXY", "no_proxy", "bypass", "直连"], "network.bypass"),
+		new("network.test", "network", Strings.SettingsNetworkProxyTest,
+			["代理", "测试", "连接", "proxy", "test"]),
 	];
 
 	/// <summary>搜索设置项；空查询返回空数组，调用方据此切回正常内容。</summary>

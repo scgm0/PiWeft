@@ -11,12 +11,7 @@ internal static class SharedHttpClient
 {
 	public static readonly string UserAgent = "PiWeft/0.1.0";
 
-	public static HttpClient Instance { get; } = new(new SocketsHttpHandler
-	{
-		PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-		AutomaticDecompression = DecompressionMethods.All,
-		ConnectTimeout = TimeSpan.FromSeconds(30),
-	})
+	public static HttpClient Instance { get; } = new(new ProxyRoutingHandler())
 	{
 		Timeout = Timeout.InfiniteTimeSpan,
 	};
