@@ -21,9 +21,12 @@ public static class TextSanitizer
 		return SearchValues.Create(chars);
 	}
 
+	/// <summary>文本里是否含有任何 UTF-16 代理项字符（含成对代理项）。</summary>
+	internal static bool HasSurrogates(ReadOnlySpan<char> value) => value.IndexOfAny(Surrogates) >= 0;
+
 	public static string SanitizeSurrogates(string value)
 	{
-		if (value.AsSpan().IndexOfAny(Surrogates) < 0)
+		if (!HasSurrogates(value))
 		{
 			return value;
 		}

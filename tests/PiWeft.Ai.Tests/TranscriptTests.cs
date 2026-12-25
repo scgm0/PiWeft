@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -35,6 +36,24 @@ public class TranscriptTests
 	}
 
 	[Fact]
+	public void EstimateRequestBytesUsesDeferredUtf8Length()
+	{
+		var text = new string('x', 50_000);
+		var messages = new Message[]
+		{
+			new ToolResultMessage
+			{
+				ToolCallId = "c1",
+				ToolName = "bash",
+				Content = [TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length)],
+			},
+		};
+
+		// 延迟正文按已知 UTF-8 长度估算（含转义与 JSON 引号），不再按 UTF-16 长度乘二高估。
+		Assert.InRange(Transcript.EstimateRequestBytes(messages), 4096 + 50_000, 4096 + 50_000 + 1024);
+	}
+
+	[Fact]
 	public void EstimateRequestBytesStaysSmallWithoutImages()
 	{
 		var messages = new Message[] { new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 } };
@@ -55,6 +74,22 @@ public class TranscriptTests
 
 		// 章节已经拼进 Content，provider 取初始系统文本时不能再追加一遍。
 		Assert.Equal("BASE\n\nRULES", Transcript.GetInitialSystemText(normalized));
+	}
+
+	[Fact]
+	public void NormalizeReusesCachedSystemTextWithoutCopying()
+	{
+		var system = new SystemMessage
+		{
+			Sections = new Dictionary<string, string?> { ["rules"] = "RULES" },
+		};
+		var cached = Transcript.GetText(system);
+
+		var normalized = Transcript.Normalize(new Context { Messages = [system] });
+		var head = Assert.IsType<SystemMessage>(Assert.Single(normalized));
+
+		// 只有一段提示词时直接复用缓存字符串，不再每轮复制几十 KB。
+		Assert.Same(cached, head.Content.Text);
 	}
 
 	[Fact]

@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Json;
@@ -86,6 +89,15 @@ public class DeferredTextTests
 	}
 
 	[Fact]
+	public void InvalidUtf8_FallsBackToString()
+	{
+		var block = TextContent.FromUtf8([0xFF, 0xFE], 2);
+
+		Assert.False(block.IsTextDeferred);
+		Assert.Equal("\uFFFD\uFFFD", block.Text);
+	}
+
+	[Fact]
 	public void DeferredText_EqualsInlineText_AndHashesAlike()
 	{
 		var text = new string('重', Threshold * 2);
@@ -156,6 +168,54 @@ public class DeferredTextTests
 	}
 
 	private static JsonObject ParseBlock(string line) => Assert.IsType<JsonObject>(JsonNode.Parse(line));
+
+	[Fact]
+	public void DeferredText_DetectsNonWhitespaceWithoutDecoding()
+	{
+		var blank = string.Concat(Enumerable.Repeat(" \t\r\n\u3000", 1024));
+		var blankBlock = TextContent.FromUtf8(Encoding.UTF8.GetBytes(blank), blank.Length);
+		Assert.True(blankBlock.IsTextDeferred);
+		Assert.False(blankBlock.HasNonWhitespace());
+
+		var visible = new string(' ', Threshold) + "中";
+		var visibleBlock = TextContent.FromUtf8(Encoding.UTF8.GetBytes(visible), visible.Length);
+		Assert.True(visibleBlock.IsTextDeferred);
+		Assert.True(visibleBlock.HasNonWhitespace());
+
+		Assert.True(new TextContent { Text = " \n中" }.HasNonWhitespace());
+		Assert.False(new TextContent { Text = " \n\t" }.HasNonWhitespace());
+	}
+
+	[Theory]
+	[InlineData("plain ascii")]
+	[InlineData("path /tmp/文件\nline\t\"quoted\" \\ end")]
+	[InlineData("中文全角！©…🚀\n")]
+	public void JsonUtf8TextProperty_DeferredMatchesInline(string value)
+	{
+		var text = value + new string('x', Threshold + 1);
+		var inline = new TextContent { Text = text };
+		var deferred = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		Assert.True(deferred.IsTextDeferred);
+
+		Assert.Equal(SerializeTextProperty(inline), SerializeTextProperty(deferred));
+	}
+
+	private static byte[] SerializeTextProperty(TextContent text)
+	{
+		var buffer = new ArrayBufferWriter<byte>();
+		using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+		{
+			Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		}))
+		{
+			writer.WriteStartObject();
+			JsonUtf8String.WriteTextProperty(writer, "text", text);
+			writer.WriteEndObject();
+			writer.Flush();
+		}
+
+		return buffer.WrittenSpan.ToArray();
+	}
 
 	[Fact]
 	public void StreamingTextMaterializesOnFirstReadAndThenReusesIt()

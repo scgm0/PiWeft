@@ -27,6 +27,30 @@ public class ProviderProbeTests
 	}
 
 	[Fact]
+	public async Task TruncatedResponse_IsReportedAsSuccess()
+	{
+		// 探测只允许 1 个输出 token，响应因长度截断是预期结果，不代表连接失败。
+		static AssistantMessageEventStream Truncated(Model model, IReadOnlyList<Message> messages, StreamOptions options)
+		{
+			var stream = new AssistantMessageEventStream();
+			var blank = ScriptedSessions.Blank(model);
+			var message = blank with
+			{
+				StopReason = StopReason.Length,
+				Usage = new Usage { Input = 5, Output = 0, TotalTokens = 5 },
+			};
+			stream.Push(new StartEvent { Partial = blank });
+			stream.Push(new DoneEvent { Reason = StopReason.Length, Partial = message });
+			return stream;
+		}
+
+		var result = await ProviderProbe.TestAsync(Truncated, ScriptedSessions.Model(), new StreamOptions());
+
+		Assert.True(result.Ok);
+		Assert.Null(result.Error);
+	}
+
+	[Fact]
 	public async Task ProviderError_IsReportedAsFailure()
 	{
 		var script = new ScriptedStreamFn();

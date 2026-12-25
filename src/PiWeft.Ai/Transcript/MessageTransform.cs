@@ -140,7 +140,8 @@ public static class MessageTransform
 
 	private static UserMessage DowngradeUserImages(UserMessage message, Model model)
 	{
-		if (model.SupportsImages || message.Content.IsText || message.Content.Blocks is not { Count: > 0 } blocks)
+		if (model.SupportsImages || message.Content.IsText || message.Content.Blocks is not { Count: > 0 } blocks ||
+			!ContainsImage(blocks))
 		{
 			return message;
 		}
@@ -157,7 +158,7 @@ public static class MessageTransform
 		Dictionary<string, string> toolCallIds)
 	{
 		var result = message;
-		if (!model.SupportsImages)
+		if (!model.SupportsImages && ContainsImage(result.Content))
 		{
 			result = result with { Content = ReplaceImages(result.Content, ToolImagePlaceholder) };
 		}
@@ -189,10 +190,26 @@ public static class MessageTransform
 			}
 
 			replaced.Add(block);
-			previousWasPlaceholder = block is TextContent text && string.Equals(text.Text, placeholder, StringComparison.Ordinal);
+			// 延迟正文动辄几十 KB，长度不同就不可能是占位文本，不必解码整段来比。
+			previousWasPlaceholder = block is TextContent text &&
+				text.TextLength == placeholder.Length &&
+				string.Equals(text.Text, placeholder, StringComparison.Ordinal);
 		}
 
 		return replaced;
+	}
+
+	private static bool ContainsImage(IReadOnlyList<ContentBlock> blocks)
+	{
+		for (var index = 0; index < blocks.Count; index++)
+		{
+			if (blocks[index] is ImageContent)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/// <summary>中止的助手回合重放正文与思考，丢掉没执行完的工具调用；两者都没有时返回 null。</summary>

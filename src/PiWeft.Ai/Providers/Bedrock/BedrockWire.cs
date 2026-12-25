@@ -242,7 +242,7 @@ internal static class BedrockWire
 		message.Content.IsText
 			? !string.IsNullOrWhiteSpace(message.Content.Text)
 			: (message.Content.Blocks ?? []).Any(static b =>
-				b is ImageContent || (b is TextContent t && !string.IsNullOrWhiteSpace(t.Text)));
+				b is ImageContent || (b is TextContent t && t.HasNonWhitespace()));
 
 	/// 写用户消息的内容块。调用方负责开合那条 user 消息：工具结果与用户文本共处一条。
 	private static void WriteUserBlocks(Utf8JsonWriter writer, UserMessage message)
@@ -260,9 +260,9 @@ internal static class BedrockWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WriteEndObject();
 					break;
 				case ImageContent image:
@@ -283,9 +283,9 @@ internal static class BedrockWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WriteEndObject();
 					break;
 
@@ -322,9 +322,9 @@ internal static class BedrockWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WriteEndObject();
 					wroteContent = true;
 					break;

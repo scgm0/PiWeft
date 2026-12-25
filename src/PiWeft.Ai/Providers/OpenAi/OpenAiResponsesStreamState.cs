@@ -445,7 +445,8 @@ internal sealed class OpenAiResponsesStreamState
 		"completed" => (StopReason.Stop, null),
 		"incomplete" => incompleteReason switch
 		{
-			"max_output_tokens" => (StopReason.Length, null),
+			// OpenDesign 等兼容网关把截断写成 chat-completions 的 length，而标准 Responses 是 max_output_tokens。
+			"max_output_tokens" or "length" => (StopReason.Length, null),
 			"content_filter" => (StopReason.Error, "Response incomplete: content_filter"),
 			_ => (StopReason.Error, $"Response incomplete: {incompleteReason ?? "unknown reason"}"),
 		},

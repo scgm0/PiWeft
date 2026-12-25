@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text;
+using PiWeft.Ai.Json;
 using PiWeft.Ai.Utils;
 
 namespace PiWeft.Ai;
@@ -22,21 +23,43 @@ public static class Transcript
 			&& SupportsMidConvoSystem(compatModel.Api)
 			&& ModelCompat.FlagOr(compatModel, "supportsMidConvoSystemMessages", false);
 		var source = model is null ? context.Messages : MessageTransform.Transform(context.Messages, model);
-		var prompt = new StringBuilder();
+		// 只有一段文本时直接复用原字符串：每轮把几十 KB 的 system prompt 再复制一遍不划算。
+		// 需要拼接多段时才落到 StringBuilder。
+		string? promptText = string.IsNullOrEmpty(context.SystemPrompt) ? null : context.SystemPrompt;
+		StringBuilder? promptBuilder = null;
+		void AppendPrompt(string text)
+		{
+			if (text.Length == 0)
+			{
+				return;
+			}
+
+			if (promptBuilder is not null)
+			{
+				promptBuilder.Append("\n\n").Append(text);
+				return;
+			}
+
+			if (promptText is null)
+			{
+				promptText = text;
+				return;
+			}
+
+			promptBuilder = new StringBuilder(promptText);
+			promptBuilder.Append("\n\n").Append(text);
+			promptText = null;
+		}
+
 		// 多数请求没有章节：字典按需建，省掉每次归一化的一份空表。
 		Dictionary<string, string?>? sections = null;
 		IReadOnlyList<Tool>? tools = context.Tools;
-
-		if (!string.IsNullOrEmpty(context.SystemPrompt))
-		{
-			prompt.Append(context.SystemPrompt);
-		}
 
 		// 多留一格：head 要插在最前面，容量不够会整份扩容复制一遍。
 		var rest = new List<Message>(source.Count + 1);
 		// Context.SystemPrompt 就是开头那一份：它非空时，消息里第一条 system 已经算中段，
 		// 否则中段章节会被当成首条折进开头，工具差量也会顶掉冻结的初始全集。
-		var leadingSeen = prompt.Length > 0;
+		var leadingSeen = promptText is not null;
 		IReadOnlyList<Tool>? leadingTools = null;
 		// 折叠路径上中段 system 去不了原位，它们的工具增删得叠进开头。按需建：多数请求只有一条 system。
 		// 容器与 Transcript.GetTools 一致，两处重放出的顺序才对得上。
@@ -72,7 +95,11 @@ public static class Transcript
 						}
 					}
 
-					AppendFoldedSystem(rest, system, prompt, model);
+					if (AddFoldedSystem(rest, system, model) is { } foldedText)
+					{
+						AppendPrompt(foldedText);
+					}
+
 					continue;
 				}
 
@@ -103,16 +130,7 @@ public static class Transcript
 					}
 				}
 
-				var text = GetText(system);
-				if (text.Length > 0)
-				{
-					if (prompt.Length > 0)
-					{
-						prompt.Append("\n\n");
-					}
-
-					prompt.Append(text);
-				}
+				AppendPrompt(GetText(system));
 
 				if (system.Sections is { Count: > 0 } systemSections)
 				{
@@ -144,14 +162,14 @@ public static class Transcript
 			rest.Add(message);
 		}
 
-		if (prompt.Length > 0 || sections is { Count: > 0 } || (tools is { Count: > 0 }))
+		if (promptText is not null || promptBuilder is not null || sections is { Count: > 0 } || (tools is { Count: > 0 }))
 		{
 			// 直接插在 rest 前面，不再复制一份：一万八千条消息的会话上，这一份列表就是 144 KB。
 			rest.Insert(0, new SystemMessage
 			{
 				// 章节已经拼进 Content：这里再留 Sections，provider 取初始系统文本时会再追加一遍，
 				// 同一段提示词发两遍（占 token 也可能让模型看到重复规则）。
-				Content = MessageContent.FromText(prompt.ToString()),
+				Content = MessageContent.FromText(promptBuilder is not null ? promptBuilder.ToString() : promptText ?? string.Empty),
 				// folded 非空说明有声明可重放（可能全删完）；否则用调用方给的当前工具集或首条声明兜底。
 				ToolsAdded = folded is not null
 					? (folded.Count > 0 ? [.. folded.Values] : null)
@@ -163,14 +181,14 @@ public static class Transcript
 		return rest;
 	}
 
-	/// 折叠模型拿不到中段 system：能接受连续 user 的协议把章节发成 <c>system-reminder</c>，
-	/// 开头提示词因此保持不变。只有不知道协议（<paramref name="model"/> 为空）时才拼进开头。
-	private static void AppendFoldedSystem(List<Message> rest, SystemMessage system, StringBuilder prompt, Model? model)
+	/// 折叠模型拿不到中段 system：能接受连续 user 的协议把章节发成 <c>system-reminder</c> 并追加到
+	/// <paramref name="rest"/>，返回 null；只有不知道协议（<paramref name="model"/> 为空）时才把文本返回给开头提示词。
+	private static string? AddFoldedSystem(List<Message> rest, SystemMessage system, Model? model)
 	{
 		var text = RenderFoldedSystemText(system);
 		if (text.Length == 0)
 		{
-			return;
+			return null;
 		}
 
 		if (model is not null && SupportsSystemReminder(model.Api))
@@ -180,15 +198,10 @@ public static class Transcript
 				Content = MessageContent.FromText(RenderSystemReminder(text)),
 				Timestamp = system.Timestamp,
 			});
-			return;
+			return null;
 		}
 
-		if (prompt.Length > 0)
-		{
-			prompt.Append("\n\n");
-		}
-
-		prompt.Append(text);
+		return text;
 	}
 
 	/// 折叠路径上的章节文本：正文之后按序补上撤回说明。
@@ -325,8 +338,8 @@ public static class Transcript
 					{
 						total += block switch
 						{
-							TextContent text => EstimateText(text.Text),
-							ThinkingContent thinking => EstimateText(thinking.Thinking),
+							TextContent text => EstimateTextContent(text),
+							ThinkingContent thinking => EstimateTextLength(thinking.ThinkingLength),
 							ToolCall => 512,
 							_ => 64,
 						};
@@ -377,6 +390,33 @@ public static class Transcript
 	// 宁可高估：扩一次容就要整块拷贝，比多分配几百字节贵得多。
 	private static int EstimateText(string? text) => text is null ? 0 : text.Length * 2 + 16;
 
+	private static int EstimateTextLength(int length) => length * 2 + 16;
+
+	// 延迟正文知道 UTF-8 字节数，按实际转义后长度预估；缓存避免每轮重扫几十 MB。
+	// 48 覆盖每条消息里正文之外的字段名、类型与标点：600 行实测单行约 62 字节，块开销另有 32。
+	private const int DeferredEstimateSlack = 48;
+	private static readonly ConditionalWeakTable<TextContent, StrongBox<int>> DeferredEstimateCache = new();
+
+	private static int EstimateTextContent(TextContent text)
+	{
+		if (text.IsTextDeferred)
+		{
+			if (DeferredEstimateCache.TryGetValue(text, out var cached))
+			{
+				return cached.Value;
+			}
+
+			if (text.TryGetUtf8(out var utf8) && !JsonUtf8String.NeedsStringPath(utf8))
+			{
+				var estimate = JsonUtf8String.DirectEncodedLength(utf8) + DeferredEstimateSlack;
+				DeferredEstimateCache.AddOrUpdate(text, new StrongBox<int>(estimate));
+				return estimate;
+			}
+		}
+
+		return EstimateTextLength(text.TextLength);
+	}
+
 	private static int EstimateBlocks(IReadOnlyList<ContentBlock>? blocks)
 	{
 		if (blocks is not { Count: > 0 })
@@ -390,8 +430,8 @@ public static class Transcript
 			total += block switch
 			{
 				ImageContent image => image.DataLength + 64,
-				TextContent text => EstimateText(text.Text),
-				ThinkingContent thinking => EstimateText(thinking.Thinking),
+				TextContent text => EstimateTextContent(text),
+				ThinkingContent thinking => EstimateTextLength(thinking.ThinkingLength),
 				ToolCall => 512,
 				_ => 64,
 			};

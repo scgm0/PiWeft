@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
@@ -32,6 +33,11 @@ public static class CodingMessages
 
 		</summary>
 		""";
+
+	// 会话投影每轮都会复用同一批 TextContent 实例：通过预检的块只需验一次。
+	// 大工具结果是延迟 UTF-8，重复解码会让每轮多出等量的临时字符串分配。
+	private static readonly ConditionalWeakTable<TextContent, object> SanitizedText = new();
+	private static readonly object SanitizedMarker = new();
 
 	public static bool IsConvertibleRole(string role) =>
 		role is "bashExecution" or "custom" or "branchSummary" or "compactionSummary";
@@ -184,9 +190,16 @@ public static class CodingMessages
 				continue;
 			}
 
-			var clean = ShellTextSanitizer.Sanitize(text.Text);
-			if (Same(clean, text.Text))
+			if (IsSanitized(text))
 			{
+				continue;
+			}
+
+			var value = text.Text;
+			var clean = ShellTextSanitizer.Sanitize(value);
+			if (Same(clean, value))
+			{
+				MarkSanitized(text);
 				continue;
 			}
 
@@ -195,6 +208,36 @@ public static class CodingMessages
 		}
 
 		return copy ?? blocks;
+	}
+
+	private static bool IsSanitized(TextContent text)
+	{
+		// 流式块共享可变 StringBuilder，内容还会增长，不能当作已验证安全。
+		if (text.IsStreaming)
+		{
+			return false;
+		}
+
+		if (SanitizedText.TryGetValue(text, out _))
+		{
+			return true;
+		}
+
+		if (text.TryGetUtf8(out var utf8) && !ShellTextSanitizer.MayNeedSanitize(utf8))
+		{
+			MarkSanitized(text);
+			return true;
+		}
+
+		return false;
+	}
+
+	private static void MarkSanitized(TextContent text)
+	{
+		if (!text.IsStreaming)
+		{
+			SanitizedText.AddOrUpdate(text, SanitizedMarker);
+		}
 	}
 
 	private static bool Same(string left, string right) =>

@@ -56,6 +56,17 @@ public sealed class ShellTextSanitizerTests
 	}
 
 	[Fact]
+	public void MayNeedSanitizeSkipsSafeUtf8ButCatchesControlsAndCsi()
+	{
+		Assert.False(ShellTextSanitizer.MayNeedSanitize("普通文本 /tmp/文件 ©！\t\r\n"u8));
+		Assert.False(ShellTextSanitizer.MayNeedSanitize("全角！版权所有 ©"u8));
+		Assert.True(ShellTextSanitizer.MayNeedSanitize("\u001b[31mred"u8));
+		Assert.True(ShellTextSanitizer.MayNeedSanitize("a\u009bb"u8));
+		Assert.True(ShellTextSanitizer.MayNeedSanitize("\uFFF9x"u8));
+		Assert.True(ShellTextSanitizer.MayNeedSanitize("a\u001ab"u8));
+	}
+
+	[Fact]
 	public void PlainTextIsReturnedUnchanged()
 	{
 		var (complete, pending) = ShellTextSanitizer.SplitIncompleteAnsiSuffix("plain text");

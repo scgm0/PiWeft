@@ -1,5 +1,6 @@
 using System.Text;
 using PiWeft.Ai;
+using PiWeft.Ai.Utils;
 
 namespace PiWeft.CodingAgent.ContextFold;
 
@@ -48,6 +49,12 @@ public static class FoldText
 	/// <summary>去掉孤立的 UTF-16 代理项：序列化到 JSON 时会让整条请求被上游拒绝。</summary>
 	public static string ScrubLoneSurrogates(string text)
 	{
+		// 常见文本没有代理项：向量化预检直接返回，省掉逐字符扫描。
+		if (!TextSanitizer.HasSurrogates(text))
+		{
+			return text;
+		}
+
 		StringBuilder? builder = null;
 		for (var index = 0; index < text.Length; index++)
 		{

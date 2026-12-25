@@ -104,6 +104,13 @@ public static partial class DsmlMarkup
 				continue;
 			}
 
+			// 延迟正文里没有 '<' 就不可能含标记；不为一次预检把整段 UTF-8 解成字符串。
+			if (text.TryGetUtf8(out var utf8) && utf8.IndexOf((byte)'<') < 0)
+			{
+				cleaned?.Add(block);
+				continue;
+			}
+
 			var value = text.Text;
 			var stripped = Strip(value);
 			if (ReferenceEquals(stripped, value))

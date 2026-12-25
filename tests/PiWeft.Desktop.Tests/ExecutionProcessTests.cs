@@ -497,6 +497,28 @@ public sealed class ExecutionProcessTests
 	}
 
 	[Fact]
+	public void RestoreExpandingRunDoesNotModifyControlsWhileEnumerating()
+	{
+		using var focus = new TextFocusScrollGuard(new ScrollViewer());
+		var process = new ChatEntry
+		{
+			Role = ChatRole.Process,
+			Text = string.Empty,
+			EntryId = "process/restore",
+			IsStreaming = false,
+			ProcessEntries = [Tool("call", "output")],
+		};
+		var view = new ExecutionProcessView(process, entry => new ToolMessageView(entry, focus).View, focus);
+
+		// 展开 "run" 会触发 Build 并往 _controls 里加组控件；旧实现边枚举边改会抛出
+		// InvalidOperationException。恢复缓存状态先处理 "run"，再遍历其余控件。
+		view.Restore(new Dictionary<string, bool> { ["run"] = true });
+
+		Assert.True(Find<Expander>(view.View).First().IsExpanded);
+		UiLifetime.Release(view.View);
+	}
+
+	[Fact]
 	public void UpdatingTheStreamingRunKeepsExpandedToolContentAndManualCollapse()
 	{
 		using var focus = new TextFocusScrollGuard(new ScrollViewer());

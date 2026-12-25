@@ -37,6 +37,8 @@ internal sealed class ExecutionProcessView
 	private readonly Dictionary<string, bool[]> _stepStates = [with(StringComparer.Ordinal)];
 	// 收起/删除路径上收集待移除键的复用缓冲：这些路径会一次处理整组步骤，不能每次用 LINQ 分配临时数组。
 	private readonly List<string> _keyScratch = [];
+	// Restore 期间控件展开会触发 Build/Destroy 并增删 _controls，用独立缓冲保存键快照。
+	private readonly List<string> _restoreKeys = [with(capacity: 4)];
 	// 遍历展开器用的复用缓冲：步骤行绑定与吸顶挂载在流式期反复走到这里。
 	private readonly List<Expander> _expanderScratch = [];
 	private readonly List<Element> _expanderTreeScratch = [];
@@ -222,9 +224,25 @@ internal sealed class ExecutionProcessView
 			{
 				if (key.StartsWith(StepStatePrefix, StringComparison.Ordinal)) RestoreStepState(key, expanded);
 			}
-			// 事件回调只改 _states/_stepStates，不增删 _controls，可以直接遍历。
-			foreach (var (key, control) in _controls)
-				if (_states.TryGetValue(key, out var expanded)) control.IsExpanded = expanded;
+			// 展开 "run" 或组体会触发 Build/BuildBody，增删 _controls；先单独恢复 "run"，
+			// 其余控件按恢复前的键快照写回，新建的控件在 Track 时已经读过 _states。
+			if (_controls.TryGetValue("run", out var run) && _states.TryGetValue("run", out var runExpanded))
+				SetExpandedWithoutFollowing(run, runExpanded);
+			_restoreKeys.Clear();
+			foreach (var key in _controls.Keys)
+			{
+				if (key != "run") _restoreKeys.Add(key);
+			}
+			try
+			{
+				for (var index = 0; index < _restoreKeys.Count; index++)
+				{
+					var key = _restoreKeys[index];
+					if (_controls.TryGetValue(key, out var control) && _states.TryGetValue(key, out var expanded))
+						SetExpandedWithoutFollowing(control, expanded);
+				}
+			}
+			finally { _restoreKeys.Clear(); }
 			// 从缓存恢复展开状态不是用户本次的阅读动作：先保持原位置，等读者滚到底
 			// 或显式展开再重新锁底，避免重开组体时被拽到末尾。
 			foreach (var viewport in BodyViewports())

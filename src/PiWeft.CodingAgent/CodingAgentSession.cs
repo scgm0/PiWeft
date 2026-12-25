@@ -1685,7 +1685,9 @@ public sealed partial class CodingAgentSession : IDisposable
 			}
 
 			replaced.Add(block);
+			// 延迟正文很长，长度不同不可能是括注，不必为比较解码整段。
 			previousWasNote = block is TextContent text &&
+				text.TextLength == note.Length &&
 				string.Equals(text.Text, note, StringComparison.Ordinal);
 		}
 

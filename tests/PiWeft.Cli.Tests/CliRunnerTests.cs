@@ -48,6 +48,20 @@ public class AgentEventWriterTests
 	}
 
 	[Fact]
+	public void LargeEventDoesNotCorruptTheReusedWriterBuffer()
+	{
+		var large = AgentEventWriter.Write(new AgentEndEvent
+		{
+			Messages = [Assistant(new TextContent { Text = new string('x', 128 * 1024) })],
+		});
+		Assert.Contains("agent_end", large);
+
+		// 大事件超过保留上限后会换小缓冲并 Reset writer；下一条事件必须照常写出。
+		var small = JsonNode.Parse(AgentEventWriter.Write(new AgentStartEvent()))!;
+		Assert.Equal("agent_start", small["type"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void AgentTurnAndMessageEventsMatchPiWireShape()
 	{
 		Assert.Equal("agent_start", JsonNode.Parse(AgentEventWriter.Write(new AgentStartEvent()))!["type"]!.GetValue<string>());

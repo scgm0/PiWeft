@@ -326,7 +326,7 @@ internal static class OpenAiCompletionsWire
 		}
 
 		var blocks = message.Content.Blocks ?? [];
-		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && !string.IsNullOrWhiteSpace(t.Text))))
+		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && t.HasNonWhitespace())))
 		{
 			return;
 		}
@@ -336,7 +336,7 @@ internal static class OpenAiCompletionsWire
 		{
 			for (var index = 0; index < blocks.Count; index++)
 			{
-				if (blocks[index] is TextContent text && !string.IsNullOrWhiteSpace(text.Text))
+				if (blocks[index] is TextContent text && text.HasNonWhitespace())
 				{
 					lastText = index;
 				}
@@ -351,10 +351,10 @@ internal static class OpenAiCompletionsWire
 			var block = blocks[index];
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
 					writer.WriteString("type", "text");
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					if (index == lastText)
 					{
 						WriteAnthropicCacheControl(writer, cache);
@@ -384,22 +384,44 @@ internal static class OpenAiCompletionsWire
 		Model? model,
 		StreamOptions? cache = null)
 	{
-		var text = string.Concat(message.Content
-			.OfType<TextContent>()
-			.Where(static t => !string.IsNullOrWhiteSpace(t.Text))
-			.Select(static t => t.Text));
+		TextContent? onlyText = null;
+		var visibleTextCount = 0;
+		foreach (var block in message.Content)
+		{
+			if (block is TextContent text && text.HasNonWhitespace())
+			{
+				visibleTextCount++;
+				if (visibleTextCount == 1)
+				{
+					onlyText = text;
+				}
+			}
+		}
 
 		var calls = message.Content.OfType<ToolCall>().ToList();
-		if (text.Length == 0 && calls.Count == 0)
+		if (visibleTextCount == 0 && calls.Count == 0)
 		{
 			return;
 		}
 
 		writer.WriteStartObject();
 		writer.WriteString("role", "assistant");
-		if (text.Length > 0)
+		if (onlyText is not null)
 		{
-			WriteTextContent(writer, text, cache);
+			if (visibleTextCount == 1)
+			{
+				WriteTextContent(writer, onlyText, cache);
+			}
+			else
+			{
+				WriteTextContent(
+					writer,
+					string.Concat(message.Content
+						.OfType<TextContent>()
+						.Where(static t => t.HasNonWhitespace())
+						.Select(static t => t.Text)),
+					cache);
+			}
 		}
 		else if (model is not null && ModelCompat.FlagOr(model, "requiresNonNullAssistantContent", false))
 		{
@@ -479,13 +501,26 @@ internal static class OpenAiCompletionsWire
 		Model? model = null,
 		StreamOptions? cache = null)
 	{
-		var text = string.Join(
-			"\n",
-			message.Content.OfType<TextContent>().Select(static t => t.Text));
-		var hasImages = message.Content.Any(static b => b is ImageContent);
-		if (string.IsNullOrWhiteSpace(text))
+		TextContent? onlyText = null;
+		var textCount = 0;
+		var hasVisibleText = false;
+		var hasImages = false;
+		foreach (var block in message.Content)
 		{
-			text = hasImages ? "(see attached image)" : "(no tool output)";
+			if (block is TextContent text)
+			{
+				textCount++;
+				if (textCount == 1)
+				{
+					onlyText = text;
+				}
+
+				hasVisibleText |= text.HasNonWhitespace();
+			}
+			else if (block is ImageContent)
+			{
+				hasImages = true;
+			}
 		}
 
 		writer.WriteStartObject();
@@ -497,7 +532,22 @@ internal static class OpenAiCompletionsWire
 			writer.WriteString("name", message.ToolName);
 		}
 
-		WriteTextContent(writer, text, cache);
+		if (onlyText is not null && textCount == 1 && hasVisibleText)
+		{
+			WriteTextContent(writer, onlyText, cache);
+		}
+		else if (hasVisibleText)
+		{
+			WriteTextContent(
+				writer,
+				string.Join("\n", message.Content.OfType<TextContent>().Select(static t => t.Text)),
+				cache);
+		}
+		else
+		{
+			WriteTextContent(writer, hasImages ? "(see attached image)" : "(no tool output)", cache);
+		}
+
 		writer.WriteEndObject();
 	}
 
@@ -752,6 +802,24 @@ internal static class OpenAiCompletionsWire
 		writer.WriteStartObject();
 		writer.WriteString("type", "text");
 		writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text));
+		WriteAnthropicCacheControl(writer, cache);
+		writer.WriteEndObject();
+		writer.WriteEndArray();
+	}
+
+	private static void WriteTextContent(Utf8JsonWriter writer, TextContent text, StreamOptions? cache)
+	{
+		if (cache is null)
+		{
+			JsonUtf8String.WriteTextProperty(writer, "content", text);
+			return;
+		}
+
+		writer.WritePropertyName("content");
+		writer.WriteStartArray();
+		writer.WriteStartObject();
+		writer.WriteString("type", "text");
+		JsonUtf8String.WriteTextProperty(writer, "text", text);
 		WriteAnthropicCacheControl(writer, cache);
 		writer.WriteEndObject();
 		writer.WriteEndArray();

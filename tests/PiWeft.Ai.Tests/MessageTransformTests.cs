@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Utils;
@@ -194,6 +195,25 @@ public sealed class MessageTransformTests
 		Assert.All(user.Content.Blocks!, static block => Assert.IsType<TextContent>(block));
 		var result = Assert.IsType<ToolResultMessage>(transformed[1]);
 		Assert.All(result.Content, static block => Assert.IsType<TextContent>(block));
+	}
+
+	[Fact]
+	public void TextOnlyModelKeepsImageFreeDeferredToolResultsUnchanged()
+	{
+		var text = new string('x', TextContent.DeferredTextThreshold + 10);
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		var message = new ToolResultMessage
+		{
+			ToolCallId = "c",
+			ToolName = "bash",
+			Content = [block],
+		};
+
+		var transformed = MessageTransform.Transform([message], TextModel());
+		var result = Assert.IsType<ToolResultMessage>(Assert.Single(transformed));
+
+		Assert.Same(message, result);
+		Assert.Same(block, Assert.Single(result.Content));
 	}
 
 	[Fact]

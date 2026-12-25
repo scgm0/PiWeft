@@ -531,11 +531,11 @@ internal static class AnthropicWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					written++;
 					writer.WriteStartObject();
 					writer.WriteString("type", "text");
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					if (cache && written == renderable)
 					{
 						WriteCacheControl(writer, options);
@@ -556,7 +556,7 @@ internal static class AnthropicWire
 
 	private static bool IsRenderableUserBlock(ContentBlock block) => block switch
 	{
-		TextContent text => !string.IsNullOrWhiteSpace(text.Text),
+		TextContent text => text.HasNonWhitespace(),
 		ImageContent => true,
 		ThinkingContent => false,
 		ToolCall => false,
@@ -574,10 +574,10 @@ internal static class AnthropicWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
 					writer.WriteString("type", "text");
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WriteEndObject();
 					break;
 
@@ -670,7 +670,7 @@ internal static class AnthropicWire
 				case TextContent text:
 					writer.WriteStartObject();
 					writer.WriteString("type", "text");
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					if (putCache)
 					{
 						WriteCacheControl(writer, options);

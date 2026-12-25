@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -109,6 +110,77 @@ public sealed record TextContent : ContentBlock
 	/// 正文是否只存在 UTF-8 里（调试、测试与诊断用）。
 	public bool IsTextDeferred => _utf8 is not null;
 
+	/// 正文是否含有非空白字符。延迟正文按 UTF-8 逐码点扫描，不物化整段文本。
+	internal bool HasNonWhitespace()
+	{
+		if (_streaming is { } streaming)
+		{
+			foreach (var chunk in streaming.GetChunks())
+			{
+				if (!IsWhiteSpaceOnly(chunk.Span))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		if (_utf8 is { } utf8)
+		{
+			return Utf8HasNonWhitespace(utf8);
+		}
+
+		return !string.IsNullOrWhiteSpace(_text);
+	}
+
+	private static bool IsWhiteSpaceOnly(ReadOnlySpan<char> chars)
+	{
+		foreach (var ch in chars)
+		{
+			if (!char.IsWhiteSpace(ch))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool Utf8HasNonWhitespace(ReadOnlySpan<byte> utf8)
+	{
+		var index = 0;
+		while (index < utf8.Length)
+		{
+			var value = utf8[index];
+			if (value < 0x80)
+			{
+				if (!char.IsWhiteSpace((char)value))
+				{
+					return true;
+				}
+
+				index++;
+				continue;
+			}
+
+			var status = Rune.DecodeFromUtf8(utf8[index..], out var rune, out var consumed);
+			if (status != OperationStatus.Done)
+			{
+				return true;
+			}
+
+			if (!Rune.IsWhiteSpace(rune))
+			{
+				return true;
+			}
+
+			index += consumed;
+		}
+
+		return false;
+	}
+
 	/// 延迟存储的 UTF-8 正文。写回会话时直接写这份字节，不再解码成 UTF-16。
 	internal bool TryGetUtf8(out ReadOnlySpan<byte> utf8)
 	{
@@ -121,9 +193,16 @@ public sealed record TextContent : ContentBlock
 	public static TextContent Of(string text) => new() { Text = text };
 
 	/// 直接用 UTF-8 正文建块。<paramref name="characterLength"/> 是解码后的字符数，解码前必须已知。
-	/// 传入的是 span，内部会复制一份。
-	public static TextContent FromUtf8(ReadOnlySpan<byte> utf8, int characterLength) =>
-		FromOwnedUtf8(utf8.ToArray(), characterLength);
+	/// 传入的是 span，内部会复制一份。非法 UTF-8 退回字符串，避免直接写字节时产出无效 JSON。
+	public static TextContent FromUtf8(ReadOnlySpan<byte> utf8, int characterLength)
+	{
+		if (!System.Text.Unicode.Utf8.IsValid(utf8))
+		{
+			return new TextContent { Text = Encoding.UTF8.GetString(utf8) };
+		}
+
+		return FromOwnedUtf8(utf8.ToArray(), characterLength);
+	}
 
 	/// 接管 <paramref name="utf8"/> 所有权，不再复制：解析路径上这份数组刚分配好，
 	/// 再拷一遍会白白多出与正文等量的一次分配（600 条工具输出就是几十 MB）。

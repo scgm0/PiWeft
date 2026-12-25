@@ -24,6 +24,8 @@ public static class AgentEventWriter
 	// MemoryStream + Utf8JsonWriter 的构造（长回复几千个事件）。
 	[ThreadStatic] private static ArrayBufferWriter<byte>? _buffer;
 	[ThreadStatic] private static Utf8JsonWriter? _writer;
+	// 大事件（整段 agent_end）过后线程会长期持有那块数组；超过这个容量就换回小缓冲。
+	private const int MaxRetainedBufferBytes = 64 * 1024;
 
 	public static string Write(AgentEvent @event)
 	{
@@ -33,7 +35,15 @@ public static class AgentEventWriter
 		writer.Reset(buffer);
 		Write(writer, @event);
 		writer.Flush();
-		return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+		var json = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+		if (buffer.Capacity > MaxRetainedBufferBytes)
+		{
+			var replacement = new ArrayBufferWriter<byte>(512);
+			_buffer = replacement;
+			writer.Reset(replacement);
+		}
+
+		return json;
 	}
 
 	public static void Write(Utf8JsonWriter writer, AgentEvent @event)

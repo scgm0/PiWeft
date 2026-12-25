@@ -452,7 +452,7 @@ internal static class OpenAiResponsesWire
 		}
 
 		var blocks = message.Content.Blocks ?? [];
-		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && !string.IsNullOrWhiteSpace(t.Text))))
+		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && t.HasNonWhitespace())))
 		{
 			return;
 		}
@@ -465,10 +465,10 @@ internal static class OpenAiResponsesWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
 					writer.WriteString("type", "input_text");
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WriteEndObject();
 					break;
 				case ImageContent image:
@@ -506,7 +506,7 @@ internal static class OpenAiResponsesWire
 
 					break;
 
-				case TextContent text when text.Text.Length > 0:
+				case TextContent text when text.TextLength > 0:
 					writer.WriteStartObject();
 					writer.WriteString("type", "message");
 					writer.WriteString("role", "assistant");
@@ -514,7 +514,7 @@ internal static class OpenAiResponsesWire
 					writer.WriteStartArray();
 					writer.WriteStartObject();
 					writer.WriteString("type", "output_text");
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WritePropertyName("annotations");
 					writer.WriteStartArray();
 					writer.WriteEndArray();
@@ -540,16 +540,52 @@ internal static class OpenAiResponsesWire
 
 	private static void WriteToolResult(Utf8JsonWriter writer, ToolResultMessage message)
 	{
-		var text = string.Join("\n", message.Content.OfType<TextContent>().Select(static block => block.Text));
-		var images = message.Content.OfType<ImageContent>().ToList();
+		TextContent? onlyText = null;
+		var textCount = 0;
+		var hasVisibleText = false;
+		List<ImageContent>? images = null;
+		foreach (var block in message.Content)
+		{
+			if (block is TextContent text)
+			{
+				textCount++;
+				if (textCount == 1)
+				{
+					onlyText = text;
+				}
+
+				hasVisibleText |= text.HasNonWhitespace();
+			}
+			else if (block is ImageContent image)
+			{
+				(images ??= [with(capacity: 1)]).Add(image);
+			}
+		}
+
+		var imageCount = images?.Count ?? 0;
 
 		writer.WriteStartObject();
 		writer.WriteString("type", "function_call_output");
 		writer.WriteString("call_id", message.ToolCallId);
 
-		if (images.Count == 0)
+		var placeholder = imageCount == 0 ? "(no tool output)" : "(see attached image)";
+		// 常见形态是单个文本块：直接写延迟 UTF-8，不拼临时字符串；多块仍按原格式用换行拼。
+		var singleText = textCount == 1 && hasVisibleText ? onlyText : null;
+		var joinedText = textCount > 1 && hasVisibleText ? JoinToolText(message) : null;
+		if (imageCount == 0)
 		{
-			writer.WriteString("output", TextSanitizer.SanitizeSurrogates(!string.IsNullOrWhiteSpace(text) ? text : "(no tool output)"));
+			if (singleText is not null)
+			{
+				JsonUtf8String.WriteTextProperty(writer, "output", singleText);
+			}
+			else if (joinedText is not null)
+			{
+				writer.WriteString("output", TextSanitizer.SanitizeSurrogates(joinedText));
+			}
+			else
+			{
+				writer.WriteString("output", placeholder);
+			}
 		}
 		else
 		{
@@ -557,10 +593,22 @@ internal static class OpenAiResponsesWire
 			writer.WriteStartArray();
 			writer.WriteStartObject();
 			writer.WriteString("type", "input_text");
-			writer.WriteString("text", TextSanitizer.SanitizeSurrogates(!string.IsNullOrWhiteSpace(text) ? text : "(see attached image)"));
+			if (singleText is not null)
+			{
+				JsonUtf8String.WriteTextProperty(writer, "text", singleText);
+			}
+			else if (joinedText is not null)
+			{
+				writer.WriteString("text", TextSanitizer.SanitizeSurrogates(joinedText));
+			}
+			else
+			{
+				writer.WriteString("text", placeholder);
+			}
+
 			writer.WriteEndObject();
 
-			foreach (var image in images)
+			foreach (var image in images!)
 			{
 				writer.WriteStartObject();
 				writer.WriteString("type", "input_image");
@@ -574,4 +622,7 @@ internal static class OpenAiResponsesWire
 
 		writer.WriteEndObject();
 	}
+
+	private static string JoinToolText(ToolResultMessage message) =>
+		string.Join("\n", message.Content.OfType<TextContent>().Select(static block => block.Text));
 }

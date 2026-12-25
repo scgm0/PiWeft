@@ -680,6 +680,46 @@ public sealed class ShellOutputTests : IDisposable
 	}
 
 	[Fact]
+	public void ConvertToLlmSanitizesDeferredPoisonedToolResults()
+	{
+		var tail = new string('x', TextContent.DeferredTextThreshold + 10);
+		var poison = "\u001b[31mred\u001b[0m\u001a" + tail;
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(poison), poison.Length);
+		Assert.True(block.IsTextDeferred);
+		var message = new ToolResultMessage
+		{
+			ToolCallId = "c1",
+			ToolName = "bash",
+			Content = [block],
+		};
+
+		var converted = Assert.IsType<ToolResultMessage>(
+			Assert.Single(CodingMessages.ConvertToLlm([message], CancellationToken.None)));
+		var text = Assert.IsType<TextContent>(Assert.Single(converted.Content));
+
+		Assert.Equal("red" + tail, text.Text);
+	}
+
+	[Fact]
+	public void ConvertToLlmKeepsSafeDeferredToolResultsDeferred()
+	{
+		var content = new string('x', TextContent.DeferredTextThreshold + 10) + "全角！©";
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(content), content.Length);
+		var message = new ToolResultMessage
+		{
+			ToolCallId = "c1",
+			ToolName = "bash",
+			Content = [block],
+		};
+
+		var converted = Assert.IsType<ToolResultMessage>(
+			Assert.Single(CodingMessages.ConvertToLlm([message], CancellationToken.None)));
+
+		Assert.Same(message, converted);
+		Assert.True(Assert.IsType<TextContent>(Assert.Single(converted.Content)).IsTextDeferred);
+	}
+
+	[Fact]
 	public void ConvertToLlmSanitizesOldBashExecutionOutput()
 	{
 		var message = CodingMessages.BashExecution(

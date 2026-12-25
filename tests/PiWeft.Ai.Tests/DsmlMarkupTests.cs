@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using Xunit;
@@ -228,6 +229,46 @@ public sealed class DsmlMarkupTests
 	{
 		var fenced = "示例：\n~~~\n" + BareXmlLeak + "\n~~~\n结束";
 		Assert.Same(fenced, DsmlMarkup.Strip(fenced));
+	}
+
+	[Fact]
+	public void Clean_KeepsLargeDeferredTextWithoutMarkersDeferred()
+	{
+		var text = new string('x', TextContent.DeferredTextThreshold + 10);
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		var assistant = new AssistantMessage
+		{
+			Provider = "deepseek",
+			Model = "deepseek-chat",
+			Content = [block],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+
+		var cleaned = DsmlMarkup.Clean(assistant);
+
+		Assert.Same(assistant, cleaned);
+		Assert.True(Assert.IsType<TextContent>(Assert.Single(cleaned.Content)).IsTextDeferred);
+	}
+
+	[Fact]
+	public void Clean_StripsDeferredTextContainingMarkers()
+	{
+		var prose = new string('x', TextContent.DeferredTextThreshold + 10);
+		var raw = prose + "\n\n" + BareXmlLeak;
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(raw), raw.Length);
+		var assistant = new AssistantMessage
+		{
+			Provider = "deepseek",
+			Model = "deepseek-chat",
+			Content = [block],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+
+		var cleaned = DsmlMarkup.Clean(assistant);
+
+		Assert.Equal(prose, Assert.IsType<TextContent>(Assert.Single(cleaned.Content)).Text);
 	}
 
 	[Fact]

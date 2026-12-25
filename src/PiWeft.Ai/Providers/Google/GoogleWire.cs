@@ -169,14 +169,7 @@ internal static class GoogleWire
 
 				writer.WritePropertyName("response");
 				writer.WriteStartObject();
-				if (result.IsError)
-				{
-					writer.WriteString("error", ToolResultText(result));
-				}
-				else
-				{
-					writer.WriteString("output", ToolResultText(result));
-				}
+				WriteToolResultText(writer, result.IsError ? "error" : "output", result);
 
 				writer.WriteEndObject();
 
@@ -255,15 +248,46 @@ internal static class GoogleWire
 		writer.WriteEndArray();
 	}
 
-	private static string ToolResultText(ToolResultMessage message)
+	private static void WriteToolResultText(Utf8JsonWriter writer, string propertyName, ToolResultMessage message)
 	{
-		var text = string.Join("\n", message.Content.OfType<TextContent>().Select(static block => block.Text));
-		if (!string.IsNullOrWhiteSpace(text))
+		TextContent? onlyText = null;
+		var textCount = 0;
+		var hasVisibleText = false;
+		var hasImages = false;
+		foreach (var block in message.Content)
 		{
-			return TextSanitizer.SanitizeSurrogates(text);
+			if (block is TextContent text)
+			{
+				textCount++;
+				if (textCount == 1)
+				{
+					onlyText = text;
+				}
+
+				hasVisibleText |= text.HasNonWhitespace();
+			}
+			else if (block is ImageContent)
+			{
+				hasImages = true;
+			}
 		}
 
-		return message.Content.Any(static block => block is ImageContent) ? "(see attached image)" : "(no output)";
+		if (onlyText is not null && textCount == 1 && hasVisibleText)
+		{
+			JsonUtf8String.WriteTextProperty(writer, propertyName, onlyText);
+			return;
+		}
+
+		if (hasVisibleText)
+		{
+			writer.WriteString(
+				propertyName,
+				TextSanitizer.SanitizeSurrogates(
+					string.Join("\n", message.Content.OfType<TextContent>().Select(static block => block.Text))));
+			return;
+		}
+
+		writer.WriteString(propertyName, hasImages ? "(see attached image)" : "(no output)");
 	}
 
 	private static void WriteInlineData(Utf8JsonWriter writer, ImageContent image)
@@ -299,7 +323,7 @@ internal static class GoogleWire
 		}
 
 		var blocks = message.Content.Blocks ?? [];
-		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && !string.IsNullOrWhiteSpace(t.Text))))
+		if (!blocks.Any(static b => b is ImageContent || (b is TextContent t && t.HasNonWhitespace())))
 		{
 			return;
 		}
@@ -312,9 +336,9 @@ internal static class GoogleWire
 		{
 			switch (block)
 			{
-				case TextContent text when !string.IsNullOrWhiteSpace(text.Text):
+				case TextContent text when text.HasNonWhitespace():
 					writer.WriteStartObject();
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					writer.WriteEndObject();
 					break;
 				case ImageContent image:
@@ -346,13 +370,13 @@ internal static class GoogleWire
 				case TextContent text:
 				{
 					var signature = text.TextSignature;
-					if (string.IsNullOrWhiteSpace(text.Text) && string.IsNullOrEmpty(signature))
+					if (!text.HasNonWhitespace() && string.IsNullOrEmpty(signature))
 					{
 						break;
 					}
 
 					writer.WriteStartObject();
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(text.Text));
+					JsonUtf8String.WriteTextProperty(writer, "text", text);
 					if (!string.IsNullOrEmpty(signature))
 					{
 						writer.WriteString("thoughtSignature", signature);

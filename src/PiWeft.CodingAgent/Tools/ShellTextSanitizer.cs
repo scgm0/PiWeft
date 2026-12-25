@@ -30,6 +30,61 @@ internal static partial class ShellTextSanitizer
 		"\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F" +
 		"\uFFF9\uFFFA\uFFFB");
 
+	// 延迟正文只存 UTF-8：先扫候选字节，命中 C2/EF 还要确认才需要解码。
+	private static readonly SearchValues<byte> SanitizeCandidates = SearchValues.Create(BuildSanitizeCandidates());
+
+	private static byte[] BuildSanitizeCandidates()
+	{
+		var values = new List<byte>(31);
+		for (var value = 0; value < 0x20; value++)
+		{
+			if (value is not (0x09 or 0x0A or 0x0D))
+			{
+				values.Add((byte)value);
+			}
+		}
+
+		values.Add(0xC2);
+		values.Add(0xEF);
+		return values.ToArray();
+	}
+
+	/// <summary>UTF-8 正文是否可能被 <see cref="Sanitize"/> 改动；无候选字节时可直接跳过解码。</summary>
+	public static bool MayNeedSanitize(ReadOnlySpan<byte> utf8)
+	{
+		var index = 0;
+		while (index < utf8.Length)
+		{
+			var relative = utf8[index..].IndexOfAny(SanitizeCandidates);
+			if (relative < 0)
+			{
+				return false;
+			}
+
+			var position = index + relative;
+			var value = utf8[position];
+			if (value < 0x20)
+			{
+				return true;
+			}
+
+			if (value == 0xC2 && position + 1 < utf8.Length && utf8[position + 1] == 0x9B)
+			{
+				return true;
+			}
+
+			if (value == 0xEF && position + 2 < utf8.Length && utf8[position + 1] == 0xBF &&
+				utf8[position + 2] is >= 0xB9 and <= 0xBB)
+			{
+				return true;
+			}
+
+			index = position + 1;
+		}
+
+		return false;
+	}
+
 	[GeneratedRegex("(?:" + OscStart + @"[\s\S]*?" + St + ")|" + CsiStart + CsiFinal, RegexOptions.CultureInvariant)]
 	private static partial Regex AnsiRegex();
 

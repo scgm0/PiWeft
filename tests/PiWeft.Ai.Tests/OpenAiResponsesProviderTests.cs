@@ -514,6 +514,39 @@ public class OpenAiResponsesProviderTests
 	}
 
 	[Fact]
+	public async Task IncompleteResponseWithLengthAliasMapsToLength()
+	{
+		// OpenDesign 的 Responses 网关在 max_output_tokens=1 时返回 reason=length；
+		// 探测请求只发 1 个 token，因此这里把截断误判成错误会让「测试连接」必然失败。
+		const string body = """
+			event: response.created
+			data: {"type":"response.created","response":{"id":"resp_2","status":"in_progress"}}
+
+			event: response.incomplete
+			data: {"type":"response.incomplete","response":{"id":"resp_2","status":"incomplete","incomplete_details":{"reason":"length"},"usage":{"input_tokens":5,"output_tokens":0,"total_tokens":5}}}
+
+			""";
+
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiResponsesProvider(new HttpClient(handler));
+
+		var stream = provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("ping") }] },
+			new StreamOptions { ApiKey = "k", MaxTokens = 1 });
+
+		var events = new List<AssistantMessageEvent>();
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var done = Assert.IsType<DoneEvent>(events[^1]);
+		Assert.Equal(StopReason.Length, done.Reason);
+		Assert.Equal("incomplete.length", done.Message.RawStopReason);
+	}
+
+	[Fact]
 	public async Task FailedResponseBecomesAnErrorEvent()
 	{
 		const string body = """

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 
@@ -151,17 +152,34 @@ public sealed partial class SessionManager
 				continue;
 			}
 
-			var blocks = assistant.Content.OfType<TextContent>().ToList();
-			var text = string.Concat(blocks.Select(static block => block.Text));
+			TextContent? onlyText = null;
+			var textCount = 0;
+			var hasVisibleText = false;
+			foreach (var block in assistant.Content)
+			{
+				if (block is TextContent text)
+				{
+					hasVisibleText |= text.HasNonWhitespace();
+					if (textCount++ == 0) onlyText = text;
+				}
+			}
+
 			// pi 1.5.2+：中止/失败/只有工具调用的轮次如果没留下正文，跳过它继续往前找；
 			// 正常结束的轮次即使没有正文也当作「最后一条回复」。
-			if (assistant.StopReason != StopReason.Stop &&
-				!blocks.Any(static block => !string.IsNullOrWhiteSpace(block.Text)))
+			if (assistant.StopReason != StopReason.Stop && !hasVisibleText)
 			{
 				continue;
 			}
 
-			return text;
+			if (textCount == 0) return string.Empty;
+			if (textCount == 1) return onlyText!.Text;
+			var builder = new StringBuilder();
+			foreach (var block in assistant.Content)
+			{
+				if (block is TextContent text) builder.Append(text.Text);
+			}
+
+			return builder.ToString();
 		}
 
 		return null;

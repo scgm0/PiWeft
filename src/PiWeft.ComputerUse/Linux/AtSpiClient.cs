@@ -200,11 +200,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 		catch (Exception exception) when (IsRecoverable(exception))
 		{
-			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-			if (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
 
 			return false;
 		}
@@ -267,79 +264,78 @@ internal sealed partial class AtSpiClient : IDisposable
 		var stateTask = StateAsync(bus, path, cancellationToken);
 		// Extents 也先发出去：它对被过滤掉的节点是白花，但省掉的是每个节点第二轮往返，
 		// 桌面树的成本全在往返延迟上。
-		var extentsTask = ExtentsAsync(bus, path, cancellationToken);
-		var children = await childrenTask.ConfigureAwait(false);
-		var role = await roleTask.ConfigureAwait(false);
-		var name = await nameTask.ConfigureAwait(false);
-
-		// 窗口从应用根下面开始算「有名字的容器」，应用根自己不出行。
-		if (depth > 0 && (name.Length > 0 || IsInteresting(role)))
+		var extentsTask = SafeExtentsAsync(bus, path, cancellationToken);
+		try
 		{
-			// 桌面树里一半以上是滚出视口或折叠起来的元素，全写进去只会淹没能点的那些。
-			var (shown, focused, active) = await stateTask.ConfigureAwait(false);
-			var activeWindow = active && IsWindowRole(role);
-			if (shown)
+			var children = await childrenTask.ConfigureAwait(false);
+			var role = await roleTask.ConfigureAwait(false);
+			var name = await nameTask.ConfigureAwait(false);
+
+			// 窗口从应用根下面开始算「有名字的容器」，应用根自己不出行。
+			if (depth > 0 && (name.Length > 0 || IsInteresting(role)))
 			{
-				AtSpiRect bounds = default;
-				try
+				// 桌面树里一半以上是滚出视口或折叠起来的元素，全写进去只会淹没能点的那些。
+				var (shown, focused, active) = await stateTask.ConfigureAwait(false);
+				var activeWindow = active && IsWindowRole(role);
+				if (shown)
 				{
-					bounds = await extentsTask.ConfigureAwait(false);
-				}
-				catch (Exception exception) when (IsRecoverable(exception))
-				{
-					// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-					if (cancellationToken.IsCancellationRequested)
+					var bounds = await extentsTask.ConfigureAwait(false);
+
+					// 后台窗口里的控件也可能带 FOCUSED 位（Qt 尤其常见），只有活动窗口里的焦点才算数。
+					nodes.Add(new AtSpiNode(
+						bus, path, app, depth, role, name, bounds,
+						HasActionRole(role),
+						Focused: focused && (activeContext || activeWindow),
+						Active: activeWindow));
+					if (nodes.Count >= limits.MaxNodes)
 					{
-						throw;
+						return (false, false);
 					}
 
+					if (nodes.Count >= appCap)
+					{
+						return (false, true);
+					}
 				}
 
-				// 后台窗口里的控件也可能带 FOCUSED 位（Qt 尤其常见），只有活动窗口里的焦点才算数。
-				nodes.Add(new AtSpiNode(
-					bus, path, app, depth, role, name, bounds,
-					HasActionRole(role),
-					Focused: focused && (activeContext || activeWindow),
-					Active: activeWindow));
-				if (nodes.Count >= limits.MaxNodes)
+				if (activeWindow)
+				{
+					activeContext = true;
+				}
+			}
+
+			if (depth >= limits.MaxDepth)
+			{
+				return (true, true);
+			}
+
+			var complete = true;
+			foreach (var (childBus, childPath) in children)
+			{
+				var (childComplete, budgetLeft) = await WalkAsync(
+					childBus, childPath, app, depth + 1, activeContext, nodes, limits, appCap, cancellationToken).ConfigureAwait(false);
+				if (!budgetLeft)
 				{
 					return (false, false);
 				}
 
-				if (nodes.Count >= appCap)
+				if (!childComplete)
 				{
-					return (false, true);
+					complete = false;
 				}
 			}
 
-			if (activeWindow)
-			{
-				activeContext = true;
-			}
+			return (complete, true);
 		}
-
-		if (depth >= limits.MaxDepth)
+		finally
 		{
-			return (true, true);
+			// 被过滤掉的节点不等这些结果；提前异常退出时其余任务也仍在跑。
+			ObserveFault(childrenTask);
+			ObserveFault(roleTask);
+			ObserveFault(nameTask);
+			ObserveFault(stateTask);
+			ObserveFault(extentsTask);
 		}
-
-		var complete = true;
-		foreach (var (childBus, childPath) in children)
-		{
-			var (childComplete, budgetLeft) = await WalkAsync(
-				childBus, childPath, app, depth + 1, activeContext, nodes, limits, appCap, cancellationToken).ConfigureAwait(false);
-			if (!budgetLeft)
-			{
-				return (false, false);
-			}
-
-			if (!childComplete)
-			{
-				complete = false;
-			}
-		}
-
-		return (complete, true);
 	}
 
 	private async Task<(String Bus, String Path)[]> ChildrenAsync(string bus, string path, CancellationToken cancellationToken) =>
@@ -389,11 +385,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 		catch (Exception exception) when (IsRecoverable(exception))
 		{
-			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-			if (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
 
 			return string.Empty;
 		}
@@ -407,11 +400,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 		catch (Exception exception) when (IsRecoverable(exception))
 		{
-			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-			if (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
 
 			return [];
 		}
@@ -425,11 +415,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 		catch (Exception exception) when (IsRecoverable(exception))
 		{
-			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-			if (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
 
 			return string.Empty;
 		}
@@ -443,11 +430,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 		catch (Exception exception) when (IsRecoverable(exception))
 		{
-			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-			if (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
 
 			return string.Empty;
 		}
@@ -469,11 +453,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 		catch (Exception exception) when (IsRecoverable(exception))
 		{
-			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：冒泡上去标截断。
-			if (cancellationToken.IsCancellationRequested)
-			{
-				throw;
-			}
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
 
 			// 拿不到状态时宁可输出：漏掉一个能点的按钮比多写一行更糟。
 			return (true, false, false);
@@ -486,21 +467,33 @@ internal sealed partial class AtSpiClient : IDisposable
 		return index < states.Length && (states[index] & (1u << (bit % 32))) != 0;
 	}
 
-	private async Task<AtSpiRect> ExtentsAsync(string bus, string path, CancellationToken cancellationToken) =>
-		await CallAsync<AtSpiRect>(
-			_connection, bus, path, Component, "GetExtents", "u",
-			(ref MessageWriter writer) => writer.WriteUInt32(CoordScreen),
-			static (Message message, object? _) =>
-			{
-				var reader = message.GetBodyReader();
-				reader.AlignStruct();
-				var x = (int)reader.ReadInt32();
-				var y = (int)reader.ReadInt32();
-				var width = (int)reader.ReadInt32();
-				var height = (int)reader.ReadInt32();
-				return new AtSpiRect(x, y, width, height);
-			},
-			cancellationToken).ConfigureAwait(false);
+	private async Task<AtSpiRect> SafeExtentsAsync(string bus, string path, CancellationToken cancellationToken)
+	{
+		try
+		{
+			return await CallAsync<AtSpiRect>(
+				_connection, bus, path, Component, "GetExtents", "u",
+				(ref MessageWriter writer) => writer.WriteUInt32(CoordScreen),
+				static (Message message, object? _) =>
+				{
+					var reader = message.GetBodyReader();
+					reader.AlignStruct();
+					var x = (int)reader.ReadInt32();
+					var y = (int)reader.ReadInt32();
+					var width = (int)reader.ReadInt32();
+					var height = (int)reader.ReadInt32();
+					return new AtSpiRect(x, y, width, height);
+				},
+				cancellationToken).ConfigureAwait(false);
+		}
+		catch (Exception exception) when (IsRecoverable(exception))
+		{
+			// 预算到期或调用方取消不能当成「这棵子树本来就是空的」：统一抛取消异常，让上层标截断。
+			cancellationToken.ThrowIfCancellationRequested();
+
+			return default;
+		}
+	}
 
 	private static bool IsRecoverable(Exception exception) =>
 		exception is OperationCanceledException or TimeoutException or DBusErrorReplyException or DBusConnectionException;
@@ -586,9 +579,36 @@ internal sealed partial class AtSpiClient : IDisposable
 		// 单个应用卡住不该把整次快照拖到预算耗尽：每次调用各自超时。
 		// 超时抛 TimeoutException，抓树时按可恢复处理跳过这个节点；
 		// 动作类方法自己把它转成 ComputerException，让模型看到原因。
-		return await connection
-			.CallMethodAsync(call, reader, null)
-			.WaitAsync(CallTimeout, cancellationToken)
-			.ConfigureAwait(false);
+		var pending = connection.CallMethodAsync(call, reader, null);
+		try
+		{
+			return await pending.WaitAsync(CallTimeout, cancellationToken).ConfigureAwait(false);
+		}
+		catch
+		{
+			// WaitAsync 超时或取消后底层调用仍在跑，迟到的失败必须有人观察。
+			ObserveFault(pending);
+			throw;
+		}
+	}
+
+	private static void ObserveFault(Task task)
+	{
+		if (task.IsFaulted)
+		{
+			_ = task.Exception;
+			return;
+		}
+
+		if (task.IsCompleted)
+		{
+			return;
+		}
+
+		_ = task.ContinueWith(
+			static completed => _ = completed.Exception,
+			CancellationToken.None,
+			TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default);
 	}
 }
