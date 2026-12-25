@@ -73,25 +73,28 @@ public static class HttpProxyProbe
 		int timeoutMs = DefaultTimeoutMs,
 		CancellationToken cancellationToken = default)
 	{
-		var started = Stopwatch.StartNew();
+		var started = Stopwatch.GetTimestamp();
 		if (!HttpProxyRules.TryParse(proxyUrl, out var endpoint, out var parseError))
 		{
 			return Failed(parseError == HttpProxyParseError.UnsupportedScheme
 				? HttpProxyProbeFailure.UnsupportedProxyScheme
-				: HttpProxyProbeFailure.InvalidProxy, started.Elapsed);
+				: HttpProxyProbeFailure.InvalidProxy, started);
 		}
 
 		if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var target) ||
 			(!string.Equals(target.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
 				!string.Equals(target.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
 		{
-			return Failed(HttpProxyProbeFailure.InvalidTarget, started.Elapsed);
+			return Failed(HttpProxyProbeFailure.InvalidTarget, started);
 		}
 
-		var policy = HttpProxyRules.Create(endpoint!, bypass);
+		var inheritedBypass = HttpProxyRules.CombineBypass(
+			Environment.GetEnvironmentVariable("NO_PROXY"),
+			Environment.GetEnvironmentVariable("no_proxy"));
+		var policy = HttpProxyRules.Create(endpoint!, bypass, inheritedBypass);
 		if (policy.IsDirect(target))
 		{
-			return new HttpProxyProbeResult(false, true, null, started.Elapsed, HttpProxyProbeFailure.Bypassed);
+			return new HttpProxyProbeResult(false, true, null, Stopwatch.GetElapsedTime(started), HttpProxyProbeFailure.Bypassed);
 		}
 
 		var timeout = TimeSpan.FromMilliseconds(Math.Max(1, timeoutMs));
@@ -102,7 +105,6 @@ public static class HttpProxyProbe
 			AllowAutoRedirect = false,
 			AutomaticDecompression = DecompressionMethods.None,
 			ConnectTimeout = timeout,
-			PooledConnectionLifetime = TimeSpan.FromMinutes(1),
 		};
 		using var client = new HttpClient(handler, disposeHandler: false) { Timeout = timeout };
 		try
@@ -114,27 +116,27 @@ public static class HttpProxyProbe
 			var status = (int)response.StatusCode;
 			if (status == 407)
 			{
-				return new HttpProxyProbeResult(false, false, status, started.Elapsed,
+				return new HttpProxyProbeResult(false, false, status, Stopwatch.GetElapsedTime(started),
 					HttpProxyProbeFailure.ProxyAuthenticationRequired);
 			}
 
-			return new HttpProxyProbeResult(true, false, status, started.Elapsed, HttpProxyProbeFailure.None);
+			return new HttpProxyProbeResult(true, false, status, Stopwatch.GetElapsedTime(started), HttpProxyProbeFailure.None);
 		}
 		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
 		{
-			return Failed(HttpProxyProbeFailure.Timeout, started.Elapsed);
+			return Failed(HttpProxyProbeFailure.Timeout, started);
 		}
 		catch (OperationCanceledException)
 		{
-			return Failed(HttpProxyProbeFailure.RequestFailed, started.Elapsed);
+			return Failed(HttpProxyProbeFailure.RequestFailed, started);
 		}
 		catch (HttpRequestException exception)
 		{
-			return Failed(Classify(exception), started.Elapsed);
+			return Failed(Classify(exception), started);
 		}
 		catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException)
 		{
-			return Failed(Classify(exception), started.Elapsed);
+			return Failed(Classify(exception), started);
 		}
 	}
 
@@ -158,6 +160,11 @@ public static class HttpProxyProbe
 
 		if (exception is HttpRequestException request)
 		{
+			if (request.StatusCode == HttpStatusCode.ProxyAuthenticationRequired)
+			{
+				return HttpProxyProbeFailure.ProxyAuthenticationRequired;
+			}
+
 			switch (request.HttpRequestError)
 			{
 				case HttpRequestError.NameResolutionError:
@@ -192,6 +199,6 @@ public static class HttpProxyProbe
 		return HttpProxyProbeFailure.RequestFailed;
 	}
 
-	private static HttpProxyProbeResult Failed(HttpProxyProbeFailure failure, TimeSpan elapsed) =>
-		new(false, false, null, elapsed, failure);
+	private static HttpProxyProbeResult Failed(HttpProxyProbeFailure failure, long started) =>
+		new(false, false, null, Stopwatch.GetElapsedTime(started), failure);
 }

@@ -625,6 +625,7 @@ public sealed class SettingsView
 						Toast);
 					_network.Reload();
 					_content.Children(_network.View);
+					Anchor("network.mode", _network.ModeAnchor);
 					Anchor("network.proxy", _network.ProxyAnchor);
 					Anchor("network.bypass", _network.BypassAnchor);
 					break;

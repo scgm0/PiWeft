@@ -26,6 +26,11 @@ public sealed class HttpProxyTests
 		Assert.Equal("p@ss", authenticated.Credentials.Password);
 		Assert.Equal("http://proxy.local:8080/", authenticated.SanitizedUri.ToString());
 		Assert.DoesNotContain("p%40ss", authenticated.SanitizedUri.ToString(), StringComparison.Ordinal);
+
+		Assert.True(HttpProxyRules.TryParse("http://u%40s:p%40ss@proxy.local:8080", out var encoded, out _));
+		Assert.Equal("u@s", encoded!.Credentials!.UserName);
+		Assert.Equal("p@ss", encoded.Credentials.Password);
+		Assert.Equal("http://proxy.local:8080/", encoded.SanitizedUri.ToString());
 	}
 
 	[Theory]
@@ -33,6 +38,7 @@ public sealed class HttpProxyTests
 	[InlineData("ftp://proxy.local:21", "", HttpProxyParseError.UnsupportedScheme)]
 	[InlineData("not a url", "not a url", HttpProxyParseError.Invalid)]
 	[InlineData("http://", "http://", HttpProxyParseError.Invalid)]
+	[InlineData("http://user:p@ss@proxy.local:8080", "http://user:p@ss@proxy.local:8080", HttpProxyParseError.Invalid)]
 	public void TryParseRejectsUnsupportedOrMalformedAddresses(string input, string _, HttpProxyParseError expected)
 	{
 		Assert.False(HttpProxyRules.TryParse(input, out var endpoint, out var error));
@@ -58,7 +64,14 @@ public sealed class HttpProxyTests
 		var policy = HttpProxyRules.Create(endpoint!, "example.com, internal.local:8080, *.wild.test, 10.0.0.0/8");
 		Assert.True(policy.IsDirect(new Uri("https://example.com/")));
 		Assert.True(policy.IsDirect(new Uri("https://api.example.com/")));
+		Assert.True(policy.IsDirect(new Uri("https://API.EXAMPLE.COM./")));
 		Assert.False(policy.IsDirect(new Uri("https://notexample.com/")));
+		Assert.True(HttpProxyRules.ShouldBypass("example.com", new Uri("https://api.example.com/")));
+		var badPort = HttpProxyRules.Create(endpoint!, "bad.local:notaport");
+		Assert.False(badPort.IsDirect(new Uri("https://bad.local/")));
+		var ipv6 = HttpProxyRules.Create(endpoint!, "[2001:db8::1]:443");
+		Assert.True(ipv6.IsDirect(new Uri("https://[2001:db8::1]/")));
+		Assert.False(ipv6.IsDirect(new Uri("http://[2001:db8::1]/")));
 		Assert.True(policy.IsDirect(new Uri("http://internal.local:8080/")));
 		Assert.False(policy.IsDirect(new Uri("http://internal.local/")));
 		Assert.True(policy.IsDirect(new Uri("https://internal.local:8080/")));
@@ -74,6 +87,7 @@ public sealed class HttpProxyTests
 		Assert.True(HttpProxyRules.IsLoopbackHost("sub.localhost"));
 		Assert.True(HttpProxyRules.IsLoopbackHost("127.0.0.1"));
 		Assert.True(HttpProxyRules.IsLoopbackHost("::ffff:127.0.0.1"));
+		Assert.True(HttpProxyRules.IsLoopbackHost("[::1]"));
 		Assert.False(HttpProxyRules.IsLoopbackHost("192.168.1.1"));
 
 		var all = HttpProxyRules.MergeBypass("*", null);
@@ -110,6 +124,46 @@ public sealed class HttpProxyTests
 		Assert.True(result.Bypassed);
 		Assert.Equal(HttpProxyProbeFailure.Bypassed, result.Failure);
 		Assert.Empty(proxy.Requests);
+	}
+
+	[Fact]
+	public async Task ProbeReportsProxyAuthenticationFailureForHttpsTarget()
+	{
+		await using var proxy = new FakeProxy(
+			"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+
+		var result = await HttpProxyProbe.TestAsync(
+			proxy.Url, null, "https://probe-target.invalid/v1/models", timeoutMs: 5000);
+
+		Assert.False(result.Success);
+		Assert.Equal(HttpProxyProbeFailure.ProxyAuthenticationRequired, result.Failure);
+		Assert.Contains(proxy.Requests,
+			line => line.StartsWith("CONNECT probe-target.invalid:443 HTTP/1.1", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public async Task ProbeHonorsInheritedNoProxyEnvironment()
+	{
+		var oldUpper = Environment.GetEnvironmentVariable("NO_PROXY");
+		var oldLower = Environment.GetEnvironmentVariable("no_proxy");
+		try
+		{
+			Environment.SetEnvironmentVariable("NO_PROXY", "probe-target.invalid");
+			Environment.SetEnvironmentVariable("no_proxy", null);
+			await using var proxy = new FakeProxy();
+
+			var result = await HttpProxyProbe.TestAsync(
+				proxy.Url, null, "http://probe-target.invalid/status", timeoutMs: 5000);
+
+			Assert.True(result.Bypassed);
+			Assert.Equal(HttpProxyProbeFailure.Bypassed, result.Failure);
+			Assert.Empty(proxy.Requests);
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("NO_PROXY", oldUpper);
+			Environment.SetEnvironmentVariable("no_proxy", oldLower);
+		}
 	}
 
 	[Fact]
@@ -158,6 +212,82 @@ public sealed class HttpProxyTests
 		}
 		finally
 		{
+			HttpProxyRuntime.ResetForTests();
+		}
+	}
+
+	[Fact]
+	public void DirectPolicyRoutesEveryRequestDirectly()
+	{
+		var policy = HttpProxyPolicy.Direct;
+		Assert.Null(policy.Proxy);
+		var webProxy = policy.CreateWebProxy();
+		Assert.Equal(new Uri("https://api.openai.com/v1"), webProxy.GetProxy(new Uri("https://api.openai.com/v1")));
+		Assert.Equal(new Uri("http://example.com/"), webProxy.GetProxy(new Uri("http://example.com/")));
+		Assert.True(policy.IsDirect(new Uri("https://api.openai.com/")));
+		Assert.True(webProxy.IsBypassed(new Uri("https://api.openai.com/")));
+		Assert.Null(webProxy.Credentials);
+	}
+
+	[Fact]
+	public async Task SharedHttpClientKeepsActiveRequestAliveAcrossProxySwitch()
+	{
+		var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		await using var first = new FakeProxy(responseGate: gate.Task);
+		await using var second = new FakeProxy();
+		try
+		{
+			Install(first.Url);
+			var inFlight = SharedHttpClient.Instance.GetAsync("http://active-target.invalid/slow");
+			await WaitForRequestAsync(first, "active-target.invalid/slow");
+
+			Install(second.Url);
+			gate.SetResult(true);
+			using (var response = await inFlight)
+			{
+				Assert.True(response.IsSuccessStatusCode);
+			}
+
+			using (var response = await SharedHttpClient.Instance.GetAsync("http://switch-target.invalid/after"))
+			{
+				Assert.True(response.IsSuccessStatusCode);
+			}
+
+			await WaitForRequestAsync(second, "switch-target.invalid/after");
+			Assert.DoesNotContain(second.Requests,
+				line => line.Contains("active-target.invalid/slow", StringComparison.Ordinal));
+		}
+		finally
+		{
+			gate.TrySetResult(true);
+			HttpProxyRuntime.ResetForTests();
+		}
+	}
+
+	[Fact]
+	public async Task SharedHttpClientContinuesReadingResponseBodyAfterProxySwitch()
+	{
+		var tailGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		await using var first = new FakeProxy(
+			"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+			responseTail: "5\r\nhello\r\n0\r\n\r\n",
+			tailGate: tailGate.Task);
+		await using var second = new FakeProxy();
+		try
+		{
+			Install(first.Url);
+			using var request = new HttpRequestMessage(HttpMethod.Get, "http://stream-target.invalid/stream");
+			using var response = await SharedHttpClient.Instance.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+			Assert.True(response.IsSuccessStatusCode);
+
+			Install(second.Url);
+			tailGate.SetResult(true);
+			var body = await response.Content.ReadAsStringAsync();
+			Assert.Equal("hello", body);
+		}
+		finally
+		{
+			tailGate.TrySetResult(true);
 			HttpProxyRuntime.ResetForTests();
 		}
 	}
@@ -212,9 +342,22 @@ public sealed class HttpProxyTests
 	{
 		private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
 		private readonly CancellationTokenSource _cts = new();
+		private readonly string _response;
+		private readonly Task? _responseGate;
+		private readonly string? _responseTail;
+		private readonly Task? _tailGate;
 
-		public FakeProxy()
+		public FakeProxy(
+			string? response = null,
+			Task? responseGate = null,
+			string? responseTail = null,
+			Task? tailGate = null)
 		{
+			_response = response
+				?? "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+			_responseGate = responseGate;
+			_responseTail = responseTail;
+			_tailGate = tailGate;
 			_listener.Start();
 			_ = AcceptLoopAsync();
 		}
@@ -266,10 +409,24 @@ public sealed class HttpProxyTests
 					{
 					}
 
-					var body = Encoding.ASCII.GetBytes(
-						"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
+					if (_responseGate is not null)
+					{
+						await _responseGate.ConfigureAwait(false);
+					}
+
+					var body = Encoding.ASCII.GetBytes(_response);
 					await stream.WriteAsync(body);
 					await stream.FlushAsync();
+					if (_responseTail is not null)
+					{
+						if (_tailGate is not null)
+						{
+							await _tailGate.ConfigureAwait(false);
+						}
+
+						await stream.WriteAsync(Encoding.ASCII.GetBytes(_responseTail));
+						await stream.FlushAsync();
+					}
 				}
 				catch (Exception)
 				{

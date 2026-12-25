@@ -20,12 +20,16 @@ public static class PiEnvironment
 	public static bool Offline { get; internal set; } = IsTruthy(Environment.GetEnvironmentVariable(OfflineVariable));
 
 	private static bool _proxyInjected;
+	private static bool _injectedDirect;
 	private static string? _injectedProxy;
+	private static string? _injectedAllProxy;
 	private static string? _injectedNoProxy;
 	private static string? _beforeHttpProxy;
 	private static string? _beforeHttpsProxy;
 	private static string? _beforeHttpProxyLower;
 	private static string? _beforeHttpsProxyLower;
+	private static string? _beforeAllProxy;
+	private static string? _beforeAllProxyLower;
 	private static string? _beforeNoProxy;
 	private static string? _beforeNoProxyLower;
 	private static string? _beforeScope;
@@ -46,12 +50,34 @@ public static class PiEnvironment
 		Offline = IsTruthy(Environment.GetEnvironmentVariable(OfflineVariable));
 	}
 
-	/// 把 <c>settings.httpProxy</c> / <c>httpProxyBypass</c> 应用到环境变量与默认代理。
-	/// 合法地址会覆盖 <c>HTTP_PROXY</c>/<c>HTTPS_PROXY</c>（大小写各一份），并把绕过列表合并
-	/// 系统环境值与固定回环项后写入 <c>NO_PROXY</c>。清空地址会还原本进程注入前的环境值；
+	/// 把 <c>settings.httpProxy</c> / <c>httpProxyBypass</c> / <c>httpProxyDirect</c> 应用到环境变量与默认代理。
+	/// <paramref name="httpProxyDirect"/> 为真时忽略代理地址与绕过列表，屏蔽 HTTP(S)/ALL_PROXY 与 NO_PROXY
+	/// 并让默认代理全部直连；否则合法地址会覆盖 <c>HTTP_PROXY</c>/<c>HTTPS_PROXY</c>（大小写各一份），
+	/// 并把绕过列表合并系统环境值与固定回环项后写入 <c>NO_PROXY</c>。清空地址会还原本进程注入前的环境值；
 	/// 从未注入时保留用户已有环境变量（pi 的语义）。返回非空字符串表示地址被拒绝的原因（不含凭据）。
-	public static string? ApplyHttpProxy(string? httpProxy, string? httpProxyBypass = null)
+	public static string? ApplyHttpProxy(string? httpProxy, string? httpProxyBypass = null, bool httpProxyDirect = false)
 	{
+		if (httpProxyDirect)
+		{
+			if (_proxyInjected && _injectedDirect && HttpProxyRuntime.Current is { Proxy: null })
+			{
+				return null;
+			}
+
+			// 必须先抓原始默认代理再改环境变量，否则 DefaultProxy getter 会按注入后的环境缓存快照。
+			HttpProxyRuntime.CaptureFallback();
+			RestoreInjectedEnvironment();
+			CaptureBeforeEnvironment();
+			SetDirectEnvironment();
+			_injectedProxy = string.Empty;
+			_injectedAllProxy = string.Empty;
+			_injectedNoProxy = "*";
+			_injectedDirect = true;
+			_proxyInjected = true;
+			HttpProxyRuntime.Install(HttpProxyPolicy.Direct);
+			return null;
+		}
+
 		var raw = httpProxy?.Trim();
 		if (string.IsNullOrEmpty(raw))
 		{
@@ -67,18 +93,29 @@ public static class PiEnvironment
 				: "settings.httpProxy 无效：请输入 http:// 或 https:// 开头的代理地址，已停用配置的代理。";
 		}
 
-		if (!_proxyInjected)
+		// 已注入时基线保留在 _before*；否则直接从当前环境读取，不先还原再读。
+		var inheritedNoProxy = _proxyInjected
+			? HttpProxyRules.CombineBypass(_beforeNoProxy, _beforeNoProxyLower)
+			: HttpProxyRules.CombineBypass(
+				Environment.GetEnvironmentVariable("NO_PROXY"),
+				Environment.GetEnvironmentVariable("no_proxy"));
+		var desiredBypass = HttpProxyRules.MergeBypass(httpProxyBypass, inheritedNoProxy);
+		if (_proxyInjected && !_injectedDirect &&
+			HttpProxyRuntime.Current is { } current &&
+			string.Equals(current.Proxy?.CanonicalUrl, endpoint!.CanonicalUrl, StringComparison.Ordinal) &&
+			string.Equals(current.Bypass, desiredBypass, StringComparison.Ordinal))
 		{
-			CaptureBeforeEnvironment();
+			// 设置页保存后会再触发一次配置重载；策略与注入值都没变时不要先还原环境再写回。
+			return null;
 		}
 
-		var inheritedNoProxy = CombineNoProxy(_beforeNoProxy, _beforeNoProxyLower);
-		var mergedBypass = HttpProxyRules.MergeBypass(httpProxyBypass, inheritedNoProxy);
-		var policy = new HttpProxyPolicy
-		{
-			Proxy = endpoint!,
-			Bypass = mergedBypass,
-		};
+		HttpProxyRuntime.CaptureFallback();
+		RestoreInjectedEnvironment();
+		CaptureBeforeEnvironment();
+		var mergedBypass = HttpProxyRules.MergeBypass(
+			httpProxyBypass,
+			HttpProxyRules.CombineBypass(_beforeNoProxy, _beforeNoProxyLower));
+		var policy = new HttpProxyPolicy(endpoint!, mergedBypass);
 
 		var proxyUrl = endpoint!.CanonicalUrl;
 		Environment.SetEnvironmentVariable("HTTP_PROXY", proxyUrl);
@@ -90,18 +127,38 @@ public static class PiEnvironment
 		Environment.SetEnvironmentVariable(ProxyScopeVariable, ProxyScopeModelOnly);
 
 		_injectedProxy = proxyUrl;
+		_injectedAllProxy = null;
 		_injectedNoProxy = mergedBypass;
+		_injectedDirect = false;
 		_proxyInjected = true;
 		HttpProxyRuntime.Install(policy);
 		return null;
 	}
 
-	/// 只恢复本进程注入且仍等于注入值的变量；用户中途自己改过的值不动。
+	private static void SetDirectEnvironment()
+	{
+		Environment.SetEnvironmentVariable("HTTP_PROXY", string.Empty);
+		Environment.SetEnvironmentVariable("HTTPS_PROXY", string.Empty);
+		Environment.SetEnvironmentVariable("http_proxy", string.Empty);
+		Environment.SetEnvironmentVariable("https_proxy", string.Empty);
+		Environment.SetEnvironmentVariable("ALL_PROXY", string.Empty);
+		Environment.SetEnvironmentVariable("all_proxy", string.Empty);
+		Environment.SetEnvironmentVariable("NO_PROXY", "*");
+		Environment.SetEnvironmentVariable("no_proxy", "*");
+		Environment.SetEnvironmentVariable(ProxyScopeVariable, ProxyScopeModelOnly);
+	}
+
 	private static void ClearInjectedProxy()
+	{
+		RestoreInjectedEnvironment();
+		HttpProxyRuntime.Clear();
+	}
+
+	/// 只恢复本进程注入且仍等于注入值的变量；用户中途自己改过的值不动。
+	private static void RestoreInjectedEnvironment()
 	{
 		if (!_proxyInjected)
 		{
-			HttpProxyRuntime.Clear();
 			return;
 		}
 
@@ -109,14 +166,17 @@ public static class PiEnvironment
 		RestoreIfInjected("HTTPS_PROXY", _injectedProxy, _beforeHttpsProxy);
 		RestoreIfInjected("http_proxy", _injectedProxy, _beforeHttpProxyLower);
 		RestoreIfInjected("https_proxy", _injectedProxy, _beforeHttpsProxyLower);
+		RestoreIfInjected("ALL_PROXY", _injectedAllProxy, _beforeAllProxy);
+		RestoreIfInjected("all_proxy", _injectedAllProxy, _beforeAllProxyLower);
 		RestoreIfInjected("NO_PROXY", _injectedNoProxy, _beforeNoProxy);
 		RestoreIfInjected("no_proxy", _injectedNoProxy, _beforeNoProxyLower);
 		RestoreIfInjected(ProxyScopeVariable, ProxyScopeModelOnly, _beforeScope);
 
 		_proxyInjected = false;
+		_injectedDirect = false;
 		_injectedProxy = null;
+		_injectedAllProxy = null;
 		_injectedNoProxy = null;
-		HttpProxyRuntime.Clear();
 	}
 
 	private static void CaptureBeforeEnvironment()
@@ -125,6 +185,8 @@ public static class PiEnvironment
 		_beforeHttpsProxy = Environment.GetEnvironmentVariable("HTTPS_PROXY");
 		_beforeHttpProxyLower = Environment.GetEnvironmentVariable("http_proxy");
 		_beforeHttpsProxyLower = Environment.GetEnvironmentVariable("https_proxy");
+		_beforeAllProxy = Environment.GetEnvironmentVariable("ALL_PROXY");
+		_beforeAllProxyLower = Environment.GetEnvironmentVariable("all_proxy");
 		_beforeNoProxy = Environment.GetEnvironmentVariable("NO_PROXY");
 		_beforeNoProxyLower = Environment.GetEnvironmentVariable("no_proxy");
 		_beforeScope = Environment.GetEnvironmentVariable(ProxyScopeVariable);
@@ -132,39 +194,34 @@ public static class PiEnvironment
 
 	private static void RestoreIfInjected(string name, string? injected, string? before)
 	{
+		if (injected is null)
+		{
+			return;
+		}
+
 		var current = Environment.GetEnvironmentVariable(name);
-		if (injected is not null && string.Equals(current, injected, StringComparison.Ordinal))
+		var unchanged = injected.Length == 0
+			? string.IsNullOrEmpty(current)
+			: string.Equals(current, injected, StringComparison.Ordinal);
+		if (unchanged)
 		{
 			Environment.SetEnvironmentVariable(name, before);
 		}
 	}
 
-	private static string? CombineNoProxy(string? upper, string? lower)
-	{
-		var first = upper?.Trim();
-		var second = lower?.Trim();
-		if (string.IsNullOrEmpty(first))
-		{
-			return string.IsNullOrEmpty(second) ? null : second;
-		}
-
-		if (string.IsNullOrEmpty(second) || string.Equals(first, second, StringComparison.Ordinal))
-		{
-			return first;
-		}
-
-		return first + "," + second;
-	}
-
 	internal static void ResetHttpProxyForTests()
 	{
 		_proxyInjected = false;
+		_injectedDirect = false;
 		_injectedProxy = null;
+		_injectedAllProxy = null;
 		_injectedNoProxy = null;
 		_beforeHttpProxy = null;
 		_beforeHttpsProxy = null;
 		_beforeHttpProxyLower = null;
 		_beforeHttpsProxyLower = null;
+		_beforeAllProxy = null;
+		_beforeAllProxyLower = null;
 		_beforeNoProxy = null;
 		_beforeNoProxyLower = null;
 		_beforeScope = null;

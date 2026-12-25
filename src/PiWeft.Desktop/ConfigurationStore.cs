@@ -203,7 +203,7 @@ public sealed class ConfigurationStore
 		if (file == ConfigFile.Settings)
 		{
 			StringFields(root, "defaultProvider", "defaultModel", "defaultThinkingLevel", "httpProxy", "httpProxyBypass");
-			BoolFields(root, "enableSkillCommands");
+			BoolFields(root, "enableSkillCommands", "httpProxyDirect");
 			// defaultTools 是字符串条目数组（纯名字或 +/- 增量）；写错了在加载时提示，不静默忽略。
 			StringArray(root, "defaultTools");
 			// extensions 同理：显式路径或 +path/-path/!glob，数组里混进对象时不要静默丢弃。

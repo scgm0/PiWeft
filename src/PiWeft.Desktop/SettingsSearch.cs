@@ -84,6 +84,8 @@ internal static class SettingsSearch
 		new("agent.tools", "agent", Strings.ConfigToolsTitle, ["工具", "tool", "默认工具"]),
 		new("agent.codemode", "agent", Strings.ConfigCodemodeMode, ["codemode", "脚本", "工具"]),
 		new("agent.subagents", "agent", Strings.ConfigSubagentsTitle, ["子代理", "subagent", "委派"]),
+		new("network.mode", "network", Strings.SettingsNetworkProxyMode,
+			["代理模式", "代理", "网络", "强制直连", "直连", "跟随系统", "proxy", "direct", "mode"], "network.mode"),
 		new("network.proxy", "network", Strings.SettingsNetworkProxyUrl,
 			["代理", "网络", "proxy", "httpProxy", "HTTP_PROXY", "HTTPS_PROXY", "地址", "url"], "network.proxy"),
 		new("network.bypass", "network", Strings.SettingsNetworkProxyBypass,

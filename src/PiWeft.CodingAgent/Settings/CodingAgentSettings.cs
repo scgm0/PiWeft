@@ -199,6 +199,10 @@ public sealed record CodingAgentSettings
 	/// 与 <see cref="HttpProxy"/> 一样只读全局设置，项目配置不能改。
 	public string? HttpProxyBypass { get; init; }
 
+	/// 本端口扩展键 <c>settings.httpProxyDirect</c>：强制直连，忽略代理地址与系统代理环境变量。
+	/// 与 <see cref="HttpProxy"/> 一样只读全局设置。
+	public bool HttpProxyDirect { get; init; }
+
 	public string? ShellPath { get; init; }
 
 	public string? ShellCommandPrefix { get; init; }
@@ -352,6 +356,22 @@ public sealed record CodingAgentSettings
 	/// 只读**全局**设置里的 <c>httpProxyBypass</c>。绕过列表同样不能由项目层决定。
 	public static string? GlobalHttpProxyBypass(string? agentDir = null) =>
 		NormalizeHttpProxy(ReadFile(GlobalPath(agentDir))?.HttpProxyBypass);
+
+	/// 只读**全局**设置里的 <c>httpProxyDirect</c>。强制直连不能由项目层开启。
+	public static bool GlobalHttpProxyDirect(string? agentDir = null) =>
+		ReadFile(GlobalPath(agentDir))?.HttpProxyDirect ?? false;
+
+	/// <summary>一次读取全局 <c>settings.json</c>，返回代理相关的三个键；启动与设置页不必重复读盘。</summary>
+	public static HttpProxySettingsSnapshot LoadHttpProxySettings(string? agentDir = null)
+	{
+		var file = ReadFile(GlobalPath(agentDir));
+		return new HttpProxySettingsSnapshot
+		{
+			Proxy = NormalizeHttpProxy(file?.HttpProxy),
+			Bypass = NormalizeHttpProxy(file?.HttpProxyBypass),
+			Direct = file?.HttpProxyDirect ?? false,
+		};
+	}
 
 	/// 只读**全局**设置里的 <c>defaultProjectTrust</c>。项目设置不能参与这个决策，
 	/// 否则一个项目可以用自己的 settings.json 把自己标成可信。
@@ -1202,6 +1222,7 @@ public sealed record CodingAgentSettings
 			project?.HttpIdleTimeoutMs ?? global?.HttpIdleTimeoutMs ?? DefaultHttpIdleTimeoutMs),
 		HttpProxy = NormalizeHttpProxy(global?.HttpProxy),
 		HttpProxyBypass = NormalizeHttpProxy(global?.HttpProxyBypass),
+		HttpProxyDirect = global?.HttpProxyDirect ?? false,
 		ShellPath = project?.ShellPath ?? global?.ShellPath,
 		ShellCommandPrefix = project?.ShellCommandPrefix ?? global?.ShellCommandPrefix,
 		SessionDir = project?.SessionDir ?? global?.SessionDir,
@@ -1651,6 +1672,19 @@ public sealed record SubagentsSettings
 	public bool Team { get; init; }
 }
 
+/// <summary>全局 settings.json 里与网络代理相关的三个键。</summary>
+public sealed record HttpProxySettingsSnapshot
+{
+	/// <summary>全局 <c>httpProxy</c>，已去掉首尾空白。</summary>
+	public string? Proxy { get; init; }
+
+	/// <summary>全局 <c>httpProxyBypass</c>，已去掉首尾空白。</summary>
+	public string? Bypass { get; init; }
+
+	/// <summary>全局 <c>httpProxyDirect</c>，为真时强制直连。</summary>
+	public bool Direct { get; init; }
+}
+
 public sealed record SettingsFile
 {
 	public string? DefaultProvider { get; init; }
@@ -1719,6 +1753,8 @@ public sealed record SettingsFile
 	public string? HttpProxy { get; init; }
 
 	public string? HttpProxyBypass { get; init; }
+
+	public bool? HttpProxyDirect { get; init; }
 
 	public string? ShellPath { get; init; }
 

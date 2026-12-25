@@ -3689,9 +3689,8 @@ public sealed partial class MainWindow : Window
 		if (file == ConfigFile.Settings)
 		{
 			// 直接编辑 settings.json 或网络设置分区保存后都走这里：代理变化要立刻应用到后续请求。
-			proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
-				PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy(),
-				PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxyBypass());
+			var proxy = PiWeft.CodingAgent.Settings.CodingAgentSettings.LoadHttpProxySettings();
+			proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(proxy.Proxy, proxy.Bypass, proxy.Direct);
 			if (proxyWarning is not null)
 			{
 				AppLog.For<MainWindow>().ZLogWarning($"network proxy: {proxyWarning}");

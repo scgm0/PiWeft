@@ -123,9 +123,8 @@ public static class Program
 
 		// 离线模式与代理在启动时按全局设置装入；代理策略也支持运行中重新应用。
 		PiWeft.CodingAgent.PiEnvironment.Configure();
-		var proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
-			PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy(),
-			PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxyBypass());
+		var proxy = PiWeft.CodingAgent.Settings.CodingAgentSettings.LoadHttpProxySettings();
+		var proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(proxy.Proxy, proxy.Bypass, proxy.Direct);
 		if (proxyWarning is not null)
 		{
 			AppLog.For<MainWindow>().ZLogWarning($"network proxy: {proxyWarning}");

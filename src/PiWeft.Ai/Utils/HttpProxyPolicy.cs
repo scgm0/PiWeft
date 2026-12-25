@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 
 namespace PiWeft.Ai;
 
@@ -58,15 +59,14 @@ public static class HttpProxyRules
 			return false;
 		}
 
-		if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-			!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+		if (!IsHttpScheme(uri.Scheme))
 		{
 			error = HttpProxyParseError.UnsupportedScheme;
 			return false;
 		}
 
 		var authority = uri.GetLeftPart(UriPartial.Authority);
-		if (authority.IndexOfAny([' ', '\\', '\t', '\r', '\n']) >= 0)
+		if (authority.AsSpan().IndexOfAny([' ', '\\', '\t', '\r', '\n']) >= 0)
 		{
 			error = HttpProxyParseError.Invalid;
 			return false;
@@ -77,7 +77,7 @@ public static class HttpProxyRules
 		if (uri.UserInfo.Length > 0)
 		{
 			var prefixEnd = authority.IndexOf("://", StringComparison.Ordinal) + 3;
-			var userInfoEnd = authority.IndexOf('@', prefixEnd);
+			var userInfoEnd = authority.LastIndexOf('@');
 			if (userInfoEnd > prefixEnd)
 			{
 				sanitized = authority[..prefixEnd] + authority[(userInfoEnd + 1)..];
@@ -129,7 +129,8 @@ public static class HttpProxyRules
 			return "*";
 		}
 
-		var seen = new HashSet<string>(entries, StringComparer.OrdinalIgnoreCase);
+		// C# 15 集合表达式参数：直接带上比较器并导入已有项，省掉逐个 Add。
+		HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase), .. entries];
 		foreach (var entry in SplitEntries(inherited))
 		{
 			if (entry == "*")
@@ -154,83 +155,42 @@ public static class HttpProxyRules
 		return string.Join(',', entries);
 	}
 
-	/// <summary>判断目标是否应当直连（非 HTTP(S)、本机回环或命中绕过规则）。</summary>
-	public static bool ShouldBypass(string? bypass, Uri destination)
+	/// <summary>判断目标是否应当直连（非 HTTP(S)、本机回环或命中绕过规则）。仅便利调用；每次调用会重新解析绕过列表，请求热路径请复用 <see cref="HttpProxyPolicy"/>。</summary>
+	public static bool ShouldBypass(string? bypass, Uri destination) =>
+		!IsHttpScheme(destination.Scheme) || BypassMatcher.Parse(bypass).IsBypassed(destination);
+
+	/// <summary>合并两份绕过列表（通常来自大小写两个环境变量），去首尾空白并去重。</summary>
+	public static string? CombineBypass(string? firstValue, string? secondValue)
 	{
-		if (!string.Equals(destination.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-			!string.Equals(destination.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+		var first = firstValue?.Trim();
+		var second = secondValue?.Trim();
+		if (string.IsNullOrEmpty(first))
 		{
-			return true;
+			return string.IsNullOrEmpty(second) ? null : second;
 		}
 
-		var host = NormalizeHost(destination.DnsSafeHost);
-		if (IsLoopbackHost(host))
+		if (string.IsNullOrEmpty(second) || string.Equals(first, second, StringComparison.Ordinal))
 		{
-			return true;
+			return first;
 		}
 
-		var port = destination.IsDefaultPort
-			? (string.Equals(destination.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? 443 : 80)
-			: destination.Port;
-		var entries = bypass ?? string.Empty;
-		foreach (var raw in entries.Split([',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
-		{
-			var entry = raw.Trim().ToLowerInvariant();
-			if (entry.Length == 0)
-			{
-				continue;
-			}
-
-			if (entry == "*")
-			{
-				return true;
-			}
-
-			var (entryHost, entryPort) = SplitHostPort(entry);
-			if (entryPort is not null)
-			{
-				if (!int.TryParse(entryPort, out var parsedPort) || parsedPort != port)
-				{
-					continue;
-				}
-			}
-
-			var candidate = entryHost;
-			if (candidate.StartsWith("*.", StringComparison.Ordinal))
-			{
-				candidate = candidate[2..];
-			}
-			else if (candidate.StartsWith('.'))
-			{
-				candidate = candidate[1..];
-			}
-
-			candidate = candidate.TrimEnd('.');
-			if (candidate.Length == 0)
-			{
-				continue;
-			}
-
-			if (string.Equals(host, candidate, StringComparison.Ordinal) ||
-				host.EndsWith("." + candidate, StringComparison.Ordinal))
-			{
-				return true;
-			}
-		}
-
-		return false;
+		return first + "," + second;
 	}
 
 	/// <summary>判断主机是否本机回环或未指定地址（包含整个 127.0.0.0/8 与 IPv4 映射地址）。</summary>
-	public static bool IsLoopbackHost(string? hostname)
+	public static bool IsLoopbackHost(string? hostname) => IsLoopbackHost(hostname.AsSpan());
+
+	/// <summary>判断主机是否本机回环或未指定地址；span 版本避免逐主机分配。</summary>
+	internal static bool IsLoopbackHost(ReadOnlySpan<char> hostname)
 	{
-		var host = NormalizeHost(hostname);
-		if (host.Length == 0)
+		var host = NormalizeHostSpan(hostname);
+		if (host.IsEmpty)
 		{
 			return false;
 		}
 
-		if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal))
+		if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+			host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
 		{
 			return true;
 		}
@@ -245,7 +205,7 @@ public static class HttpProxyRules
 			address = address.MapToIPv4();
 		}
 
-		if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+		if (address.AddressFamily == AddressFamily.InterNetwork)
 		{
 			return address.Equals(IPAddress.Any) || address.GetAddressBytes()[0] == 127;
 		}
@@ -255,99 +215,310 @@ public static class HttpProxyRules
 
 	/// <summary>新建一个策略对象。</summary>
 	public static HttpProxyPolicy Create(ProxyEndpoint proxy, string? configuredBypass, string? inheritedBypass = null) =>
-		new()
+		new(proxy, MergeBypass(configuredBypass, inheritedBypass));
+
+	internal static bool IsHttpScheme(string scheme) =>
+		string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+		string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
+	internal static ReadOnlySpan<char> NormalizeHostSpan(ReadOnlySpan<char> host)
+	{
+		host = host.Trim();
+		while (host.Length > 0 && host[0] == '[')
 		{
-			Proxy = proxy,
-			Bypass = MergeBypass(configuredBypass, inheritedBypass),
-		};
+			host = host[1..];
+		}
+
+		while (host.Length > 0 && host[^1] == ']')
+		{
+			host = host[..^1];
+		}
+
+		while (host.Length > 0 && host[^1] == '.')
+		{
+			host = host[..^1];
+		}
+
+		return host;
+	}
 
 	private static List<string> SplitEntries(string? value)
 	{
-		var entries = new List<string>();
+		List<string> entries = [with(capacity: Math.Min((value?.Length ?? 0) / 4 + 1, 32))];
 		if (string.IsNullOrWhiteSpace(value))
 		{
 			return entries;
 		}
 
-		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		foreach (var raw in value.Split([',', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+		HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase)];
+		var span = value.AsSpan();
+		var index = 0;
+		while (index < span.Length)
 		{
-			var entry = raw.Trim();
-			if (entry.Length == 0)
+			while (index < span.Length && IsSeparator(span[index]))
+			{
+				index++;
+			}
+
+			if (index >= span.Length)
+			{
+				break;
+			}
+
+			var start = index;
+			while (index < span.Length && !IsSeparator(span[index]))
+			{
+				index++;
+			}
+
+			var entry = span[start..index].Trim();
+			if (entry.IsEmpty)
 			{
 				continue;
 			}
 
-			if (entry == "*")
+			if (entry.Length == 1 && entry[0] == '*')
 			{
 				return ["*"];
 			}
 
-			if (seen.Add(entry))
+			var text = entry.ToString();
+			if (seen.Add(text))
 			{
-				entries.Add(entry);
+				entries.Add(text);
 			}
 		}
 
 		return entries;
 	}
 
-	private static string NormalizeHost(string? hostname) =>
-		(hostname ?? string.Empty).Trim().TrimStart('[').TrimEnd(']').TrimEnd('.').ToLowerInvariant();
+	private static bool IsSeparator(char value) =>
+		value is ',' or ' ' or '\t' or '\r' or '\n';
+}
 
-	private static (string Host, string? Port) SplitHostPort(string entry)
+/// <summary>预解析的绕过列表，匹配时不再切分字符串或分配集合。</summary>
+internal sealed class BypassMatcher
+{
+	private readonly record struct Entry(string Host, string Suffix, int? Port);
+
+	public static readonly BypassMatcher MatchAll = new(true, []);
+
+	private static readonly BypassMatcher Empty = new(false, []);
+
+	private readonly Entry[] _entries;
+	private readonly bool _matchAll;
+
+	private BypassMatcher(bool matchAll, Entry[] entries)
 	{
-		if (entry.StartsWith('['))
+		_matchAll = matchAll;
+		_entries = entries;
+	}
+
+	public static BypassMatcher Parse(string? bypass)
+	{
+		if (string.IsNullOrWhiteSpace(bypass))
+		{
+			return Empty;
+		}
+
+		List<Entry> entries = [with(capacity: Math.Min(bypass.Length / 4 + 1, 32))];
+		var span = bypass.AsSpan();
+		var index = 0;
+		while (index < span.Length)
+		{
+			while (index < span.Length && IsSeparator(span[index]))
+			{
+				index++;
+			}
+
+			if (index >= span.Length)
+			{
+				break;
+			}
+
+			var start = index;
+			while (index < span.Length && !IsSeparator(span[index]))
+			{
+				index++;
+			}
+
+			var token = span[start..index].Trim();
+			if (token.IsEmpty)
+			{
+				continue;
+			}
+
+			if (token.Length == 1 && token[0] == '*')
+			{
+				return MatchAll;
+			}
+
+			SplitHostPort(token, out var hostSpan, out var portSpan, out var hasPort);
+			int? port = null;
+			if (hasPort)
+			{
+				if (portSpan.IsEmpty || !int.TryParse(portSpan, out var parsedPort))
+				{
+					continue;
+				}
+
+				port = parsedPort;
+			}
+
+			if (hostSpan.Length >= 2 && hostSpan[0] == '*' && hostSpan[1] == '.')
+			{
+				hostSpan = hostSpan[2..];
+			}
+			else if (!hostSpan.IsEmpty && hostSpan[0] == '.')
+			{
+				hostSpan = hostSpan[1..];
+			}
+
+			while (!hostSpan.IsEmpty && hostSpan[^1] == '.')
+			{
+				hostSpan = hostSpan[..^1];
+			}
+
+			if (hostSpan.IsEmpty)
+			{
+				continue;
+			}
+
+			var host = hostSpan.ToString();
+			entries.Add(new Entry(host, "." + host, port));
+		}
+
+		return entries.Count == 0 ? Empty : new BypassMatcher(false, [.. entries]);
+	}
+
+	public bool IsBypassed(Uri destination)
+	{
+		if (_matchAll)
+		{
+			return true;
+		}
+
+		var host = HttpProxyRules.NormalizeHostSpan(destination.DnsSafeHost.AsSpan());
+		if (host.IsEmpty)
+		{
+			return false;
+		}
+
+		if (HttpProxyRules.IsLoopbackHost(host))
+		{
+			return true;
+		}
+
+		if (_entries.Length == 0)
+		{
+			return false;
+		}
+
+		var https = string.Equals(destination.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+		var port = destination.IsDefaultPort ? (https ? 443 : 80) : destination.Port;
+		foreach (var entry in _entries)
+		{
+			if (entry.Port is { } entryPort && entryPort != port)
+			{
+				continue;
+			}
+
+			if (host.Equals(entry.Host.AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+				host.EndsWith(entry.Suffix.AsSpan(), StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static void SplitHostPort(
+		ReadOnlySpan<char> entry,
+		out ReadOnlySpan<char> host,
+		out ReadOnlySpan<char> port,
+		out bool hasPort)
+	{
+		if (entry[0] == '[')
 		{
 			var close = entry.IndexOf(']');
 			if (close > 0)
 			{
 				var rest = entry[(close + 1)..];
-				return rest.StartsWith(':') ? (entry[1..close], rest[1..]) : (entry[1..close], null);
+				host = entry[1..close];
+				hasPort = rest.StartsWith(':');
+				port = hasPort ? rest[1..] : default;
+				return;
 			}
 		}
 
 		var colon = entry.IndexOf(':');
-		if (colon > 0 && entry.IndexOf(':', colon + 1) < 0)
+		if (colon > 0 && entry[(colon + 1)..].IndexOf(':') < 0)
 		{
-			return (entry[..colon], entry[(colon + 1)..]);
+			host = entry[..colon];
+			port = entry[(colon + 1)..];
+			hasPort = true;
+			return;
 		}
 
-		return (entry, null);
+		host = entry;
+		port = default;
+		hasPort = false;
 	}
+
+	private static bool IsSeparator(char value) =>
+		value is ',' or ' ' or '\t' or '\r' or '\n';
 }
 
 /// <summary>把一条 <see cref="HttpProxyPolicy"/> 暴露成 <see cref="IWebProxy"/>。</summary>
 public sealed class PolicyWebProxy(HttpProxyPolicy policy) : IWebProxy
 {
 	/// <summary>代理认证凭据；来自代理 URL 的用户名密码。</summary>
-	public ICredentials? Credentials { get; set; } = policy.Proxy.Credentials;
+	public ICredentials? Credentials { get; set; } = policy.Proxy?.Credentials;
 
 	/// <summary>返回目标应使用的代理地址；直连时返回目标本身。</summary>
-	public Uri? GetProxy(Uri destination) =>
-		policy.IsDirect(destination) ? destination : policy.Proxy.SanitizedUri;
+	public Uri? GetProxy(Uri destination)
+	{
+		var proxy = policy.Proxy;
+		return proxy is null || policy.IsDirect(destination) ? destination : proxy.SanitizedUri;
+	}
 
 	/// <summary>目标是否绕开代理直连。</summary>
 	public bool IsBypassed(Uri host) => policy.IsDirect(host);
 }
 
-/// <summary>解析后的代理策略：一个代理端点加一份绕过规则。</summary>
-public sealed record HttpProxyPolicy
+/// <summary>解析后的代理策略：一个代理端点加一份预解析的绕过规则。</summary>
+public sealed class HttpProxyPolicy
 {
-	/// <summary>代理端点。</summary>
-	public required ProxyEndpoint Proxy { get; init; }
+	/// <summary>强制所有 HTTP(S) 请求直连、忽略系统与配置代理的策略。</summary>
+	public static HttpProxyPolicy Direct { get; } = new(null, "*");
+
+	private readonly BypassMatcher _bypass;
+
+	/// <summary>用代理端点（<see langword="null"/> 表示强制直连）与已合并的绕过列表创建策略。</summary>
+	public HttpProxyPolicy(ProxyEndpoint? proxy, string bypass)
+	{
+		Proxy = proxy;
+		Bypass = bypass ?? string.Empty;
+		_bypass = proxy is null ? BypassMatcher.MatchAll : BypassMatcher.Parse(Bypass);
+	}
+
+	/// <summary>代理端点；为 <see langword="null"/> 表示强制直连。</summary>
+	public ProxyEndpoint? Proxy { get; }
 
 	/// <summary>已合并的绕过列表（含回环项）。</summary>
-	public required string Bypass { get; init; }
+	public string Bypass { get; }
 
-	/// <summary>目标是否直连（非 HTTP(S)、本机回环或命中绕过列表）。</summary>
-	public bool IsDirect(Uri destination) => HttpProxyRules.ShouldBypass(Bypass, destination);
+	/// <summary>目标是否直连（强制直连、非 HTTP(S)、本机回环或命中绕过列表）。</summary>
+	public bool IsDirect(Uri destination) =>
+		Proxy is null || !HttpProxyRules.IsHttpScheme(destination.Scheme) || _bypass.IsBypassed(destination);
 
 	/// <summary>生成供 <c>SocketsHttpHandler.Proxy</c> 使用的代理对象。</summary>
 	public IWebProxy CreateWebProxy() => new PolicyWebProxy(this);
 
 	/// <summary>比较两条策略的实际路由是否相同（忽略凭据对象引用差异）。</summary>
 	public bool SameAs(HttpProxyPolicy other) =>
-		string.Equals(Proxy.CanonicalUrl, other.Proxy.CanonicalUrl, StringComparison.Ordinal) &&
-		string.Equals(Bypass, other.Bypass, StringComparison.Ordinal);
+		ReferenceEquals(this, other) ||
+		(string.Equals(Proxy?.CanonicalUrl, other.Proxy?.CanonicalUrl, StringComparison.Ordinal) &&
+			string.Equals(Bypass, other.Bypass, StringComparison.Ordinal));
 }

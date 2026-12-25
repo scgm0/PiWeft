@@ -8,32 +8,63 @@ namespace PiWeft.Ai.Providers;
 /// </summary>
 internal sealed class ProxyRoutingHandler : HttpMessageHandler
 {
-	// 旧连接池可能有进行中的流式响应；延迟释放既让在途读取自然结束，也不永久保留旧连接。
-	private static readonly TimeSpan RetiredPoolLifetime = TimeSpan.FromMinutes(5);
-
 	private readonly Lock _gate = new();
 	private Pool? _current;
+	private bool _disposed;
 
 	protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 	{
-		Pool pool;
-		lock (_gate)
-		{
-			var version = HttpProxyRuntime.Version;
-			if (_current is null || _current.Version != version)
-			{
-				if (_current is { } retired)
-				{
-					_ = DisposeLaterAsync(retired.Invoker);
-				}
+		ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
-				_current = new Pool(version, CreateInvoker());
+		// 热路径无锁：策略版本号不变时直接复用当前连接池。
+		while (true)
+		{
+			var pool = Volatile.Read(ref _current);
+			if (pool is null || pool.Version != HttpProxyRuntime.Version)
+			{
+				pool = GetOrCreatePool();
 			}
 
-			pool = _current;
+			if (pool.TryAcquire())
+			{
+				return SendWithPoolAsync(pool, request, cancellationToken);
+			}
 		}
+	}
 
-		return pool.Invoker.SendAsync(request, cancellationToken);
+	// 请求拿到响应头后才算释放池引用；旧池的 handler.Dispose 不会中断已经开始读取的响应流。
+	private static async Task<HttpResponseMessage> SendWithPoolAsync(
+		Pool pool,
+		HttpRequestMessage request,
+		CancellationToken cancellationToken)
+	{
+		try
+		{
+			return await pool.Invoker.SendAsync(request, cancellationToken).ConfigureAwait(false);
+		}
+		finally
+		{
+			pool.Release();
+		}
+	}
+
+	private Pool GetOrCreatePool()
+	{
+		lock (_gate)
+		{
+			ObjectDisposedException.ThrowIf(_disposed, this);
+			var pool = Volatile.Read(ref _current);
+			var version = HttpProxyRuntime.Version;
+			if (pool is not null && pool.Version == version)
+			{
+				return pool;
+			}
+
+			pool?.Retire();
+			pool = new Pool(version, CreateInvoker());
+			Volatile.Write(ref _current, pool);
+			return pool;
+		}
 	}
 
 	protected override void Dispose(bool disposing)
@@ -42,8 +73,10 @@ internal sealed class ProxyRoutingHandler : HttpMessageHandler
 		{
 			lock (_gate)
 			{
-				_current?.Invoker.Dispose();
-				_current = null;
+				Volatile.Write(ref _disposed, true);
+				var pool = Volatile.Read(ref _current);
+				Volatile.Write(ref _current, null);
+				pool?.Retire();
 			}
 		}
 
@@ -61,16 +94,51 @@ internal sealed class ProxyRoutingHandler : HttpMessageHandler
 		ConnectTimeout = TimeSpan.FromSeconds(30),
 	});
 
-	private static async Task DisposeLaterAsync(HttpMessageInvoker invoker)
-	{
-		await Task.Delay(RetiredPoolLifetime).ConfigureAwait(false);
-		invoker.Dispose();
-	}
-
 	private sealed class Pool(int version, HttpMessageInvoker invoker)
 	{
+		private int _active;
+		private int _retired;
+		private int _disposed;
+
 		public int Version { get; } = version;
 
 		public HttpMessageInvoker Invoker { get; } = invoker;
+
+		public bool TryAcquire()
+		{
+			Interlocked.Increment(ref _active);
+			if (Volatile.Read(ref _retired) == 0)
+			{
+				return true;
+			}
+
+			Release();
+			return false;
+		}
+
+		public void Release()
+		{
+			if (Interlocked.Decrement(ref _active) == 0 && Volatile.Read(ref _retired) != 0)
+			{
+				DisposeInvoker();
+			}
+		}
+
+		public void Retire()
+		{
+			Volatile.Write(ref _retired, 1);
+			if (Volatile.Read(ref _active) == 0)
+			{
+				DisposeInvoker();
+			}
+		}
+
+		private void DisposeInvoker()
+		{
+			if (Interlocked.Exchange(ref _disposed, 1) == 0)
+			{
+				Invoker.Dispose();
+			}
+		}
 	}
 }

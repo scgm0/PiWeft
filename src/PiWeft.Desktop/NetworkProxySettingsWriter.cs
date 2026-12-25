@@ -4,19 +4,23 @@ using PiWeft.CodingAgent.Settings;
 namespace PiWeft.Desktop;
 
 /// <summary>
-/// 读写全局 <c>settings.json</c> 的 <c>httpProxy</c> 与 <c>httpProxyBypass</c>。
-/// 只动这两个键，其余配置原样保留；项目层同名键读取时就不参与，避免仓库劫持流量。
+/// 读写全局 <c>settings.json</c> 的 <c>httpProxy</c>、<c>httpProxyBypass</c> 与 <c>httpProxyDirect</c>。
+/// 只动这三个键，其余配置原样保留；项目层同名键读取时就不参与，避免仓库劫持流量。
 /// </summary>
 internal static class NetworkProxySettingsWriter
 {
-	public static (string? Proxy, string? Bypass) Load(string agentDir) =>
-		(CodingAgentSettings.GlobalHttpProxy(agentDir), CodingAgentSettings.GlobalHttpProxyBypass(agentDir));
+	public static (string? Proxy, string? Bypass, bool Direct) Load(string agentDir)
+	{
+		var settings = CodingAgentSettings.LoadHttpProxySettings(agentDir);
+		return (settings.Proxy, settings.Bypass, settings.Direct);
+	}
 
-	public static bool TrySave(string agentDir, string? proxyUrl, string? bypass, out string error) =>
+	public static bool TrySave(string agentDir, string? proxyUrl, string? bypass, bool direct, out string error) =>
 		TryWrite(agentDir, root =>
 		{
 			SetOrRemove(root, "httpProxy", proxyUrl);
 			SetOrRemove(root, "httpProxyBypass", bypass);
+			SetOrRemoveBool(root, "httpProxyDirect", direct);
 		}, out error);
 
 	public static bool TryClear(string agentDir, out string error)
@@ -35,7 +39,8 @@ internal static class NetworkProxySettingsWriter
 			var root = document.Parse();
 			var removedProxy = root.Remove("httpProxy");
 			var removedBypass = root.Remove("httpProxyBypass");
-			if (!removedProxy && !removedBypass)
+			var removedDirect = root.Remove("httpProxyDirect");
+			if (!removedProxy && !removedBypass && !removedDirect)
 			{
 				return true;
 			}
@@ -86,6 +91,18 @@ internal static class NetworkProxySettingsWriter
 		else
 		{
 			root[key] = value.Trim();
+		}
+	}
+
+	private static void SetOrRemoveBool(JsonObject root, string key, bool value)
+	{
+		if (value)
+		{
+			root[key] = true;
+		}
+		else
+		{
+			root.Remove(key);
 		}
 	}
 }

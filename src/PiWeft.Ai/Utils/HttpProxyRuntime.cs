@@ -30,6 +30,25 @@ public static class HttpProxyRuntime
 		}
 	}
 
+	/// <summary>
+	/// 在修改代理环境变量前抓取当前默认代理。必须在第一次覆盖环境变量之前调用：
+	/// <see cref="HttpClient.DefaultProxy"/> 首次读取时会按当时的环境变量构造系统代理，
+	/// 若等到环境已被注入后再抓取，还原的只会是注入后的快照。
+	/// </summary>
+	public static void CaptureFallback()
+	{
+		lock (Gate)
+		{
+			if (_current is not null || _hasFallback)
+			{
+				return;
+			}
+
+			_fallback = HttpClient.DefaultProxy;
+			_hasFallback = true;
+		}
+	}
+
 	/// <summary>安装策略；路由未变化时不改动现有连接池。</summary>
 	public static void Install(HttpProxyPolicy policy)
 	{
@@ -43,7 +62,6 @@ public static class HttpProxyRuntime
 
 			if (!_hasFallback)
 			{
-				// 必须在第一次覆盖前抓下系统/环境变量推导出的默认代理，清除配置时才能还原。
 				_fallback = HttpClient.DefaultProxy;
 				_hasFallback = true;
 			}
@@ -54,13 +72,16 @@ public static class HttpProxyRuntime
 		}
 	}
 
-	/// <summary>移除自定义代理并还原安装前的默认代理；从未安装过时不触碰 <see cref="HttpClient.DefaultProxy"/>。</summary>
+	/// <summary>移除自定义代理并还原安装前的默认代理；未安装过时不触碰 <see cref="HttpClient.DefaultProxy"/>。</summary>
 	public static void Clear()
 	{
 		lock (Gate)
 		{
-			if (_current is null && !_hasFallback)
+			if (_current is null)
 			{
+				// 只抓过 fallback、尚未安装：不触碰默认代理，丢弃提前抓取的快照。
+				_fallback = null;
+				_hasFallback = false;
 				return;
 			}
 
@@ -80,13 +101,13 @@ public static class HttpProxyRuntime
 	{
 		lock (Gate)
 		{
-			if (_hasFallback)
+			if (_current is not null && _hasFallback)
 			{
 				HttpClient.DefaultProxy = _fallback!;
-				_fallback = null;
-				_hasFallback = false;
 			}
 
+			_fallback = null;
+			_hasFallback = false;
 			_current = null;
 			Volatile.Write(ref _version, _version + 1);
 		}

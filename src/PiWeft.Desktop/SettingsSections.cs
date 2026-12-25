@@ -45,7 +45,7 @@ internal static class SettingsSections
 			new("security", false, Strings.SettingsSecurity, "shield",
 				["安全门", "安全", "权限", "审批", "security"]),
 			new("network", false, Strings.SettingsNetworkProxy, "globe",
-				["网络", "代理", "网络代理", "proxy", "http proxy", "http_proxy", "https_proxy", "no_proxy", "绕过", "bypass"]),
+				["网络", "代理", "网络代理", "proxy", "http proxy", "http_proxy", "https_proxy", "no_proxy", "绕过", "bypass", "强制直连", "直连", "direct"]),
 			new("shortcuts", false, Strings.SettingsShortcuts, "terminal",
 				["快捷键", "按键", "热键", "shortcut", "keybind"]),
 		]),

@@ -66,9 +66,8 @@ if (logging is not null && CrashLog.TakeUnnotified() is { } crash)
 if (args.Length == 0 || args[0] is not ("--version" or "-v" or "--help" or "-h"))
 {
 	PiWeft.CodingAgent.PiEnvironment.Configure();
-	var proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(
-		PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxy(),
-		PiWeft.CodingAgent.Settings.CodingAgentSettings.GlobalHttpProxyBypass());
+	var proxy = PiWeft.CodingAgent.Settings.CodingAgentSettings.LoadHttpProxySettings();
+	var proxyWarning = PiWeft.CodingAgent.PiEnvironment.ApplyHttpProxy(proxy.Proxy, proxy.Bypass, proxy.Direct);
 	if (proxyWarning is not null)
 	{
 		Console.Error.WriteLine($"pi: {proxyWarning}");
