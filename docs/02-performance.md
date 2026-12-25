@@ -74,8 +74,9 @@
 | CLI NativeAOT 产物（linux-x64，Release） | 当前提交 31,671,672 B。runtime-async 的 A/B 在同一棵树上量：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
 | `SessionManager.Open` 46 MB / 26,984 行（只读+建索引，9 轮中位） | `List<object>` 管线 402 ms / 249.2 MiB → `List<SessionLine>` union 管线 403 ms / 249.2 MiB（各 5 次采样，无差异） |
 | SSE 事件解析 | 192 B/事件 → 72 B/事件，快 15–20% |
-| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 86.1 MiB（90,304,656 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
+| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 86.6 MiB（90,841,696 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
 | 桌面托盘驻留的产物体积代价 | 同一份代码只加托盘入口：86,539,488 B → 86,706,856 B，+167,368 B（+0.19%）。托盘后端此前已由 X11 宿主带进产物，增量是 `TrayIcon` 实例、菜单与设置项 |
+| MewUI 子模块更新（5a7f5b7c → 75626315）的产物体积代价 | 只换子模块 90,841,696 B（上一条记录 90,304,656 B，+537,040 B / +0.59%）；加上本轮项目改动仍为 90,841,696 B。32 个提交里进产物的是所有者样式层与条目样式缓存、ItemsControl/TreeView 边框与缩进重写、弹层阴影圆角、X11 按输出刷新率查询、渲染脏区与透明度分组修正、Grid 布局分配去除、MewVG 0.11.2；Direct2D、Win32 字体目录扫描与 macOS 窗口修复不在 Linux 产物路径 |
 | MewUI 子模块更新（8dca070e → 5a7f5b7c）的产物体积代价 | 只换子模块 90,300,560 B，加上本轮项目改动为 90,304,656 B（+4,096 B）。上一条 MewUI 记录是 a53d98cd 的 89,926,688 B；之后 1d83759c 升到 0.23.0 没单记体积，累计 +377,968 B（+0.42%）。24 个提交里进产物的是 X11 扩展标题栏的命中判定与手势、窗口状态 atom 成对发送、非阻塞 wake pipe、MewVG 渐变 LUT 回收、Direct2D 渐变 stop 共享；GDI 修正、backdrop scope 判定与 Framebuffer 元包不在本项目路径 |
 | MewUI 子模块更新（84dd74c8 → a53d98cd）的产物体积代价 | 上一轮记录 88,814,384 B → 本次 89,926,688 B，+1,112,304 B（+1.25%，同一条 `dotnet publish` 命令，含本轮几处项目改动）。40 个提交里进产物的是样式层重写（`FrameworkElement.Styling`、`TemplatePart`、内置控件模板与 `StyleDeclarationOrder`）、`Popup`/`PopupManager` 的 `IsOpen` 化重写、`ScrollViewer`/`ToolBar`/`GridView`/`ComboBox` 的模板化，以及 `OuterBoxShadow` 与 backdrop pass；`ShaderFilter`、`SystemBackdropElement`、`ColorEditor` 本项目不引用，GL/Direct2D/Metal 三份 shader 后端里只有 Linux 的 GL 那份在可达范围 |
 | MewUI 子模块更新（2f6943d → 84dd74c8）的产物体积代价 | 88,255,824 B → 88,814,384 B，+558,560 B（+0.63%）。两份都是增量发布的产物（先用旧子模块量一次，换新子模块后连量两次一致），差额里同时含本轮几十行项目改动。45 个提交里进产物的主要是 MewVG 按最终缩放栅格化文字（`TextRasterScale`、字形图集分线性/非线性格）与 `ItemsLayout`、`TreeView` 行容器重写；DirectWrite 的字形提取只有 Windows 后端可达 |
@@ -178,6 +179,17 @@
 - `Tag` 换强类型字段只能省一次属性查找与一次转型，与分配无关；行控件已改用 `LedgerRowView.Row`（`TrajectoryView.cs`）就是这个微清理，不再扩。
 - 真要零分配，前提是把 MewUI 的条目管道泛型化（`IItemsView<T>`、模板只走强类型），那是改上游子模块。而账本按 `turnWindow` 分窗、行数几百、每秒重建一次，单行 32 B，收益 ~10 KB/s，不值。
 - 这一块真正值得做的是**行视图复用与增量 diff**（重建行表时复用未变的行），不涉及 MewUI 也不涉及 union。
+
+## MewUI 75626315 升级记录
+
+- MewUI 子模块 5a7f5b7c → 75626315，32 个提交。PiWeft 各项目构建 0 警告；MewUI 新补的 XML 文档注释有 6 条 CS1573（`FrameworkElement.Styling.cs`、`StyleScopeResolver.cs`）。`xvfb-run -a dotnet test PiWeft.slnx` 4567 项通过；linux-x64 桌面 NativeAOT 发布成功，`--self-check` 与 `--ui-smoke thinking` 通过；Xvfb 下 `--ui-smoke stream` 到 `ui smoke ok` 退出码 0，无异常。
+- 已改：`FadePopup` 的动画时钟附着到淡变内容。MewUI `329dc806` 修了 `Opacity` 跨零时父级合成不失效，之前“附着后弹层停在淡入早期帧”的根因消失；`AnimationClock.AttachTo` 经弹层 portal 解析到宿主 `PopupWindow`，弹层淡入淡出期间只有弹层窗口按帧重绘，不再带动所有窗口。用 `--ui-smoke thinking` 逐帧抓 root 比对：淡入中间帧逐级变化，终帧与改前逐像素一致。
+- 已核对不改代码：`b0ab245d`、`562194eb`、`05549648` 让条目容器从自身样式取 padding、边框画在条目之上、行样式变化后重排条目值。PiWeft 已用 `ItemsLayout` / `RowsLayout` 与 `.ItemPadding(...)`，`ModelPicker` 的 `ItemContainer` 样式规则继续落在所有者默认样式之上；`TreeView.ItemPadding` 改为可空后两处赋值语义不变。
+- 已核对不改代码：`14d8fd34` 只改 MenuBar 下拉与子菜单的字体/指标传递，`9ce0ae55` 只改子菜单跟随窗口；PiWeft 只用根 `ContextMenu`，没有子菜单或 MenuBar。`f557dc1b` 让弹层阴影跟随内容圆角，PiWeft 的 `FadePopup` 卡片已设 `CornerRadius`，阴影自动对齐。
+- 已核对不改代码：`951f8304` 修扩展标题栏命中偏移，PiWeft 的 `MainWindow` 窗口 `Padding` 为 0，标题栏命中仍由应用侧 `AttachTitleBarDrag` 接管。`89a5f9a9` / `e80586b4` / `56de350e` 改模板部件状态绑定，PiWeft 没有这些控件的自定义模板，`StickyExpander` 的 `Template = null` 不受影响。`e40b70f8` 恢复过时 API，但 PiWeft 仍走 `ItemsLayout` 与 `MouseEventArgs` 重载，构建没有过时警告。`c5a3648f` 只改文档，`PrimarySelectionText` 的两处绑定没有本地值覆盖。
+- 已核对不改代码：`b816bb8b`、`01b52e49`、`6da9d4f1` 的 ButtonGroup / ToolBar 默认样式本项目不用；`ceba5f7b`、`f15d3c72`、`f0e267cf` 的 macOS 可调整大小与关键窗口切换只影响 MewUI 内置对话框，`MainWindow` 本就 `Resizable`。`b029c1ae` 的 `GetPopupWorkArea` 未采纳，弹层继续限制在显示器工作区。
+- 自动获得：X11 按输出读取刷新率并按其节奏重绘，渲染循环上限取所有窗口所在输出中最快的一档；PiWeft 诊断的掉帧阈值已经从实际帧间隔反推目标 FPS，不需要改动。Windows 的字体目录扫描改为只加载 `FontResources` 注册的文件，`AppFonts` 三个内嵌字体受益。Direct2D 的图层复用、可见区透明度层、设备丢失释放与嵌套文本设置，`Grid` 分配去除，MewVG 0.11.2 与字形图集两格间隔，透明度分组 / 位图缓存 / 离屏绘制 / 分数缩放滚动噪声修正，均不需要项目代码适配。
+- 仍保留：`MainWindow.Startup` 的 X11 图标重设规避。`X11WindowBackend.cs` 的 `ApplyIcon()` 仍在 `_cardinalAtom` 初始化之前（624 / 918 行），首次设图标仍被跳过。`SmoothScroll` 的中间步进像素吸附继续保留：它跳过同像素重复写，避免无谓的 `ScrollChanged` 与 arrange；`a2a38607` 只补齐了分数缩放下的位置噪声判断。`tools/PiWeft.AotSmoke` 在升级前已因内嵌模型目录不再含 `anthropic/claude-sonnet-4-5` 而失败，本次未改它；桌面 NativeAOT 已改用 `--self-check` 与 `--ui-smoke thinking` 验证。
 
 ## MewUI 5a7f5b7c 升级记录
 
