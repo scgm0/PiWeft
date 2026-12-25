@@ -27,6 +27,7 @@ DEFAULT_JOBS_DIR = Path.home() / ".cache" / "piweft-terminal-bench" / "jobs"
 DEFAULT_AGENT_DIR = Path.home() / ".pi" / "agent"
 NODE_VERSION = "26.15.0"
 PNPM_VERSION = "12.29.0"
+UV_VERSION = "0.9.5"
 RUNTIME_TARGET = "/opt/piweft-runtime"
 
 API_FORMATS = {
@@ -134,10 +135,44 @@ def _runtime_pnpm(runtime: Path) -> Path:
     return runtime / "pnpm" / "node_modules" / ".bin" / "pnpm"
 
 
+def _uv_bin_dir(runtime: Path) -> Path:
+    return runtime / "uv-bin"
+
+
+def _ensure_uv_helper(runtime: Path) -> None:
+    uv_dir = _uv_bin_dir(runtime)
+    uv = uv_dir / "uv"
+    uvx = uv_dir / "uvx"
+    env_file = uv_dir / "env"
+    if uv.is_file() and uvx.is_file() and env_file.is_file():
+        return
+    print(f"下载 uv {UV_VERSION}（供任务 verifier 使用）...", flush=True)
+    uv_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="piweft-uv-") as tmp:
+        archive = Path(tmp) / "uv.tar.gz"
+        _run(
+            [
+                "curl",
+                "-fsSL",
+                f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz",
+                "-o",
+                str(archive),
+            ]
+        )
+        _run(["tar", "-xzf", str(archive), "-C", tmp])
+        extracted = Path(tmp) / "uv-x86_64-unknown-linux-gnu"
+        shutil.copy2(extracted / "uv", uv)
+        shutil.copy2(extracted / "uvx", uvx)
+    uv.chmod(0o755)
+    uvx.chmod(0o755)
+    env_file.write_text('export PATH="/root/.local/bin:$PATH"\n', encoding="utf-8")
+
+
 def _ensure_runtime(runtime: Path, rebuild_cli: bool) -> None:
     runtime = runtime.resolve()
     (runtime / "bin").mkdir(parents=True, exist_ok=True)
     (runtime / "lib").mkdir(parents=True, exist_ok=True)
+    _ensure_uv_helper(runtime)
 
     piweft = runtime / "bin" / "piweft"
     if rebuild_cli or not piweft.is_file():
@@ -630,7 +665,16 @@ def main(argv: list[str] | None = None) -> int:
                     "source": str(runtime),
                     "target": RUNTIME_TARGET,
                     "read_only": True,
-                }
+                },
+                *[
+                    {
+                        "type": "bind",
+                        "source": str(_uv_bin_dir(runtime.resolve()) / name),
+                        "target": f"/root/.local/bin/{name}",
+                        "read_only": True,
+                    }
+                    for name in ("env", "uv", "uvx")
+                ],
             ],
         },
         "agents": agents_cfg,
