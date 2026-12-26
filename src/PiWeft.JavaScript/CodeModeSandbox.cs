@@ -456,7 +456,8 @@ public sealed class CodeModeSandbox
 		}
 
 		// 发现类宿主调用是异步的：等 pending 命名空间时脚本其余 Promise 仍能推进。
-		void RunDiscoveryAsync(Func<Task<object?>> work, Jint.Native.Promise.ManualPromise manual)
+		// 返回值全是字符串或 null；ManualPromise 在引擎线程上转换 CLR 值，不必先包 JsValue。
+		void RunDiscoveryAsync(Func<Task<string?>> work, Jint.Native.Promise.ManualPromise manual)
 		{
 			Interlocked.Increment(ref pendingCalls);
 			_ = Task.Run(async () =>
@@ -467,7 +468,7 @@ public sealed class CodeModeSandbox
 					worker.Post(() => TrySettle(() =>
 					{
 						if (value is null) manual.Resolve(JsValue.Undefined);
-						else manual.Resolve(JsValue.FromObject(engine, value));
+						else manual.Resolve(value);
 					}));
 				}
 				catch (OperationCanceledException)
@@ -774,7 +775,8 @@ public sealed class CodeModeSandbox
 
 			// 不用 EvaluateAsync：它在每个 await 之后把续体交给线程池。这里只启动 async 函数，
 			// worker 线程自己泵引擎的任务队列，脚本全部代码都在同一线程执行。
-			engine.Evaluate("__cmRuntime.run(__cmScriptFn)", "codemode.js");
+			// Execute 丢弃顶层完成值（Jint 5 的路径不再收集它），这里不需要返回值。
+			engine.Execute("__cmRuntime.run(__cmScriptFn)", "codemode.js");
 			// 取消（时限/调用方中止）时唤醒等待中的 worker：无需 1ms 轮询。
 			using (token.Register(static state => ((CodeModeWorker)state!).Wake(), worker))
 			{

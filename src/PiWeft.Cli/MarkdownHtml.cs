@@ -15,23 +15,14 @@ internal static class MarkdownHtml
 	private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
 		.UseAdvancedExtensions()
 		.DisableHtml()
+		// Markdig 1.7 起可把渲染器定制挂进管线：ToHtml 复用池化的 HtmlRenderer，
+		// 每次导出不再 new 一套渲染器并重跑 Setup。
+		.ConfigureHtmlRenderer(static renderer =>
+			renderer.ObjectRenderers.Replace<LinkInlineRenderer>(new SafeLinkRenderer()))
 		.Build();
 
-	public static string Render(string markdown)
-	{
-		if (string.IsNullOrWhiteSpace(markdown))
-		{
-			return string.Empty;
-		}
-
-		using var writer = new StringWriter();
-		var renderer = new HtmlRenderer(writer);
-		Pipeline.Setup(renderer);
-		renderer.ObjectRenderers.Replace<LinkInlineRenderer>(new SafeLinkRenderer());
-		renderer.Render(Markdown.Parse(markdown, Pipeline));
-		writer.Flush();
-		return writer.ToString();
-	}
+	public static string Render(string markdown) =>
+		string.IsNullOrWhiteSpace(markdown) ? string.Empty : Markdown.ToHtml(markdown, Pipeline);
 
 	/// 只放行 web 与 mailto 链接。相对链接与锚点在单文件导出里没有意义，按文本处理。
 	internal static bool IsSafeUrl(string? url)

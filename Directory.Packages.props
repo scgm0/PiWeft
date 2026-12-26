@@ -3,25 +3,25 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.1" />
     <PackageVersion Include="ZLogger" Version="2.6.2" />
-    <PackageVersion Include="Markdig" Version="1.6.0" />
-    <PackageVersion Include="MiniPty" Version="1.6.0" />
+    <PackageVersion Include="Markdig" Version="1.8.0" />
+    <PackageVersion Include="MiniPty" Version="1.7.1" />
     <PackageVersion Include="OldBit.Beep" Version="1.0.3" />
-    <PackageVersion Include="Jint" Version="5.0.0-preview.2428" />
+    <PackageVersion Include="Jint" Version="5.0.0-preview.2846" />
     <!-- 图片编解码：纯托管、net10.0 单目标、IsAotCompatible。只取 read/附件需要的五种格式，
          不引 Sdcb.SimdCodecs 门面包（它会拖上 TIFF/J2K/JBIG2 等用不到的解码器）。 -->
-    <PackageVersion Include="Sdcb.SimdCodecs.Abstractions" Version="2.0.0" />
-    <PackageVersion Include="Sdcb.SimdCodecs.Jpeg" Version="2.0.0" />
-    <PackageVersion Include="Sdcb.SimdCodecs.Png" Version="2.0.0" />
-    <PackageVersion Include="Sdcb.SimdCodecs.Gif" Version="2.0.0" />
-    <PackageVersion Include="Sdcb.SimdCodecs.Webp" Version="2.0.0" />
-    <PackageVersion Include="Sdcb.SimdCodecs.Bmp" Version="2.0.0" />
+    <PackageVersion Include="Sdcb.SimdCodecs.Abstractions" Version="2.1.0" />
+    <PackageVersion Include="Sdcb.SimdCodecs.Jpeg" Version="2.1.0" />
+    <PackageVersion Include="Sdcb.SimdCodecs.Png" Version="2.1.0" />
+    <PackageVersion Include="Sdcb.SimdCodecs.Gif" Version="2.1.0" />
+    <PackageVersion Include="Sdcb.SimdCodecs.Webp" Version="2.1.0" />
+    <PackageVersion Include="Sdcb.SimdCodecs.Bmp" Version="2.1.0" />
     <!-- xdg-desktop-portal 的会话总线客户端。版本跟随 external/MewUI 已选的 0.94.2。 -->
     <PackageVersion Include="Tmds.DBus.Protocol" Version="0.94.2" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 </Project>

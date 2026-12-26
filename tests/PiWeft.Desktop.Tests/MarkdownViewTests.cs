@@ -2,6 +2,7 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
 using Aprillz.MewUI.Text;
+using Markdig;
 using PiWeft.Markdown;
 using Xunit;
 using Xunit.Abstractions;
@@ -94,6 +95,17 @@ public sealed class MarkdownViewTests
 		Assert.Contains(runs, run => run.Text == "ok" && run.Url == "HTTPS://example.com/x");
 		Assert.Contains(runs, run => run.Text == "bad" && run.Url is null);
 		Assert.Contains(runs, run => run.Text == "rel" && run.Url == "/local");
+	}
+
+	[Fact]
+	public void TomlFrontMatterIsSkippedLikeYaml()
+	{
+		// Markdig 1.8 新增 TOML front matter；它继承 YamlFrontMatterBlock，映射时按元数据跳过。
+		var options = new PiWeft.Markdown.MarkdownOptions { ConfigurePipeline = builder => builder.UseTomlFrontMatter() };
+		var document = MarkdownParser.Parse("+++\ntitle = \"x\"\n+++\n\nbody", options);
+
+		Assert.Single(document.Blocks);
+		Assert.Equal("body", document.ToPlainText());
 	}
 
 	[Fact]

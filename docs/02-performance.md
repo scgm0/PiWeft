@@ -71,10 +71,10 @@
 | `grep` 命中若干条（额度内） | 1.6 s → 6–10 ms（rg 0.05 s：我们命中够了就停遍历） |
 | 23 MB 单文件 `grep` | 3.5 ms（mmap，6.6 GB/s；rg 3.7 ms） |
 | `write` 1 MB / 10 MB | 分块编码写入后 0.78 ms / 8.9 ms（pi 1.33 ms / 11.9 ms）；100 B–2 KB 均 0.04 ms（pi 0.07–0.17 ms） |
-| CLI NativeAOT 产物（linux-x64，Release） | 当前提交 31,671,672 B。runtime-async 的 A/B 在同一棵树上量：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
+| CLI NativeAOT 产物（linux-x64，Release） | 当前提交 40,306,960 B（上一版依赖 36,863,056 B）。runtime-async 的 A/B 是更早树的记录：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
 | `SessionManager.Open` 46 MB / 26,984 行（只读+建索引，9 轮中位） | `List<object>` 管线 402 ms / 249.2 MiB → `List<SessionLine>` union 管线 403 ms / 249.2 MiB（各 5 次采样，无差异） |
 | SSE 事件解析 | 192 B/事件 → 72 B/事件，快 15–20% |
-| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 86.6 MiB（90,841,696 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。旧记录 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB 均来自更早构建 |
+| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 90.1 MiB（94,468,800 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。上一版依赖 86.8 MiB（90,987,936 B）；更早记录 86.6 / 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB |
 | 桌面托盘驻留的产物体积代价 | 同一份代码只加托盘入口：86,539,488 B → 86,706,856 B，+167,368 B（+0.19%）。托盘后端此前已由 X11 宿主带进产物，增量是 `TrayIcon` 实例、菜单与设置项 |
 | MewUI 子模块更新（5a7f5b7c → 75626315）的产物体积代价 | 只换子模块 90,841,696 B（上一条记录 90,304,656 B，+537,040 B / +0.59%）；加上本轮项目改动仍为 90,841,696 B。32 个提交里进产物的是所有者样式层与条目样式缓存、ItemsControl/TreeView 边框与缩进重写、弹层阴影圆角、X11 按输出刷新率查询、渲染脏区与透明度分组修正、Grid 布局分配去除、MewVG 0.11.2；Direct2D、Win32 字体目录扫描与 macOS 窗口修复不在 Linux 产物路径 |
 | MewUI 子模块更新（8dca070e → 5a7f5b7c）的产物体积代价 | 只换子模块 90,300,560 B，加上本轮项目改动为 90,304,656 B（+4,096 B）。上一条 MewUI 记录是 a53d98cd 的 89,926,688 B；之后 1d83759c 升到 0.23.0 没单记体积，累计 +377,968 B（+0.42%）。24 个提交里进产物的是 X11 扩展标题栏的命中判定与手势、窗口状态 atom 成对发送、非阻塞 wake pipe、MewVG 渐变 LUT 回收、Direct2D 渐变 stop 共享；GDI 修正、backdrop scope 判定与 Framebuffer 元包不在本项目路径 |
@@ -86,6 +86,7 @@
 | MewUI 子模块更新（2b93028 → 553f28d）的产物体积代价 | 同一份代码只换子模块：84,459,584 B → 84,475,952 B，+16,368 B（+0.02%）。新增的 X11 AT-SPI2 代码与 `Tmds.DBus.Protocol` 依赖在 automation 关掉后被裁掉 |
 | `Aprillz.MewUI.Automation.Enabled` 不写 vs 写 false | 84,830,160 B → 84,475,952 B，省 354,208 B：不写这一项时裁剪器拿不到 feature 值，ILLink 里 `featurevalue="false"` 的替换不生效，整条 automation 树留在产物里 |
 | 第三方包升级的产物体积代价（linux-x64，Release，NativeAOT） | ZLogger 2.6.2 / Markdig 1.6.0 / MiniPty 1.6.0 / Test.Sdk 18.12.0 / Jint 2428 / Sdcb.SimdCodecs 2.0.0：CLI +337,712 B（+1.08%），桌面 +433,544 B（+0.52%）；其中 Jint 单独占 +41,200 B |
+| 第三方包升级的产物体积代价（linux-x64，Release，NativeAOT） | Markdig 1.8.0 / MiniPty 1.7.1 / Logging 11.0.1 / Test.Sdk 18.13.0 / xunit.runner 4.0.2 / Jint 2846 / Sdcb.SimdCodecs 2.1.0：CLI 36,863,056 → 40,306,960 B（+3,443,904 B，+9.34%），桌面 90,987,936 → 94,468,800 B（+3,480,864 B，+3.83%）。Jint 2846 单独占 CLI +3,435,328 B（改回 2428、其余包不变时 36,871,632 B），其余包合计 +8,576 B。差额含本轮少量代码改动（ToHtml 池化渲染器、Jint Execute） |
 
 内存读法：工作集包含字体映射、GPU/驱动共享表面与保留合成；判断泄漏看趋势与 `runtime.window` 的 `rtext/rgeom/ratlas/rpersist/rscratch/rdecoded/rbitmap/rvector/rencoded` 台账，再用 `dotnet-counters`/`dotnet-trace` 与 `smaps_rollup` 对照。发布版已打开 NativeAOT 的 `EventSourceSupport`（实测 +1.6 MiB），`dotnet-counters collect` 已验证可附着；但 NativeAOT 仍不支持 `dotnet-gcdump` 的堆分析，托管堆趋势以自带窗口值为准。打开含大量截图的会话会一次性抬高工作集，不属于逐帧增长；图像载荷按原始字节常驻，不再乘 base64 的 8/3。
 
@@ -179,6 +180,14 @@
 - `Tag` 换强类型字段只能省一次属性查找与一次转型，与分配无关；行控件已改用 `LedgerRowView.Row`（`TrajectoryView.cs`）就是这个微清理，不再扩。
 - 真要零分配，前提是把 MewUI 的条目管道泛型化（`IItemsView<T>`、模板只走强类型），那是改上游子模块。而账本按 `turnWindow` 分窗、行数几百、每秒重建一次，单行 32 B，收益 ~10 KB/s，不值。
 - 这一块真正值得做的是**行视图复用与增量 diff**（重建行表时复用未变的行），不涉及 MewUI 也不涉及 union。
+
+## 第三方包升级记录（2026-12-26）
+
+- Markdig 1.6.0 → 1.8.0、MiniPty 1.6.0 → 1.7.1、Microsoft.Extensions.Logging 11.0.0 → 11.0.1、Test.Sdk 18.12.0 → 18.13.0、xunit.runner.visualstudio 4.0.1 → 4.0.2、Jint 5.0.0-preview.2428 → 5.0.0-preview.2846、Sdcb.SimdCodecs 2.0.0 → 2.1.0。Tmds.DBus.Protocol 继续跟随 `external/MewUI` 的 0.94.2，不跨 0.95.2。
+- 已改：`MarkdownHtml` 用 Markdig 1.8 的 `ConfigureHtmlRenderer` 把 `SafeLinkRenderer` 挂进管线，导出走 `Markdown.ToHtml` 的池化 `HtmlRenderer`，不再每次 new 一套渲染器重跑 Setup；Jint 丢弃完成值的顶层脚本改用 `Engine.Execute`（扩展注册表/prelude/入口与 codemode 启动），`ManualPromise.Resolve` 直接传 CLR 字符串。
+- 已补：Markdig 1.8 的 `TomlFrontMatterBlock` 继承 `YamlFrontMatterBlock`，沿用元数据跳过；`MarkdownViewTests.TomlFrontMatterIsSkippedLikeYaml` 守着。
+- 已核对不改：MiniPty 1.7.1 的 Windows 输出合并已并入 `ReadOutputAsync`（`ReadOutputCoalescedAsync` 仍是 internal），Unix `KillProcessTree` 默认关，交互式终端不启用；Sdcb 2.1 的 PNG 编码 session 默认单帧（项目只用 `PngWriter.Encode`），流式 API 不适用于内存字节管线；Jint 5 的主机错误消息脱敏不影响现有桥（失败都以字符串落定）。
+- 验证：`dotnet build PiWeft.slnx` 0 错误（MewUI 子模块原有 6 条 CS1573 警告）；`xvfb-run -a dotnet test PiWeft.slnx` 全量通过；linux-x64 CLI/桌面 NativeAOT 发布成功，`pi --version` 报 `1.10.0`、桌面 `--self-check` 正常；独立 NativeAOT 探针跑通 `ScriptFunction` 与 codemode 的 `Engine.Execute`、工具桥、正则路径。
 
 ## MewUI 75626315 升级记录
 

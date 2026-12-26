@@ -463,8 +463,7 @@ public sealed class ExtensionHost : IDisposable
 
 	private void InvokeEvent(ExtensionState state, string @event, string json)
 	{
-		// 用 Invoke(全局函数名, object[])：这个版本的 Jint 没有 JsValue.From/Create，
-		// 字符串参数由 Invoke 自己转换。
+		// 处理器函数留在 JS 侧；Invoke 按 object[] 参数转换字符串并调全局函数。
 		var result = state.Engine!.Invoke("piweftCallHandler", @event, json);
 		AwaitScriptResult(result, $"{@event} 处理器", state);
 	}
@@ -798,8 +797,9 @@ public sealed class ExtensionHost : IDisposable
 		InstallUi(engine, state);
 
 		// 处理器与命令函数留在 JS 侧的注册表里，宿主只通过下面这几个 JS 函数调它们。
-		engine.Evaluate(HandlerRegistry);
-		engine.Evaluate(Prelude);
+		// 这些顶层脚本都不要完成值；Execute 不收集它。
+		engine.Execute(HandlerRegistry);
+		engine.Execute(Prelude);
 
 		if (esm)
 		{
@@ -807,7 +807,7 @@ public sealed class ExtensionHost : IDisposable
 			return;
 		}
 
-		engine.Evaluate(source);
+		engine.Execute(source);
 
 		// 脚本形态下约定 module.exports；用户代码可能改写 module.exports（整体赋值）或
 		// module.exports.default，两种都认。入口自身可以是 async，返回的 Promise 同样驱动到结束。
