@@ -159,6 +159,7 @@ public sealed partial class GitView : IDisposable
 	private bool _busy;
 	private string _busyMessage = string.Empty;
 	private bool _generating;
+	private bool _summaryPreparing;
 	private bool _focusCommitAfterBuild;
 	private bool _focusBranchInputAfterBuild;
 	private TextBox? _branchInput;
@@ -2628,7 +2629,7 @@ public sealed partial class GitView : IDisposable
 
 	private async Task GenerateCommitSummaryAsync()
 	{
-		if (_assistant is not { } assistant || _busy || _generating || _disposed)
+		if (_assistant is not { } assistant || _busy || _generating || _summaryPreparing || _disposed)
 		{
 			return;
 		}
@@ -2647,14 +2648,52 @@ public sealed partial class GitView : IDisposable
 			return;
 		}
 
-		var status = GitStatusReader.Read(Repo());
+		// 状态与暂存 diff 都要起 git 子进程，放到后台线程避免切仓库/大 diff 卡住 UI。
+		GitStatus status;
+		GitStatusReader.DiffContent diff;
+		if (_host.FindVisualRoot() is Window)
+		{
+			_summaryPreparing = true;
+			Refresh();
+			try
+			{
+				var repo = Repo();
+				(status, diff) = await Task.Run(() =>
+				{
+					var snapshot = GitStatusReader.Read(repo);
+					var staged = GitStatusReader.StagedDiffAll(repo, GitCommitMessage.MaxDiffCharacters);
+					return (snapshot, staged);
+				});
+			}
+			catch (Exception ex)
+			{
+				_summaryPreparing = false;
+				if (!_disposed)
+				{
+					SetSummaryFailure(GitSummaryFailure.Failed, ex.Message);
+				}
+
+				return;
+			}
+
+			_summaryPreparing = false;
+			if (_disposed)
+			{
+				return;
+			}
+		}
+		else
+		{
+			status = GitStatusReader.Read(Repo());
+			diff = GitStatusReader.StagedDiffAll(Repo(), GitCommitMessage.MaxDiffCharacters);
+		}
+
 		if (!status.Changes.Any(static change => change.HasStaged && !change.IsConflict))
 		{
 			SetSummaryFailure(GitSummaryFailure.EmptyDiff, Strings.GitStageBeforeGenerate);
 			return;
 		}
 
-		var diff = GitStatusReader.StagedDiffAll(Repo(), GitCommitMessage.MaxDiffCharacters);
 		if (!diff.Ok)
 		{
 			// 读 diff 失败（cwd 失效 / 仓库损坏 / git 超时）不能当成「空暂存区」：
@@ -3269,7 +3308,8 @@ public sealed partial class GitView : IDisposable
 			// 生成任务已经结束并释放了 CTS。
 		}
 
-		_summaryAbort?.Dispose();
+		// 生成任务仍在后台跑，CTS 由 GenerateCommitSummaryAsync 的 finally 释放；
+		// 这里提前 Dispose 会让后台再次读 token/注册取消时抛 ObjectDisposedException。
 		_summaryAbort = null;
 		_summaryTimer.Stop();
 		_summaryTimer.Dispose();

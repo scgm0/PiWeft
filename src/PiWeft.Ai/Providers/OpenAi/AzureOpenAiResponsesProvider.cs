@@ -115,7 +115,7 @@ public sealed class AzureOpenAiResponsesProvider : IApiProvider
 				}
 			}
 
-			state.Finish();
+			state.FinishAtEof();
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{

@@ -1066,7 +1066,7 @@ internal sealed class SubagentCard
 				.Column(0));
 		if (copyText is { Length: > 0 } copy)
 		{
-			header.Children(AppIcons.Button("copy", Strings.CopyMessage, () => Copy(copy), size: 12).Column(1));
+			header.Children(CopyFeedback.Button(Strings.CopyMessage, () => Copy(copy), size: 12).Column(1));
 		}
 
 		return new Border()
@@ -1084,12 +1084,8 @@ internal sealed class SubagentCard
 						.TextWrapping(TextWrapping.Wrap)));
 	}
 
-	/// 复制走系统剪贴板；剪贴板不可用时退成一条提示，不静默吞掉。
-	private void Copy(string text)
-	{
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		Toasts.Show(View, clipboard?.TrySetText(text) == true ? Strings.Copied : Strings.ClipboardUnavailable);
-	}
+	/// 复制走系统剪贴板；结果由按钮原地反馈，失败时由按钮统一提示。
+	private bool Copy(string text) => CopyFeedback.TryCopy(text);
 
 	/// 失败行继续：follow-up 一条，不需要用户再写一遍任务。
 	/// 已经回收的会话由 hub 按会话文件冷恢复。

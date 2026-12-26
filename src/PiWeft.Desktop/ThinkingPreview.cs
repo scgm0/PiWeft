@@ -426,8 +426,9 @@ internal sealed class MarqueeLine : Panel
 
 	private void StartSweep()
 	{
-		// 无窗口（自检/单测）没有渲染循环可驱动时钟，启动只会把时钟挂在进程里吃内存。
-		if (!Application.IsRunning || _sweep.IsRunning) return;
+		// 无窗口（自检/单测）没有渲染循环可驱动时钟，启动只会把时钟挂在进程里吃内存；
+		// 系统要求减少动效时也不启动无限循环的扫光。
+		if (!Application.IsRunning || DesktopMotion.ReducedMotion || _sweep.IsRunning) return;
 		_sweep.Start();
 	}
 

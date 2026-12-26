@@ -107,7 +107,7 @@ internal sealed partial class ConfigurationView
 			SyncScope();
 			_ = SwitchScopeAsync(requested);
 		};
-		var copyButton = AppIcons.Button("copy", Strings.SettingsCopyValue, CopyPath);
+		var copyButton = CopyFeedback.Button(Strings.SettingsCopyValue, () => CopyPath());
 		// 文件条：路径是这一页的主信息，范围与重读/打开靠右；未保存状态由标题栏和这里的小点共同提示，
 		// 不再用「修改后点击保存」这种教程句子常驻在顶部。
 		_dirtyLabel.FontSize(AppTheme.FontSizeMicro).AccentText().IsVisible(false);
@@ -540,13 +540,7 @@ internal sealed partial class ConfigurationView
 		StateChanged?.Invoke();
 	}
 
-	private void CopyPath()
-	{
-		var text = _document?.Path ?? _path.Text;
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		if (clipboard?.TrySetText(text) == true) Toasts.Success(View, Strings.Copied);
-		else Toasts.Error(View, Strings.ClipboardUnavailable);
-	}
+	private bool CopyPath() => CopyFeedback.TryCopy(_document?.Path ?? _path.Text);
 
 	private void Guard(Action action)
 	{

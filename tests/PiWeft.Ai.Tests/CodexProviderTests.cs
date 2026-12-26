@@ -437,6 +437,55 @@ public class OpenAiCodexResponsesProviderTests
 	}
 
 	[Fact]
+	public async Task WebSocketIdleTimeoutFailsAcceptStalledStream()
+	{
+		var probe = new TcpListener(IPAddress.Loopback, 0);
+		probe.Start();
+		var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+		probe.Stop();
+
+		using var listener = new HttpListener();
+		listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+		listener.Start();
+		var server = Task.Run(async () =>
+		{
+			try
+			{
+				var context = await listener.GetContextAsync();
+				var accepted = await context.AcceptWebSocketAsync(null);
+				var socket = accepted.WebSocket;
+				var buffer = new byte[4096];
+				await socket.ReceiveAsync(buffer, CancellationToken.None);
+				await socket.SendAsync(
+					Encoding.UTF8.GetBytes("""{"type":"response.created","response":{"id":"resp_ws","model":"gpt-5-codex","status":"in_progress"}}"""),
+					WebSocketMessageType.Text, true, CancellationToken.None);
+				// 服务器保持连接但不再发事件，等客户端超时后关闭。
+				await socket.ReceiveAsync(buffer, CancellationToken.None);
+			}
+			catch (Exception)
+			{
+				// 客户端超时断开是预期路径。
+			}
+		});
+
+		var provider = new OpenAiCodexResponsesProvider(new HttpClient());
+		var stream = provider.Stream(
+			Model() with { BaseUrl = $"http://127.0.0.1:{port}" },
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = AccessToken(), Transport = "websocket", TimeoutMs = 2000, IdleTimeoutMs = 150 });
+
+		var events = new List<AssistantMessageEvent>();
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Contains("idle timeout", error.Partial.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+		await server.WaitAsync(TimeSpan.FromSeconds(5));
+	}
+
+	[Fact]
 	public async Task StreamsWithChatGptHeadersAndCodexBody()
 	{
 		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };

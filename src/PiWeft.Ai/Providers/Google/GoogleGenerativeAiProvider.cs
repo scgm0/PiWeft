@@ -87,7 +87,7 @@ public sealed class GoogleGenerativeAiProvider : IApiProvider
 				}
 			}
 
-			state.Finish();
+			state.FinishAtEof();
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{

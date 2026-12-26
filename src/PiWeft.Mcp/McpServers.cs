@@ -296,26 +296,29 @@ public sealed class McpProcess : IAsyncDisposable
 
 	public async ValueTask DisposeAsync()
 	{
-		await Client.DisposeAsync().ConfigureAwait(false);
-
 		try
 		{
-			if (!_process.HasExited)
+			await Client.DisposeAsync().ConfigureAwait(false);
+		}
+		finally
+		{
+			try
 			{
-				_process.Kill(entireProcessTree: true);
+				if (!_process.HasExited)
+				{
+					_process.Kill(entireProcessTree: true);
+				}
+			}
+			catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+			{
+				// 进程已经退出，或平台不支持整树杀进程。
+			}
+			finally
+			{
+				UntrackProcess(_process);
+				_process.Dispose();
 			}
 		}
-		catch (InvalidOperationException)
-		{
-			// 进程已经退出。
-		}
-		catch (NotSupportedException)
-		{
-			// 该平台不支持整树杀进程。
-		}
-
-		UntrackProcess(_process);
-		_process.Dispose();
 	}
 
 	private sealed class StderrTail(int capacity)
@@ -481,6 +484,10 @@ public sealed class McpConnection : IAsyncDisposable
 	private readonly HashSet<int> _completed = [];
 	private readonly SemaphoreSlim _refreshGate = new(1, 1);
 	private readonly McpServerLog? _log;
+	private readonly CancellationTokenSource _disposeCts = new();
+	private int _disposed;
+
+	internal CancellationToken DisposeToken => _disposeCts.Token;
 
 	// 后台连接的进度：结果按配置下标就位，全部完成后按顺序摊进各列表。
 	private readonly Lock _fillGate = new();
@@ -513,7 +520,7 @@ public sealed class McpConnection : IAsyncDisposable
 		_log = log;
 	}
 
-	internal sealed record ServerEntry(string Name, IMcpToolInvoker Client, TimeSpan Timeout);
+	internal sealed record ServerEntry(string Name, IMcpToolInvoker Client, TimeSpan Timeout, McpServerConfig Config, string? NamespaceInstructions);
 
 	/// 所有已连接服务器的工具，已加命名空间。后台连接与 <c>tools/list_changed</c> 会在另一个线程上
 	/// 改写这些列表，因此读到的是一份快照：直接返回内部列表会让调用方在枚举时撞上
@@ -711,29 +718,48 @@ public sealed class McpConnection : IAsyncDisposable
 	}
 
 	/// 一台服务器连完：按配置顺序摊进各列表，并通知宿主刷新工具。
-	internal void Merge(int index, ServerConnectResult? result)
+	internal async ValueTask MergeAsync(int index, ServerConnectResult? result)
 	{
 		List<McpServerState>? states;
 		List<string>? errors;
 		bool toolsChanged;
+		IReadOnlyList<IAsyncDisposable>? orphanTransports = null;
 		lock (_fillGate)
 		{
-			_fillResults[index] = result;
-			_directPending.Remove(index);
-			if (_directPending.Count == 0)
+			if (Volatile.Read(ref _disposed) != 0)
 			{
-				_directReady.TrySetResult();
+				if (result is not null) orphanTransports = result.Transports;
+				states = null;
+				errors = null;
+				toolsChanged = false;
 			}
-
-			(states, errors, toolsChanged) = ApplyInOrder();
-			if (states is { Count: > 0 })
+			else
 			{
-				_states.AddRange(states);
+				_fillResults[index] = result;
+				_directPending.Remove(index);
+				if (_directPending.Count == 0)
+				{
+					_directReady.TrySetResult();
+				}
+
+				(states, errors, toolsChanged) = ApplyInOrder();
+				if (states is { Count: > 0 })
+				{
+					_states.AddRange(states);
+				}
+
+				if (errors is { Count: > 0 })
+				{
+					_errors.AddRange(errors);
+				}
 			}
+		}
 
-			if (errors is { Count: > 0 })
+		if (orphanTransports is not null)
+		{
+			foreach (var transport in orphanTransports)
 			{
-				_errors.AddRange(errors);
+				await transport.DisposeAsync().ConfigureAwait(false);
 			}
 		}
 
@@ -748,7 +774,9 @@ public sealed class McpConnection : IAsyncDisposable
 		lock (_fillGate)
 		{
 			// 取消或异常会让结果停在不连续的下标上；收尾时按顺序补摊，否则它们的传输不会被释放。
-			var (states, errors, _) = ApplyInOrder();
+			var (states, errors, _) = Volatile.Read(ref _disposed) == 0 ? ApplyInOrder() : (null, null, false);
+			if (Volatile.Read(ref _disposed) == 0)
+			{
 			while (_fillResults.Count > 0)
 			{
 				_nextFillIndex = _fillResults.Keys.Min();
@@ -774,6 +802,7 @@ public sealed class McpConnection : IAsyncDisposable
 			if (errors is { Count: > 0 })
 			{
 				_errors.AddRange(errors);
+			}
 			}
 
 			_filling = false;
@@ -831,35 +860,81 @@ public sealed class McpConnection : IAsyncDisposable
 	public async Task RefreshToolsAsync(CancellationToken cancellationToken = default)
 	{
 		await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		var changed = false;
 		try
 		{
-			var next = new List<AgentTool>();
 			// 后台连接可能正在往 _servers 里追加：先取快照再逐个列举。
 			ServerEntry[] servers;
 			lock (_fillGate)
 			{
+				if (Volatile.Read(ref _disposed) != 0) return;
 				servers = [.. _servers];
 			}
+			if (servers.Length == 0) return;
 
-			foreach (var server in servers)
-			{
-				using var timeout = server.Timeout > TimeSpan.Zero
-					? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-					: null;
-				timeout?.CancelAfter(server.Timeout);
-				var token = timeout?.Token ?? cancellationToken;
-				foreach (var tool in await server.Client.ListToolsAsync(token).ConfigureAwait(false))
+			var refreshed = new IReadOnlyList<AgentTool>?[servers.Length];
+			List<string>? refreshErrors = null;
+			await Parallel.ForEachAsync(
+				Enumerable.Range(0, servers.Length),
+				new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
+				async (index, token) =>
 				{
-					next.Add(McpToolAdapter.Create(server.Client, server.Name, tool, server.Timeout));
-				}
-			}
+					var server = servers[index];
+					using var timeout = server.Timeout > TimeSpan.Zero
+						? CancellationTokenSource.CreateLinkedTokenSource(token)
+						: null;
+					timeout?.CancelAfter(server.Timeout);
+					var serverToken = timeout?.Token ?? token;
+					try
+					{
+						var listed = await server.Client.ListToolsAsync(serverToken).ConfigureAwait(false);
+						refreshed[index] = McpServers.BuildExposedTools(server.Config, server.Client, server.NamespaceInstructions, listed);
+					}
+					catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+					{
+						// 单台服务器超时：保留它原有工具，记录错误，不影响其它服务器刷新。
+						lock (_fillGate)
+						{
+							(refreshErrors ??= []).Add($"{server.Name}: tools refresh timed out");
+						}
+					}
+					catch (Exception ex) when (ex is not OperationCanceledException)
+					{
+						lock (_fillGate)
+						{
+							(refreshErrors ??= []).Add($"{server.Name}: tools refresh: {ex.Message}");
+						}
+					}
+				}).ConfigureAwait(false);
 
 			lock (_fillGate)
 			{
+				if (Volatile.Read(ref _disposed) != 0) return;
+				var previous = _tools.ToArray();
+				var next = new List<AgentTool>(previous.Length);
+				for (var index = 0; index < servers.Length; index++)
+				{
+					if (refreshed[index] is { } tools)
+					{
+						next.AddRange(tools);
+					}
+					else
+					{
+						// 刷新失败保留该服务器原有工具，与 pi 的行为一致。
+						var prefix = $"mcp__{McpToolAdapter.Sanitize(servers[index].Name)}__";
+						foreach (var tool in previous)
+						{
+							if (tool.Name.StartsWith(prefix, StringComparison.Ordinal)) next.Add(tool);
+						}
+					}
+				}
+
+				if (!SameTools(previous, next)) changed = true;
 				_tools.Clear();
 				_tools.AddRange(next);
+				if (refreshErrors is { Count: > 0 }) _errors.AddRange(refreshErrors);
 
-				// 刷新工具数，界面上的状态跟着更新。
+				// 刷新工具数只统计可见工具，hidden 不计入。
 				for (var index = 0; index < _states.Count; index++)
 				{
 					var state = _states[index];
@@ -871,10 +946,16 @@ public sealed class McpConnection : IAsyncDisposable
 				}
 			}
 		}
-		catch (Exception ex) when (ex is not OperationCanceledException)
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
-			// 刷新失败时保留原先的工具列表，与 pi 的行为一致。
-			_errors.Add($"tools refresh: {ex.Message}");
+			// 调用方取消：保留原工具列表，不把取消记成刷新错误。
+		}
+		catch (Exception ex)
+		{
+			lock (_fillGate)
+			{
+				_errors.Add($"tools refresh: {ex.Message}");
+			}
 			return;
 		}
 		finally
@@ -882,7 +963,23 @@ public sealed class McpConnection : IAsyncDisposable
 			_refreshGate.Release();
 		}
 
-		ToolsChanged?.Invoke(this);
+		if (changed) ToolsChanged?.Invoke(this);
+	}
+
+	private static bool SameTools(IReadOnlyList<AgentTool> left, IReadOnlyList<AgentTool> right)
+	{
+		if (left.Count != right.Count) return false;
+		for (var index = 0; index < left.Count; index++)
+		{
+			if (left[index].Name != right[index].Name || left[index].Description != right[index].Description ||
+				left[index].Exposure != right[index].Exposure || left[index].Namespace != right[index].Namespace ||
+				left[index].NamespaceInstructions != right[index].NamespaceInstructions ||
+				!ReferenceEquals(left[index].Parameters, right[index].Parameters) && left[index].Parameters.ToJsonString() != right[index].Parameters.ToJsonString())
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	internal void OnNotification(string server, string method, System.Text.Json.Nodes.JsonObject? parameters = null)
@@ -894,7 +991,7 @@ public sealed class McpConnection : IAsyncDisposable
 				break;
 
 			case "notifications/tools/list_changed":
-				_ = RefreshToolsAsync();
+				_ = RefreshToolsAfterNotificationAsync();
 				break;
 
 			case "notifications/resources/list_changed":
@@ -909,7 +1006,10 @@ public sealed class McpConnection : IAsyncDisposable
 
 	public async ValueTask DisposeAsync()
 	{
-		// 后台连接可能还在跑：先等它收尾（上限 5 秒），否则会漏掉刚连上的进程与连接。
+		if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+		try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+
+		// 后台连接可能还在跑：先取消并等它收尾（上限 5 秒），否则会漏掉刚连上的进程与连接。
 		Task? fill;
 		lock (_fillGate)
 		{
@@ -928,12 +1028,49 @@ public sealed class McpConnection : IAsyncDisposable
 			}
 		}
 
-		foreach (var transport in _transports)
+		List<IAsyncDisposable> transports;
+		lock (_fillGate)
+		{
+			transports = [.. _transports];
+			_transports.Clear();
+			// 还没摊进来的后台结果也在我们名下，释放前统一收走。
+			foreach (var pending in _fillResults.Values)
+			{
+				if (pending is not null) transports.AddRange(pending.Transports);
+			}
+			_fillResults.Clear();
+		}
+
+		foreach (var transport in transports)
 		{
 			await transport.DisposeAsync().ConfigureAwait(false);
 		}
 
-		_transports.Clear();
+		if (fill is null || fill.IsCompleted)
+		{
+			_disposeCts.Dispose();
+		}
+		else
+		{
+			_ = fill.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), _disposeCts,
+				CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+		}
+	}
+
+	private async Task RefreshToolsAfterNotificationAsync()
+	{
+		try
+		{
+			await RefreshToolsAsync().ConfigureAwait(false);
+		}
+		catch (Exception ex)
+		{
+			// 通知触发的刷新不能变成未观察任务；失败原因留到诊断列表。
+			lock (_fillGate)
+			{
+				_errors.Add($"tools refresh: {ex.Message}");
+			}
+		}
 	}
 
 	internal void AddServer(ServerEntry server) => _servers.Add(server);
@@ -1008,11 +1145,13 @@ public static class McpServers
 		string? agentDir,
 		CancellationToken cancellationToken)
 	{
+		using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, connection.DisposeToken);
+		var fillToken = linked.Token;
 		try
 		{
 			await Parallel.ForEachAsync(
 				Enumerable.Range(0, servers.Count),
-				new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
+				new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = fillToken },
 				async (index, token) =>
 				{
 					var config = servers[index];
@@ -1036,7 +1175,7 @@ public static class McpServers
 							$"{config.Name}: {exception.Message}");
 					}
 
-					connection.Merge(index, result);
+					await connection.MergeAsync(index, result).ConfigureAwait(false);
 					if (result?.Error is { } error)
 					{
 						onError?.Invoke(error);
@@ -1121,13 +1260,14 @@ public static class McpServers
 			else
 			{
 				// pi 的补充路径：只讲无状态修订的 stdio 服务器常在拒绝 initialize 后退出，
-				// 换个进程直接 server/discover。只多试这一次，第二次失败就报它的错误。
+				// 换个进程直接 server/discover。只对协议拒绝/断流重试一次；超时、取消、启动失败原样上报。
 				McpProcess process;
 				try
 				{
 					process = await McpProcess.StartAsync(config, cancellationToken).ConfigureAwait(false);
 				}
-				catch (Exception) when (config.Protocol == McpServerConfig.ProtocolAuto && !cancellationToken.IsCancellationRequested)
+				catch (Exception ex) when (config.Protocol == McpServerConfig.ProtocolAuto &&
+					!cancellationToken.IsCancellationRequested && ex is McpException or IOException)
 				{
 					process = await McpProcess.StartAsync(config, McpStateless.ProtocolVersion, cancellationToken)
 						.ConfigureAwait(false);
@@ -1149,36 +1289,11 @@ public static class McpServers
 				_ => null,
 			};
 
-			var tools = new List<AgentTool>();
-			foreach (var tool in await client.ListToolsAsync(cancellationToken).ConfigureAwait(false))
-			{
-				// hidden 的工具不可达；其余交给会话按 exposure 决定声明还是只给脚本。
-				var exposure = McpExposure.Resolve(config, tool.Name);
-				if (!McpExposure.IsVisible(exposure))
-				{
-					continue;
-				}
-
-				// 参数名 provider 接不了（如 $vectorSearch）的工具不能直接声明：声明了每个请求都会 400。
-				// 降到 codemode 后仍可被脚本调用，会话也会因此自动启用 codemode。
-				if (exposure == McpExposure.Direct && !McpInputSchema.IsDeclarable(tool.InputSchema))
-				{
-					exposure = McpExposure.Codemode;
-				}
-
-				tools.Add(McpToolAdapter.Create(
-					client,
-					config.Name,
-					tool,
-					config.TimeoutSpan,
-					exposure,
-					config.Description,
-					namespaceInstructions));
-			}
+			var tools = BuildExposedTools(config, client, namespaceInstructions, await client.ListToolsAsync(cancellationToken).ConfigureAwait(false));
 
 			return new ServerConnectResult(
 				transports,
-				new McpConnection.ServerEntry(config.Name, client, config.TimeoutSpan),
+				new McpConnection.ServerEntry(config.Name, client, config.TimeoutSpan, config, namespaceInstructions),
 				tools,
 				// 只有声明了该能力的服务器才会被资源工具指向。
 				resources is not null && resources.Capabilities.HasResources ? resources : null,
@@ -1210,6 +1325,40 @@ public static class McpServers
 				new McpServerState(config.Name, Connected: false, 0, ex.Message),
 				$"{config.Name}: {ex.Message}");
 		}
+	}
+
+	/// 按服务器配置过滤/降级工具并加上命名空间说明；初次连接和热刷新共用同一套规则。
+	internal static List<AgentTool> BuildExposedTools(
+		McpServerConfig config,
+		IMcpToolInvoker client,
+		string? namespaceInstructions,
+		IReadOnlyList<McpTool> tools)
+	{
+		var visible = new List<AgentTool>(tools.Count);
+		foreach (var tool in tools)
+		{
+			// hidden 的工具不可达；其余交给会话按 exposure 决定声明还是只给脚本。
+			var exposure = McpExposure.Resolve(config, tool.Name);
+			if (!McpExposure.IsVisible(exposure)) continue;
+
+			// 参数名 provider 接不了（如 $vectorSearch）的工具不能直接声明：声明了每个请求都会 400。
+			// 降到 codemode 后仍可被脚本调用，会话也会因此自动启用 codemode。
+			if (exposure == McpExposure.Direct && !McpInputSchema.IsDeclarable(tool.InputSchema))
+			{
+				exposure = McpExposure.Codemode;
+			}
+
+			visible.Add(McpToolAdapter.Create(
+				client,
+				config.Name,
+				tool,
+				config.TimeoutSpan,
+				exposure,
+				config.Description,
+				namespaceInstructions));
+		}
+
+		return visible;
 	}
 
 	public static Task<McpConnection> ConnectConfiguredAsync(

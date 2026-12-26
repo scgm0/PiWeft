@@ -215,6 +215,32 @@ internal sealed record CompletionsReasoningReplay(
 		return null;
 	}
 
+	/// <summary>从流式 JSON 元素直接构建 detail，避免先转回 UTF-16 字符串再解析。</summary>
+	public static JsonObject? ParseDetail(JsonElement detail)
+	{
+		if (detail.ValueKind != JsonValueKind.Object)
+		{
+			return null;
+		}
+
+		if (IsValidDetail(detail))
+		{
+			return ToObject(detail);
+		}
+
+		if (GetString(detail, "type") == "reasoning.text" &&
+			IsAbsentOrNull(detail, "text") &&
+			HasValidCommonFields(detail) &&
+			GetString(detail, "signature") is { Length: > 0 })
+		{
+			var normalized = ToObject(detail);
+			normalized["text"] = string.Empty;
+			return normalized;
+		}
+
+		return null;
+	}
+
 	/// <summary>
 	/// 追加一条流式 <c>reasoning_details</c>：同一条目（同 type、同 index）的文本 / 摘要 delta 合并，
 	/// index 不同或加密条目保持独立。
@@ -300,6 +326,78 @@ internal sealed record CompletionsReasoningReplay(
 			Fields.Contains(field)
 				? new CompletionsReasoningReplay(CompletionsReasoningKind.Opaque, Field: field, Opaque: opaque)
 				: null;
+	}
+
+	private static bool IsValidDetail(JsonElement detail)
+	{
+		if (GetString(detail, "type") is not { Length: > 0 } type || !HasValidCommonFields(detail))
+		{
+			return false;
+		}
+
+		return type switch
+		{
+			"reasoning.summary" => IsString(detail, "summary"),
+			"reasoning.encrypted" => IsString(detail, "data"),
+			"reasoning.text" => IsString(detail, "text") && IsOptionalString(detail, "signature"),
+			_ => false,
+		};
+	}
+
+	private static bool HasValidCommonFields(JsonElement detail) =>
+		IsOptionalString(detail, "id") && IsOptionalString(detail, "format") &&
+		(IsAbsentOrNull(detail, "index") || GetProperty(detail, "index") is { ValueKind: JsonValueKind.Number });
+
+	private static bool IsAbsentOrNull(JsonElement obj, string name) =>
+		!obj.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null;
+
+	private static JsonElement? GetProperty(JsonElement obj, string name) =>
+		obj.TryGetProperty(name, out var value) ? value : null;
+
+	private static string GetString(JsonElement obj, string name) =>
+		obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+			? value.GetString() ?? string.Empty
+			: string.Empty;
+
+	private static bool IsString(JsonElement obj, string name) =>
+		obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String;
+
+	private static bool IsOptionalString(JsonElement obj, string name) =>
+		!obj.TryGetProperty(name, out var value) ||
+		value.ValueKind is JsonValueKind.String or JsonValueKind.Null;
+
+	private static JsonObject ToObject(JsonElement detail)
+	{
+		var obj = new JsonObject();
+		foreach (var property in detail.EnumerateObject())
+		{
+			obj[property.Name] = ToNode(property.Value);
+		}
+
+		return obj;
+	}
+
+	private static JsonNode? ToNode(JsonElement value) => value.ValueKind switch
+	{
+		JsonValueKind.Null => null,
+		JsonValueKind.True => JsonValue.Create(true),
+		JsonValueKind.False => JsonValue.Create(false),
+		JsonValueKind.String => JsonValue.Create(value.GetString()),
+		JsonValueKind.Number => JsonNode.Parse(value.GetRawText()),
+		JsonValueKind.Array => ToArray(value),
+		JsonValueKind.Object => ToObject(value),
+		_ => null,
+	};
+
+	private static JsonArray ToArray(JsonElement array)
+	{
+		var result = new JsonArray();
+		foreach (var item in array.EnumerateArray())
+		{
+			result.Add(ToNode(item));
+		}
+
+		return result;
 	}
 
 	private static bool HasValidCommonFields(JsonObject detail) =>

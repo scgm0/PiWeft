@@ -638,18 +638,18 @@ internal sealed partial class ConfigurationView
 
 		string Read() => visible ? plain.Text : password.Password;
 
-		var copy = SettingsUi.IconAction("copy", Strings.ConfigKeyCopy, () =>
+		var copy = CopyFeedback.Button(Strings.ConfigKeyCopy, () =>
 		{
 			var value = Read();
 			if (value.Length == 0)
 			{
 				Toasts.Show(View, Strings.ConfigKeyMissing);
-				return;
+				return null;
 			}
-			var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-			if (clipboard?.TrySetText(value) == true) Toasts.Success(View, Strings.ConfigKeyCopied);
-			else Toasts.Error(View, Strings.ClipboardUnavailable);
-		});
+			return CopyFeedback.TryCopy(value);
+		}, size: 12)
+			.MinWidth(AppTheme.Space6).MinHeight(AppTheme.Space6).Padding(Thickness.Zero)
+			.CornerRadius(AppTheme.RadiusXs);
 
 		void Clear()
 		{

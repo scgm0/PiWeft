@@ -118,7 +118,7 @@ public static class ImagePipeline
 		bool autoResize = true)
 	{
 		var resize = options ?? ImageResizeOptions.Default;
-		if (!TryNormalize(bytes, mimeType, out var normalized, out var normalizedMime, out var convertedFrom))
+		if (!TryNormalize(bytes, mimeType, out var normalized, out var normalizedMime, out var convertedFrom, out var decoded))
 		{
 			return BytesFailure(ImageFormats.UnsupportedMessage);
 		}
@@ -132,12 +132,27 @@ public static class ImagePipeline
 		if (!autoResize)
 		{
 			// 自动缩放关掉后仍要报尺寸：坐标换算与截图工具靠它，不依赖是否重编码。
-			return BytesSuccess(normalized, normalizedMime, hints, wasResized: false, DisplayDimensions(normalized));
+			var dimensions = decoded is { } converted
+				? new ImageDimensions(converted.Width, converted.Height, converted.Width, converted.Height)
+				: DisplayDimensions(normalized);
+			return BytesSuccess(normalized, normalizedMime, hints, wasResized: false, dimensions);
 		}
 
 		// 与 pi 的 resizeImageInProcess 一样先完整解码：坏图在这一步就会失败，
-		// 不等 provider 收到一段解不开的字节。解码后才知道显示尺寸（方向 5–8 宽高互换）。
-		if (!ImageFormats.TryDecodeRgba8(normalized, out var rgba, out var width, out var height, out var orientation))
+		// 不等 provider 收到一段解不开的字节。BMP 转 PNG 时已有同一份 RGBA，直接复用，
+		// 不再把刚写出的 PNG 解码一遍。
+		byte[] rgba;
+		int width;
+		int height;
+		ImageOrientation orientation;
+		if (decoded is { } ready)
+		{
+			rgba = ready.Rgba;
+			width = ready.Width;
+			height = ready.Height;
+			orientation = ImageOrientation.Normal;
+		}
+		else if (!ImageFormats.TryDecodeRgba8(normalized, out rgba, out width, out height, out orientation))
 		{
 			return BytesFailure(CannotResizeMessage);
 		}
@@ -222,12 +237,16 @@ public static class ImagePipeline
 		return value == "image/jpg" ? "image/jpeg" : value;
 	}
 
+	/// 转码格式（BMP）顺带产生的显示方向 RGBA，供后续缩放直接复用。
+	private readonly record struct DecodedImage(byte[] Rgba, int Width, int Height);
+
 	private static bool TryNormalize(
 		byte[] bytes,
 		string mimeType,
 		out byte[] normalized,
 		out string normalizedMime,
-		out string? convertedFrom)
+		out string? convertedFrom,
+		out DecodedImage? decoded)
 	{
 		// 以字节头为准：扩展名/附件 mime 可能和内容不符（把 BMP 存成 .png 也会发生）。
 		// pi 的 normalize 同样以 sniff 出来的类型为准。
@@ -235,6 +254,7 @@ public static class ImagePipeline
 			? detectedMime
 			: NormalizeMimeType(mimeType);
 		convertedFrom = null;
+		decoded = null;
 
 		if (normalizedMime is "image/png" or "image/jpeg" or "image/gif" or "image/webp")
 		{
@@ -254,9 +274,14 @@ public static class ImagePipeline
 
 		convertedFrom = normalizedMime.Length > 0 ? normalizedMime : null;
 
-		(rgba, width, height) = OrientationTransform.Apply(rgba, width, height, orientation);
+		if (orientation != ImageOrientation.Normal)
+		{
+			(rgba, width, height) = OrientationTransform.Apply(rgba, width, height, orientation);
+		}
+
 		normalized = PngEncoding.Encode(rgba, width, height);
 		normalizedMime = "image/png";
+		decoded = new DecodedImage(rgba, width, height);
 		return true;
 	}
 

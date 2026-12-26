@@ -5,12 +5,28 @@ namespace PiWeft.Desktop;
 
 public sealed partial class MainWindow
 {
+	/// 窗口隐藏/最小化时同步到所有标签页，新开标签也按当前窗口状态初始化。
+	private void SetAllTabsWindowVisible(bool visible)
+	{
+		_tabsWindowVisible = visible;
+		// 标记在窗口根上：搜索弹窗等窗口级浮层的帧泵/加载环也靠它停帧。
+		Tag = visible ? null : StreamPump.HiddenByWindow;
+		_sessionSearch?.SetWindowVisible(visible);
+		foreach (var tab in _tabEntries.OfType<SessionTab>())
+		{
+			tab.SetWindowVisible(visible);
+		}
+	}
+
 	/// 关窗收尾与驻留判定在构造时挂上，而不是等 StartupCore：
 	/// 项目信任询问可能让 StartupCore 晚几百毫秒，这段时间点关闭也必须走隐藏与收尾。
 	private void RegisterWindowLifecycle()
 	{
 		// 最小化后窗口同样不可见：停掉帧泵，否则后台流式会话会继续以满帧空转。
-		this.WindowStateChanged += state => CurrentTab()?.SetWindowVisible(state != Aprillz.MewUI.Controls.WindowState.Minimized);
+		this.WindowStateChanged += state => SetAllTabsWindowVisible(state != Aprillz.MewUI.Controls.WindowState.Minimized && IsVisible);
+#if MEWUI_X11
+		_displayRefresh = new DisplayRefreshTracker(this);
+#endif
 
 		// 关闭时记住窗口状态，下次打开原位恢复。
 		this.OnClosed(() =>
@@ -21,10 +37,15 @@ public sealed partial class MainWindow
 			}
 			// 窗口都没了，后台读取与投影不必再跑完。
 			_sessionHostClosed = true;
+			_sessionSearch?.DisposeForWindowClose();
 			_sessionAbort.Cancel();
 			// 落盘并释放诊断文件句柄；开关状态仍留在偏好里，下次启动继续采。
 			Diagnostics.Close();
 			_themeWatcher?.Dispose();
+#if MEWUI_X11
+			_displayRefresh?.Dispose();
+			_displayRefresh = null;
+#endif
 			_welcomeSurface.Dispose();
 			_startTargetMenu.Dispose();
 			_themeApplyCancellation?.Cancel();

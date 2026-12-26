@@ -545,6 +545,45 @@ public class AnthropicProviderTests
 	}
 
 	[Fact]
+	public async Task ThreadDecisionOnlyContinuesOnceUnderConcurrency()
+	{
+		var sessionId = "probe-concurrent-" + Guid.NewGuid().ToString("N");
+		JsonObject First() => new()
+		{
+			["model"] = "claude-sonnet-4-5",
+			["system"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "be terse" }),
+			["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "hi" }),
+		};
+
+		AnthropicThreads.Record(sessionId, First(), new JsonArray(new JsonObject
+		{
+			["role"] = "assistant",
+			["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Hello world" }),
+		}), "msg_1");
+
+		const int workers = 8;
+		using var barrier = new Barrier(workers);
+		var tasks = Enumerable.Range(0, workers).Select(_ => Task.Run(() =>
+		{
+			var second = First();
+			second["messages"]!.AsArray().Add((JsonNode)new JsonObject
+			{
+				["role"] = "assistant",
+				["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Hello world" }),
+			});
+			second["messages"]!.AsArray().Add((JsonNode)new JsonObject { ["role"] = "user", ["content"] = "again" });
+			barrier.SignalAndWait();
+			var kind = AnthropicThreads.Decide(sessionId, second, out var ignoredPrefix, out var ignoredReply);
+			return kind;
+		})).ToArray();
+
+		var kinds = await Task.WhenAll(tasks);
+		Assert.Equal(1, kinds.Count(static kind => kind == AnthropicThreads.RequestKind.Continue));
+		Assert.Equal(workers - 1, kinds.Count(static kind => kind == AnthropicThreads.RequestKind.Create));
+		AnthropicThreads.Reset(sessionId);
+	}
+
+	[Fact]
 	public void ThreadStateContinuesWhenOnlyNewMessagesWereAdded()
 	{
 		var sessionId = "probe-" + Guid.NewGuid().ToString("N");

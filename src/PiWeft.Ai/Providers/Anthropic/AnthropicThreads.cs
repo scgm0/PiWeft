@@ -97,6 +97,13 @@ internal static class AnthropicThreads
 		{
 			lock (Gate)
 			{
+				// 哈希在锁外算，期间另一个同 sessionId 的请求可能已经续接并写入新状态；
+				// 只取走自己看到的那份 entry，否则并发请求会重复续接同一回复。
+				if (!State.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, entry))
+				{
+					return RequestKind.Create;
+				}
+
 				Forget(sessionId);
 			}
 

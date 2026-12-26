@@ -182,6 +182,9 @@ public static class Program
 			AppLog.For<MainWindow>().ZLogInformation($"Removed {staleSockets} stale desktop sockets");
 		}
 
+#if MEWUI_X11
+		RenderAdapterPreference.Apply();
+#endif
 		RegisterPlatform();
 		ReadingPreferences.Initialize(DesktopPreference.Load());
 		using var primarySelection = LinuxPrimarySelection.Create();
@@ -201,6 +204,7 @@ public static class Program
 			// 在这里挂一个 Render 优先级的工作项，它一定排在首帧绘制之后，用来量首屏时延。
 			Action startup = () =>
 			{
+				DesktopMotion.Initialize();
 				if (Application.Current?.Dispatcher is not { } dispatcher)
 				{
 					return;

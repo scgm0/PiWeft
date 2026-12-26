@@ -34,6 +34,25 @@ public sealed class DeferredTextTests
 	}
 
 	[Fact]
+	public void ContainsAccumulatesAcrossManyShortBlocks()
+	{
+		TextContent[] blocks = [new() { Text = "a" }, new() { Text = "b" }, new() { Text = "c" }];
+		var text = DeferredText.Of(blocks)!;
+		Assert.True(text.Contains("abc", StringComparison.OrdinalIgnoreCase));
+		Assert.False(text.Contains("abcd", StringComparison.Ordinal));
+		Assert.True(text.Contains("bc", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void ContainsFastPathWorksWithoutTagMarkers()
+	{
+		TextContent[] blocks = [new() { Text = "real out" }, new() { Text = "put" }];
+		var text = DeferredText.Of(blocks, stripTags: true)!;
+		Assert.True(text.Contains("output", StringComparison.Ordinal));
+		Assert.False(text.Contains("acp", StringComparison.Ordinal));
+	}
+
+	[Fact]
 	public void ContainsStillWorksWhenTagsAreStripped()
 	{
 		TextContent[] blocks = [new() { Text = "<acp tokens=\"1\" type=\"tool\">m00001</acp>\nreal output" }];

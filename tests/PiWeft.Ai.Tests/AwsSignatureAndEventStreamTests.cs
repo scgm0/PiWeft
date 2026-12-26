@@ -198,6 +198,43 @@ public class AwsEventStreamTests
 	}
 
 	[Fact]
+	public async Task DecodesManyFramesAndGrowsTheReusedBuffer()
+	{
+		var parts = new List<byte>();
+		for (var index = 0; index < 5; index++)
+		{
+			parts.AddRange(AwsEventStream.Encode(
+				new Dictionary<string, string> { [":event-type"] = "contentBlockDelta", [":message-type"] = "event" },
+				Encoding.UTF8.GetBytes($"{{\"text\":\"{new string('x', index * 3000)}\",\"n\":{index}}}")));
+		}
+
+		using var stream = new MemoryStream([.. parts]);
+		var counts = new List<int>();
+		await foreach (var message in AwsEventStream.ReadAsync(stream))
+		{
+			using var json = message.ParseJson();
+			counts.Add(json!.RootElement.GetProperty("n").GetInt32());
+		}
+
+		Assert.Equal([0, 1, 2, 3, 4], counts);
+	}
+
+	[Fact]
+	public void TruncatedHeadersThrowInvalidData()
+	{
+		// 名字长度超出块边界。
+		Assert.Throws<InvalidDataException>(() => AwsEventStream.ParseHeaders([3, (byte)'a']));
+		// 名字后面缺类型字节。
+		Assert.Throws<InvalidDataException>(() => AwsEventStream.ParseHeaders([1, (byte)'a']));
+		// 整数类型只有 2 字节。
+		Assert.Throws<InvalidDataException>(() => AwsEventStream.ParseHeaders([1, (byte)'a', 4, 0, 1]));
+		// 字符串长度 4 但只带 2 字节数据。
+		Assert.Throws<InvalidDataException>(() => AwsEventStream.ParseHeaders([1, (byte)'a', 7, 0, 4, (byte)'x', (byte)'y']));
+		// 字节数组长度头缺失。
+		Assert.Throws<InvalidDataException>(() => AwsEventStream.ParseHeaders([1, (byte)'a', 6]));
+	}
+
+	[Fact]
 	public async Task DecodesSeveralFramesInOneStream()
 	{
 		var parts = new List<byte>();

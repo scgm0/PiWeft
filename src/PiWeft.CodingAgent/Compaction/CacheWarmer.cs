@@ -168,22 +168,27 @@ public sealed class CacheWarmer : IDisposable
 		}
 
 		var token = new CancellationTokenSource();
+		DateTimeOffset startedAt;
 		lock (_gate)
 		{
 			// 清理、字段写入与安装新 token 放在同一把锁里：与并发 Cancel/Start 交错时
 			// 不会出现旧循环没取消或新 token 被另一线程清空，导致保温循环泄漏。
+			// 旧 CTS 不在这里释放：旧循环退出后由 DisposeTokenAsync 回收，避免仍在用的 token 撞 ODE。
 			_cancellation?.Cancel();
-			_cancellation?.Dispose();
-			_startedAt = DateTimeOffset.UtcNow;
+			startedAt = DateTimeOffset.UtcNow;
+			_startedAt = startedAt;
 			_model = model;
 			_messages = messages;
 			_idle = mode == "idle";
+			var idle = _idle;
 			_cancellation = token;
-			_loop = RunAsync(model, messages, options with
+			var loop = RunAsync(model, messages, options with
 			{
 				MaxTokens = 1,
 				CacheRetention = retention,
-			}, TimeSpan.FromMilliseconds(delayMs), token.Token);
+			}, TimeSpan.FromMilliseconds(delayMs), startedAt, idle, token.Token);
+			_loop = loop;
+			_ = DisposeTokenAsync(loop, token);
 		}
 	}
 
@@ -195,14 +200,24 @@ public sealed class CacheWarmer : IDisposable
 			return;
 		}
 
-		_idle = true;
-		if (DateTimeOffset.UtcNow - _startedAt >= MaxIdleAge)
+		Model? model;
+		IReadOnlyList<Message>? messages;
+		DateTimeOffset startedAt;
+		lock (_gate)
+		{
+			_idle = true;
+			model = _model;
+			messages = _messages;
+			startedAt = _startedAt;
+		}
+
+		if (DateTimeOffset.UtcNow - startedAt >= MaxIdleAge)
 		{
 			Cancel("30-minute idle safety limit reached");
 			return;
 		}
 
-		if (_model is { } model && _messages is { } messages)
+		if (model is not null && messages is not null)
 		{
 			var decision = Evaluate(model, messages, idle: true);
 			if (decision.Action == "stop" && _decide is null)
@@ -226,7 +241,6 @@ public sealed class CacheWarmer : IDisposable
 		lock (_gate)
 		{
 			_cancellation?.Cancel();
-			_cancellation?.Dispose();
 			_cancellation = null;
 			_loop = null;
 			_model = null;
@@ -244,36 +258,38 @@ public sealed class CacheWarmer : IDisposable
 		IReadOnlyList<Message> messages,
 		StreamOptions options,
 		TimeSpan delay,
+		DateTimeOffset startedAt,
+		bool idleMode,
 		CancellationToken cancellationToken)
 	{
 		try
 		{
 			while (!cancellationToken.IsCancellationRequested)
 			{
-				var maxAge = _idle ? MaxIdleAge : MaxStreamingAge;
-				var remaining = _startedAt + maxAge - DateTimeOffset.UtcNow;
+				var maxAge = idleMode ? MaxIdleAge : MaxStreamingAge;
+				var remaining = startedAt + maxAge - DateTimeOffset.UtcNow;
 				if (remaining <= TimeSpan.Zero)
 				{
 					Status = new CacheWarmingStatus
 					{
 						State = "inactive",
-						Reason = _idle ? "30-minute idle safety limit reached" : "one-hour safety limit reached",
+						Reason = idleMode ? "30-minute idle safety limit reached" : "one-hour safety limit reached",
 					};
 					return;
 				}
 
 				await Task.Delay(delay < remaining ? delay : remaining, cancellationToken).ConfigureAwait(false);
-				if (DateTimeOffset.UtcNow - _startedAt >= maxAge)
+				if (DateTimeOffset.UtcNow - startedAt >= maxAge)
 				{
 					Status = new CacheWarmingStatus
 					{
 						State = "inactive",
-						Reason = _idle ? "30-minute idle safety limit reached" : "one-hour safety limit reached",
+						Reason = idleMode ? "30-minute idle safety limit reached" : "one-hour safety limit reached",
 					};
 					return;
 				}
 
-				var decision = Evaluate(model, messages, _idle);
+				var decision = Evaluate(model, messages, idleMode);
 				var action = decision.Action;
 				var extensionOverride = false;
 				if (_decide is { } decide)
@@ -368,6 +384,29 @@ public sealed class CacheWarmer : IDisposable
 			{
 				Status = new CacheWarmingStatus { State = "inactive", Reason = "cache refresh failed", Decision = Status.Decision };
 			}
+		}
+	}
+
+	private async Task DisposeTokenAsync(Task loop, CancellationTokenSource token)
+	{
+		try
+		{
+			await loop.ConfigureAwait(false);
+		}
+		catch
+		{
+		}
+
+		lock (_gate)
+		{
+			// 先摘掉再释放：否则循环正常结束后 Cancel/Dispose 仍会拿到已释放的 CTS。
+			if (ReferenceEquals(_cancellation, token))
+			{
+				_cancellation = null;
+				_loop = null;
+			}
+
+			token.Dispose();
 		}
 	}
 

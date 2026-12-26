@@ -109,6 +109,18 @@ internal sealed class BedrockStreamState
 		}
 	}
 
+	/// <summary>流在未收到终止事件/终止原因时结束：按可重试错误收尾，不把截断回答当成功。</summary>
+	public void FinishAtEof()
+	{
+		if (_finished) return;
+		if (_stopReason == StopReason.Pending)
+		{
+			_errorMessage ??= "Stream ended before a terminal response event";
+			_stopReason = StopReason.Error;
+		}
+		Finish();
+	}
+
 	public void Finish()
 	{
 		if (_finished)

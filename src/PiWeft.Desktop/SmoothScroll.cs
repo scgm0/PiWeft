@@ -435,6 +435,12 @@ internal sealed class SmoothScroll : IDisposable
 	private void Start(Point target, bool toEnd)
 	{
 		if (_disposed) return;
+		if (DesktopMotion.ReducedMotion)
+		{
+			StopAnimation();
+			Apply(target);
+			return;
+		}
 		// 只有输入驱动的在途动画才续接速度；跳到底/跟底动画始终从当前位置重新开始。
 		var retarget = !toEnd && _clock.IsRunning && !_toEnd;
 		_target = target;

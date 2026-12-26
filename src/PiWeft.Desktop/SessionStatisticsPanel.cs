@@ -64,7 +64,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 		_overview = AppIcons.TextButton("eye", Strings.StatisticsOverview, () => SetDetails(false));
 		_details = AppIcons.TextButton("settings", Strings.StatisticsDetails, () => SetDetails(true));
 		_overview.StyleName(AppStyles.SelectedButton);
-		_copy = AppIcons.Button("copy", Strings.StatisticsCopyHint, CopyReport);
+		_copy = CopyFeedback.Button(Strings.StatisticsCopyHint, () => CopyReport());
 		var scroll = new ScrollViewer().SmoothScrolling().Content(new StackPanel().Spacing(AppTheme.Space2).Children(_body, _usage))
 			.AutoVerticalScroll().NoHorizontalScroll()
 			// 滚动条覆盖在内容上，贴着视口右缘画。卡片右内边距只留 6，滚动体自己补一格命中区：
@@ -225,18 +225,7 @@ public sealed class SessionStatisticsPanel : IDisposable
 		return text.ToString();
 	}
 
-	private void CopyReport()
-	{
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		if (clipboard?.TrySetText(ReportText()) == true)
-		{
-			Toasts.Success(View, Strings.StatisticsCopied);
-		}
-		else
-		{
-			Toasts.Error(View, Strings.ClipboardUnavailable);
-		}
-	}
+	private bool CopyReport() => CopyFeedback.TryCopy(ReportText());
 
 	private static string FoldShortcutText() =>
 		ShortcutMap.Shared.Get(ShortcutActions.FoldContext)?.ToString()

@@ -1893,7 +1893,7 @@ public sealed class SettingsView
 						.FontSize(AppTheme.FontSizeMicro).SubtleText()
 						.VerticalAlignment(VerticalAlignment.Center),
 					picker,
-					AppIcons.Button("copy", Strings.CopyLogDirectory, () => CopyValue(directory)),
+					CopyFeedback.Button(Strings.CopyLogDirectory, () => CopyValue(directory)),
 					AppIcons.Button("folder-open", Strings.OpenLogDirectory, () => OpenLogDirectory(directory)))
 				.DockRight(),
 			new TextBlock().Text(directory).FontSize(AppTheme.FontSizeCaption)
@@ -2202,12 +2202,7 @@ public sealed class SettingsView
 		Thickness? bodyPadding = null) =>
 		SettingsUi.Group(icon, title, content, description, action, meta, bodyPadding);
 
-	private void CopyValue(string text)
-	{
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		if (clipboard?.TrySetText(text) == true) Toast(Strings.Copied, ToastKind.Success);
-		else Toast(Strings.ClipboardUnavailable, ToastKind.Error);
-	}
+	private bool? CopyValue(string text) => text.Length == 0 ? null : CopyFeedback.TryCopy(text);
 
 	private void OpenLocation(string path)
 	{

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jint;
+using Jint.Constraints;
 using Jint.Native;
 using Jint.Runtime;
 using Jint.Runtime.Interop;
@@ -307,7 +308,12 @@ public sealed class CodeModeSandbox
 		string? outputLimitError = null;
 
 		var engineOptions = CreateEngineOptions(effectiveTimeout);
+		// 时限与外部取消通过 OperationDeadlineConstraint 在脚本检查点直接生效；
+		// 之前 C# 侧只在每轮泵之间 ThrowIfCancellationRequested，同步 while(true) 要等 5 分钟。
+		var operationDeadline = new OperationDeadlineConstraint();
+		engineOptions.AddConstraint(operationDeadline);
 		using var engine = new Engine(engineOptions);
+		operationDeadline.Begin(effectiveTimeout, token);
 		string? finishedJson = null;
 		var pendingCalls = 0;
 		// 工具落定会先 Post 续体再走 finally 减计数：worker 可能恰好在 finally 之前
@@ -825,6 +831,7 @@ public sealed class CodeModeSandbox
 		}
 		finally
 		{
+			operationDeadline.End();
 			// 脚本结束时仍未完成的调用一律取消（与 pi 的 "cancelled" 语义一致）。
 			linked.Cancel();
 		}

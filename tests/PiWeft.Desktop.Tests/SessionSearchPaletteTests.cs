@@ -209,6 +209,65 @@ public sealed class SessionSearchPaletteTests
 	}
 
 	[Fact]
+	public void FullMetadataListSkipsBackgroundContentScan()
+	{
+		var many = Enumerable.Range(0, 260)
+			.Select(index => Item($"session-{index:D4}", "/work/big"))
+			.ToArray();
+		var owner = new Border();
+		_ = new Window().Content(owner);
+		var palette = new SessionSearchPalette(() => many, static _ => { });
+		palette.Show(owner);
+		var query = Find<TextBox>(palette.View).First();
+		query.Text = "session";
+		Assert.False(palette.ContentSearchRunning);
+		palette.Hide();
+	}
+
+	[Fact]
+	public void ReopeningClearsThePreviousQuery()
+	{
+		var owner = new Border();
+		_ = new Window().Content(owner);
+		var palette = new SessionSearchPalette(() => Catalog, static _ => { });
+		palette.Show(owner);
+		var query = Find<TextBox>(palette.View).First();
+		query.Text = "i-18n";
+		Assert.Single(palette.Matches);
+		palette.Hide();
+		palette.Show(owner);
+		Assert.Equal(string.Empty, Find<TextBox>(palette.View).First().Text);
+		Assert.Equal(Catalog.Count, palette.Matches.Count);
+		palette.Hide();
+	}
+
+	[Fact]
+	public async Task StaleEverySessionLoadDoesNotOverwriteANewerOpen()
+	{
+		var recent = new[] { Item("recent", "/work/alpha") };
+		var full = new[] { Item("recent", "/work/alpha"), Item("older", "/work/alpha") };
+		var first = new TaskCompletionSource<IReadOnlyList<SessionListItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var second = new TaskCompletionSource<IReadOnlyList<SessionListItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var calls = 0;
+		var palette = new SessionSearchPalette(
+			() => recent, static _ => { }, null,
+			() => Interlocked.Increment(ref calls) == 1 ? first.Task : second.Task);
+
+		var owner = new Border();
+		_ = new Window().Content(owner);
+		palette.Show(owner);
+		palette.Hide();
+		palette.Show(owner);
+		first.SetResult(full);
+		await Task.Delay(30);
+		Assert.Single(palette.Matches);
+		second.SetResult(full);
+		await Task.Delay(50);
+		Assert.Equal(2, palette.Matches.Count);
+		palette.Hide();
+	}
+
+	[Fact]
 	public void DetachedOwnersDoNotOpenThePalette()
 	{
 		var palette = new SessionSearchPalette(() => Catalog, static _ => { });

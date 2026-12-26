@@ -59,6 +59,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 	private readonly List<Rect> _rangeBounds = [];
 	private MarkdownDocument? _document;
 	private MarkdownTheme _theme = new();
+	private string _searchQuery = string.Empty;
 	private StringBuilder? _streamSource;
 	private string? _streamMaterialized;
 	private double[] _prefix = [];
@@ -113,6 +114,51 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 			_streamSource = null;
 			_streamMaterialized = null;
 			SetValue(SourceProperty, value ?? string.Empty);
+		}
+	}
+
+	/// <summary>会话内搜索关键字；非空时在正文、标题、表格与代码块中绘制命中背景。</summary>
+	public string SearchQuery
+	{
+		get => _searchQuery;
+		set
+		{
+			value ??= string.Empty;
+			if (string.Equals(_searchQuery, value, StringComparison.Ordinal)) return;
+			_searchQuery = value;
+			ApplySearchQuery();
+		}
+	}
+
+	private void ApplySearchQuery()
+	{
+		foreach (BlockSlot slot in _slots)
+		{
+			ApplySearchQueryTo(slot.Element);
+		}
+		InvalidateVisual();
+	}
+
+	private void ApplySearchQueryTo(Element? element)
+	{
+		if (element is null) return;
+		if (element is MarkdownParagraphView paragraph)
+		{
+			paragraph.SetSearchQuery(_searchQuery);
+			return;
+		}
+		if (element is MarkdownCodeBlockView code)
+		{
+			code.SetSearchQuery(_searchQuery);
+			return;
+		}
+		if (element is IVisualTreeHost host)
+		{
+			host.VisitChildren(child =>
+			{
+				ApplySearchQueryTo(child);
+				return true;
+			});
 		}
 	}
 
@@ -954,6 +1000,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 					plainCode: false,
 					wrap: true,
 					FontScale(block));
+				paragraph.SetSearchQuery(_searchQuery);
 				if (block.Kind == MarkdownBlockKind.Heading)
 				{
 					paragraph.FontWeight = FontWeight.Bold;
@@ -989,6 +1036,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 					background);
 				CodeTextCreated?.Invoke(code.TextView, block.CodeLanguage);
 				code.SetCode(block.Text, block.CodeLanguage);
+				code.SetSearchQuery(_searchQuery);
 				return code;
 			}
 
@@ -1071,6 +1119,7 @@ public sealed partial class MarkdownView : Control, ISubtreeInvalidationHost, IL
 					plainCode: false,
 					wrap: true,
 					fontScale: 1);
+				paragraph.SetSearchQuery(_searchQuery);
 				paragraph.TextUnit = _document?.GetTextUnit(block) ?? -1;
 				ApplySelectionTo(paragraph);
 				FocusableElementCreated?.Invoke(paragraph);

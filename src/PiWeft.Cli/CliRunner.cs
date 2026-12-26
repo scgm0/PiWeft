@@ -1607,7 +1607,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 			return;
 		}
 
-		if (session.IsStreaming)
+		if (session.IsRunning)
 		{
 			var behavior = command["streamingBehavior"]?.GetValue<string>();
 			var queued = session.PrepareInput(text, ImagesOf(command));

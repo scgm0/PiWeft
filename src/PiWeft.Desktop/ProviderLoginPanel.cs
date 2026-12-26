@@ -51,8 +51,8 @@ internal sealed class ProviderLoginPanel
 		_logText.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeMicro).MutedText().TextWrapping(TextWrapping.Wrap);
 		_authUrl.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeMicro).MutedText().TextWrapping(TextWrapping.Wrap);
 		_authCode.FontFamily(AppTheme.MonoFont).FontSize(AppTheme.FontSizeTitle).FontWeight(FontWeight.Bold).PrimaryText();
-		_copyCode = AppIcons.TextButton("copy", Strings.AuthCopyCode, () => Copy(_authCode.Text)).IsVisible(false);
-		_copyUrl = AppIcons.TextButton("copy", Strings.AuthCopyLink, () => Copy(_authUrl.Text)).IsVisible(false);
+		_copyCode = CopyFeedback.TextButton(Strings.AuthCopyCode, () => _authCode.Text.Length == 0 ? null : CopyFeedback.TryCopy(_authCode.Text)).IsVisible(false);
+		_copyUrl = CopyFeedback.TextButton(Strings.AuthCopyLink, () => _authUrl.Text.Length == 0 ? null : CopyFeedback.TryCopy(_authUrl.Text)).IsVisible(false);
 		_authCard = new Border().StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
 			.Padding(new Thickness(AppTheme.Space3)).IsVisible(false)
 			.Child(new StackPanel().Spacing(6).Children(
@@ -330,15 +330,6 @@ internal sealed class ProviderLoginPanel
 	{
 		if (_authUrl.Text is not { Length: > 0 } url) return;
 		if (!Shell.Open(url)) Toasts.Error(View, Strings.AuthOpenBrowserFailed);
-	}
-
-	private void Copy(string text)
-	{
-		if (text.Length == 0) return;
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		var copied = clipboard?.TrySetText(text) == true;
-		Toasts.Show(View, copied ? Strings.Copied : Strings.ClipboardUnavailable,
-			copied ? ToastKind.Success : ToastKind.Error);
 	}
 
 	private void SetStatus(string text, bool success = false, bool error = false)

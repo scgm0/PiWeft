@@ -14,6 +14,7 @@ internal sealed partial class PortalScreenshot : IDisposable
 {
 	private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
 	private readonly SemaphoreSlim _gate = new(1, 1);
+	private readonly CancellationTokenSource _cancel = new();
 	private DBusConnection? _connection;
 	private int _disposed;
 
@@ -23,10 +24,12 @@ internal sealed partial class PortalScreenshot : IDisposable
 		await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 		try
 		{
-			var connection = await EnsureAsync(cancellationToken).ConfigureAwait(false);
-			var uri = await RequestAsync(connection, cancellationToken).ConfigureAwait(false);
+			using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cancel.Token);
+			var token = linked.Token;
+			var connection = await EnsureAsync(token).ConfigureAwait(false);
+			var uri = await RequestAsync(connection, token).ConfigureAwait(false);
 			// 解码一张 4K PNG 是上百毫秒的纯 CPU 活，别占着完成 await 的那个线程。
-			return await Task.Run(() => Load(uri), cancellationToken).ConfigureAwait(false);
+			return await Task.Run(() => Load(uri), token).ConfigureAwait(false);
 		}
 		finally
 		{
@@ -41,16 +44,15 @@ internal sealed partial class PortalScreenshot : IDisposable
 			return;
 		}
 
-		// 等正在跑的那次截图收尾再关连接，否则它的 finally 会撞上已释放的信号量，
-		// 把真正的失败原因盖成 ObjectDisposedException。
-		if (_gate.Wait(TimeSpan.FromSeconds(2)))
-		{
-			_connection?.Dispose();
-			_connection = null;
-			_gate.Release();
-		}
-
-		_gate.Dispose();
+		// 先取消在飞请求，再等它退出；信号量本身不 Dispose，
+		// 否则超时后它的 finally Release 会把正常结果盖成 ObjectDisposedException（同 ComputerSession）。
+		try { _cancel.Cancel(); } catch (ObjectDisposedException) { }
+		var acquired = false;
+		try { acquired = _gate.Wait(TimeSpan.FromSeconds(2)); }
+		catch (ObjectDisposedException) { }
+		var connection = Interlocked.Exchange(ref _connection, null);
+		connection?.Dispose();
+		if (acquired) _gate.Release();
 	}
 
 	private async Task<DBusConnection> EnsureAsync(CancellationToken cancellationToken)

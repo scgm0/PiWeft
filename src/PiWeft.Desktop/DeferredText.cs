@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.ContextFold;
@@ -48,36 +49,59 @@ internal sealed class DeferredText
 	public bool SameAs(DeferredText? other) => other is not null && ReferenceEquals(_blocks, other._blocks);
 
 	/// 零物化的子串判定：搜索每按一个键会问每一行一次，整篇 Materialize
-	/// 会为几十 KB 的工具结果各造一个大字符串。这里逐块扫描，跨块边界用尾巴重叠段比对。
+	/// 会为几十 KB 的工具结果各造一个大字符串。这里逐块扫描；跨块用可跨多块的尾重叠缓冲比对。
 	public bool Contains(string value, StringComparison comparison)
 	{
 		if (value.Length == 0) return true;
 		if (value.Length > _length) return false;
-		// 折叠标签会改写正文：只能按改写后的文本判断。
-		if (_stripTags) return Materialize().Contains(value, comparison);
+		// 折叠标签会改写正文；绝大多数工具结果没有标签，无标签时直接走原块扫描。
+		if (_stripTags && HasTagMarkers()) return Materialize().Contains(value, comparison);
+		if (value.Length == 1)
+		{
+			foreach (var block in _blocks)
+			{
+				if (block is TextContent text && text.Text.Contains(value[0])) return true;
+			}
+			return false;
+		}
 
 		var overlap = value.Length - 1;
-		char[]? tail = null;
-		var tailLength = 0;
+		var bufferLength = overlap * 2;
+		Span<char> stackBuffer = stackalloc char[128];
+		char[]? rented = null;
+		var buffer = stackBuffer;
+		if (bufferLength > buffer.Length)
+		{
+			rented = ArrayPool<char>.Shared.Rent(bufferLength);
+			buffer = rented;
+		}
+		try
+		{
+			var matcher = new ChunkedTextMatcher(value, comparison, buffer);
+			foreach (var block in _blocks)
+			{
+				if (block is TextContent text && matcher.Feed(text.Text)) return true;
+			}
+			return false;
+		}
+		finally
+		{
+			if (rented is not null) ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	private bool HasTagMarkers()
+	{
 		foreach (var block in _blocks)
 		{
 			if (block is not TextContent text) continue;
 			var chunk = text.Text;
 			if (chunk.Length == 0) continue;
-			if (tailLength > 0)
+			if (chunk.Contains(AcpTags.Open, StringComparison.OrdinalIgnoreCase) ||
+				chunk.Contains("</acp", StringComparison.OrdinalIgnoreCase))
 			{
-				var head = Math.Min(overlap, chunk.Length);
-				tail ??= new char[overlap * 2];
-				chunk.AsSpan(0, head).CopyTo(tail.AsSpan(tailLength));
-				if (tail.AsSpan(0, tailLength + head).Contains(value.AsSpan(), comparison)) return true;
+				return true;
 			}
-
-			if (chunk.Contains(value, comparison)) return true;
-			if (overlap == 0) continue;
-			var keep = Math.Min(overlap, chunk.Length);
-			tail ??= new char[overlap * 2];
-			chunk.AsSpan(chunk.Length - keep).CopyTo(tail);
-			tailLength = keep;
 		}
 
 		return false;

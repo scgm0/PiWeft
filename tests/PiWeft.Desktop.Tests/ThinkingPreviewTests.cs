@@ -174,6 +174,27 @@ public sealed class ThinkingPreviewTests
 	}
 
 	[Fact]
+	public void ReducedMotionRevealsTheWholeStreamedLineAtOnce()
+	{
+		using var guard = new TextFocusScrollGuard(new ScrollViewer());
+		DesktopMotion.SetReducedForTest(true);
+		try
+		{
+			var view = new AssistantMessageView(Live("", streaming: true), _ => { }, guard) { PaceStreamForTest = true };
+			Pump(view.View);
+			const string whole = "减少动效时整块直接显示，不逐帧打字";
+			view.Update(Live(whole, streaming: true));
+			Pump(view.View);
+			Assert.Equal(whole, PreviewText(PreviewLine(view.View)));
+			UiLifetime.Release(view.View);
+		}
+		finally
+		{
+			DesktopMotion.SetReducedForTest(false);
+		}
+	}
+
+	[Fact]
 	public void HeadlessPreviewRevealsTheWholeLineAtOnce()
 	{
 		// 不开 PaceStreamForTest：没有时钟可摊平，预览直接显示完整一行；单测与自检依赖这个历史行为。

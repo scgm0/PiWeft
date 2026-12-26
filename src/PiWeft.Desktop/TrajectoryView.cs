@@ -405,7 +405,7 @@ internal sealed class TrajectoryView : IDisposable
 		_liveDurations.Clear();
 		_ledger.ItemsSource = ItemsView.Create(
 			_ledgerRows,
-			static row => row.Text,
+			static _ => string.Empty,
 			static row => row.Key);
 
 		var selected = _selectedId is { } id && _byId.TryGetValue(id, out var found) ? found : null;
@@ -1162,7 +1162,7 @@ internal sealed class TrajectoryView : IDisposable
 		var display = !truncated && text.Length <= InspectorTextLimit
 			? text
 			: string.Concat(text.AsSpan(0, Math.Min(text.Length, InspectorTextLimit)), "\n", Strings.TrajectoryTextTruncated);
-		var copy = AppIcons.Button("copy", Strings.TrajectoryCopy, () => Copy(fullText?.Invoke() ?? text), size: 12);
+		var copy = CopyFeedback.Button(Strings.TrajectoryCopy, () => Copy(fullText?.Invoke() ?? text), size: 12);
 		copy.Width(24).Height(24);
 		var header = new DockPanel().LastChildFill()
 			.Children(copy.DockRight(),
@@ -1192,11 +1192,7 @@ internal sealed class TrajectoryView : IDisposable
 			.Children(header, box);
 	}
 
-	private void Copy(string text)
-	{
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		Toasts.Show(View, clipboard?.TrySetText(text) == true ? Strings.Copied : Strings.ClipboardUnavailable);
-	}
+	private bool Copy(string text) => CopyFeedback.TryCopy(text);
 
 	private static void ScheduleAfterLayout(Action action)
 	{

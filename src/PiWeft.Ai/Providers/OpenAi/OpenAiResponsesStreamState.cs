@@ -126,6 +126,16 @@ internal sealed class OpenAiResponsesStreamState
 					ReadUsage(response);
 					ReadStatus(response);
 					ReadInputTransformations(response);
+					// 收尾响应里带完整 output 时补齐缺失/未完成的项（有的网关只发 completed）。
+					if (response.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Array)
+					{
+						var outputIndex = 0;
+						foreach (var item in output.EnumerateArray())
+						{
+							FinishSlot(outputIndex, item);
+							outputIndex++;
+						}
+					}
 				}
 
 				Finish();
@@ -148,6 +158,18 @@ internal sealed class OpenAiResponsesStreamState
 				Finish();
 				break;
 		}
+	}
+
+	/// <summary>流在未收到终止事件/终止原因时结束：按可重试错误收尾，不把截断回答当成功。</summary>
+	public void FinishAtEof()
+	{
+		if (_finished) return;
+		if (_stopReason == StopReason.Pending)
+		{
+			_errorMessage ??= "Stream ended before a terminal response event";
+			_stopReason = StopReason.Error;
+		}
+		Finish();
 	}
 
 	public void Finish()
@@ -339,6 +361,27 @@ internal sealed class OpenAiResponsesStreamState
 			}
 
 			_content[slot.ContentIndex] = new TextContent { Text = slot.Buffer.ToString() };
+		}
+		else if (slot.Kind == "toolCall")
+		{
+			// done 项带完整参数时补进缓冲：只发 output_item.done、不发 arguments.delta 的网关
+			// 否则会以空对象执行工具，参数静默丢失。
+			var callId = GetString(item, "call_id") ?? GetString(item, "id");
+			var name = GetString(item, "name");
+			if (!string.IsNullOrEmpty(callId)) slot.ToolCallId = callId;
+			if (!string.IsNullOrEmpty(name)) slot.ToolName = name;
+			var complete = GetString(item, "arguments") ?? GetString(item, "input");
+			if (complete is not null)
+			{
+				AppendArgumentsSuffix(outputIndex, complete);
+			}
+
+			var existing = (ToolCall)_content[slot.ContentIndex];
+			_content[slot.ContentIndex] = existing with
+			{
+				Id = string.IsNullOrEmpty(slot.ToolCallId) ? existing.Id : slot.ToolCallId,
+				Name = string.IsNullOrEmpty(slot.ToolName) ? existing.Name : slot.ToolName,
+			};
 		}
 
 		CloseSlot(slot);

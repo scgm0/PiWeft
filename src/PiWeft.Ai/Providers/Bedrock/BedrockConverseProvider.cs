@@ -83,7 +83,7 @@ public sealed class BedrockConverseProvider : IApiProvider
 				state.Handle(message);
 			}
 
-			state.Finish();
+			state.FinishAtEof();
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{

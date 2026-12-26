@@ -12,22 +12,27 @@ internal sealed class ToolMessageView
 	private readonly TextFocusScrollGuard _focus;
 	private readonly Action<ImageSource>? _preview;
 	private readonly Action<string>? _copy;
+	private readonly Func<string, bool>? _tryCopy;
+	private readonly Func<string>? _searchQuery;
 	// 就地更新会换掉这个引用（条目不可变，事件到达时整份换新）；主题回调和行体构建都读它。
 	private ChatEntry _entry;
 
-	public ToolMessageView(ChatEntry entry, TextFocusScrollGuard focus, Action<ImageSource>? preview = null, Action<string>? copy = null)
+	public ToolMessageView(ChatEntry entry, TextFocusScrollGuard focus, Action<ImageSource>? preview = null, Action<string>? copy = null,
+		Func<string, bool>? tryCopy = null, Func<string>? searchQuery = null)
 	{
 		_entry = entry;
+		_searchQuery = searchQuery;
 		_focus = focus;
 		_preview = preview;
 		_copy = copy;
+		_tryCopy = tryCopy;
 		// 紧凑工具行：Expander 的单个箭头 + 工具名 + 状态 + 耗时 + 等宽行动摘要。
 		// 过程组里不再套状态徽章 pill：一排 pill 会把行高拉高、也会把单行预览挤短。
 		var name = new TextBlock().Text(entry.ToolName ?? "工具")
-			.FontSize(AppTheme.FontSizeCaption).SubtleText();
+			.ProcessRowText().SubtleText();
 		_stateText = new TextBlock()
 			.Text(StateText(entry))
-			.FontSize(AppTheme.FontSizeMicro).VerticalAlignment(VerticalAlignment.Center)
+			.ProcessDetailText().VerticalAlignment(VerticalAlignment.Center)
 			.WithTheme((theme, text) =>
 			{
 				var palette = AppTheme.For(theme);
@@ -35,7 +40,7 @@ internal sealed class ToolMessageView
 			});
 		var timing = Timing(entry);
 		_detail = new TextBlock().Text(ExecutionProcess.ToolAction(entry, entry.IsStreaming))
-			.FontSize(AppTheme.FontSizeMicro).MutedText().FontFamily(AppTheme.MonoFont)
+			.ProcessDetailText().MutedText().FontFamily(AppTheme.MonoFont)
 			.TextTrimming(TextTrimming.CharacterEllipsis);
 		var header = new Grid().Columns("Auto,Auto,Auto,*")
 			.HorizontalAlignment(HorizontalAlignment.Stretch)
@@ -56,7 +61,12 @@ internal sealed class ToolMessageView
 			if (!expanded || _expander.Content is not null) return;
 			// 行体按「展开这一刻」的最新条目构建：流式输出期间 _entry 会被就地更新换掉，
 			// 用构造时捕获的那份会少显示展开前的最后几段输出。
-			_expander.Content(BuildBody(_entry));
+			var body = BuildBody(_entry);
+			if (_searchQuery?.Invoke() is { Length: > 0 } query)
+			{
+				SearchHighlight.ApplyToTree(body, query);
+			}
+			_expander.Content(body);
 		};
 
 		View = new Border().CornerRadius(AppTheme.RadiusSm)
@@ -119,11 +129,13 @@ internal sealed class ToolMessageView
 		var details = ToolCallDetails.For(entry);
 		var body = new StackPanel().Spacing(AppTheme.Space2);
 		Button? copy = null;
-		if (_copy is not null && entry.ToolArguments is { Length: > 0 } arguments &&
+		if ((_tryCopy is not null || _copy is not null) && entry.ToolArguments is { Length: > 0 } arguments &&
 			(details.Fields.Count > 0 || details.Exchanges.Count > 0 || details.BlockText is { Length: > 0 } || details.Todos.Count > 0 || details.Fallback is { Length: > 0 }))
 		{
 			// 参数分栏后不再是可选中的文本，给一个整包复制入口；原文保持 JSON，不带展示层的改写。
-			copy = AppIcons.Button("copy", Strings.CopyToolArguments, () => _copy(arguments), size: 12);
+			copy = _tryCopy is not null
+				? CopyFeedback.Button(Strings.CopyToolArguments, () => _tryCopy(arguments), size: 12)
+				: AppIcons.Button("copy", Strings.CopyToolArguments, () => _copy!(arguments), size: 12);
 		}
 		var copyPending = copy is not null;
 		var answered = details.Exchanges.Count > 0 && details.Exchanges.All(static exchange => exchange.Answer is { Length: > 0 });
@@ -175,7 +187,7 @@ internal sealed class ToolMessageView
 		{
 			// pi 1.5.2+：警告不进结果正文，桌面从 details 补一行给用户看。
 			body.Children(new TextBlock().Text(Strings.ToolImageUnsupported(unsupportedModel))
-				.FontSize(AppTheme.FontSizeMicro).MutedText().TextWrapping(TextWrapping.Wrap));
+				.ProcessDetailText().MutedText().TextWrapping(TextWrapping.Wrap));
 		}
 
 		var result = answered ? null : ResultText(entry, details);
@@ -228,7 +240,7 @@ internal sealed class ToolMessageView
 		{
 			var field = fields[index];
 			var label = new TextBlock().Text(field.Label)
-				.FontSize(AppTheme.FontSizeMicro).SubtleText()
+				.ProcessDetailText().SubtleText()
 				.Margin(new Thickness(0, 1, 12, 1)).VerticalAlignment(VerticalAlignment.Center);
 			// 值用可选中文本控件：路径、模式可以直接拖选复制，和 bash 命令一致。
 			// 居中而不是顶对齐：值用的字号比标签大，顶对齐会让文字基线差两三像素。
@@ -280,14 +292,14 @@ internal sealed class ToolMessageView
 			if (exchange.Answer is { Length: > 0 } answer)
 			{
 				content.Children(new Grid().Columns("Auto,*").Children(
-					new TextBlock().Text("→").FontSize(AppTheme.FontSizeCaption).FaintText()
+					new TextBlock().Text("→").ProcessRowText().FaintText()
 						.Margin(new Thickness(0, 0, 6, 0)).VerticalAlignment(VerticalAlignment.Top).Column(0),
 					Prose(answer, muted: false).Column(1)));
 			}
 			// 序号列兼作对齐基准：多题时一眼能把答案对回题干。
 			rows.Children(new Grid().Columns("18,*").Children(
 				new TextBlock().Text((index + 1).ToString(CultureInfo.InvariantCulture))
-					.FontSize(AppTheme.FontSizeMicro).FaintText()
+					.ProcessDetailText().FaintText()
 					.Margin(new Thickness(0, 2, 0, 0)).VerticalAlignment(VerticalAlignment.Top).Column(0),
 				content.Column(1)));
 		}
@@ -307,7 +319,7 @@ internal sealed class ToolMessageView
 
 	private MultiLineTextBox Selectable(string text)
 	{
-		var view = MessageText.Create(text, fontSize: AppTheme.FontSizeCaption, smoothScroll: false);
+		var view = MessageText.Create(text, fontSize: AppTheme.FontSizeChatRow, smoothScroll: false).ProcessRowText();
 		if (MessageText.IsLargeText(text)) view.MaxHeight(MessageText.LargeTextMaxHeight);
 		view.Tag = null;
 		_focus.Track(view);
@@ -316,7 +328,7 @@ internal sealed class ToolMessageView
 
 	private MultiLineTextBox Code(string text)
 	{
-		var view = MessageText.Create(text, muted: true, mono: true, fontSize: AppTheme.FontSizeCaption);
+		var view = MessageText.Create(text, muted: true, mono: true, fontSize: AppTheme.FontSizeChatRow).ProcessRowText();
 		// 超过阈值时只给固定视口，TextViewLayout 只物化可见行；整篇撑高会在超大文件上卡顿。
 		if (MessageText.IsLargeText(text)) view.MaxHeight(MessageText.LargeTextMaxHeight);
 		// 代码表面随主题在深浅之间切换，文字颜色必须一起跟着换，不能停在创建时的快照上。
@@ -341,7 +353,7 @@ internal sealed class ToolMessageView
 			{ IsStreaming: true, ToolStartedAt: { } startedAt } => new LiveDurationText(startedAt),
 			_ => new TextBlock(),
 		};
-		timing.FontSize(AppTheme.FontSizeMicro).SubtleText();
+		timing.ProcessDetailText().SubtleText();
 		if (timing.Text.Length == 0 || entry.ToolName is "ask_question") return timing;
 		// 读数用等宽数字；只有运行中的秒表需要固定最小宽度，避免每 100 ms 跳一次时
 		// 把后面的命令预览推来推去（已完成的固定耗时不需要多占位置）。
@@ -352,12 +364,12 @@ internal sealed class ToolMessageView
 
 	private static TextBlock SectionLabel(string text) => new TextBlock()
 		.Text(text)
-		.FontSize(AppTheme.FontSizeMicro)
+		.ProcessDetailText()
 		.FontWeight(FontWeight.Medium)
 		.SubtleText();
 
 	private static TextBlock CodeLabel(string text) => new TextBlock()
 		.Text(text)
-		.FontSize(AppTheme.FontSizeMicro)
+		.ProcessDetailText()
 		.WithTheme((theme, block) => block.Foreground = AppTheme.For(theme).CodeText);
 }

@@ -94,7 +94,7 @@ internal sealed class LogViewer : StackPanel
 
 		var actions = new WrapPanel().Spacing(AppTheme.Space2).Children(
 			AppIcons.TextButton("refresh-cw", Strings.LogRefresh, () => _ = Tracked(-1), strong: false),
-			AppIcons.TextButton("copy", Strings.LogCopyPage, CopyPage, strong: false),
+			CopyFeedback.TextButton(Strings.LogCopyPage, CopyPage),
 			AppIcons.TextButton("download", Strings.LogExportBundle, () => _ = ExportAsync(), strong: false),
 			AppIcons.TextButton("trash", Strings.LogClear, () => _ = ClearAsync(), strong: false),
 			AppIcons.TextButton("folder-open", Strings.OpenLogDirectory, OpenDirectory, strong: false));
@@ -108,7 +108,7 @@ internal sealed class LogViewer : StackPanel
 		_list = new ItemsControl()
 			.ItemsLayout(new RowsLayout { ItemHeight = RowHeight })
 			.Height(360)
-			.ItemsSource(ItemsView.Create(Array.Empty<LogRow>(), static row => row.Text))
+			.ItemsSource(ItemsView.Create(Array.Empty<LogRow>(), static _ => string.Empty))
 			.ItemPadding(Thickness.Zero)
 			.BorderThickness(0)
 			.Background(AppTheme.Transparent)
@@ -219,23 +219,21 @@ internal sealed class LogViewer : StackPanel
 		_rows = [.. result.Records.Select(static record => new LogRow(
 			$"{record.Time.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff}  {LogRecords.Short(record.Level)}  {record.Category}  {record.Message}",
 			record.Level))];
-		_list.ItemsSource(ItemsView.Create(_rows, static row => row.Text));
+		_list.ItemsSource(ItemsView.Create(_rows, static _ => string.Empty));
 		_status.Text = Strings.LogSummary(result.Total, files, bytes);
 		_pageLabel.Text = Strings.LogPage(_page + 1, pages);
 	}
 
-	private void CopyPage()
+	private bool? CopyPage()
 	{
 		var lines = _rows;
 		if (lines.Length == 0)
 		{
 			Toast(Strings.LogCopyEmpty, ToastKind.Info);
-			return;
+			return null;
 		}
 
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		var copied = clipboard?.TrySetText(string.Join('\n', lines.Select(static line => line.Text))) == true;
-		Toast(copied ? Strings.Copied : Strings.ClipboardUnavailable, copied ? ToastKind.Success : ToastKind.Error);
+		return CopyFeedback.TryCopy(string.Join('\n', lines.Select(static line => line.Text)));
 	}
 
 	private async Task ExportAsync()

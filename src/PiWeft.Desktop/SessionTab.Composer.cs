@@ -678,6 +678,7 @@ public sealed partial class SessionTab
 			return;
 		}
 
+		RememberSentPrompt(message);
 		_pendingSend = SendAsync(message);
 	}
 

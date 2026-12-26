@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Aprillz.MewUI;
+using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
 
 namespace PiWeft.Desktop;
@@ -23,6 +24,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 	private Rect? _anchor;
 	private Point? _pointer;
 	private Popup? _popup;
+	private bool _keyboardFocus;
 
 	private HoverHints(Window window)
 	{
@@ -48,6 +50,13 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 	{
 		var hint = Hints.GetValue(element, static owner => new Hint(owner));
 		if (hint.Text == text && hint.Anchor == anchor) return element;
+		// 动态换字的图标按钮（复制/已复制、打开/收起）把可访问名跟着换掉，
+		// 只改仍由提示文案自动生成的名称，不覆盖调用方自己设置的名字。
+		var name = AutomationProperties.GetName(element);
+		if (element is Button && (name.Length == 0 || name == hint.Text))
+		{
+			AutomationProperties.SetName(element, text ?? string.Empty);
+		}
 		hint.Text = text;
 		hint.Anchor = anchor;
 		// 浮层已经为这个元素开着时就地换字：状态行那类秒级刷新的提示每改一次都重计时，
@@ -66,7 +75,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 
 	internal static bool IsOpen(Window window) => window.OverlayLayer.GetService<HoverHints>()?._popup?.IsOpen == true;
 
-	private static void Begin(FrameworkElement owner)
+	private static void Begin(FrameworkElement owner, bool keyboard = false)
 	{
 		if (!Application.IsRunning || string.IsNullOrEmpty(Text(owner)) || owner.FindVisualRoot() is not Window window) return;
 		if (!CanShow(window, requireFocus: true)) return;
@@ -74,6 +83,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		service.Cancel();
 		service._owner = owner;
 		service._anchor = AnchorOf(owner);
+		service._keyboardFocus = keyboard;
 		service._timer.Start();
 	}
 
@@ -86,6 +96,14 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 	{
 		if (owner.FindVisualRoot() is Window window && window.OverlayLayer.GetService<HoverHints>() is { } service &&
 			ReferenceEquals(service._owner, owner)) service.Cancel();
+	}
+
+	// 键盘焦点打开的提示在指针移出时保留，等焦点离开或按键再收；
+	// 鼠标悬停打开的提示仍按原规则随指针离开关闭。
+	private static void OnOwnerMouseLeave(FrameworkElement owner)
+	{
+		if (owner.FindVisualRoot() is Window window && window.OverlayLayer.GetService<HoverHints>() is { } service &&
+			ReferenceEquals(service._owner, owner) && !service._keyboardFocus) service.Cancel();
 	}
 
 	/// 提示已为这个元素打开且仍停在它身上时，直接把文本与锚点换到浮层上。
@@ -120,8 +138,9 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 	private void Show()
 	{
 		_timer.Stop();
-		if (!CanShow(_window, requireFocus: true) || _owner is not { IsMouseOver: true } owner ||
-			!ReferenceEquals(owner.FindVisualRoot(), _window) || string.IsNullOrEmpty(Text(owner)))
+		if (!CanShow(_window, requireFocus: true) || _owner is not { } owner ||
+			!ReferenceEquals(owner.FindVisualRoot(), _window) || string.IsNullOrEmpty(Text(owner)) ||
+			!(_keyboardFocus ? owner.IsFocused : owner.IsMouseOver))
 		{ Cancel(); return; }
 		for (Element? ancestor = owner; ancestor is not null; ancestor = ancestor.Parent)
 			if (ancestor is UIElement { IsVisible: false }) { Cancel(); return; }
@@ -169,6 +188,13 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 			return new Rect(anchor.X, anchor.Y - PointerGap, anchor.Width, anchor.Height + (PointerGap * 2));
 		}
 
+		if (_keyboardFocus)
+		{
+			// 键盘焦点没有指针锚点：贴着焦点控件整块摆放。
+			var drawn = DrawnRect(owner, owner.Bounds);
+			return new Rect(drawn.X, drawn.Y - PointerGap, drawn.Width, drawn.Height + (PointerGap * 2));
+		}
+
 		var point = _pointer ?? new Point(owner.Bounds.X + (owner.Bounds.Width / 2), owner.Bounds.Y + (owner.Bounds.Height / 2));
 		return new Rect(point.X - PointerHalfWidth, point.Y - PointerGap, PointerHalfWidth * 2, PointerGap * 2);
 	}
@@ -194,6 +220,7 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		_timer.Stop();
 		_owner = null;
 		_anchor = null;
+		_keyboardFocus = false;
 		_popup?.Close();
 	}
 
@@ -224,10 +251,14 @@ internal sealed class HoverHints : IOverlayService, IDisposable
 		public Hint(FrameworkElement owner)
 		{
 			owner.MouseEnter += _ => Begin(owner);
-			owner.MouseLeave += _ => CancelOwner(owner);
+			owner.MouseLeave += _ => OnOwnerMouseLeave(owner);
 			owner.MouseDown += _ => Cancel(owner);
 			owner.MouseWheel += _ => Cancel(owner);
 			owner.KeyDown += _ => Cancel(owner);
+			// 鼠标点击也会让控件获得焦点；指针正压在控件上时交给悬停路径，
+			// 只在指针不压着时按键盘焦点提示，避免点击后平白冒出提示框。
+			owner.GotFocus += () => { if (!owner.IsMouseOver) Begin(owner, keyboard: true); };
+			owner.LostFocus += () => CancelOwner(owner);
 		}
 	}
 }

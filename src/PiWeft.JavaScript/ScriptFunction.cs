@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jint;
+using Jint.Constraints;
 using Jint.Native;
 using Jint.Runtime;
 
@@ -37,7 +38,12 @@ public static class ScriptFunction
 	{
 		ArgumentNullException.ThrowIfNull(body);
 		options ??= new ScriptFunctionOptions();
-		return Task.Run(() => InvokeCore(body, request, context, options, cancellationToken), cancellationToken);
+		// 路由脚本可能长时间占 CPU；放进专用线程，避免多个虚拟模型 route 同时卡住耗尽线程池。
+		return Task.Factory.StartNew(
+			() => InvokeCore(body, request, context, options, cancellationToken),
+			cancellationToken,
+			TaskCreationOptions.LongRunning,
+			TaskScheduler.Default);
 	}
 
 	private static JsonNode? InvokeCore(
@@ -72,36 +78,47 @@ public static class ScriptFunction
 		engineOptions.Interop.AllowWrite = false;
 		engineOptions.Interop.AllowOperatorOverloading = false;
 
+		var operationDeadline = new OperationDeadlineConstraint();
+		engineOptions.AddConstraint(operationDeadline);
 		using var engine = new Engine(engineOptions);
-		var requestJson = request?.ToJsonString(JsonOptions) ?? "null";
-		var contextJson = context?.ToJsonString(JsonOptions) ?? "null";
-
-		// async 箭头函数：AOT 下比 async function 更安全（与 codemode 的包装一致）。
-		var factory = engine.Evaluate(
-			"(function (requestJson, contextJson) {" +
-			"const request = JSON.parse(requestJson);" +
-			"const context = JSON.parse(contextJson);" +
-			"return (async (request, ctx) => { const context = ctx;" + body + "\n})(request, context);" +
-			"})",
-			"pi-script-function.js");
-
-		var promise = engine.Call(
-			factory,
-			JsValue.Undefined,
-			[JsValue.FromObject(engine, requestJson), JsValue.FromObject(engine, contextJson)]);
-		var value = promise.UnwrapIfPromise(timeout.Token);
-		if (value.IsUndefined() || value.IsNull())
+		operationDeadline.Begin(options.Timeout, timeout.Token);
+		try
 		{
-			return null;
-		}
+			var requestJson = request?.ToJsonString(JsonOptions) ?? "null";
+			var contextJson = context?.ToJsonString(JsonOptions) ?? "null";
 
-		var stringify = engine.Evaluate("(function (value) { return JSON.stringify(value); })", "pi-script-function.js");
-		var text = engine.Call(stringify, JsValue.Undefined, [value]);
-		if (text.IsUndefined() || text.IsNull())
+			// async 箭头函数：AOT 下比 async function 更安全（与 codemode 的包装一致）。
+			var factory = engine.Evaluate(
+				"(function (requestJson, contextJson) {" +
+				"const request = JSON.parse(requestJson);" +
+				"const context = JSON.parse(contextJson);" +
+				"return (async (request, ctx) => { const context = ctx;" + body + "\n})(request, context);" +
+				"})",
+				"pi-script-function.js");
+
+			var promise = engine.Call(
+				factory,
+				JsValue.Undefined,
+				[JsValue.FromObject(engine, requestJson), JsValue.FromObject(engine, contextJson)]);
+			var value = promise.UnwrapIfPromise(timeout.Token);
+
+			if (value.IsUndefined() || value.IsNull())
+			{
+				return null;
+			}
+
+			var stringify = engine.Evaluate("(function (value) { return JSON.stringify(value); })", "pi-script-function.js");
+			var text = engine.Call(stringify, JsValue.Undefined, [value]);
+			if (text.IsUndefined() || text.IsNull())
+			{
+				return null;
+			}
+
+			return JsonNode.Parse(text.AsString());
+		}
+		finally
 		{
-			return null;
+			operationDeadline.End();
 		}
-
-		return JsonNode.Parse(text.AsString());
 	}
 }

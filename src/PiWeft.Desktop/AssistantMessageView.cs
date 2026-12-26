@@ -39,15 +39,18 @@ internal sealed class AssistantMessageView : IDisposable
 	private readonly TextFocusScrollGuard _focus;
 	private readonly Action<string> _openLink;
 	private readonly Action<ImageSource>? _previewImage;
+	private readonly Func<string>? _searchQuery;
 	private ChatEntry? _entry;
 	// 展开中的思考是否正在跟随内容增长：只在流式思考期间保持，避免结束后把阅读位置拉走。
 	private bool _followingThinking;
 
-	public AssistantMessageView(ChatEntry entry, Action<string> copy, TextFocusScrollGuard focus, Action<ImageSource>? preview = null,
+	public AssistantMessageView(ChatEntry entry, Action<string>? copy, TextFocusScrollGuard focus, Action<ImageSource>? preview = null,
 		Action<string>? openLink = null, string? cwd = null, Action<ChatFileChange>? openDiff = null,
-		Action<ChatEntry>? edit = null, Func<string>? cwdProvider = null)
+		Action<ChatEntry>? edit = null, Func<string>? cwdProvider = null, Func<string, bool>? tryCopy = null,
+		Func<string>? searchQuery = null)
 	{
 		_focus = focus;
+		_searchQuery = searchQuery;
 		_openLink = openLink ?? (url => Shell.OpenMessageLink(url, Environment.CurrentDirectory));
 		_previewImage = preview;
 		_fileHint = cwdProvider is not null
@@ -57,12 +60,12 @@ internal sealed class AssistantMessageView : IDisposable
 				: static file => file.Path;
 		_openDiff = openDiff;
 		_header.FontSize(AppTheme.FontSizeMicro).FontFamily(AppTheme.MonoFont).SubtleText();
-		_thinkingHeader.FontSize(AppTheme.FontSizeCaption).FontWeight(FontWeight.Medium)
+		_thinkingHeader.ProcessRowText().FontWeight(FontWeight.Medium)
 			.WithTheme((theme, text) => text.Foreground = AppTheme.For(theme).Thinking);
-		_thinkingTimer.FontSize(AppTheme.FontSizeMicro).FontFamily(AppTheme.MonoFont).SubtleText()
+		_thinkingTimer.ProcessDetailText().FontFamily(AppTheme.MonoFont).SubtleText()
 			.TextAlignment(TextAlignment.Right).MinWidth(44).IsVisible(false)
 			.VerticalAlignment(VerticalAlignment.Center);
-		_thinkingPreview.FontSize(AppTheme.FontSizeMicro).FontFamily(AppTheme.MonoFont).SubtleText()
+		_thinkingPreview.ProcessDetailText().FontFamily(AppTheme.MonoFont).SubtleText()
 			.TextTrimming(TextTrimming.CharacterEllipsis).VerticalAlignment(VerticalAlignment.Center);
 		_previewLine = new MarqueeLine(_thinkingPreview).VerticalAlignment(VerticalAlignment.Center);
 
@@ -105,10 +108,16 @@ internal sealed class AssistantMessageView : IDisposable
 
 		// 思考行内部由组体/跟随增长处理；不要用外层锚点把会话滚动位置带走。
 		_focus.TrackFold(_thinking, preserveAnchor: false);
-		_copy = AppIcons.Button("copy", Strings.CopyMessage, () => copy(_entry?.Text ?? string.Empty), size: 14);
-		// 流式行没有落盘 id，改不了；其余行按条目标题改写。
-		_edit = edit is not null && entry.EntryId is { Length: > 0 } entryId && !entryId.StartsWith("live-", StringComparison.Ordinal)
-			? AppIcons.Button("pencil", Strings.EditAssistantMessage, () => edit(entry), size: 14)
+		_copy = tryCopy is not null
+			? CopyFeedback.Button(Strings.CopyMessage, () => tryCopy(_entry?.Text ?? string.Empty), size: 14)
+			: AppIcons.Button("copy", Strings.CopyMessage, () => copy!(_entry?.Text ?? string.Empty), size: 14);
+		// 流式行先建好按钮、保持隐藏：定稿时 EntryId 会从 live- 换成真实 id，
+		// 行内复用 Update 不重建视图，按钮必须已经挂在头部。
+		_edit = edit is not null
+			? AppIcons.Button("pencil", Strings.EditAssistantMessage, () =>
+			{
+				if (_entry is { } current) edit(current);
+			}, size: 14)
 			: null;
 		_headerRow = new DockPanel().LastChildFill();
 		if (_edit is not null)
@@ -159,7 +168,7 @@ internal sealed class AssistantMessageView : IDisposable
 				AppIcons.Icon("triangle-alert", AppStyles.RoleInfo, 12),
 				new TextBlock()
 					.Text(text)
-					.FontSize(AppTheme.FontSizeMicro)
+					.ProcessDetailText()
 					.WithTheme((theme, block) => block.Foreground = AppTheme.For(theme).Info));
 
 	private sealed class MarkdownFeed
@@ -197,6 +206,7 @@ internal sealed class AssistantMessageView : IDisposable
 
 	public void Update(ChatEntry entry)
 	{
+		_entry = entry;
 		// 头部文本的输入只有这几项：流式期每帧都重新格式化并转换时区，是纯粹的字符串垃圾。
 		var headerKey = (entry.Timestamp, entry.IsStreaming, entry.DurationMs, entry.ModelLabel);
 		if (headerKey != _headerKey)
@@ -250,8 +260,9 @@ internal sealed class AssistantMessageView : IDisposable
 		}
 		// 逐字只对正在流的那一段生效；已定稿的行与打开的旧会话直接全量显示。
 		// 几百 KB 的历史思考从头打一遍没法看。
-		_thinkingType.Set(entry.ThinkingSource, PacedStream && entry.IsThinking);
-		_bodyType.Set(entry.BodyText, PacedStream && entry.IsStreaming);
+		var paced = PacedStream && !DesktopMotion.ReducedMotion;
+		_thinkingType.Set(entry.ThinkingSource, paced && entry.IsThinking);
+		_bodyType.Set(entry.BodyText, paced && entry.IsStreaming);
 		// 数据帧自己也推一格：没有帧泵（自检/单测）时这就是唯一的推进通道。
 		_thinkingType.Advance();
 		_bodyType.Advance();
@@ -294,8 +305,6 @@ internal sealed class AssistantMessageView : IDisposable
 		if (_changedFiles is not null) _changedFiles.IsVisible = showChanges;
 		RefreshBodyText(entry);
 		SyncPump();
-
-		_entry = entry;
 	}
 
 	/// 折叠预览：流式中跟着「已经露出的最新一行」跑（尾随 = 跑马灯），定稿后回到首行 + 省略号。
@@ -324,7 +333,9 @@ internal sealed class AssistantMessageView : IDisposable
 		var shown = _bodyType.Shown;
 		_body.IsVisible(shown > 0);
 		_copy.IsVisible(!entry.Compact && !entry.IsStreaming && entry.TextLength > 0);
-		_edit?.IsVisible(!entry.Compact && !entry.IsStreaming && entry.TextLength > 0);
+		var entryId = entry.EntryId;
+		_edit?.IsVisible(!entry.Compact && !entry.IsStreaming && entry.TextLength > 0 &&
+			entryId is { Length: > 0 } && !entryId.StartsWith("live-", StringComparison.Ordinal));
 		if (shown > 0)
 		{
 			var view = EnsureBodyMarkdown();
@@ -420,7 +431,7 @@ internal sealed class AssistantMessageView : IDisposable
 			_thinkingFeed.Clear();
 			return;
 		}
-		_thinkingMarkdown ??= CreateMarkdownView(AppTheme.FontSizeCaption, muted: true);
+		_thinkingMarkdown ??= CreateMarkdownView(AppTheme.FontSizeChatDetail, muted: true).ProcessDetailText();
 		SetThinkingContent(_thinkingMarkdown);
 		_thinkingMarkdown.IsStreaming = current.IsThinking;
 		FeedMarkdown(
@@ -546,6 +557,8 @@ internal sealed class AssistantMessageView : IDisposable
 		ListIndent = 28,
 		// 行距跟阅读偏好走：设置里换档不重建 Markdown 实例，下次布局读新值。
 		LineHeightScaleProvider = () => ReadingPreferences.LineHeight,
+		// 搜索命中底色：深色底上用强调色半透明叠在正文后方，不换字形色。
+		SearchHighlightBackgroundSelector = theme => AppTheme.For(theme).Warning.WithAlpha(0x55),
 		CardCornerRadius = AppTheme.RadiusXl,
 		// 代码块底色比页面低一档：深色主题 Page #141414 → 块 #252525，浅色 #ffffff → #f0f0f0。
 		// 用 CodeBackground（#0f0f0f / #f6f6f6）在页面上几乎看不出块边界。
@@ -573,7 +586,11 @@ internal sealed class AssistantMessageView : IDisposable
 		},
 	};
 
-	private MarkdownView CreateMarkdownView(double fontSize, bool muted = false) =>
-		MarkdownViews.Create(fontSize, _focus, _previewImage, _openLink, muted);
+	private MarkdownView CreateMarkdownView(double fontSize, bool muted = false)
+	{
+		var view = MarkdownViews.Create(fontSize, _focus, _previewImage, _openLink, muted);
+		if (_searchQuery?.Invoke() is { Length: > 0 } query) view.SearchQuery = query;
+		return view;
+	}
 
 }

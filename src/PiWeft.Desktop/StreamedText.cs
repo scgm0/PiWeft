@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace PiWeft.Desktop;
@@ -44,6 +45,46 @@ public sealed class StreamedText
 	}
 
 	public string Materialize() => _materialized ??= Slice(0, _length);
+
+	/// <summary>不物化整篇的子串判定；如果已经物化过直接复用缓存字符串。</summary>
+	internal bool Contains(string value, StringComparison comparison)
+	{
+		if (value.Length == 0) return true;
+		if (value.Length > _length) return false;
+		if (_materialized is { } cached) return cached.Contains(value, comparison);
+		if (value.Length == 1)
+		{
+			for (var i = 0; i < _segmentCount; i++)
+			{
+				if (_segments[i].Contains(value[0])) return true;
+			}
+			return false;
+		}
+
+		var overlap = value.Length - 1;
+		var bufferLength = overlap * 2;
+		Span<char> stackBuffer = stackalloc char[128];
+		char[]? rented = null;
+		var buffer = stackBuffer;
+		if (bufferLength > buffer.Length)
+		{
+			rented = ArrayPool<char>.Shared.Rent(bufferLength);
+			buffer = rented;
+		}
+		try
+		{
+			var matcher = new ChunkedTextMatcher(value, comparison, buffer);
+			for (var i = 0; i < _segmentCount; i++)
+			{
+				if (matcher.Feed(_segments[i])) return true;
+			}
+			return false;
+		}
+		finally
+		{
+			if (rented is not null) ArrayPool<char>.Shared.Return(rented);
+		}
+	}
 
 	/// 把区间写进调用方的缓冲，不产生临时字符串（单行预览每帧都要取一次尾部窗口）。
 	internal void CopyTo(int start, int count, Span<char> destination)

@@ -156,8 +156,17 @@ public sealed record ChatEntry
 		if (value.Length == 0) return true;
 		if (value.Length > TextLength) return false;
 		if (_text is { } text) return text.Contains(value, comparison);
-		if (StreamedText is { } streamed) return streamed.Materialize().Contains(value, comparison);
+		if (StreamedText is { } streamed) return streamed.Contains(value, comparison);
 		return Deferred?.Contains(value, comparison) ?? false;
+	}
+
+	/// <summary>搜索用的思考文本判定：流式思考不物化整篇。</summary>
+	internal bool ContainsThinking(string value, StringComparison comparison)
+	{
+		if (value.Length == 0) return true;
+		if (value.Length > ThinkingLength) return false;
+		if (_thinking is { } text) return text.Contains(value, comparison);
+		return StreamedThinking?.Contains(value, comparison) ?? false;
 	}
 
 	/// 正文前 <paramref name="maxCharacters"/> 个字符。表头摘要、单行预览用它：不必为一行字把几十 KB 解出来。
@@ -753,7 +762,14 @@ public sealed class ChatViewModel : IDisposable
 			AppLog.Failure(AppLog.For<ChatViewModel>(), "Session prompt", ex);
 			lock (_gate)
 			{
+				// 监听器或落盘抛错时 AgentLoop 不会补发 AgentEnd；这里收掉流式状态，
+				// 否则界面永远停在「中断」并且 busyTimer 继续空转。
+				_isStreaming = false;
+				_retry = null;
+				_retryMaxAttempts = 0;
+				ResetStreaming();
 				_error = ex.Message;
+				Rebuild();
 			}
 		}
 

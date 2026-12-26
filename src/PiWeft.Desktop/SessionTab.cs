@@ -1,5 +1,6 @@
 using PiWeft.CodingAgent.Subagents;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Input;
@@ -113,6 +114,11 @@ public sealed partial class SessionTab : IDisposable
 	// 框架的 Placeholder 聚焦即隐藏，而搜索框一展开就拿到焦点：提示自己画，空查询时一直可见。
 	private readonly TextBlock _searchHint = new();
 	private readonly TextBlock _filterStatus = new();
+	private readonly Button _matchPrev;
+	private readonly Button _matchNext;
+	private readonly StackPanel _matchNav;
+	private int _matchIndex;
+	private bool _searchNavVisible;
 	private readonly TextBlock _extensionLine = new();
 	private readonly Dictionary<string, string> _extensionStatuses = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, IReadOnlyList<string>> _extensionWidgets = new(StringComparer.Ordinal);
@@ -125,6 +131,14 @@ public sealed partial class SessionTab : IDisposable
 	private readonly ExecutionProcessProjector _projector = new();
 	private string _projectedFilter = string.Empty;
 	private bool _projectedBusy;
+	private int _projectedMatchedCount;
+	private readonly ConditionalWeakTable<ChatEntry, FilterMatchCache> _filterMatches = new();
+
+	private sealed class FilterMatchCache
+	{
+		public string Filter = string.Empty;
+		public bool Match;
+	}
 
 	private readonly BranchPanel _branchPanel;
 	private readonly Grid _mainArea = new();
@@ -445,6 +459,7 @@ public sealed partial class SessionTab : IDisposable
 			.Padding(new Thickness(AppTheme.Space2))
 			.OnTextChanged(value =>
 			{
+				if (!_applyingHistory) ResetComposerHistory();
 				ShowComposerHint(value.Length == 0);
 				RefreshCommandBar();
 				RefreshPrimaryAction();
@@ -457,8 +472,15 @@ public sealed partial class SessionTab : IDisposable
 			.OnTextCompositionEnd(_ => ComposerCompositionEnded())
 			.OnKeyDown(key =>
 			{
+				if (key.Key == Key.Escape && _historyIndex >= 0 && !IsComposingNow())
+				{
+					key.Handled = true;
+					RestoreHistoryDraft();
+					return;
+				}
 				// 文件引用是行内原子：方向键跳过、Backspace/Delete 整枚删除。
 				if (UserReferenceRichText.TryHandleKey(_composer!, key)) return;
+				if (HandleComposerHistoryKey(key)) return;
 
 				// Enter 发送，Shift+Enter 换行，与占位符提示一致。
 				if (key.Key == Key.Enter && !key.ShiftKey)
@@ -784,8 +806,13 @@ public sealed partial class SessionTab : IDisposable
 			.StyleName(AppStyles.SelectedButton);
 		_branchViewButton = AppIcons.Button("git-branch", Strings.ViewBranches, () => ShowView(showChat: false));
 		_searchToggle = AppIcons.Button("search", Strings.SearchInSession, ToggleSearch);
-		_copyReply = AppIcons.Button("copy", Strings.CopyLastReply, CopyLastReply);
+		_copyReply = CopyFeedback.Button(Strings.CopyLastReply, CopyLastReply);
 		_retry = AppIcons.Button("rotate-ccw", Strings.Retry, () => _ = RetryAsync());
+		_matchPrev = AppIcons.Button("arrow-up", Strings.SearchPreviousMatch, () => StepMatch(-1), size: 14);
+		_matchNext = AppIcons.Button("arrow-down", Strings.SearchNextMatch, () => StepMatch(1), size: 14);
+		_matchNav = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
+			.VerticalAlignment(VerticalAlignment.Center).IsVisible(false)
+			.Children(_matchPrev, _matchNext);
 
 		// 会话内搜索：默认收起，只留一个图标；展开后在消息区上方过滤。
 		_searchBox
@@ -811,11 +838,18 @@ public sealed partial class SessionTab : IDisposable
 					key.Handled = true;
 					ToggleSearch();
 				}
+				else if (key.Key == Key.Enter)
+				{
+					key.Handled = true;
+					StepMatch((key.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
+				}
 			});
 		_searchHint.Text(Strings.SearchInSession).FontSize(AppTheme.FontSizeCaption).SubtleText()
 			.VerticalAlignment(VerticalAlignment.Center).IsHitTestVisible(false)
 			.Margin(new Thickness(AppTheme.Space2 + 2, 0, 0, 0));
-		_searchHost.Children(_searchBox, _searchHint).IsVisible(false);
+		_searchHost.Columns("Auto,Auto");
+		_searchHost.Children(_searchBox.Column(0), _searchHint.Column(0),
+			_matchNav.Margin(new Thickness(AppTheme.Space1, 0, 0, 0)).Column(1)).IsVisible(false);
 
 		_filterStatus.FontSize(AppTheme.FontSizeMicro).SubtleText().IsVisible(false);
 
@@ -1374,6 +1408,7 @@ public sealed partial class SessionTab : IDisposable
 			return;
 		}
 
+		RememberSentPrompt(text);
 		_composer.Text = string.Empty;
 		_pendingSend = SendAsync(text);
 	}
@@ -1822,6 +1857,8 @@ public sealed partial class SessionTab : IDisposable
 	}
 
 	internal void SetFilterFromTests(string value) => _searchBox.Text = value;
+	internal int SearchMatchIndexForTests => _matchIndex;
+	internal bool SearchNavigationEnabledForTests => _matchNext.IsEnabled;
 	internal ConversationTimeline TimelineFromTests => _timeline;
 	internal bool FollowingFromTests => _conversationScroll.Following;
 
@@ -2003,11 +2040,14 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		_filter = next;
+		_matchIndex = 0;
 		if (next.Length > 0)
 		{
 			_conversationScroll.FollowSuspended = true;
 			_conversationScroll.Browse();
 			Render();
+			_timeline.ApplySearchHighlight(_filter);
+			UpdateSearchNavigation();
 			// 过滤后的第一行才是搜索结果的开头；不沿用旧偏移，也不追随原会话末尾。
 			_timeline.JumpToRow(0);
 			return;
@@ -2015,6 +2055,8 @@ public sealed partial class SessionTab : IDisposable
 
 		_conversationScroll.FollowSuspended = false;
 		Render();
+		_timeline.ApplySearchHighlight(string.Empty);
+		UpdateSearchNavigation();
 		if (!leaving) return;
 		if (_filterWasFollowing)
 		{
@@ -2028,14 +2070,60 @@ public sealed partial class SessionTab : IDisposable
 		_filterAnchor = default;
 	}
 
+	private void StepMatch(int delta)
+	{
+		int count = _timeline.RowCount;
+		if (_filter.Length == 0 || count == 0) return;
+		_matchIndex = Math.Clamp(_matchIndex, 0, count - 1);
+		_matchIndex = (_matchIndex + delta + count) % count;
+		_timeline.JumpToRow(_matchIndex);
+		UpdateSearchNavigation();
+	}
+
+	private void UpdateSearchNavigation()
+	{
+		int count = _filter.Length == 0 ? 0 : _timeline.RowCount;
+		if (count > 0) _matchIndex = Math.Clamp(_matchIndex, 0, count - 1);
+		bool visible = count > 0;
+		if (_searchNavVisible != visible)
+		{
+			_searchNavVisible = visible;
+			_matchNav.IsVisible(visible);
+		}
+		bool enabled = count > 1;
+		if (_matchPrev.IsEnabled != enabled) _matchPrev.IsEnabled = enabled;
+		if (_matchNext.IsEnabled != enabled) _matchNext.IsEnabled = enabled;
+	}
+
 	/// 一条聊天记录是否命中当前过滤关键字（正文、思考、工具名，以及执行过程里的步骤）。
 	/// 过程组行本身不带正文，不展开成员会让工具输出成为搜索盲区。
-	internal static bool Matches(ChatEntry entry, string filter) =>
-		filter.Length == 0 ||
-		entry.ContainsText(filter, StringComparison.OrdinalIgnoreCase) ||
-		entry.Thinking.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-		(entry.ToolName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false) ||
-		entry.ProcessEntries.Any(member => Matches(member, filter));
+	internal static bool Matches(ChatEntry entry, string filter)
+	{
+		if (filter.Length == 0) return true;
+		if (entry.ContainsText(filter, StringComparison.OrdinalIgnoreCase)) return true;
+		if (entry.ContainsThinking(filter, StringComparison.OrdinalIgnoreCase)) return true;
+		if (entry.ToolName is { } toolName && toolName.Contains(filter, StringComparison.OrdinalIgnoreCase)) return true;
+		// 全局正文搜索直接扫 JSONL 全文，会命中工具参数/补丁/标签；会话内过滤补齐这些
+		// 可见字段，避免搜索弹窗说“正文命中”而打开后过滤出 0 条。
+		if (entry.ToolArguments is { } arguments && arguments.Contains(filter, StringComparison.OrdinalIgnoreCase)) return true;
+		if (entry.Patch is { } patch && patch.Contains(filter, StringComparison.OrdinalIgnoreCase)) return true;
+		if (entry.Label is { } label && label.Contains(filter, StringComparison.OrdinalIgnoreCase)) return true;
+		var changed = entry.ChangedFiles;
+		for (int i = 0; i < changed.Count; i++)
+		{
+			if (changed[i].Path.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+				changed[i].Patch.Contains(filter, StringComparison.OrdinalIgnoreCase))
+			{
+				return true;
+			}
+		}
+		var members = entry.ProcessEntries;
+		for (int i = 0; i < members.Count; i++)
+		{
+			if (Matches(members[i], filter)) return true;
+		}
+		return false;
+	}
 
 	public void ShowBranches() => ShowView(showChat: false);
 
@@ -2151,24 +2239,19 @@ public sealed partial class SessionTab : IDisposable
 		RefreshPrimaryAction();
 	}
 
-	private void CopyLastReply()
+	private bool? CopyLastReply()
 	{
 		var text = _chat.LastAssistantText();
 		if (string.IsNullOrEmpty(text))
 		{
 			Notify(Strings.NothingToCopy);
-			return;
+			return null;
 		}
 
-		CopyText(text);
+		return CopyText(text);
 	}
 
-	private void CopyText(string text)
-	{
-		var clipboard = Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null;
-		if (clipboard?.TrySetText(text) == true) Toasts.Success(View, Strings.Copied);
-		else NotifyError(Strings.ClipboardUnavailable);
-	}
+	private bool CopyText(string text) => CopyFeedback.TryCopy(text);
 
 	private async Task RetryAsync()
 	{
@@ -2815,10 +2898,33 @@ public sealed partial class SessionTab : IDisposable
 		var renderWatch = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 
 		var all = _chat.Entries();
-		var matched = _filter.Length == 0 ? all : [.. all.Where(entry => Matches(entry, _filter))];
 		var projected = !ReferenceEquals(_projectedSource, all) || _projectedFilter != _filter || _projectedBusy != IsStreaming;
 		if (projected)
 		{
+			IReadOnlyList<ChatEntry> matched;
+			if (_filter.Length == 0)
+			{
+				matched = all;
+				_projectedMatchedCount = all.Count;
+			}
+			else
+			{
+				List<ChatEntry> filtered = [with(capacity: all.Count)];
+				for (int i = 0; i < all.Count; i++)
+				{
+					var entry = all[i];
+					var cache = _filterMatches.GetOrCreateValue(entry);
+					if (!string.Equals(cache.Filter, _filter, StringComparison.Ordinal))
+					{
+						cache.Filter = _filter;
+						cache.Match = Matches(entry, _filter);
+					}
+					if (cache.Match) filtered.Add(entry);
+				}
+				matched = filtered;
+				_projectedMatchedCount = filtered.Count;
+			}
+
 			var project = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 			_projectedRows = _projector.Project(matched, IsStreaming);
 			if (project is not null)
@@ -2839,7 +2945,7 @@ public sealed partial class SessionTab : IDisposable
 
 		if (_filter.Length > 0)
 		{
-			_filterStatus.Text(Strings.FilterMatches(matched.Count, all.Count));
+			_filterStatus.Text(Strings.FilterMatches(_projectedMatchedCount, all.Count));
 			_filterStatus.IsVisible(true);
 		}
 		else
@@ -3021,6 +3127,7 @@ public sealed partial class SessionTab : IDisposable
 		var timelineRows = pending ? AppendPending(entries) : entries;
 		var realize = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 		_timeline.SetEntries(timelineRows, force, _projector.LastStablePrefix, prefixReused);
+		if (_filter.Length > 0) UpdateSearchNavigation();
 		SyncOutline(entries, _projector.LastStablePrefix, prefixReused);
 		if (realize is not null)
 		{
@@ -3773,14 +3880,17 @@ public sealed partial class SessionTab : IDisposable
 		{
 			ChatRole.User => Bubble(entry),
 			ChatRole.Process => new ExecutionProcessView(entry, Row, _textFocus).View,
-			ChatRole.Tool => new ToolMessageView(entry, _textFocus, PreviewImage, CopyText).View,
+			ChatRole.Tool => new ToolMessageView(entry, _textFocus, PreviewImage, copy: null, tryCopy: CopyText,
+				searchQuery: () => _filter).View,
 			ChatRole.Error => Card(entry, Strings.RoleError),
 			ChatRole.Notice => NoticeRow(entry),
 			ChatRole.Report => ReportRow(entry),
 			ChatRole.System => SystemRow(entry),
-			_ => new AssistantMessageView(entry, CopyText, _textFocus, PreviewImage, OpenMessageLink, null, ShowFileDiff, BeginAssistantEdit, () => Session.WorkingDirectory).View,
+			_ => new AssistantMessageView(entry, copy: null, _textFocus, PreviewImage, OpenMessageLink, null, ShowFileDiff, BeginAssistantEdit, () => Session.WorkingDirectory, tryCopy: CopyText,
+				searchQuery: () => _filter).View,
 		};
 		_textFocus.TrackTree(row);
+		if (_filter.Length > 0) SearchHighlight.ApplyToTree(row, _filter);
 		return row;
 	}
 
@@ -3883,9 +3993,10 @@ public sealed partial class SessionTab : IDisposable
 			_textFocus,
 			PreviewImage,
 			OpenMessageLink);
+		markdown.SearchQuery = _filter;
 		markdown.Source = entry.Text;
 
-		var copy = AppIcons.Button("copy", Strings.CopyReport, () => CopyText(entry.Text), size: 12);
+		var copy = CopyFeedback.Button(Strings.CopyReport, () => CopyText(entry.Text), size: 12);
 		var bar = new DockPanel().LastChildFill().Children(copy.DockRight(),
 			new TextBlock().Text(entry.Label ?? Strings.ReportSubagentResult)
 				.FontSize(AppTheme.FontSizeMicro).SubtleText()
@@ -3954,7 +4065,7 @@ public sealed partial class SessionTab : IDisposable
 		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(0);
 		if (entry.Text.Length > 0)
 		{
-			var copyAction = AppIcons.Button("copy", Strings.CopyUserMessage, () => CopyText(entry.Text), size: 14);
+			var copyAction = CopyFeedback.Button(Strings.CopyUserMessage, () => CopyText(entry.Text), size: 14);
 			actions.Tag = copyAction;
 			actions.Children(copyAction);
 		}

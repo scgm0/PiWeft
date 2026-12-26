@@ -128,7 +128,9 @@ internal sealed class CdpConnection : IAsyncDisposable
 		}
 		finally
 		{
-			_events.TryRemove(key, out _);
+			// 只移除自己的 waiter：同键的新等待者可能已经覆盖了字典项，不能把它一起删掉。
+			((ICollection<KeyValuePair<string, TaskCompletionSource<JsonObject>>>)_events)
+				.Remove(new KeyValuePair<string, TaskCompletionSource<JsonObject>>(key, completion));
 		}
 	}
 

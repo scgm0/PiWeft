@@ -22,6 +22,11 @@ public static class SessionJson
 		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
 	};
 
+	// 逐条落盘的热路径：writer 构造会分配内部缓冲与状态，按线程复用；
+	// 调用结束后 Reset 到空停靠缓冲，避免线程长期攥着上一次的大会话缓冲。
+	[ThreadStatic] private static Utf8JsonWriter? _lineWriter;
+	[ThreadStatic] private static ArrayBufferWriter<byte>? _lineWriterPark;
+
 	public static string Serialize(SessionHeader header)
 	{
 		var buffer = new ArrayBufferWriter<byte>(256);
@@ -48,10 +53,15 @@ public static class SessionJson
 
 	public static void WriteHeaderLine(IBufferWriter<byte> buffer, SessionHeader header)
 	{
-		using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+		var writer = RentLineWriter(buffer);
+		try
 		{
 			WriteHeader(writer, header);
 			writer.Flush();
+		}
+		finally
+		{
+			ParkLineWriter(writer);
 		}
 
 		var newline = buffer.GetSpan(1);
@@ -64,10 +74,15 @@ public static class SessionJson
 	/// encoding it again.
 	public static void WriteEntryLine(IBufferWriter<byte> buffer, SessionEntry entry)
 	{
-		using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+		var writer = RentLineWriter(buffer);
+		try
 		{
 			WriteEntry(writer, entry);
 			writer.Flush();
+		}
+		finally
+		{
+			ParkLineWriter(writer);
 		}
 
 		// A top-level WriteRawValue after the object makes Utf8JsonWriter treat the values as a
@@ -76,6 +91,22 @@ public static class SessionJson
 		newline[0] = (byte)'\n';
 		buffer.Advance(1);
 	}
+
+	private static Utf8JsonWriter RentLineWriter(IBufferWriter<byte> buffer)
+	{
+		var writer = _lineWriter;
+		if (writer is null)
+		{
+			_lineWriterPark ??= new ArrayBufferWriter<byte>(16);
+			writer = new Utf8JsonWriter(_lineWriterPark, WriterOptions);
+			_lineWriter = writer;
+		}
+
+		writer.Reset(buffer);
+		return writer;
+	}
+
+	private static void ParkLineWriter(Utf8JsonWriter writer) => writer.Reset(_lineWriterPark!);
 
 	public static void WriteHeader(Utf8JsonWriter writer, SessionHeader header)
 	{

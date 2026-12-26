@@ -50,6 +50,9 @@ public sealed partial class MainWindow : Window
 	private SessionTab? _lastSessionTab;
 	private CommandPalette? _palette;
 	private ThemeWatcher? _themeWatcher;
+#if MEWUI_X11
+	private DisplayRefreshTracker? _displayRefresh;
+#endif
 
 	private readonly UsageStatsCache _usageStatsCache = new();
 	private string? _pendingNotice;
@@ -107,6 +110,7 @@ public sealed partial class MainWindow : Window
 	private readonly CancellationTokenSource _sessionAbort = new();
 	// 窗口已关闭：后台打开可能在取消落地前就跑完了，不能再往死窗口里塞标签页。
 	private bool _sessionHostClosed;
+	private bool _tabsWindowVisible = true;
 	// 系统注销/关机请求：这时不能弹「放弃修改」拖动会话结束。
 	private bool _systemShutdownRequested;
 	// 在途的后台打开数量；自检与无人值守演练用它等标签页就位，不猜固定延时。
@@ -2223,6 +2227,7 @@ public sealed partial class MainWindow : Window
 			RefreshSessions(force: true);
 		};
 
+		if (!_tabsWindowVisible || WindowState == WindowState.Minimized) tab.SetWindowVisible(false);
 		_tabEntries.Add(tab);
 		AddTab(header: null!, content: tab.View, entry: tab);
 		// 重启后已结束的子代理也要进索引：侧栏后缀与命令面板不等到下一次工具事件。
@@ -3418,12 +3423,17 @@ public sealed partial class MainWindow : Window
 		}
 		catch (OperationCanceledException)
 		{
+			cancellation.Dispose();
 			return;
 		}
 
 		Dispatch(() =>
 		{
-			if (cancellation.IsCancellationRequested || _sessionHostClosed) return;
+			if (cancellation.IsCancellationRequested || _sessionHostClosed)
+			{
+				cancellation.Dispose();
+				return;
+			}
 			if (ReferenceEquals(_themeApplyCancellation, cancellation)) _themeApplyCancellation = null;
 			ApplyThemePreference(preference);
 			cancellation.Dispose();
@@ -3467,8 +3477,8 @@ public sealed partial class MainWindow : Window
 	}
 
 	/// 把当前会话导出成自包含的 HTML（与 CLI 的 <c>export_html</c> 同一套渲染），
-	/// 可选立刻用系统默认程序打开。
-	private void ExportCurrentSession(bool open)
+	/// 可选立刻用系统默认程序打开。渲染与写盘放后台，避免长会话卡住界面。
+	private async Task ExportCurrentSessionAsync(bool open)
 	{
 		if (CurrentTab() is not { } tab)
 		{
@@ -3476,17 +3486,22 @@ public sealed partial class MainWindow : Window
 			return;
 		}
 
+		var session = tab.Session;
+		var directory = session.Session.SessionDir;
+		if (directory.Length == 0)
+		{
+			directory = Path.Combine(SessionPaths.GetAgentDir(), "exports");
+		}
+
+		var path = Path.Combine(directory, $"{session.Session.SessionId}.html");
 		try
 		{
-			var directory = tab.Session.Session.SessionDir;
-			if (directory.Length == 0)
+			await Task.Run(() =>
 			{
-				directory = Path.Combine(SessionPaths.GetAgentDir(), "exports");
-			}
-
-			Directory.CreateDirectory(directory);
-			var path = Path.Combine(directory, $"{tab.Session.Session.SessionId}.html");
-			File.WriteAllText(path, PiWeft.Cli.SessionHtml.Render(tab.Session));
+				Directory.CreateDirectory(directory);
+				var html = PiWeft.Cli.SessionHtml.Render(session);
+				File.WriteAllText(path, html);
+			});
 
 			_banner.Text(Strings.Exported(path));
 
@@ -3762,7 +3777,7 @@ public sealed partial class MainWindow : Window
 			new(Strings.SettingsUsageStats, string.Empty, OpenUsageStatsSettings),
 			new(Strings.CopySessionPath, Strings.ShortcutCopyPath, () => CopySessionInfo(path: true)),
 			new(Strings.CopySessionId, Strings.ShortcutCopyId, () => CopySessionInfo(path: false)),
-			new(Strings.ExportSession, Strings.ShortcutExportSession, () => ExportCurrentSession(open: false)),
+			new(Strings.ExportSession, Strings.ShortcutExportSession, () => _ = ExportCurrentSessionAsync(open: false)),
 			new(Strings.HandoffBrief, Strings.ShortcutHandoffBrief, () =>
 			{
 				if (CurrentTab() is { } handoffTab)
@@ -3771,7 +3786,7 @@ public sealed partial class MainWindow : Window
 				}
 			}),
 			new(Strings.ReviewChanges, Strings.ShortcutReviewChanges, () => CurrentTab()?.InsertChangeReviewPrompt()),
-			new(Strings.ExportSessionAndOpen, Strings.ShortcutExportAndOpen, () => ExportCurrentSession(open: true)),
+			new(Strings.ExportSessionAndOpen, Strings.ShortcutExportAndOpen, () => _ = ExportCurrentSessionAsync(open: true)),
 			new(Strings.ToggleTheme, Strings.ShortcutTheme, ToggleTheme),
 			new(Strings.RefreshSessions, Strings.ShortcutRefresh, () => RefreshSessions(force: true)),
 			new(Strings.CloseCurrentTab, Strings.ShortcutCloseTab, CloseCurrentTab),

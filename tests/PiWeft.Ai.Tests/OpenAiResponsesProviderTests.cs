@@ -413,6 +413,65 @@ public class OpenAiResponsesProviderTests
 	}
 
 	[Fact]
+	public async Task DoneOnlyToolCallKeepsArguments()
+	{
+		// 网关只发 output_item.done、不发 function_call_arguments.delta 时，参数不能退化成空对象。
+		const string body = """
+			event: response.created
+			data: {"type":"response.created","response":{"id":"resp_done_only","status":"in_progress"}}
+
+			event: response.output_item.done
+			data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{\"path\":\"a.txt\"}"}}
+
+			event: response.completed
+			data: {"type":"response.completed","response":{"id":"resp_done_only","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{\"path\":\"a.txt\"}"}]}}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiResponsesProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "test-key" });
+		await foreach (var _ in stream)
+		{
+		}
+
+		var message = await stream.Result;
+		var call = Assert.IsType<ToolCall>(Assert.Single(message.Content));
+		Assert.Equal("call_1", call.Id);
+		Assert.Equal("read", call.Name);
+		Assert.Equal("a.txt", call.Arguments["path"]!.GetValue<string>());
+		Assert.Null(call.ArgumentsError);
+		Assert.Equal(StopReason.ToolUse, message.StopReason);
+	}
+
+	[Fact]
+	public async Task CompletedOnlyOutputCreatesToolCall()
+	{
+		const string body = """
+			event: response.completed
+			data: {"type":"response.completed","response":{"id":"resp_output_only","status":"completed","output":[{"type":"function_call","id":"fc_2","call_id":"call_2","name":"read","arguments":"{\"path\":\"b.txt\"}"}]}}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiResponsesProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "test-key" });
+		await foreach (var _ in stream)
+		{
+		}
+
+		var message = await stream.Result;
+		var call = Assert.IsType<ToolCall>(Assert.Single(message.Content));
+		Assert.Equal("call_2", call.Id);
+		Assert.Equal("b.txt", call.Arguments["path"]!.GetValue<string>());
+		Assert.Equal(StopReason.ToolUse, message.StopReason);
+	}
+
+	[Fact]
 	public async Task SendsExpectedRequest()
 	{
 		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
@@ -614,4 +673,33 @@ public class OpenAiResponsesProviderTests
 		Assert.Equal("none", OpenAiResponsesProvider.ResolveReasoningEffort(mapped, new StreamOptions { ThinkingLevel = ThinkingLevels.Off }));
 		Assert.Null(OpenAiResponsesProvider.ResolveReasoningEffort(Model() with { Reasoning = false }, new StreamOptions()));
 	}
+
+	[Fact]
+	public async Task EofWithoutCompletedEventReportsError()
+	{
+		const string body = """
+			event: response.created
+			data: {"type":"response.created","response":{"id":"resp_cut","status":"in_progress"}}
+
+			event: response.output_text.delta
+			data: {"type":"response.output_text.delta","output_index":0,"delta":"cut off"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiResponsesProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "test-key" });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Contains("terminal response event", error.Partial.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+		Assert.Equal(StopReason.Error, (await stream.Result).StopReason);
+	}
+
 }

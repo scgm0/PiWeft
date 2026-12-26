@@ -94,6 +94,8 @@ internal sealed partial class AtSpiClient : IDisposable
 		}
 
 		var session = new DBusConnection(sessionAddress);
+		DBusConnection? connection = null;
+		var transferred = false;
 		try
 		{
 			await session.ConnectAsync().ConfigureAwait(false);
@@ -110,17 +112,20 @@ internal sealed partial class AtSpiClient : IDisposable
 				return null;
 			}
 
-			var connection = new DBusConnection(address);
+			connection = new DBusConnection(address);
 			await connection.ConnectAsync().ConfigureAwait(false);
-			return new AtSpiClient(connection);
+			var client = new AtSpiClient(connection);
+			transferred = true;
+			return client;
 		}
-		catch (Exception exception) when (exception is DBusErrorReplyException or DBusConnectionException or IOException or TimeoutException)
+		catch (Exception exception) when (exception is DBusErrorReplyException or DBusConnectionException or IOException or TimeoutException or OperationCanceledException)
 		{
 			return null;
 		}
 		finally
 		{
 			session.Dispose();
+			if (!transferred) connection?.Dispose();
 		}
 	}
 

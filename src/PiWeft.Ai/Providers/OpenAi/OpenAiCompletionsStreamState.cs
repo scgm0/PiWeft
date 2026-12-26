@@ -126,6 +126,18 @@ internal sealed class OpenAiCompletionsStreamState
 		HandleToolCallDeltas(delta);
 	}
 
+	/// <summary>流在未收到终止事件/终止原因时结束：按可重试错误收尾，不把截断回答当成功。</summary>
+	public void FinishAtEof()
+	{
+		if (_finished) return;
+		if (_stopReason == StopReason.Pending)
+		{
+			_errorMessage ??= "Stream ended before a terminal response event";
+			_stopReason = StopReason.Error;
+		}
+		Finish();
+	}
+
 	public void Finish()
 	{
 		if (_finished)
@@ -287,9 +299,7 @@ internal sealed class OpenAiCompletionsStreamState
 		{
 			foreach (var item in details.EnumerateArray())
 			{
-				if (item.ValueKind != JsonValueKind.Object ||
-					JsonNode.Parse(item.GetRawText()) is not JsonObject raw ||
-					CompletionsReasoningReplay.ParseDetail(raw) is not { } detail)
+				if (CompletionsReasoningReplay.ParseDetail(item) is not { } detail)
 				{
 					continue;
 				}

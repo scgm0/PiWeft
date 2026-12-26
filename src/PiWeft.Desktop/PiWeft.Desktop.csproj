@@ -44,6 +44,7 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(MewUITarget)' == 'linux'">
+		<PackageReference Include="Tmds.DBus.Protocol" />
 		<ProjectReference Include="$(MewUISourceRoot)src/MewUI.Platform.X11/MewUI.Platform.X11.csproj" GlobalPropertiesToRemove="PublishAot" />
 		<ProjectReference Include="$(MewUISourceRoot)src/MewUI.Backend.MewVG.X11/MewUI.Backend.MewVG.X11.csproj" GlobalPropertiesToRemove="PublishAot" />
 	</ItemGroup>

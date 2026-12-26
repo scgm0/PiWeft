@@ -101,7 +101,7 @@ public sealed class OpenAiCompletionsProvider : IApiProvider
 				}
 			}
 
-			state.Finish();
+			state.FinishAtEof();
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{

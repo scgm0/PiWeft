@@ -60,11 +60,13 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			_axState = null;
 
 			// 先挂事件再导航：load 可能在 navigate 的响应回来之前就触发。
+			// 单独的 CTS 让失败/errorText 路径立即解除等待，不必拖到超时或残留 waiter。
+			using var loadAbort = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			var load = cdp.WaitForEventAsync(
 				"Page.loadEventFired",
 				sessionId,
 				TimeSpan.FromMilliseconds(_options.NavigateTimeoutMs),
-				cancellationToken);
+				loadAbort.Token);
 			JsonObject result;
 			try
 			{
@@ -72,6 +74,7 @@ public sealed partial class BrowserSession : IAsyncDisposable
 			}
 			catch
 			{
+				loadAbort.Cancel();
 				try
 				{
 					await load.ConfigureAwait(false);
@@ -86,6 +89,16 @@ public sealed partial class BrowserSession : IAsyncDisposable
 
 			if (ReadString(result["errorText"]) is { Length: > 0 } errorText)
 			{
+				loadAbort.Cancel();
+				try
+				{
+					await load.ConfigureAwait(false);
+				}
+				catch (Exception)
+				{
+					// 导航已报错，等待者必须立刻结束，避免挂着占住下一次导航的同名事件。
+				}
+
 				throw new BrowserException($"打开失败：{errorText}（{url}）");
 			}
 

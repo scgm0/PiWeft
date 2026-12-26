@@ -71,7 +71,7 @@ internal sealed class OverlayFade
 		_onClosed = null;
 		Stop();
 		UnsubscribePrewarm();
-		if (!Application.IsRunning || _view.FindVisualRoot() is not Window window)
+		if (!Application.IsRunning || DesktopMotion.ReducedMotion || _view.FindVisualRoot() is not Window window)
 		{
 			Start(0, 1, _fadeInMs, _fadeInEase);
 			return;
@@ -155,9 +155,10 @@ internal sealed class OverlayFade
 		_from = from;
 		_to = to;
 		SetOpacity(from);
-		if (!Application.IsRunning)
+		if (!Application.IsRunning || DesktopMotion.ReducedMotion)
 		{
 			SetOpacity(to);
+			if (_closing) FinishClose();
 			return;
 		}
 

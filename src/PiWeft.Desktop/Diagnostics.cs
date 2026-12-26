@@ -217,6 +217,8 @@ internal sealed partial class Diagnostics
 	private static readonly byte[] FrameFlags = new byte[FrameSlots];
 	private static readonly long[] InputLatencies = new long[InputSlots];
 	private static readonly ConcurrentDictionary<string, CounterBucket> Counters = new(StringComparer.Ordinal);
+	private static readonly Lock CounterGate = new();
+	private static int _counterCount;
 	// 分位数只在读快照时算，因此共用一块排序缓冲（快照在 Gate 内，单线程访问）。
 	private static readonly long[] Scratch = new long[FrameSlots];
 	private static readonly long[] WindowScratch = new long[FrameSlots];
@@ -317,6 +319,11 @@ internal sealed partial class Diagnostics
 	{
 		if (!_enabled)
 		{
+			return;
+		}
+		if (QueueIsFull())
+		{
+			Interlocked.Increment(ref _droppedLines);
 			return;
 		}
 
@@ -522,12 +529,7 @@ internal sealed partial class Diagnostics
 			return;
 		}
 
-		if (Counters.Count >= MaxCounters && !Counters.ContainsKey(name))
-		{
-			name = "other";
-		}
-
-		Counters.GetOrAdd(name, static key => new CounterBucket(key)).Add(delta);
+		GetCounterBucket(name).Add(delta);
 	}
 
 	/// 热路径用的组合档：先记一次计数，只有超过 <paramref name="thresholdMs"/> 才落明细。
@@ -842,7 +844,11 @@ internal sealed partial class Diagnostics
 		Array.Clear(Recent);
 		_recentCursor = 0;
 		_recentCount = 0;
-		Counters.Clear();
+		lock (CounterGate)
+		{
+			Counters.Clear();
+			_counterCount = 0;
+		}
 		Interlocked.Exchange(ref _queueLagBits, 0);
 		Interlocked.Exchange(ref _queueLagMaxBits, 0);
 		Interlocked.Exchange(ref _cpuPercentBits, 0);
@@ -1162,6 +1168,12 @@ internal sealed partial class Diagnostics
 				.Select(static counter => $"{counter.Name}:{counter.Value}")) + "]";
 		}
 
+		if (QueueIsFull())
+		{
+			Interlocked.Increment(ref _droppedLines);
+			return;
+		}
+
 		EnqueueLine(Serialize(
 			"runtime.window",
 			DateTime.Now.AddSeconds(-1),
@@ -1330,6 +1342,8 @@ internal sealed partial class Diagnostics
 		}
 	}
 
+	private static bool QueueIsFull() => Volatile.Read(ref _pendingLines) >= MaxPendingLines;
+
 	private static void EnqueueLine(string line)
 	{
 		lock (PendingGate)
@@ -1385,12 +1399,20 @@ internal sealed partial class Diagnostics
 
 	private static CounterBucket GetCounterBucket(string name)
 	{
-		if (Counters.Count >= MaxCounters && !Counters.ContainsKey(name))
+		if (Counters.TryGetValue(name, out var existing)) return existing;
+		lock (CounterGate)
 		{
-			name = "other";
+			if (Counters.TryGetValue(name, out existing)) return existing;
+			if (_counterCount >= MaxCounters)
+			{
+				name = "other";
+				if (Counters.TryGetValue(name, out existing)) return existing;
+			}
+			var bucket = new CounterBucket(name);
+			Counters[name] = bucket;
+			_counterCount++;
+			return bucket;
 		}
-
-		return Counters.GetOrAdd(name, static key => new CounterBucket(key));
 	}
 
 	private static string? TrimDetail(string? detail) => detail is { Length: > MaxDetailChars }

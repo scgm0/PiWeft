@@ -43,8 +43,14 @@ internal static class ImageFormats
 {
 	private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-	/// 单张图解码后的 RGBA 上限（1 GiB）。正常的内联图片远低于它。
-	private const long MaxDecodedBytes = 1L << 30;
+	/// 单张图解码后的 RGBA 上限 256 MiB（约 67 MP）。此前 1 GiB 会让几十字节的伪造头部
+	/// 直接触发 LOH 巨块分配；256 MiB 仍能覆盖 48 MP 照片与 8K 截图。
+	internal const long MaxDecodedBytes = 256L << 20;
+
+	[ThreadStatic] private static int _decodeCountForTest;
+
+	/// <summary>测试用来断言同一张图只完整解码一次，生产路径不读取。</summary>
+	internal static int DecodeCountForTest => _decodeCountForTest;
 
 	public const string UnsupportedMessage =
 		"[Image omitted: could not be converted to a supported inline image format.]";
@@ -122,7 +128,7 @@ internal static class ImageFormats
 			return false;
 		}
 
-		// 解压炸弹防护：RGBA 中间图超过 1 GiB 的图（百万像素级的扫描件/伪造头部）
+		// 解压炸弹防护：RGBA 中间图超过 256 MiB 的图（百万像素级的扫描件/伪造头部）
 		// 直接按「无法处理」返回，别让一次 read 把进程撑爆。pi 侧 Photon 也是失败返回。
 		var length = (long)info.Width * info.Height * 4;
 		if (length <= 0 || length > MaxDecodedBytes)
@@ -130,6 +136,7 @@ internal static class ImageFormats
 			return false;
 		}
 
+		_decodeCountForTest++;
 		var pixels = new byte[length];
 		if (!TryDecodeInto(codec, data, pixels))
 		{
@@ -158,7 +165,7 @@ internal static class ImageFormats
 			};
 			return info.Width > 0 && info.Height > 0;
 		}
-		catch (Exception exception) when (exception is InvalidDataException or ArgumentException or IndexOutOfRangeException)
+		catch (Exception exception) when (exception is InvalidDataException or ArgumentException or IndexOutOfRangeException or FormatException or NotSupportedException or OverflowException)
 		{
 			info = default;
 			return false;
@@ -179,7 +186,7 @@ internal static class ImageFormats
 				_ => false,
 			};
 		}
-		catch (Exception exception) when (exception is InvalidDataException or ArgumentException or IndexOutOfRangeException)
+		catch (Exception exception) when (exception is InvalidDataException or ArgumentException or IndexOutOfRangeException or FormatException or NotSupportedException or OverflowException)
 		{
 			// 损坏或截断的图片：上层改写成「无法转换」的提示，不让工具失败。
 			return false;

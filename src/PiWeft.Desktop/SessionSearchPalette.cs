@@ -23,6 +23,7 @@ public sealed class SessionSearchPalette
 	private readonly Func<bool> _loading;
 	private readonly TextBox _query;
 	private readonly TextBlock _hint;
+	private readonly SearchActivityGlyph _activity = new();
 	private readonly StackPanel _results = new();
 	private readonly ScrollViewer _scroll;
 	private readonly List<Button> _rows = [];
@@ -42,6 +43,7 @@ public sealed class SessionSearchPalette
 	// 「正在装」用独立标记，不能拿任务本身当标记：宿主缓存命中时装载同步跑完，
 	// 任务赋值会落在清空之后，字段就永远非空，全量列表再也装不上。
 	private bool _everySessionLoading;
+	private int _everyVersion;
 
 	public event Action? Closed;
 
@@ -97,15 +99,14 @@ public sealed class SessionSearchPalette
 				}
 			});
 
-		// 搜索行：放大镜 + 无边框输入框，右侧是收起提示（键名不翻译）。
-		var icon = AppIcons.Icon("search", AppStyles.RoleSubtle, 16)
-			.Margin(new Thickness(0, 0, AppTheme.Space2, 0));
+		// 搜索行：固定槽活动图标 + 无边框输入框，右侧是收起提示（键名不翻译）。
 		var esc = new Border().Padding(new Thickness(6, 1, 6, 1)).CornerRadius(AppTheme.RadiusXs)
 			.VerticalAlignment(VerticalAlignment.Center)
 			.WithTheme((theme, badge) => badge.Background = AppTheme.For(theme).CardBackgroundAlt)
 			.Child(new TextBlock().Text("Esc").FontSize(AppTheme.FontSizeMicro).SubtleText());
 		var searchRow = new DockPanel().LastChildFill().Children(esc.DockRight(),
-			new DockPanel().LastChildFill().Children(icon.DockLeft(), new Grid().Children(_query, _hint)));
+			new DockPanel().LastChildFill().Children(_activity.DockLeft().Margin(new Thickness(0, 0, AppTheme.Space2, 0)),
+				new Grid().Children(_query, _hint)));
 
 		_results.Spacing(2);
 		_scroll = new ScrollViewer().SmoothScrolling().Content(_results).AutoVerticalScroll().NoHorizontalScroll()
@@ -148,6 +149,9 @@ public sealed class SessionSearchPalette
 	public bool IsOpen => View.IsVisible;
 
 	internal IReadOnlyList<SessionListItem> Matches => _targets;
+	internal bool ActivityLoading => _activity.Loading;
+	internal bool ActivitySpinnerRunning => _activity.SpinnerRunning;
+	internal bool ContentSearchRunning => _contentSearch is not null;
 
 	public void Show(UIElement owner)
 	{
@@ -159,13 +163,17 @@ public sealed class SessionSearchPalette
 			return;
 		}
 
+		// 先清上一轮状态再重置输入框：清空触发的 OnTextChanged/Refresh 不该先用旧列表画一帧。
+		_window = window;
+		_everyVersion++;
+		_everySessionRows = null;
+		_everySessionLoading = false;
+		_contentSearch?.Cancel();
+		_contentSearch = null;
 		_query.Text = string.Empty;
 		_hint.IsVisible(true);
 		// 结果区跟着窗口高度收缩：固定 420 时，560 高的窗口会把脚注和最后一行裁掉。
 		_scroll.MaxHeight(Math.Clamp(window.ClientSize.Height - ChromeHeight, RowHeight, ScrollMaxHeight));
-		// 每次打开重新装全量列表：侧栏刷新后旧列表里的预览与修改时间已经不对了。
-		_everySessionRows = null;
-		_window = window;
 		TransientOverlay.Open(window, View, Hide);
 		AppStyles.ApplyTextColors(View);
 		View.IsVisible(true);
@@ -181,12 +189,22 @@ public sealed class SessionSearchPalette
 		_contentSearch?.Cancel();
 		_contentSearch = null;
 		_version++;
+		_everyVersion++;
+		_everySessionLoading = false;
+		UpdateActivity();
 		_fade.Close(CloseNow);
 	}
 
 	private void CloseNow()
 	{
+		_version++;
+		_everyVersion++;
+		_contentSearch?.Cancel();
+		_contentSearch = null;
+		_everySessionLoading = false;
+		_everySessionRows = null;
 		View.IsVisible(false);
+		_activity.SetLoading(false);
 		if (_window is { } window)
 		{
 			TransientOverlay.Remove(window, View);
@@ -200,9 +218,34 @@ public sealed class SessionSearchPalette
 		Closed?.Invoke();
 	}
 
+	internal void SetWindowVisible(bool visible) => _activity.SetWindowVisible(visible);
+
+	/// <summary>主窗口关闭时停掉后台扫描、淡出预热与可见状态，不再回调界面。</summary>
+	internal void DisposeForWindowClose()
+	{
+		_version++;
+		_everyVersion++;
+		_contentSearch?.Cancel();
+		_contentSearch = null;
+		_everySessionLoading = false;
+		_everySessionRows = null;
+		_fade.Cancel();
+		_activity.SetLoading(false);
+		View.IsVisible(false);
+		_window = null;
+		_matches = [];
+		_results.Clear();
+		_rows.Clear();
+		_targets.Clear();
+	}
+
 	public void Toggle(UIElement owner)
 	{
-		if (IsOpen)
+		if (_fade.IsClosing)
+		{
+			Show(owner);
+		}
+		else if (IsOpen)
 		{
 			Hide();
 		}
@@ -242,7 +285,11 @@ public sealed class SessionSearchPalette
 		Render(_matches, []);
 		StartContentSearch(all, query);
 		StartEverySessionLoad();
+		UpdateActivity();
 	}
+
+	private void UpdateActivity() =>
+		_activity.SetLoading(IsOpen && (_loading() || _everySessionLoading || _contentSearch is not null));
 
 	/// 全量列表每次打开装一次：装的过程中用户继续敲字，等它回来再重渲染。
 	private void StartEverySessionLoad()
@@ -253,29 +300,41 @@ public sealed class SessionSearchPalette
 		}
 
 		_everySessionLoading = true;
-		_ = LoadEverySessionAsync();
+		UpdateActivity();
+		_ = LoadEverySessionAsync(_everyVersion);
 	}
 
-	private async Task LoadEverySessionAsync()
+	private async Task LoadEverySessionAsync(int version)
 	{
 		try
 		{
 			var rows = await _everySession!().ConfigureAwait(false);
+			if (version != _everyVersion) return;
 			// 先存下再回 UI 线程：没有消息循环时（无窗口测试）也能拿到结果。
 			Volatile.Write(ref _everySessionRows, rows);
 			Dispatch(() =>
 			{
+				if (version != _everyVersion) return;
 				_everySessionLoading = false;
 				if (IsOpen)
 				{
 					Refresh();
+				}
+				else
+				{
+					UpdateActivity();
 				}
 			});
 		}
 		catch (Exception ex)
 		{
 			AppLog.Failure(AppLog.For<SessionSearchPalette>(), "List all sessions for search", ex);
-			_everySessionLoading = false;
+			Dispatch(() =>
+			{
+				if (version != _everyVersion) return;
+				_everySessionLoading = false;
+				if (IsOpen) UpdateActivity();
+			});
 		}
 	}
 
@@ -320,7 +379,7 @@ public sealed class SessionSearchPalette
 		}
 
 		// 命中超过上限时明确说明已截断，读者知道还能靠继续输入缩小范围。
-		var total = metadata.Count;
+		var total = metadata.Count + content.Count;
 		if (total > _targets.Count)
 		{
 			_status.Text(Strings.SessionSearchTruncated(_targets.Count, total)).IsVisible(true);
@@ -362,9 +421,12 @@ public sealed class SessionSearchPalette
 	private void StartContentSearch(IReadOnlyList<SessionListItem> all, string? query)
 	{
 		_contentSearch?.Cancel();
+		_contentSearch = null;
 		var trimmed = query?.Trim() ?? string.Empty;
 		var version = ++_version;
 		if (trimmed.Length == 0) return;
+		// 元数据命中已占满可见上限时，正文扫描的结果也放不进列表，不必读盘。
+		if (_matches.Count >= MaxRows) return;
 
 		var known = _matches.Select(static item => item.Path).ToHashSet(StringComparer.Ordinal);
 		var candidates = all.Where(item => !known.Contains(item.Path)).ToList();
@@ -387,6 +449,7 @@ public sealed class SessionSearchPalette
 			{
 				if (version != _version || !IsOpen) return;
 				Render(_matches, matches);
+				UpdateActivity();
 			});
 		}
 		catch (OperationCanceledException) { }
@@ -396,11 +459,15 @@ public sealed class SessionSearchPalette
 		}
 		finally
 		{
-			Dispatch(() =>
+			if (!Dispatch(() =>
 			{
 				if (ReferenceEquals(_contentSearch, cancellation)) _contentSearch = null;
+				if (IsOpen) UpdateActivity();
 				cancellation.Dispose();
-			});
+			}))
+			{
+				cancellation.Dispose();
+			}
 		}
 	}
 
@@ -425,16 +492,24 @@ public sealed class SessionSearchPalette
 		}
 	}
 
-	private static void Dispatch(Action action)
+	private static bool Dispatch(Action action)
 	{
 		var dispatcher = Application.IsRunning ? Application.Current.Dispatcher : null;
 		if (dispatcher is null || dispatcher.IsOnUIThread)
 		{
 			action();
-			return;
+			return true;
 		}
 
-		dispatcher.BeginInvoke(action);
+		try
+		{
+			dispatcher.BeginInvoke(action);
+			return true;
+		}
+		catch (ObjectDisposedException)
+		{
+			return false;
+		}
 	}
 
 	private sealed class SearchSurface : ContentControl

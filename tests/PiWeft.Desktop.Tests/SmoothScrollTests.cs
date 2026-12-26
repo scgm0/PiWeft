@@ -68,6 +68,30 @@ public sealed class SmoothScrollTests
 	}
 
 	[Fact]
+	public void ReducedMotionAppliesScrollTargetsImmediately()
+	{
+		var view = View();
+		using var smooth = SmoothScroll.For(view);
+		Layout(view);
+		DesktopMotion.SetReducedForTest(true);
+		try
+		{
+			var step = ThemeManager.DefaultMetrics.ScrollWheelStep;
+			smooth.ScrollBy(0, 1);
+			Assert.False(smooth.IsAnimating);
+			Assert.Equal(step, view.VerticalOffset, 0.5);
+
+			smooth.ScrollToEnd();
+			Assert.False(smooth.IsAnimating);
+			Assert.Equal(smooth.MaxVerticalOffset, view.VerticalOffset, 0.5);
+		}
+		finally
+		{
+			DesktopMotion.SetReducedForTest(false);
+		}
+	}
+
+	[Fact]
 	public void TrackpadDeltasApplyImmediatelyWhileWheelNotchesGlide()
 	{
 		var view = View();

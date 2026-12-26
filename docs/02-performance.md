@@ -306,6 +306,20 @@
 - 已用（语言）：C# 15 集合表达式参数（`with(capacity:, comparer:)`）用在 AX 角色集合、状态集合与工具列表上，去掉构造再扩容的几步。
 - 已用（运行时）：`Process.TryGetProcessById` 判断 `SingletonLock` 指向的 pid 是否还活着，崩溃残留的锁不再被当成「profile 被占用」。
 
+## 本轮审计记录（2026-12-26）
+
+口径：`dotnet build PiWeft.slnx` 零警告；基准用 Release 配置的 `tools/PiWeft.SessionBench` 与 `tools/PiWeft.DesktopBench`，分配量取 `GC.GetAllocatedBytesForCurrentThread()`。
+
+- 已修（功能）：OpenAI Responses 只发 `output_item.done` 或 `response.completed` 时工具参数会丢，现在两条路径都补齐 ToolCall；五个 provider 流结束没收到终止事件时不再当成功；Codex WebSocket 首事件/空闲超时真正生效；Anthropic 线程续接在第二次锁内校验原条目，避免并发重复续接。
+- 已修（功能）：`ChatViewModel.RunAsync` 遇到监听器/落盘异常会把 `_isStreaming` 留在 true，界面卡在「中断」；流式助手定稿原位更新后缺编辑按钮；`DeferredText.Contains` 跨多个短块会丢前缀。三处都有回归测试。
+- 已修（功能/资源）：MCP 工具刷新重新执行暴露策略、schema 降级与命名空间说明，单服务器失败保留旧工具，取消/释放不再泄漏传输；Browser 导航 waiter 只删除自己的订阅，`BrowserHost` 租约计数与关闭放进同一把锁；窗口隐藏/最小化同步全部标签；UsageStatsPanel、GitView、CacheWarmer、TerminalDock、主题切换的 CTS 不再在后台还在用时提前释放；JavaScript 取消能打断同步死循环，AT-SPI 并发初始化和 Portal 截图释放补齐清理。
+- 已修（性能）：`SessionJson.WriteEntryLine` 每条新建 `Utf8JsonWriter`，改为线程静态复用并停靠到空缓冲。600 条 50 KiB 工具结果写回基准：149.5 ms/105,613 B → 73.2 ms/24,013 B（约 2 倍速度，分配降 77%）。
+- 已修（性能）：会话搜索过滤按条目缓存匹配结果，只在实际投影时计算，流式期间不再每帧重扫并物化整段 `StreamedText`/`DeferredText`；`DeferredText`/`StreamedText` 搜索改为跨块扫描，不再强制作化；`SearchHighlight` 分类器直接写输出，不再每行新建 List；Diagnostics 队列满时在序列化前丢弃，计数上限走原子计数。
+- 已用（新 API）：`Base64.EncodeToString`/`DecodeFromChars` 替换 Content 的 Base64 转换；`JsonSerializerOptions.GetTypeInfo<SessionSummaryFile>()` 取代 typeof 强转；OpenAI reasoning_details 直接读 `JsonElement`，不再每 delta `GetRawText` + `JsonNode.Parse`；Bedrock 帧缓冲复用；集合过滤列表用 C# 15 `with(capacity:)`。
+- 已实测（未退化）：DesktopBench `legacyTypedScan` 78.1 → 81.2 ms、`coldSummaryScan` 0.71 → 0.72 ms、`cachedSummaryScan` 0.32 → 0.30 ms，在波动范围内；tagged 三个场景的 retained/alloc 基本持平。
+- 已修（性能）：BMP 转 PNG 后原路径会把刚写出的 PNG 再完整解码一遍；`TryNormalize` 现在带回显示方向的 RGBA 与尺寸，`ProcessBytes` 在缩放与原样返回路径都直接复用，Normal 方向也不再额外复制像素。`ImagePipelineTests` 断言 BMP 处理只完整解码一次。
+- 已核对未改：`SessionManager.ListSessions` 仍完整解析每个会话文件，`CliRunner` RPC 仍有 string→JsonNode→string 往返，扩展监听 provider 事件仍深拷贝转换，ComputerUse 截图缓冲仍可继续池化。前两项涉及缓存失效与 RPC 契约，后两项需要调整生命周期，留作后续。
+
 ## 诊断面板
 
 设置 → 维护 → 性能诊断，默认关闭；关闭时调用点只做一次布尔判断。打开后实时区每秒原地更新文本与帧条，不重建控件树；面板摘下或暂停刷新后脉冲停止。按钮提供暂停/继续、刷新、压堆、清空、打开目录与导出 Chrome Trace。

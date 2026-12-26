@@ -105,7 +105,7 @@ internal static class SessionSummaryStore
 	};
 
 	private static readonly JsonTypeInfo<SessionSummaryFile> FileTypeInfo =
-		(JsonTypeInfo<SessionSummaryFile>)WriteOptions.GetTypeInfo(typeof(SessionSummaryFile));
+		WriteOptions.GetTypeInfo<SessionSummaryFile>();
 
 	public static string Path(string? agentDir = null) =>
 		System.IO.Path.Combine(agentDir ?? SessionPaths.GetAgentDir(), "session-summaries.json");

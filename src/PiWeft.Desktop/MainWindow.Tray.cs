@@ -82,13 +82,13 @@ public sealed partial class MainWindow
 		Show();
 		Activate();
 		_hiddenToTray = false;
-		CurrentTab()?.SetWindowVisible(true);
+		SetAllTabsWindowVisible(true);
 	}
 
 	private void HideToTray()
 	{
 		// 停止当前页签的渲染与心跳；任务与模型流不受影响，恢复时补一帧。
-		CurrentTab()?.SetWindowVisible(false);
+		SetAllTabsWindowVisible(false);
 		Hide();
 		_hiddenToTray = true;
 		AppLog.For<MainWindow>().ZLogInformation($"Window hidden to tray");

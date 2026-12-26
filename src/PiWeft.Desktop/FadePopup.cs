@@ -140,9 +140,10 @@ internal sealed class FadePopup : IDisposable
 		_from = from;
 		_to = to;
 		surface.Opacity = from;
-		if (!Application.IsRunning)
+		if (!Application.IsRunning || DesktopMotion.ReducedMotion)
 		{
 			surface.Opacity = to;
+			if (_closing) CloseNow();
 			return;
 		}
 

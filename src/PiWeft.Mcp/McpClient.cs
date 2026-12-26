@@ -94,31 +94,39 @@ public sealed class McpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyncDis
 		string? protocol = null)
 	{
 		var client = new McpClient(input, output, clientName, clientVersion);
-
-		if (protocol == McpStateless.ProtocolVersion)
+		try
 		{
-			await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
-		}
-		else
-		{
-			try
+			if (protocol == McpStateless.ProtocolVersion)
 			{
-				await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
-			}
-			catch (McpException)
-			{
-				// 服务器拒绝了 initialize：可能是只讲 2026-07-28 的服务器。
-				// 超时与断流不是回答，不在这里重试。
 				await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
 			}
-		}
+			else
+			{
+				try
+				{
+					await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
+				}
+				catch (McpException)
+				{
+					// 服务器拒绝了 initialize：可能是只讲 2026-07-28 的服务器。
+					// 超时与断流不是回答，不在这里重试。
+					await client.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+				}
+			}
 
-		if (client._stateless)
+			if (client._stateless)
+			{
+				client.StartSubscription();
+			}
+
+			return client;
+		}
+		catch
 		{
-			client.StartSubscription();
+			// 握手失败时释放已启动的读取循环与流，别让它残留到进程结束。
+			await client.DisposeAsync().ConfigureAwait(false);
+			throw;
 		}
-
-		return client;
 	}
 
 	private async Task InitializeAsync(CancellationToken cancellationToken)

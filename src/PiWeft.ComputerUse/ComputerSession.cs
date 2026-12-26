@@ -51,6 +51,8 @@ public sealed class ComputerSession : IDisposable
 	private int _shownHeight;
 	// 无障碍树只在 Linux 上有；ref 到节点的映射跟最近一次快照同生死。
 	private readonly Dictionary<string, Linux.AtSpiNode> _refs = new(StringComparer.Ordinal);
+	private readonly SemaphoreSlim _atspiInit = new(1, 1);
+	private readonly Lock _atspiGate = new();
 	private Linux.AtSpiClient? _atspi;
 	private Task<Linux.AtSpiClient?>? _atspiTask;
 
@@ -462,8 +464,13 @@ public sealed class ComputerSession : IDisposable
 			return;
 		}
 
-		_atspi?.Dispose();
-		_atspi = null;
+		Linux.AtSpiClient? atspi;
+		lock (_atspiGate)
+		{
+			atspi = _atspi;
+			_atspi = null;
+		}
+		atspi?.Dispose();
 		_backend.Dispose();
 		// 信号量不释放：SemaphoreSlim 没有非托管资源，而在飞调用的 finally 还会 Release，
 		// 先 Dispose 只会把一个正常结果盖成 ObjectDisposedException。
@@ -518,17 +525,47 @@ public sealed class ComputerSession : IDisposable
 	{
 		// 三个入口都在会话锁外面调它：首发的并发请求必须等同一个初始化结果，
 		// 否则第二个调用者会看到「试过了、还没有」并谎报「这台机器没有无障碍总线」。
-		if (_atspiTask is { } started)
-		{
-			return await started.WaitAsync(cancellationToken).ConfigureAwait(false);
-		}
+		if (Volatile.Read(ref _atspi) is { } ready) return ready;
+		if (_atspiTask is { } started) return await WaitAtSpiAsync(started, cancellationToken).ConfigureAwait(false);
 
-		_atspiTask = OperatingSystem.IsLinux()
-			? Linux.AtSpiClient.TryCreateAsync(CancellationToken.None)
-			: Task.FromResult<Linux.AtSpiClient?>(null);
-		var client = await _atspiTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-		_atspi = client;
-		return client;
+		await _atspiInit.WaitAsync(cancellationToken).ConfigureAwait(false);
+		try
+		{
+			if (Volatile.Read(ref _atspi) is { } readyAgain) return readyAgain;
+			if (_atspiTask is { } raced) return await WaitAtSpiAsync(raced, cancellationToken).ConfigureAwait(false);
+			var created = OperatingSystem.IsLinux()
+				? Linux.AtSpiClient.TryCreateAsync(CancellationToken.None)
+				: Task.FromResult<Linux.AtSpiClient?>(null);
+			_atspiTask = created;
+			var client = await WaitAtSpiAsync(created, cancellationToken).ConfigureAwait(false);
+			return client;
+		}
+		finally
+		{
+			_atspiInit.Release();
+		}
+	}
+
+	private async Task<Linux.AtSpiClient?> WaitAtSpiAsync(Task<Linux.AtSpiClient?> started, CancellationToken cancellationToken)
+	{
+		var client = await started.WaitAsync(cancellationToken).ConfigureAwait(false);
+		if (client is null) return null;
+		lock (_atspiGate)
+		{
+			if (Volatile.Read(ref _disposed) != 0)
+			{
+				client.Dispose();
+				return null;
+			}
+
+			_atspi ??= client;
+			if (!ReferenceEquals(_atspi, client))
+			{
+				// 另一个调用先发布了同一个任务的结果；避免重复持有同一连接。
+				return _atspi;
+			}
+			return client;
+		}
 	}
 
 	private void Validate(ComputerAction action)

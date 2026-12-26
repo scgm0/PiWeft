@@ -2,6 +2,7 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Input;
 using Aprillz.MewUI.Rendering;
+using Aprillz.MewUI.Text;
 using Aprillz.MewUI.Text.Editing;
 
 namespace PiWeft.Markdown;
@@ -35,6 +36,8 @@ internal sealed class MarkdownCodeBlockView : ContentControl, IMarkdownCodeView
 	private readonly Func<Theme, Color>? _backgroundSelector;
 	private string _code = string.Empty;
 	private string? _languageText;
+	private string _searchQuery = string.Empty;
+	private SearchClassifier? _searchClassifier;
 
 	internal MarkdownCodeBlockView(
 		MarkdownTheme theme,
@@ -204,6 +207,48 @@ internal sealed class MarkdownCodeBlockView : ContentControl, IMarkdownCodeView
 
 	internal MultiLineTextBox TextView => _text;
 
+	internal void SetSearchQuery(string? query)
+	{
+		query ??= string.Empty;
+		if (string.Equals(_searchQuery, query, StringComparison.Ordinal)) return;
+		_searchQuery = query;
+		UpdateSearchClassifier();
+		_text.InvalidateTextView();
+	}
+
+	private void UpdateSearchClassifier()
+	{
+		Color? background = _searchQuery.Length > 0
+			? _theme.SearchHighlightBackgroundSelector?.Invoke(Theme)
+			: null;
+		if (background is null || _searchQuery.Length == 0)
+		{
+			if (_searchClassifier is { } existing)
+			{
+				_text.Extensions.Classifiers.Remove(existing);
+				_searchClassifier = null;
+			}
+			return;
+		}
+		if (_searchClassifier is null)
+		{
+			_searchClassifier = new SearchClassifier();
+			_text.Extensions.Classifiers.Add(_searchClassifier);
+		}
+		_searchClassifier.Query = _searchQuery;
+		_searchClassifier.Background = background.Value;
+	}
+
+	protected override void OnThemeChanged(Theme oldTheme, Theme newTheme)
+	{
+		base.OnThemeChanged(oldTheme, newTheme);
+		if (_searchClassifier is not null)
+		{
+			UpdateSearchClassifier();
+			_text.InvalidateTextView();
+		}
+	}
+
 	internal MarkdownCodeGutter? Gutter => _gutter;
 
 	internal Border Chrome => _chrome;
@@ -279,5 +324,27 @@ internal sealed class MarkdownCodeBlockView : ContentControl, IMarkdownCodeView
 		_copyReset = null;
 		_text.Dispose();
 		base.OnDispose();
+	}
+
+	private sealed class SearchClassifier : ITextClassifier
+	{
+		public string Query { get; set; } = string.Empty;
+		public Color Background { get; set; }
+
+		public void Classify(in TextClassificationContext context, IList<TextPaintSpan> output)
+		{
+			string query = Query;
+			if (query.Length == 0 || context.Text.IsEmpty) return;
+			ReadOnlySpan<char> text = context.Text.Span;
+			int start = 0;
+			while (start < text.Length)
+			{
+				int found = text[start..].IndexOf(query, StringComparison.OrdinalIgnoreCase);
+				if (found < 0) break;
+				int index = start + found;
+				output.Add(new TextPaintSpan(new TextRange(index, query.Length), Background: Background));
+				start = index + query.Length;
+			}
+		}
 	}
 }

@@ -1820,7 +1820,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		CancellationToken cancellationToken = default)
 	{
 		ThrowIfDisposed();
-		if (_agent.IsStreaming)
+		if (IsRunning)
 		{
 			throw new InvalidOperationException("Cannot navigate while the session is streaming");
 		}
@@ -1848,7 +1848,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		ThrowIfDisposed();
 
-		if (_agent.IsStreaming)
+		if (IsRunning)
 		{
 			throw new InvalidOperationException("运行期间不能切换分支");
 		}
@@ -1871,7 +1871,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		ThrowIfDisposed();
 		ArgumentNullException.ThrowIfNull(session);
 
-		if (_agent.IsStreaming)
+		if (IsRunning)
 		{
 			throw new InvalidOperationException("Cannot switch sessions while streaming");
 		}
@@ -1917,7 +1917,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		ThrowIfDisposed();
 
-		if (_agent.IsStreaming)
+		if (IsRunning)
 		{
 			throw new InvalidOperationException("Cannot fork while streaming");
 		}
@@ -1989,7 +1989,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		ThrowIfDisposed();
 
-		if (_agent.IsStreaming)
+		if (IsRunning)
 		{
 			throw new InvalidOperationException("Cannot rewind while streaming");
 		}
@@ -2008,7 +2008,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		ThrowIfDisposed();
 
-		if (_agent.IsStreaming)
+		if (IsRunning)
 		{
 			throw new InvalidOperationException("Cannot edit a message while streaming");
 		}
@@ -2542,19 +2542,27 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private CancellationTokenSource BeginRun(CancellationToken cancellationToken, bool goalRound = false)
 	{
-		// 所有新 run 的统一入口：溢出/截断恢复额度按轮重置，并停掉上一轮留下的后台保温。
-		_cacheWarmer?.Cancel();
-		_overflowRecoveryAttempted = false;
-		var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-		// 本轮属于起跑时的目标代次：目标在流中被暂停/清空/改写后，收尾事件不能改新目标。
-		Interlocked.Exchange(ref _runGoalEpoch, Interlocked.Read(ref _goalEpoch));
-		Interlocked.Exchange(ref _runCountsAsGoalRound, goalRound ? 1 : 0);
+		CancellationTokenSource run;
 		lock (_abortGate)
 		{
+			// 同一会话只允许一轮在跑：自动重试/压缩期间 IsStreaming 可能为 false，
+			// 只靠 _agent 的 streaming 检查会让第二轮覆盖 _runAbort 并并行重入。
+			if (_runAbort is not null)
+			{
+				throw new InvalidOperationException("Agent is already running");
+			}
+
+			run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			_runAbort = run;
 			_runCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		}
 
+		// 所有新 run 的统一入口：溢出/截断恢复额度按轮重置，并停掉上一轮留下的后台保温。
+		_cacheWarmer?.Cancel();
+		_overflowRecoveryAttempted = false;
+		// 本轮属于起跑时的目标代次：目标在流中被暂停/清空/改写后，收尾事件不能改新目标。
+		Interlocked.Exchange(ref _runGoalEpoch, Interlocked.Read(ref _goalEpoch));
+		Interlocked.Exchange(ref _runCountsAsGoalRound, goalRound ? 1 : 0);
 		return run;
 	}
 
@@ -5090,6 +5098,12 @@ public sealed partial class CodingAgentSession : IDisposable
 					return messages;
 				}
 
+				if (last.StopReason == StopReason.Aborted)
+				{
+					FinishRetry(success: false, finalError: "Aborted");
+					return messages;
+				}
+
 				if (last.StopReason != StopReason.Error && !recoverableLength)
 				{
 					FinishRetry(success: true, finalError: null);
@@ -5193,8 +5207,19 @@ public sealed partial class CodingAgentSession : IDisposable
 				attempt++;
 			}
 		}
+		catch (Exception ex)
+		{
+			if (_retryAttempt > 0)
+			{
+				FinishRetry(success: false, ex is OperationCanceledException ? "Aborted" : ex.Message);
+			}
+
+			throw;
+		}
 		finally
 		{
+			_retryAttempt = 0;
+			_retryAbort = null;
 			_routeFailed = null;
 		}
 	}
@@ -5697,7 +5722,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			fullOutputError));
 
-		if (!_agent.IsStreaming)
+		if (!IsRunning)
 		{
 			_agent.SetMessages(Session.BuildProjectedMessages());
 		}
@@ -5753,6 +5778,8 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_disposed = true;
+		// 在途 run/重试不因 Dispose 而继续跑：取消令牌并中止代理；收尾由各自 finally 完成。
+		Abort();
 		// 浏览器收尾走同步路径：退出时不等异步关闭，杀掉进程树就够。
 		// 子代理继承的浏览器属于父会话，不在这里释放。
 		if (_ownsBrowser)

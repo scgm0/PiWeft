@@ -315,7 +315,7 @@ internal sealed class TeamTasksCard
 				.FontSize(AppTheme.FontSizeMicro)
 				.MutedText()
 				.TextWrapping(TextWrapping.Wrap));
-		stack.Children(AppIcons.TextButton("copy", Strings.TeamTaskCopy, () => Copy(FullText(task, overlaps))));
+		stack.Children(CopyFeedback.TextButton(Strings.TeamTaskCopy, () => Copy(FullText(task, overlaps))));
 		if (task.Owner is { Length: > 0 } owner &&
 			!string.Equals(owner, "lead", StringComparison.Ordinal))
 		{
@@ -368,13 +368,7 @@ internal sealed class TeamTasksCard
 		return body.ToString();
 	}
 
-	private void Copy(string text)
-	{
-		var clipboard = Application.IsRunning && Application.Current is { } app
-			? app.PlatformServices.Clipboard
-			: null;
-		Toasts.Show(View, clipboard?.TrySetText(text) == true ? Strings.Copied : Strings.ClipboardUnavailable);
-	}
+	private bool Copy(string text) => CopyFeedback.TryCopy(text);
 
 	private static string DetailText(TeamTask task, IReadOnlyList<string> overlaps)
 	{

@@ -86,6 +86,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 
 	private PtySession? _session;
 	private CancellationTokenSource? _shellCancel;
+	private Task? _shellTasks;
 	private Channel<string>? _inputQueue;
 	private int _renderedVersion = -1;
 	private int _columns = 80;
@@ -569,9 +570,26 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		var queue = _inputQueue;
 		// 捕获 token：StopShell 会把 _shellCancel 置 null，lambda 在后台线程上读到的是空引用。
 		var cancel = _shellCancel;
-		_ = Task.Run(() => PumpAsync(session, cancel.Token));
-		_ = Task.Run(() => WriteLoopAsync(session, queue.Reader, cancel.Token));
+		var token = cancel.Token;
+		var pump = Task.Run(() => PumpAsync(session, token));
+		var write = Task.Run(() => WriteLoopAsync(session, queue.Reader, token));
+		_shellTasks = Task.WhenAll(pump, write);
+		// CTS 等两条循环真正退出后再释放：取消后立刻 Dispose 会让后台注册 token 时撞 ODE。
+		_ = DisposeShellTokenAsync(_shellTasks, cancel);
 		_input.Focus();
+	}
+
+	private static async Task DisposeShellTokenAsync(Task tasks, CancellationTokenSource cancellation)
+	{
+		try
+		{
+			await tasks.ConfigureAwait(false);
+		}
+		catch
+		{
+			// 循环异常由各循环自己汇报；这里只负责回收 CTS。
+		}
+		cancellation.Dispose();
 	}
 
 	private async Task PumpAsync(PtySession session, CancellationToken cancellationToken)
@@ -663,8 +681,8 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		_inputQueue?.Writer.TryComplete();
 		_inputQueue = null;
 		_shellCancel?.Cancel();
-		_shellCancel?.Dispose();
 		_shellCancel = null;
+		_shellTasks = null;
 
 		var session = _session;
 		_session = null;

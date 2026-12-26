@@ -26,8 +26,9 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 	{
 		_http = httpClient ?? SharedHttpClient.Instance;
 
-		// 令牌刷新不经过调用方提供的处理器，因为那个处理器只服务于推理流量。
-		_authHttp = httpClient is null ? SharedHttpClient.Instance : new HttpClient();
+		// 令牌刷新不经过调用方提供的处理器，因为那个处理器只服务于推理流量；
+		// 共享独立连接池，避免每个 provider 实例泄漏一个 HttpClient。
+		_authHttp = SharedHttpClient.Instance;
 	}
 
 	public string Api => ApiId;
@@ -141,7 +142,7 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 				}
 			}
 
-			state.Finish();
+			state.FinishAtEof();
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{
@@ -242,22 +243,52 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 			var requestId = options.SessionId is { Length: > 0 } sessionId ? sessionId : Guid.NewGuid().ToString("N");
 			SetWebSocketHeaders(socket, model, options, accountId, accessToken, requestId);
 
+			// 等握手与首事件受 TimeoutMs 限制；开始出流后改为每帧的空闲超时，不切断慢但仍在产出的长流。
 			using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-			connectTimeout.CancelAfter(TimeSpan.FromMilliseconds(options.TimeoutMs is > 0 ? options.TimeoutMs.Value : 15_000));
+			var headerTimeoutMs = options.TimeoutMs is > 0 ? options.TimeoutMs.Value : 15_000;
+			connectTimeout.CancelAfter(TimeSpan.FromMilliseconds(headerTimeoutMs));
 			await socket.ConnectAsync(new Uri(BuildWebSocketUrl(model)), connectTimeout.Token).ConfigureAwait(false);
 
 			var payload = JsonNode.Parse(body.Span) as JsonObject ?? new JsonObject();
 			payload["type"] = "response.create";
 			var frame = Encoding.UTF8.GetBytes(payload.ToJsonString(PiJson.NodeOptions));
-			await socket.SendAsync(frame, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+			await socket.SendAsync(frame, WebSocketMessageType.Text, endOfMessage: true, connectTimeout.Token).ConfigureAwait(false);
 
 			var state = new OpenAiResponsesStreamState(model, stream, startedAt, ApiId, configurationUpdateEffort);
 			var buffer = new byte[64 * 1024];
 			var received = new MemoryStream();
 			var terminal = false;
+			using var idleTimeout = options.IdleTimeoutMs is > 0
+				? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+				: null;
+			var idleTimeoutMs = options.IdleTimeoutMs is > 0 ? options.IdleTimeoutMs.Value : 0;
 			while (!terminal && socket.State == WebSocketState.Open)
 			{
-				var result = await socket.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
+				WebSocketReceiveResult result;
+				try
+				{
+					if (started && idleTimeout is not null)
+					{
+						idleTimeout.CancelAfter(idleTimeoutMs);
+					}
+
+					var receiveToken = started ? idleTimeout?.Token ?? cancellationToken : connectTimeout.Token;
+					result = await socket.ReceiveAsync(buffer, receiveToken).ConfigureAwait(false);
+				}
+				catch (OperationCanceledException) when (
+					started && idleTimeout is not null && !cancellationToken.IsCancellationRequested)
+				{
+					throw new TimeoutException($"Codex WebSocket idle timeout after {idleTimeoutMs} ms");
+				}
+				catch (OperationCanceledException) when (!started && !cancellationToken.IsCancellationRequested)
+				{
+					throw new TimeoutException($"Codex WebSocket timed out waiting for first event after {headerTimeoutMs} ms");
+				}
+				finally
+				{
+					idleTimeout?.CancelAfter(Timeout.Infinite);
+				}
+
 				if (result.MessageType == WebSocketMessageType.Close)
 				{
 					// 带上服务器给的 close 原因：Codex 的 60 分钟上限会以 websocket_connection_limit_reached 关闭，
@@ -272,18 +303,20 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 					continue;
 				}
 
-				var text = Encoding.UTF8.GetString(received.GetBuffer(), 0, (int)received.Length);
-				received.SetLength(0);
-				if (text.Length == 0)
+				if (received.Length == 0)
 				{
 					continue;
 				}
 
-				using var document = JsonDocument.Parse(text);
-				started = true;
-				options.NotifyStreamEvent(document.RootElement, model);
-				state.Handle(document.RootElement);
-				terminal = IsTerminalEvent(document.RootElement);
+				using (var document = JsonDocument.Parse(received.GetBuffer().AsMemory(0, (int)received.Length)))
+				{
+					started = true;
+					options.NotifyStreamEvent(document.RootElement, model);
+					state.Handle(document.RootElement);
+					terminal = IsTerminalEvent(document.RootElement);
+				}
+
+				received.SetLength(0);
 			}
 
 			if (!terminal)
@@ -291,7 +324,7 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 				throw new InvalidOperationException("Codex WebSocket ended before response.completed");
 			}
 
-			state.Finish();
+			state.FinishAtEof();
 			return true;
 		}
 		catch (Exception) when (

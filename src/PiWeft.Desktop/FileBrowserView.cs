@@ -167,7 +167,9 @@ public sealed class FileBrowserView
 
 	private void ApplyRows(List<FileRow> rows)
 	{
-		_list.ItemsSource = ItemsView.Create(rows, static row => row.Name);
+		// 行文本由 RowView/BindRow 绑定，GetText 只参与 MeasureItems 的自然宽度测量；
+		// 垂直列表既然自己截断行内容，就别为了求宽度再逐项测文本（同 GitView 改动列表）。
+		_list.ItemsSource = ItemsView.Create(rows, static _ => string.Empty);
 		_list.IsVisible(rows.Count > 0);
 		if (rows.Count == 0) _empty.Show(Strings.FileBrowserEmpty, Strings.FileBrowserEmptyHint);
 		else _empty.Hide();

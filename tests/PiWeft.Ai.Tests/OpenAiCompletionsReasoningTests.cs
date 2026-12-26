@@ -220,6 +220,28 @@ public class OpenAiCompletionsReasoningTests
 	}
 
 	[Fact]
+	public void ParseDetailReadsJsonElementWithoutRawTextRoundTrip()
+	{
+		using var document = JsonDocument.Parse("""
+			{"type":"reasoning.text","text":"plan","signature":"sig","index":0,"extra":{"nested":[1,true]}}
+			""");
+		var parsed = CompletionsReasoningReplay.ParseDetail(document.RootElement);
+		Assert.NotNull(parsed);
+		Assert.Equal("plan", (string?)parsed!["text"]);
+		Assert.Equal("sig", (string?)parsed["signature"]);
+		Assert.Equal(0, (int?)parsed["index"]);
+		Assert.Equal(1, (int?)parsed["extra"]!["nested"]![0]);
+
+		using var signatureOnly = JsonDocument.Parse("""{"type":"reasoning.text","signature":"sig"}""");
+		var normalized = CompletionsReasoningReplay.ParseDetail(signatureOnly.RootElement);
+		Assert.Equal(string.Empty, (string?)normalized!["text"]);
+		Assert.Equal("sig", (string?)normalized["signature"]);
+
+		using var invalid = JsonDocument.Parse("""{"type":"reasoning.text"}""");
+		Assert.Null(CompletionsReasoningReplay.ParseDetail(invalid.RootElement));
+	}
+
+	[Fact]
 	public void DeltasWithDifferentIndicesStayDiscrete()
 	{
 		var details = new System.Text.Json.Nodes.JsonArray();

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
@@ -46,60 +47,68 @@ public static class AwsEventStream
 		[System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
 	{
 		var prelude = new byte[PreludeLength];
+		byte[]? frame = null;
 
-		while (true)
+		try
 		{
-			if (!await ReadExactlyAsync(stream, prelude, cancellationToken).ConfigureAwait(false))
+			while (true)
 			{
-				yield break;
+				if (!await ReadExactlyAsync(stream, prelude, cancellationToken).ConfigureAwait(false))
+				{
+					yield break;
+				}
+
+				var totalLength = (int)BinaryPrimitives.ReadUInt32BigEndian(prelude.AsSpan(0, 4));
+				var headersLength = (int)BinaryPrimitives.ReadUInt32BigEndian(prelude.AsSpan(4, 4));
+				var preludeCrc = BinaryPrimitives.ReadUInt32BigEndian(prelude.AsSpan(8, 4));
+
+				if (totalLength < PreludeLength + TrailerLength || headersLength < 0 || headersLength > totalLength - PreludeLength - TrailerLength)
+				{
+					throw new InvalidDataException($"Malformed event stream frame: total={totalLength} headers={headersLength}");
+				}
+
+				// 前导 CRC 只覆盖两个长度字，不含 CRC 字段自身。
+				if (Crc32.Compute(prelude.AsSpan(0, 8)) != preludeCrc)
+				{
+					throw new InvalidDataException("Event stream prelude CRC mismatch");
+				}
+
+				// 整帧读进复用的池缓冲，消息 CRC 直接对连续内存计算，不再把前导+其余部分复制一遍。
+				if (frame is null || frame.Length < totalLength)
+				{
+					if (frame is not null)
+					{
+						ArrayPool<byte>.Shared.Return(frame);
+					}
+
+					frame = ArrayPool<byte>.Shared.Rent(Math.Max(totalLength, 4096));
+				}
+
+				prelude.CopyTo(frame, 0);
+				if (!await ReadExactlyAsync(stream, frame.AsMemory(PreludeLength, totalLength - PreludeLength), cancellationToken).ConfigureAwait(false))
+				{
+					yield break; // 流在一帧中间结束，等同于连接被关闭
+				}
+
+				var expectedCrc = BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan(totalLength - TrailerLength, TrailerLength));
+				if (Crc32.Compute(frame.AsSpan(0, totalLength - TrailerLength)) != expectedCrc)
+				{
+					throw new InvalidDataException("Event stream message CRC mismatch");
+				}
+
+				var headers = ParseHeaders(frame.AsSpan(PreludeLength, headersLength));
+				var payloadLength = totalLength - PreludeLength - headersLength - TrailerLength;
+				var payload = frame.AsSpan(PreludeLength + headersLength, payloadLength).ToArray();
+
+				yield return new AwsEventStreamMessage { Headers = headers, Payload = payload };
 			}
-
-			var totalLength = (int)BinaryPrimitives.ReadUInt32BigEndian(prelude.AsSpan(0, 4));
-			var headersLength = (int)BinaryPrimitives.ReadUInt32BigEndian(prelude.AsSpan(4, 4));
-			var preludeCrc = BinaryPrimitives.ReadUInt32BigEndian(prelude.AsSpan(8, 4));
-
-			if (totalLength < PreludeLength + TrailerLength || headersLength < 0 || headersLength > totalLength - PreludeLength - TrailerLength)
+		}
+		finally
+		{
+			if (frame is not null)
 			{
-				throw new InvalidDataException($"Malformed event stream frame: total={totalLength} headers={headersLength}");
+				ArrayPool<byte>.Shared.Return(frame);
 			}
-
-			// 前导 CRC 只覆盖两个长度字，不含 CRC 字段自身。
-			if (Crc32.Compute(prelude.AsSpan(0, 8)) != preludeCrc)
-			{
-				throw new InvalidDataException("Event stream prelude CRC mismatch");
-			}
-
-			var rest = new byte[totalLength - PreludeLength];
-			if (!await ReadExactlyAsync(stream, rest, cancellationToken).ConfigureAwait(false))
-			{
-				yield break; // 流在一帧中间结束，等同于连接被关闭
-			}
-
-			// 消息 CRC 覆盖前导、头部与 payload，不含 CRC 自身。
-			var expectedCrc = BinaryPrimitives.ReadUInt32BigEndian(rest.AsSpan(rest.Length - TrailerLength, TrailerLength));
-			var coveredLength = PreludeLength + rest.Length - TrailerLength;
-			var covered = System.Buffers.ArrayPool<byte>.Shared.Rent(coveredLength);
-			uint actualCrc;
-			try
-			{
-				prelude.CopyTo(covered, 0);
-				rest.AsSpan(0, rest.Length - TrailerLength).CopyTo(covered.AsSpan(PreludeLength));
-				actualCrc = Crc32.Compute(covered.AsSpan(0, coveredLength));
-			}
-			finally
-			{
-				System.Buffers.ArrayPool<byte>.Shared.Return(covered);
-			}
-
-			if (actualCrc != expectedCrc)
-			{
-				throw new InvalidDataException("Event stream message CRC mismatch");
-			}
-
-			var headers = ParseHeaders(rest.AsSpan(0, headersLength));
-			var payload = rest.AsSpan(headersLength, rest.Length - headersLength - TrailerLength).ToArray();
-
-			yield return new AwsEventStreamMessage { Headers = headers, Payload = payload };
 		}
 	}
 
@@ -113,7 +122,7 @@ public static class AwsEventStream
 			var nameLength = headers[index++];
 			if (nameLength == 0 || index + nameLength > headers.Length)
 			{
-				break;
+				throw new InvalidDataException("Malformed event stream header name");
 			}
 
 			var name = Encoding.UTF8.GetString(headers.Slice(index, nameLength));
@@ -121,7 +130,7 @@ public static class AwsEventStream
 
 			if (index >= headers.Length)
 			{
-				break;
+				throw new InvalidDataException($"Missing event stream header type for '{name}'");
 			}
 
 			var type = headers[index++];
@@ -134,43 +143,53 @@ public static class AwsEventStream
 					result[name] = "false";
 					break;
 				case 2: // 字节
+					Require(headers, index, 1, name);
 					result[name] = headers[index].ToString();
 					index += 1;
 					break;
 				case 3: // 短整型
-					result[name] = BinaryPrimitives.ReadInt16BigEndian(headers[index..]).ToString();
+					Require(headers, index, 2, name);
+					result[name] = BinaryPrimitives.ReadInt16BigEndian(headers.Slice(index, 2)).ToString();
 					index += 2;
 					break;
 				case 4: // 整型
-					result[name] = BinaryPrimitives.ReadInt32BigEndian(headers[index..]).ToString();
+					Require(headers, index, 4, name);
+					result[name] = BinaryPrimitives.ReadInt32BigEndian(headers.Slice(index, 4)).ToString();
 					index += 4;
 					break;
 				case 5: // 长整型
-					result[name] = BinaryPrimitives.ReadInt64BigEndian(headers[index..]).ToString();
+					Require(headers, index, 8, name);
+					result[name] = BinaryPrimitives.ReadInt64BigEndian(headers.Slice(index, 8)).ToString();
 					index += 8;
 					break;
 				case 6: // 字节数组
 				{
-					var length = BinaryPrimitives.ReadUInt16BigEndian(headers[index..]);
+					Require(headers, index, 2, name);
+					var length = BinaryPrimitives.ReadUInt16BigEndian(headers.Slice(index, 2));
 					index += 2;
+					Require(headers, index, length, name);
 					result[name] = Convert.ToBase64String(headers.Slice(index, length));
 					index += length;
 					break;
 				}
 				case 7: // 字符串
 				{
-					var length = BinaryPrimitives.ReadUInt16BigEndian(headers[index..]);
+					Require(headers, index, 2, name);
+					var length = BinaryPrimitives.ReadUInt16BigEndian(headers.Slice(index, 2));
 					index += 2;
+					Require(headers, index, length, name);
 					result[name] = Encoding.UTF8.GetString(headers.Slice(index, length));
 					index += length;
 					break;
 				}
 				case 8: // 时间戳
-					result[name] = BinaryPrimitives.ReadInt64BigEndian(headers[index..]).ToString();
+					Require(headers, index, 8, name);
+					result[name] = BinaryPrimitives.ReadInt64BigEndian(headers.Slice(index, 8)).ToString();
 					index += 8;
 					break;
 				case 9: // UUID
 				{
+					Require(headers, index, 16, name);
 					var bytes = headers.Slice(index, 16);
 					result[name] = new Guid(bytes, bigEndian: true).ToString();
 					index += 16;
@@ -183,6 +202,14 @@ public static class AwsEventStream
 		}
 
 		return result;
+	}
+
+	private static void Require(ReadOnlySpan<byte> headers, int index, int length, string name)
+	{
+		if (index + length > headers.Length)
+		{
+			throw new InvalidDataException($"Truncated event stream header value for '{name}'");
+		}
 	}
 
 	public static byte[] Encode(IReadOnlyDictionary<string, string> headers, ReadOnlySpan<byte> payload)
@@ -222,12 +249,15 @@ public static class AwsEventStream
 		return [.. buffer];
 	}
 
-	private static async Task<bool> ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken cancellationToken)
+	private static Task<bool> ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken cancellationToken) =>
+		ReadExactlyAsync(stream, buffer.AsMemory(), cancellationToken);
+
+	private static async Task<bool> ReadExactlyAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
 	{
 		var offset = 0;
 		while (offset < buffer.Length)
 		{
-			var read = await stream.ReadAsync(buffer.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+			var read = await stream.ReadAsync(buffer[offset..], cancellationToken).ConfigureAwait(false);
 			if (read == 0)
 			{
 				return offset == 0 ? false : throw new InvalidDataException("Event stream ended mid-frame");

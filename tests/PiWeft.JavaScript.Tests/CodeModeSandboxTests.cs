@@ -255,6 +255,21 @@ public sealed class CodeModeSandboxTests
 	}
 
 	[Fact]
+	public async Task Execute_AbortInterruptsSynchronousLoop()
+	{
+		var sandbox = new CodeModeSandbox(new CodeModeSandboxOptions { Timeout = TimeSpan.FromMinutes(5) });
+		using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+		var started = System.Diagnostics.Stopwatch.StartNew();
+		var result = await sandbox.ExecuteAsync(
+			"while (true) {}",
+			new CodeModeExecuteOptions { CancellationToken = cts.Token });
+
+		Assert.False(result.Ok);
+		Assert.True(result.Error!.Kind == CodeModeErrorKind.Aborted, $"{result.Error.Kind}: {result.Error.Message}");
+		Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), $"CPU loop did not stop promptly: {started.Elapsed}");
+	}
+
+	[Fact]
 	public async Task Execute_TimeoutCancelsPendingToolCalls()
 	{
 		var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

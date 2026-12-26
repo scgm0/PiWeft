@@ -109,6 +109,30 @@ public sealed class ImagePipelineTests
 	}
 
 	[Fact]
+	public void ConvertedBitmapDecodesOnlyOnceAndReusesThePixelsForResize()
+	{
+		var bmp = BmpEncoder.Encode(SolidRgba(64, 32, 1, 2, 3), 64, 32, 4);
+		var options = new ImageResizeOptions { MaxWidth = 16, MaxHeight = 16 };
+
+		var before = ImageFormats.DecodeCountForTest;
+		var resized = ImagePipeline.Process(bmp, "image/bmp", options);
+		var resizedDecodes = ImageFormats.DecodeCountForTest - before;
+
+		Assert.True(resized.Ok);
+		Assert.True(resized.WasResized);
+		Assert.Equal(1, resizedDecodes);
+		Assert.Equal(new ImageDimensions(64, 32, 16, 8), resized.Dimensions);
+		Assert.Contains(resized.Hints, hint => hint.Contains("displayed at 16x8", StringComparison.Ordinal));
+
+		before = ImageFormats.DecodeCountForTest;
+		var passthrough = ImagePipeline.Process(bmp, "image/bmp");
+		Assert.True(passthrough.Ok);
+		Assert.False(passthrough.WasResized);
+		Assert.Equal(1, ImageFormats.DecodeCountForTest - before);
+		Assert.Equal(new ImageDimensions(64, 32, 64, 32), passthrough.Dimensions);
+	}
+
+	[Fact]
 	public void GarbageIsReportedAsAnOmissionInsteadOfThrowing()
 	{
 		// 可内联的格式、但字节解不开：与 pi 一样报「缩不到限制内」，不会把坏数据塞进上下文。

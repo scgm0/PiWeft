@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Buffers;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -303,8 +304,8 @@ public sealed record ImageContent : ContentBlock
 	public string Data
 	{
 		get => _data ?? (_bytes is not null
-			? Convert.ToBase64String(_bytes)
-			: TryGetByteArray(out var loaded) ? Convert.ToBase64String(loaded) : string.Empty);
+			? Base64.EncodeToString(_bytes)
+			: TryGetByteArray(out var loaded) ? Base64.EncodeToString(loaded) : string.Empty);
 		init
 		{
 			_data = value ?? string.Empty;
@@ -382,7 +383,7 @@ public sealed record ImageContent : ContentBlock
 
 		try
 		{
-			bytes = Convert.FromBase64String(_data);
+			bytes = Base64.DecodeFromChars(_data.AsSpan());
 			return true;
 		}
 		catch (FormatException)

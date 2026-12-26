@@ -89,7 +89,6 @@ internal sealed class UsageStatsPanel
 		var abort = _abort;
 		_abort = null;
 		Cancellation.CancelQuietly(abort);
-		abort?.Dispose();
 		_busy = false;
 		_poll?.Stop();
 		UpdateFooter();
@@ -124,7 +123,7 @@ internal sealed class UsageStatsPanel
 
 		var generation = ++_generation;
 		Cancellation.CancelQuietly(_abort);
-		_abort?.Dispose();
+		_abort = null;
 		var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 		_abort = cancellation;
 		_busy = true;

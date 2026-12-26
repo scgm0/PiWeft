@@ -367,7 +367,7 @@ public sealed class CheckpointsView
 		var list = new ItemsControl()
 			.ItemsLayout(new RowsLayout { ItemHeight = 16 })
 			.Height(180)
-			.ItemsSource(ItemsView.Create(lines))
+			.ItemsSource(ItemsView.Create(lines, static _ => string.Empty))
 			.ItemPadding(Thickness.Zero)
 			.BorderThickness(0)
 			.Background(AppTheme.Transparent)

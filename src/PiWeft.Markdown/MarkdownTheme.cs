@@ -65,6 +65,9 @@ public sealed record MarkdownTheme
 
 	public Color? MarkedBackground { get; init; }
 
+	/// <summary>搜索命中背景色来源；为空时不绘制命中高亮。</summary>
+	public Func<Theme, Color>? SearchHighlightBackgroundSelector { get; init; }
+
 	public double CodeFontSizeScale { get; init; } = 0.92;
 
 	public double? CodeFontSize { get; init; }

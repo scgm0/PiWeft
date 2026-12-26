@@ -175,6 +175,25 @@ public static class AppStyles
 		],
 	};
 
+	// 键盘焦点不改边框厚度：MewUI 会把边框厚度算进内容内缩，动态加粗会让按钮尺寸跳动。
+	// 无边框样式改用焦点底色；已有 1px 边框的样式只换边框色。
+	private static StateTrigger CreateFocusFillTrigger(
+		Func<Theme, Color> background, Func<Theme, Color> foreground) => new()
+	{
+		Match = VisualStateFlags.FocusVisible | VisualStateFlags.Enabled,
+		Setters =
+		[
+			Setter.Create(Control.BackgroundProperty, background),
+			Setter.Create(Control.ForegroundProperty, foreground),
+		],
+	};
+
+	private static StateTrigger CreateFocusBorderTrigger(Func<Theme, Color> brush) => new()
+	{
+		Match = VisualStateFlags.FocusVisible | VisualStateFlags.Enabled,
+		Setters = [Setter.Create(Control.BorderBrushProperty, brush)],
+	};
+
 	/// 主按钮与发送键共用一份定义：主按钮用透明度做悬停/按下反馈，发送键连这个反馈也不要。
 	/// 底色必须写进状态触发器：框架默认样式的悬停/按下色排在应用 setter 之后，
 	/// 不写就会把强调底换成深灰，与旁边的分段拼不成一块。
@@ -210,6 +229,10 @@ public static class AppStyles
 						Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle)),
 					],
 				},
+				// 强调底与 Accent 同色，边框焦点环看不见；键盘聚焦时切成高对比的中性底。
+				CreateFocusFillTrigger(
+					(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+					(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 			],
 		};
 	}
@@ -246,6 +269,9 @@ public static class AppStyles
 						Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle)),
 					],
 				},
+				CreateFocusFillTrigger(
+					(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+					(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 			],
 		};
 	}
@@ -316,6 +342,9 @@ public static class AppStyles
 						Setter.Create(UIElement.OpacityProperty, 0.55),
 					],
 				},
+				CreateFocusFillTrigger(
+					(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+					(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 			],
 		};
 	}
@@ -517,6 +546,9 @@ public static class AppStyles
 						Match = VisualStateFlags.Pressed | VisualStateFlags.Enabled,
 						Setters = [Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft))],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			.With(SegmentButtonActive, () => new Style(typeof(Button))
@@ -542,7 +574,7 @@ public static class AppStyles
 						Match = VisualStateFlags.Hot | VisualStateFlags.Enabled,
 						Setters = [Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft))],
 					},
-
+					CreateFocusBorderTrigger((Func<Theme, Color>)(t => AppTheme.For(t).Accent)),
 				],
 			})
 			// 标题栏左右两段：左段与侧栏同色、右段与主区同色，拼成 PiDeck 式的连续窗框。
@@ -580,6 +612,7 @@ public static class AppStyles
 			// 标题栏图标的悬停块：小圆角，不撑满整行。
 			.With(TitleBarIconButton, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty)],
 				Setters =
 				[
@@ -609,12 +642,16 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			// 开关型标题栏按钮的「已打开」态：与悬停同档的浮起，再加一条强调弱底，
 			// 让用户一眼看出右侧面板是从这个键唤醒的、现在正开着。
 			.With(TitleBarIconButtonActive, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty)],
 				Setters =
 				[
@@ -635,11 +672,16 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 						],
 					},
+					// 已打开态本来就是 AccentSoft 底，焦点改用卡片底色才看得出变化。
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).CardBackground),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			// 窗口按钮是窗框的一部分，不是正文按钮：直角、等高、悬停才浮起。
 			.With(TitleBarButton, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty)],
 				Setters =
 				[
@@ -669,11 +711,15 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			// 关闭键是唯一的语义色窗口按钮：悬停只给极淡的错误色底，不抢正文注意力。
 			.With(TitleBarCloseButton, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty), Transition.Create(Control.ForegroundProperty)],
 				Setters =
 				[
@@ -703,11 +749,15 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Error)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).Error.WithAlpha(0x3a)),
+						(Func<Theme, Color>)(t => AppTheme.For(t).Error)),
 				],
 			})
 			// 页签：非活动态透明、活动态浮起；文字色由 Button 的前景继承给标签。
 			.With(TitleBarTab, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty), Transition.Create(Control.ForegroundProperty)],
 				Setters =
 				[
@@ -728,10 +778,14 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			.With(TitleBarTabActive, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty), Transition.Create(Control.ForegroundProperty)],
 				Setters =
 				[
@@ -751,10 +805,14 @@ public static class AppStyles
 							Setter.Create(Control.BackgroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).HoverBackground)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			.With(TitleBarTabClose, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty), Transition.Create(Control.ForegroundProperty)],
 				Setters =
 				[
@@ -775,6 +833,9 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Error)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).Error.WithAlpha(0x3a)),
+						(Func<Theme, Color>)(t => AppTheme.For(t).Error)),
 				],
 			})
 			.With(CardButton, () => CardStyle(typeof(Button), p => p.CardBackground))
@@ -789,6 +850,7 @@ public static class AppStyles
 			// 悬停是白色低透明度，不跟随浅色主题的 Ghost 底。
 			.With(CodeButton, () => new Style(typeof(Button))
 			{
+				BasedOn = ButtonInteraction,
 				Transitions = [Transition.Create(Control.BackgroundProperty)],
 				Setters =
 				[
@@ -817,6 +879,9 @@ public static class AppStyles
 							Setter.Create(Control.ForegroundProperty, (Func<Theme, Color>)(t => AppTheme.For(t).CodeText)),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).CodeText.WithAlpha(0x2e)),
+						(Func<Theme, Color>)(t => AppTheme.For(t).CodeText)),
 				],
 			})
 			// 轮末文件 chip：底色用内嵌表面，chip 是轮末副产物，亮度低于正文。
@@ -855,6 +920,9 @@ public static class AppStyles
 							Setter.Create(UIElement.OpacityProperty, 0.6),
 						],
 					},
+					CreateFocusFillTrigger(
+						(Func<Theme, Color>)(t => AppTheme.For(t).AccentSoft),
+						(Func<Theme, Color>)(t => AppTheme.For(t).TextPrimary)),
 				],
 			})
 			// +N / 收起：透明底 + 发丝描边。与文件 chip 同形，但没有文件图标与底色，一眼看出是控件。
@@ -882,7 +950,7 @@ public static class AppStyles
 							Setter.Create(Control.BorderBrushProperty, (Func<Theme, Color>)(t => AppTheme.For(t).TextSubtle)),
 						],
 					},
-
+					CreateFocusBorderTrigger((Func<Theme, Color>)(t => AppTheme.For(t).Accent)),
 				],
 			})
 			// 发送键与主按钮共用一份定义，只是不要悬停反馈。
@@ -927,6 +995,7 @@ public static class AppStyles
 							Setter.Create(UIElement.OpacityProperty, 0.6),
 						],
 					},
+					CreateFocusBorderTrigger((Func<Theme, Color>)(t => AppTheme.For(t).Accent)),
 				],
 			})
 			.With(GhostButton, () => CreateGhostButtonStyle(hoverFeedback: true))
@@ -989,6 +1058,7 @@ public static class AppStyles
 						Setter.Create(Control.BorderBrushProperty, (Func<Theme, Color>)(t => AppTheme.For(t).Border)),
 					],
 				},
+				CreateFocusBorderTrigger((Func<Theme, Color>)(t => AppTheme.For(t).Accent)),
 			]
 			: [],
 	};

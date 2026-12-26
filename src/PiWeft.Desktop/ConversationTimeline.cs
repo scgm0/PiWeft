@@ -85,6 +85,17 @@ internal sealed class ConversationTimeline : IDisposable
 
 	internal int RowAtViewportAnchor() => _list.IndexAtViewportAnchor(28);
 
+	internal void ApplySearchHighlight(string query)
+	{
+		foreach (ReadingRow host in _visible)
+		{
+			if (host.Content is UIElement content)
+			{
+				SearchHighlight.ApplyToTree(content, query);
+			}
+		}
+	}
+
 	public void SetEntries(
 		IReadOnlyList<ChatEntry> entries,
 		bool rebuild = false,

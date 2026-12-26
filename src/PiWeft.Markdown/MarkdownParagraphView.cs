@@ -65,6 +65,7 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 	private bool _plainCode;
 	private bool _wrap = true;
 	private double _fontScale = 1;
+	private string _searchQuery = string.Empty;
 
 	internal MarkdownParagraphView()
 	{
@@ -73,6 +74,15 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 
 	public int TextUnit { get; set; } = -1;
 	public int TextLength => _text.Length;
+
+	internal void SetSearchQuery(string? query)
+	{
+		query ??= string.Empty;
+		if (string.Equals(_searchQuery, query, StringComparison.Ordinal)) return;
+		_searchQuery = query;
+		_paintsVersion++;
+		InvalidateVisual();
+	}
 	internal string Text => _text;
 	internal int LinkCount => _links.Length;
 	internal int FocusedLink => _focusedLink;
@@ -703,6 +713,13 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 				}
 				chunk.Layout = null;
 			}
+			// 流式追加留下的块边界是按旧宽度/字体/行距算出的软换行点；重排时整段重新切块，
+			// 否则旧边界会变成新布局里的硬断行并多出块间行距。
+			if (_chunks.Count > 1)
+			{
+				_chunks.Clear();
+				_chunks.Add(new Chunk(0, _text.Length));
+			}
 		}
 		_engine = engine;
 
@@ -1224,21 +1241,26 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			// 内容只随 run/主题/块边界变。按它们做键缓存，没变就不分配。
 			Color linkColor = _theme.LinkForeground ?? Theme.Palette.Accent;
 			Color markedBackground = _theme.MarkedBackground ?? Theme.Palette.Accent.WithAlpha(64);
+			Color? searchBackground = _searchQuery.Length > 0
+				? _theme.SearchHighlightBackgroundSelector?.Invoke(Theme)
+				: null;
 			TextPaintSpan[]? paints = chunk.Paints;
 			if (paints is null ||
 				chunk.PaintsVersion != _paintsVersion ||
 				chunk.PaintsStart != chunk.Start ||
 				chunk.PaintsEnd != chunk.End ||
 				chunk.PaintsLink != linkColor ||
-				chunk.PaintsMarked != markedBackground)
+				chunk.PaintsMarked != markedBackground ||
+				chunk.PaintsSearchBackground != searchBackground)
 			{
-				paints = BuildPaints(chunk, linkColor, markedBackground);
+				paints = BuildPaints(chunk, linkColor, markedBackground, searchBackground);
 				chunk.Paints = paints;
 				chunk.PaintsVersion = _paintsVersion;
 				chunk.PaintsStart = chunk.Start;
 				chunk.PaintsEnd = chunk.End;
 				chunk.PaintsLink = linkColor;
 				chunk.PaintsMarked = markedBackground;
+				chunk.PaintsSearchBackground = searchBackground;
 			}
 
 			// Transient: false 是**必需的**，不是保守选择。流式尾块每帧都换文本，配合 Transient: true
@@ -1637,6 +1659,7 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		public int PaintsEnd;
 		public Color PaintsLink;
 		public Color PaintsMarked;
+		public Color? PaintsSearchBackground;
 	}
 
 	private sealed class ImageSlot(MarkdownRun run)
@@ -1654,6 +1677,7 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 	private int _layoutBuildCount;
 
 	internal int LayoutBuildCountForTest => _layoutBuildCount;
+	internal int PaintsVersionForTest => _paintsVersion;
 
 	internal int MaxChunkLengthForTest
 	{
@@ -1684,7 +1708,13 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		=> index >= 0 && index < _chunks.Count ? BuildStyleRuns(_chunks[index], _style)?.Count ?? 0 : -1;
 
 	internal TextPaintSpan[] PaintsForChunkForTest(int index)
-		=> index >= 0 && index < _chunks.Count ? BuildPaints(_chunks[index], default, default) : [];
+	{
+		if (index < 0 || index >= _chunks.Count) return [];
+		Color? searchBackground = _searchQuery.Length > 0
+			? _theme.SearchHighlightBackgroundSelector?.Invoke(Theme)
+			: null;
+		return BuildPaints(_chunks[index], default, default, searchBackground);
+	}
 
 	internal double FullLayoutHeightForTest()
 	{
@@ -1697,7 +1727,7 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 		return CreateLayout(whole, _engine, _style, _dpi, _width, cache: false).ContentHeight;
 	}
 
-	private TextPaintSpan[] BuildPaints(Chunk chunk, Color linkColor, Color markedBackground)
+	private TextPaintSpan[] BuildPaints(Chunk chunk, Color linkColor, Color markedBackground, Color? searchBackground)
 	{
 		List<TextPaintSpan>? paints = null;
 		(int firstRun, int lastRun) = RunsInChunk(chunk);
@@ -1740,6 +1770,23 @@ internal sealed class MarkdownParagraphView : TextElement, ISelectableText, IVis
 			}
 			(paints ??= new List<TextPaintSpan>(4)).Add(new TextPaintSpan(
 				new TextRange(start, length), foreground, background, decoration));
+		}
+
+		if (_searchQuery.Length > 0 && searchBackground is { } highlight && chunk.End > chunk.Start)
+		{
+			int searchFrom = chunk.Start;
+			while (searchFrom < chunk.End)
+			{
+				int found = _text.IndexOf(_searchQuery, searchFrom, chunk.End - searchFrom, StringComparison.OrdinalIgnoreCase);
+				if (found < 0) break;
+				int length = Math.Min(_searchQuery.Length, chunk.End - found);
+				if (length > 0)
+				{
+					(paints ??= new List<TextPaintSpan>(4)).Add(new TextPaintSpan(
+						new TextRange(found - chunk.Start, length), Background: highlight));
+				}
+				searchFrom = found + Math.Max(1, length);
+			}
 		}
 
 		return paints is null ? [] : paints.ToArray();

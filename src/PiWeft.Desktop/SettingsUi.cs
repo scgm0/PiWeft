@@ -123,14 +123,17 @@ internal static class SettingsUi
 		string? openPath = null,
 		bool mono = true,
 		string? hint = null,
-		Action<string>? copyAction = null,
+		Func<string, bool?>? copyAction = null,
 		Action<string>? openAction = null)
 	{
 		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
 			.VerticalAlignment(VerticalAlignment.Center);
 		if (copy is { Length: > 0 } && copyAction is not null)
 		{
-			actions.Children(IconAction("copy", Strings.SettingsCopyValue, () => copyAction(copy)));
+			var copyButton = CopyFeedback.Button(Strings.SettingsCopyValue, () => copyAction(copy), size: 12)
+				.MinWidth(AppTheme.Space6).MinHeight(AppTheme.Space6).Padding(Thickness.Zero)
+				.CornerRadius(AppTheme.RadiusXs);
+			actions.Children(copyButton);
 		}
 
 		if (openPath is { Length: > 0 } && openAction is not null)

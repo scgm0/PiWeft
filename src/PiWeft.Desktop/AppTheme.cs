@@ -158,6 +158,13 @@ public static class AppTheme
 	public const double FontSizeCaption = 13;
 	public const double FontSizeControl = 14;
 	public static double FontSizeChat => ReadingPreferences.FontSize;
+
+	/// <summary>过程层主行字号：随会话正文缩放，最小 13。</summary>
+	public static double FontSizeChatRow => Math.Max(FontSizeCaption, ReadingPreferences.FontSize - 2);
+
+	/// <summary>过程层细节字号：随会话正文缩放，最小 12。</summary>
+	public static double FontSizeChatDetail => Math.Max(FontSizeMicro, ReadingPreferences.FontSize - 4);
+
 	public const double FontSizeTitle = 17;
 	public const double FontSizeBrand = 18;
 

@@ -787,6 +787,33 @@ public class OpenAiCompletionsProviderTests
 			message.GetProperty("content").GetString() == "I have processed the tool results.");
 	}
 
+
+	[Fact]
+	public async Task EofWithoutFinishReasonReportsError()
+	{
+		const string body = """
+			data: {"id":"chatcmpl-cut","model":"deepseek-chat","choices":[{"index":0,"delta":{"content":"cut off"},"finish_reason":null}]}
+
+			data: [DONE]
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new OpenAiCompletionsProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			Model(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi") }] },
+			new StreamOptions { ApiKey = "test-key" });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Contains("terminal response event", error.Partial.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+		Assert.Equal(StopReason.Error, (await stream.Result).StopReason);
+	}
+
 }
 
 /// 超时只覆盖「等响应头」。pi 1.2.0 修的就是这个：固定时限把长时间思考的流中途切断。

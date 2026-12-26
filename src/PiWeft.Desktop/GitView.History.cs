@@ -471,8 +471,8 @@ public sealed partial class GitView
 		// 作者行右侧：复制全哈希，以及提交操作菜单（撤销 / 拣选 / 软重置）。
 		// 拿到哈希去 rebase / bisect 时不用回终端；改写历史的动作全部落在菜单里，不占主行。
 		var commitHash = commit.Hash;
-		var copyHash = RowIconButton("copy", Strings.GitCopyHash,
-			() => CopyText(commitHash, Strings.GitHashCopied(commitHash)));
+		var copyHash = CopyFeedback.Button(Strings.GitCopyHash, () => CopyFeedback.TryCopy(commitHash), size: 13);
+		copyHash.Width(22).Height(22).Padding(Thickness.Zero);
 		Button? commitMenu = null;
 		commitMenu = RowIconButton("ellipsis", Strings.GitCommitActions,
 			() => ShowCommitMenu(commitMenu!, commit));

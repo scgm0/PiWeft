@@ -60,7 +60,7 @@ internal sealed class ExecutionProcessView
 		_create = create;
 		_focus = focus;
 		_entry = entry;
-		_header.Text(Strings.ExecutionProcess).FontSize(AppTheme.FontSizeCaption).FontWeight(FontWeight.Medium).PrimaryText();
+		_header.Text(Strings.ExecutionProcess).ProcessRowText().FontWeight(FontWeight.Medium).PrimaryText();
 		_stats.Spacing(8).VerticalAlignment(VerticalAlignment.Center);
 		_toolStat = Stat("terminal", AppStyles.RoleSubtle, _toolCount);
 		_reportStat = Stat("git-branch", AppStyles.RoleInfo, _reportCount);
@@ -71,7 +71,7 @@ internal sealed class ExecutionProcessView
 		_ok = new GlyphElement().Kind(GlyphKind.CheckMark).GlyphSize(3)
 			.WithTheme((theme, glyph) => glyph.Foreground = AppTheme.For(theme).Success)
 			.VerticalAlignment(VerticalAlignment.Center);
-		_running.Text(Strings.ToolRunning).FontSize(AppTheme.FontSizeMicro).InfoText()
+		_running.Text(Strings.ToolRunning).ProcessDetailText().InfoText()
 			.VerticalAlignment(VerticalAlignment.Center);
 		var headerContent = new StackPanel().Orientation(Orientation.Horizontal).Spacing(6)
 			.VerticalAlignment(VerticalAlignment.Center).Children(
@@ -89,14 +89,14 @@ internal sealed class ExecutionProcessView
 			.Child(headerContent);
 		_fold = new Expander().Header(headerPill).IsExpanded(false).HoverTip(Strings.ExecutionExpandHint);
 		// 隐藏与空文本就是 _totalDuration 为 null 的初始态，首次展开只需按值写一次。
-		_total.FontSize(AppTheme.FontSizeMicro).SubtleText().IsVisible(false);
+		_total.ProcessDetailText().SubtleText().IsVisible(false);
 		const double footerRowHeight = 20;
 		var collapse = new Button().Ghost().Padding(new Thickness(2, 0, 2, 0)).MinHeight(footerRowHeight)
 			.Content(new StackPanel().Orientation(Orientation.Horizontal).Spacing(3)
 				.VerticalAlignment(VerticalAlignment.Center).Children(
 					new GlyphElement().Kind(GlyphKind.ChevronUp).GlyphSize(3)
 						.WithTheme((theme, glyph) => glyph.Foreground = AppTheme.For(theme).TextSubtle),
-					new TextBlock().Text(Strings.MessageCollapse).FontSize(AppTheme.FontSizeMicro).SubtleText()))
+					new TextBlock().Text(Strings.MessageCollapse).ProcessDetailText().SubtleText()))
 			.OnClick(() => _fold.IsExpanded = false);
 		// 总耗时与「收起」同一行、右侧对齐：它的出现与消失都不改变过程组高度。
 		// 单独占一行时，值每帧切换会推挤滚动偏移，跟底被夹回的那一下会被
@@ -484,11 +484,11 @@ internal sealed class ExecutionProcessView
 		var keptRows = new List<int>();
 		// 组头与 PiDeck 过程组同构：类别图标 + 主文案 + 「·」+ 等宽实时详情；运行时图标走强调色。
 		var icon = AppIcons.Icon("terminal", AppStyles.RoleSubtle, 13);
-		var label = new TextBlock().FontSize(AppTheme.FontSizeCaption).SubtleText()
+		var label = new TextBlock().ProcessRowText().SubtleText()
 			.VerticalAlignment(VerticalAlignment.Center);
-		var separator = new TextBlock().Text("·").FontSize(AppTheme.FontSizeMicro).FaintText()
+		var separator = new TextBlock().Text("·").ProcessDetailText().FaintText()
 			.VerticalAlignment(VerticalAlignment.Center).IsVisible(false);
-		var detail = new TextBlock().FontSize(AppTheme.FontSizeMicro).SubtleText().FontFamily(AppTheme.MonoFont)
+		var detail = new TextBlock().ProcessDetailText().SubtleText().FontFamily(AppTheme.MonoFont)
 			.TextTrimming(TextTrimming.CharacterEllipsis).VerticalAlignment(VerticalAlignment.Center).IsVisible(false);
 		var head = new Grid().Columns("Auto,Auto,Auto,*").HorizontalAlignment(HorizontalAlignment.Stretch)
 			.Children(
@@ -1346,7 +1346,7 @@ internal sealed class ExecutionProcessView
 
 	private static StackPanel Stat(string icon, string role, TextBlock count)
 	{
-		count.FontSize(AppTheme.FontSizeMicro).SubtleText().VerticalAlignment(VerticalAlignment.Center);
+		count.ProcessDetailText().SubtleText().VerticalAlignment(VerticalAlignment.Center);
 		return new StackPanel().Orientation(Orientation.Horizontal).Spacing(3)
 			.VerticalAlignment(VerticalAlignment.Center)
 			.Children(AppIcons.Icon(icon, role, 11), count);

@@ -18,6 +18,7 @@ internal sealed class BrowserHost
 	private static readonly ConcurrentDictionary<string, BrowserHost> Hosts = new(StringComparer.Ordinal);
 
 	private readonly SemaphoreSlim _gate = new(1, 1);
+	private readonly Lock _leaseGate = new();
 	private ChromeProcess? _chrome;
 	private CdpConnection? _cdp;
 	private int _generation;
@@ -50,14 +51,14 @@ internal sealed class BrowserHost
 		while (true)
 		{
 			var host = Hosts.GetOrAdd(key, static (name, value) => new BrowserHost(name, value), options);
-			Interlocked.Increment(ref host._leases);
-			if (Volatile.Read(ref host._closed) == 0)
+			bool accepted;
+			lock (host._leaseGate)
 			{
-				return host;
+				accepted = host._closed == 0;
+				if (accepted) host._leases++;
 			}
 
-			// 刚好撞上最后一个会话释放：归还这次引用，重新取（下一次 GetOrAdd 会给新宿主）。
-			Interlocked.Decrement(ref host._leases);
+			if (accepted) return host;
 			Hosts.TryRemove(new KeyValuePair<string, BrowserHost>(key, host));
 		}
 	}
@@ -213,14 +214,11 @@ internal sealed class BrowserHost
 	/// <summary>异步让出引用：最后一个让出的关掉浏览器。</summary>
 	public async ValueTask ReleaseAsync()
 	{
-		if (Interlocked.Decrement(ref _leases) > 0)
+		lock (_leaseGate)
 		{
-			return;
-		}
-
-		if (Interlocked.Exchange(ref _closed, 1) != 0)
-		{
-			return;
+			_leases--;
+			if (_leases > 0 || _closed != 0) return;
+			Volatile.Write(ref _closed, 1);
 		}
 
 		var cdp = _cdp;
@@ -244,14 +242,11 @@ internal sealed class BrowserHost
 	/// <summary>同步让出引用：应用退出路径不 await，杀掉进程树就够。</summary>
 	public void Release()
 	{
-		if (Interlocked.Decrement(ref _leases) > 0)
+		lock (_leaseGate)
 		{
-			return;
-		}
-
-		if (Interlocked.Exchange(ref _closed, 1) != 0)
-		{
-			return;
+			_leases--;
+			if (_leases > 0 || _closed != 0) return;
+			Volatile.Write(ref _closed, 1);
 		}
 
 		_cdp?.Abort();

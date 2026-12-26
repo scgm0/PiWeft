@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Reflection;
 using Aprillz.MewUI;
+using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Svg;
 
@@ -62,11 +63,13 @@ public static class AppIcons
 			.HorizontalAlignment(HorizontalAlignment.Center).VerticalAlignment(VerticalAlignment.Center);
 		Track(image, icon, tint);
 
-		return new Button()
+		var button = new Button()
 			.Content(image)
 			.OnClick(onClick)
 			.Ghost()
 			.HoverTip(tooltip);
+		AutomationProperties.SetName(button, tooltip);
+		return button;
 	}
 
 	public static Button PrimaryButton(string icon, string text, Action onClick)
@@ -123,7 +126,7 @@ public static class AppIcons
 
 	/// 换掉一个受主题跟踪的图标的形状，角色与反色语义不变。
 	/// 用于「已看」这类原地翻转的开关：不必为一次点击重建整段列表。
-	internal static void SetIcon(Image image, string icon, string? role = null)
+	internal static void SetIcon(Image image, string icon, string? role = null, bool preserveRole = true)
 	{
 		lock (CacheGate)
 		{
@@ -133,7 +136,8 @@ public static class AppIcons
 			}
 
 			// 换形状时也可以换角色：已看/未看是两种语义状态，不能沿用建控件时的颜色。
-			var nextRole = role ?? info.Role;
+			// 复制反馈复位时要回到原本没有角色（按固定色/次要色）的状态，preserveRole 允许显式清空。
+			var nextRole = preserveRole ? role ?? info.Role : role;
 			var tint = nextRole is { } named ? AppStyles.ColorForRole(named)
 				: info.OnAccent ? AppTheme.TextOnAccent
 				: info.Tint;
