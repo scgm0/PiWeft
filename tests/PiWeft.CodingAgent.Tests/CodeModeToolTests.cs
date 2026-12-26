@@ -756,6 +756,32 @@ public sealed class CodeModeToolTests : IDisposable
 	}
 
 	[Fact]
+	public async Task DirectCallOfScriptOnlyToolExplainsCodemode()
+	{
+		var script = new ScriptedStreamFn();
+		script.EnqueueToolCall("call-1", "script_only", new JsonObject());
+		script.EnqueueText("done");
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = script.Invoke,
+			Session = SessionManager.Create(_root, Path.Combine(_root, "sessions")),
+			Skills = [],
+			Settings = new CodingAgentSettings(),
+			Tools = [.. BuiltinTools.CatalogTools(_root), DiscoveryTool("script_only", ToolExposure.Codemode)],
+		});
+
+		await session.PromptAsync("go");
+
+		var result = Assert.Single(session.Messages.OfType<ToolResultMessage>());
+		var text = string.Concat(result.Content.OfType<TextContent>().Select(static block => block.Text));
+		Assert.Contains(
+			"Tool script_only is not available as a direct tool call: call it from a codemode script, as `await tools.script_only(args)`",
+			text);
+	}
+
+	[Fact]
 	public async Task Execute_NestedBashResolvesToStructuredContent()
 	{
 		if (OperatingSystem.IsWindows())

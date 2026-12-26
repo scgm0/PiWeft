@@ -402,7 +402,7 @@ public static class AgentLoop
 		CancellationToken cancellationToken)
 	{
 		var hasSequential = toolCalls.Any(call =>
-			context.ResolveTools().FirstOrDefault(t => t.Name == call.Name)?.ExecutionMode == ToolExecutionMode.Sequential);
+			context.ResolveDeclaredTools().FirstOrDefault(t => t.Name == call.Name)?.ExecutionMode == ToolExecutionMode.Sequential);
 
 		return config.ToolExecution == ToolExecutionMode.Sequential || hasSequential
 			? await ExecuteSequentialAsync(context, assistantMessage, toolCalls, config, emit, cancellationToken)
@@ -558,10 +558,11 @@ public static class AgentLoop
 			return (null, Immediate(toolCall, "Operation aborted"));
 		}
 
-		var tool = context.ResolveTools().FirstOrDefault(t => string.Equals(t.Name, toolCall.Name, StringComparison.Ordinal));
+		var tool = context.ResolveDeclaredTools().FirstOrDefault(t => string.Equals(t.Name, toolCall.Name, StringComparison.Ordinal));
 		if (tool is null)
 		{
-			return (null, Immediate(toolCall, $"Tool {toolCall.Name} not found"));
+			var missing = config.MissingToolError?.Invoke(toolCall) ?? $"Tool {toolCall.Name} not found";
+			return (null, Immediate(toolCall, missing));
 		}
 
 		if (toolCall.ArgumentsError is { Length: > 0 } argumentsError)

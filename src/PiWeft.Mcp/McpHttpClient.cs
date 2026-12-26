@@ -461,8 +461,8 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		if (mediaType?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true)
 		{
 			// 服务器用一个普通 JSON 结果拒绝了订阅。
-			var record = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false))
-				as JsonObject;
+			var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+			var record = JsonNode.Parse(bytes.AsSpan()) as JsonObject;
 			if (record?["error"] is not null)
 			{
 				throw McpProtocol.Error((JsonObject)record["error"]!);
@@ -472,23 +472,11 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		}
 
 		await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-		var parser = SseParser.Create<JsonDocument?>(stream, ParseFrame);
+		var parser = SseParser.Create<JsonObject?>(stream, ParseFrame);
 
 		await foreach (var item in parser.EnumerateAsync(cancellationToken).ConfigureAwait(false))
 		{
-			if (item.Data is null)
-			{
-				continue;
-			}
-
-			using var document = item.Data;
-			if (document.RootElement.ValueKind != JsonValueKind.Object)
-			{
-				continue;
-			}
-
-			var record = JsonNode.Parse(document.RootElement.GetRawText()) as JsonObject;
-			if (record is null)
+			if (item.Data is not { } record)
 			{
 				continue;
 			}
@@ -580,22 +568,11 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 				attempt = 0;
 
 				await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-				var parser = SseParser.Create<JsonDocument?>(stream, ParseFrame);
+				var parser = SseParser.Create<JsonObject?>(stream, ParseFrame);
 
 				await foreach (var item in parser.EnumerateAsync(cancellationToken).ConfigureAwait(false))
 				{
-					if (item.Data is null)
-					{
-						continue;
-					}
-
-					using var document = item.Data;
-					if (document.RootElement.ValueKind != JsonValueKind.Object)
-					{
-						continue;
-					}
-
-					if (JsonNode.Parse(document.RootElement.GetRawText()) is JsonObject record)
+					if (item.Data is { } record)
 					{
 						DispatchNotification(record);
 					}
@@ -942,8 +919,8 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 
 	private static async Task<JsonObject?> ReadFromJsonAsync(HttpResponseMessage response, CancellationToken cancellationToken)
 	{
-		var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-		var record = McpProtocol.Parse(body)
+		var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+		var record = McpProtocol.Parse(bytes.AsSpan())
 			?? throw new McpException(-32700, "MCP server returned a body that is not a JSON-RPC record");
 
 		return McpProtocol.ResultOf(record);
@@ -955,23 +932,11 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 		CancellationToken cancellationToken)
 	{
 		await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-		var parser = SseParser.Create<JsonDocument?>(stream, ParseFrame);
+		var parser = SseParser.Create<JsonObject?>(stream, ParseFrame);
 
 		await foreach (var item in parser.EnumerateAsync(cancellationToken).ConfigureAwait(false))
 		{
-			if (item.Data is null)
-			{
-				continue;
-			}
-
-			using var document = item.Data;
-			if (document.RootElement.ValueKind != JsonValueKind.Object)
-			{
-				continue;
-			}
-
-			var record = JsonNode.Parse(document.RootElement.GetRawText()) as JsonObject;
-			if (record is null)
+			if (item.Data is not { } record)
 			{
 				continue;
 			}
@@ -1004,17 +969,10 @@ public sealed class McpHttpClient : IMcpToolInvoker, IMcpResourceProvider, IAsyn
 
 	/// 解析一帧 SSE 数据。坏帧（服务器发来非法 JSON）直接跳过，不抛出：
 	/// 通知流的后台任务一旦 fault，连 <see cref="DisposeAsync"/> 都会被带着抛出。
-	private static JsonDocument? ParseFrame(string eventName, ReadOnlySpan<byte> data)
+	private static JsonObject? ParseFrame(string eventName, ReadOnlySpan<byte> data)
 	{
 		_ = eventName;
-		try
-		{
-			return JsonDocument.Parse(data.ToArray());
-		}
-		catch (JsonException)
-		{
-			return null;
-		}
+		return McpProtocol.Parse(data);
 	}
 
 	private static string Truncate(string value, int max) =>

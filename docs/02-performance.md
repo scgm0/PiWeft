@@ -187,7 +187,7 @@
 - 已改：`MarkdownHtml` 用 Markdig 1.8 的 `ConfigureHtmlRenderer` 把 `SafeLinkRenderer` 挂进管线，导出走 `Markdown.ToHtml` 的池化 `HtmlRenderer`，不再每次 new 一套渲染器重跑 Setup；Jint 丢弃完成值的顶层脚本改用 `Engine.Execute`（扩展注册表/prelude/入口与 codemode 启动），`ManualPromise.Resolve` 直接传 CLR 字符串。
 - 已补：Markdig 1.8 的 `TomlFrontMatterBlock` 继承 `YamlFrontMatterBlock`，沿用元数据跳过；`MarkdownViewTests.TomlFrontMatterIsSkippedLikeYaml` 守着。
 - 已核对不改：MiniPty 1.7.1 的 Windows 输出合并已并入 `ReadOutputAsync`（`ReadOutputCoalescedAsync` 仍是 internal），Unix `KillProcessTree` 默认关，交互式终端不启用；Sdcb 2.1 的 PNG 编码 session 默认单帧（项目只用 `PngWriter.Encode`），流式 API 不适用于内存字节管线；Jint 5 的主机错误消息脱敏不影响现有桥（失败都以字符串落定）。
-- 验证：`dotnet build PiWeft.slnx` 0 错误（MewUI 子模块原有 6 条 CS1573 警告）；`xvfb-run -a dotnet test PiWeft.slnx` 全量通过；linux-x64 CLI/桌面 NativeAOT 发布成功，`pi --version` 报 `1.10.0`、桌面 `--self-check` 正常；独立 NativeAOT 探针跑通 `ScriptFunction` 与 codemode 的 `Engine.Execute`、工具桥、正则路径。
+- 验证：`dotnet build PiWeft.slnx` 0 错误（MewUI 子模块原有 6 条 CS1573 警告）；`xvfb-run -a dotnet test PiWeft.slnx` 全量通过；linux-x64 CLI/桌面 NativeAOT 发布成功，`pi --version` 报 `1.12.0`、桌面 `--self-check` 正常；独立 NativeAOT 探针跑通 `ScriptFunction` 与 codemode 的 `Engine.Execute`、工具桥、正则路径。
 
 ## MewUI 75626315 升级记录
 
@@ -328,6 +328,28 @@
 - 已实测（未退化）：DesktopBench `legacyTypedScan` 78.1 → 81.2 ms、`coldSummaryScan` 0.71 → 0.72 ms、`cachedSummaryScan` 0.32 → 0.30 ms，在波动范围内；tagged 三个场景的 retained/alloc 基本持平。
 - 已修（性能）：BMP 转 PNG 后原路径会把刚写出的 PNG 再完整解码一遍；`TryNormalize` 现在带回显示方向的 RGBA 与尺寸，`ProcessBytes` 在缩放与原样返回路径都直接复用，Normal 方向也不再额外复制像素。`ImagePipelineTests` 断言 BMP 处理只完整解码一次。
 - 已核对未改：`SessionManager.ListSessions` 仍完整解析每个会话文件，`CliRunner` RPC 仍有 string→JsonNode→string 往返，扩展监听 provider 事件仍深拷贝转换，ComputerUse 截图缓冲仍可继续池化。前两项涉及缓存失效与 RPC 契约，后两项需要调整生命周期，留作后续。
+
+## 本轮审计记录（2026-12-27）
+
+口径：`dotnet build PiWeft.slnx` 零警告；重点看每轮请求/响应、会话序列化、MCP SSE 与 PNG 编解码的分配与重复解析。
+
+- 已修（功能）：RPC `get_tree` / `get_entries` 分别在取快照后再读 `LeafId`，后台追加落在两步之间时树的最深节点与 `leafId` 不一致，`TreeReflectsTheActiveBranchAndLabels` 偶发失败。`SessionManager.CaptureTree` / `CaptureEntriesWithLeaf` 在同一把 `_stateGate` 内捕获条目/树与叶子，RPC 改用同一快照；该用例连续 10 次通过。
+- 已修（功能）：Copilot 策略启用遇到 429 且 `Retry-After` 超过 5 秒预算时仍会先 `Task.Delay`，登录可能长时间挂起；现在等待前检查预算并停止批处理，补测试。
+- 已修（功能）：OpenRouter 账号刷新有三处问题：并发刷新被取代时漏捕取消异常会向外抛；无效模型列表错误回调没走 `Report` 锁；pricing 为数字时 `GetValue<string>()` 抛 `InvalidOperationException`。同时远程目录 404/304 时会丢掉缓存里的远程独有模型且不保存 ETag/LastModified。Radius/Copilot 刷新对类型不符的 JSON 字段也补了安全读取与异常捕获。
+- 已修（性能）：`TextSanitizer` / `FoldText.ScrubLoneSurrogates` 改用 .NET 11 `Utf16.IsValid` / `IndexOfInvalidSubsequence` 向量化校验，删掉按区间构造的 `SearchValues<char>`；合法文本零分配早退，非法代理项按旧语义丢弃或替换。
+- 已修（性能）：`PiJson.SerializeMessageNode` / `DeserializeBlocks(JsonNode)` 走源生成与 .NET 11 `JsonSerializer.Deserialize(JsonNode, JsonTypeInfo)`；`SessionJson.SerializeEntryNode` 用线程复用 `Utf8JsonWriter` 写字节后 `JsonNode.Parse(ReadOnlySpan<byte>)`，不再 UTF-16 中转。`CodingAgentSession` 扩展事件、`VirtualModelScript`、`CliRunner get_messages`、RPC `get_entry` 全部改用节点直通；`tool_call` 参数用 `DeepClone`；`EmitEntryAppended` 无监听器时直接返回，不查会话不序列化。
+- 已修（性能）：Provider `OnPayload` 改写与图像/分类器请求体改 `JsonPayload.WriteNode` / `NodeContent` 直接写 UTF-8 缓冲，替换 `Encoding.UTF8.GetBytes(ToJsonString)` 与 `StringContent` 字符串中转，覆盖 11 个 provider、Codex WebSocket 与 4 处 JSON 请求；`ProviderHttp.FromResponse` 头部字典用 C# 15 `[with(16, StringComparer.OrdinalIgnoreCase)]` 预估容量。未用反射式 `JsonSerializer` options 重载，AOT 分析器零警告。
+- 已修（性能）：MCP SSE 帧直接 `JsonNode.Parse(ReadOnlySpan<byte>)` 返回 `JsonObject`，去掉每帧 `ToArray()` + `JsonDocument` + `GetRawText()` 二次解析的三处路径；成功 JSON 响应走 `ReadAsByteArrayAsync` + 字节解析（`McpHttpClient` / `McpProtocol.Parse(ReadOnlySpan<byte>)`）。
+- 已修（性能）：`LlamaRouter` 默认复用静态 `HttpClient` 连接池（外部注入 handler 时仍单独建临时 client），响应按字节解析、错误时才解 UTF-8 字符串。
+- 已修（性能）：`PngCodec.Encode` 用 `ZLibEncoder.Compress` 一次写入单块输出缓冲并按 PNG 结构直接带偏移写 chunk，去掉两个 `MemoryStream` 与 `ToArray()`，压缩结果与旧 `ZLibStream(Optimal)` 逐字节一致；`PngCompat` 16 位解码改 `ZLibDecoder` span API，8 位路径不再创建 `MemoryStream`。
+- 未采纳：`JsonUtf8String` 手工转义改 `Utf8JsonWriter.WriteStringValue(ReadOnlySpan<byte>)` 实测旧 174–188 µs/op、新 385–414 µs/op（相同分配），保留手工路径；`JsonObject.Create(JsonElement)` 惰性引用 `JsonDocument`，文档释放后访问抛 `ObjectDisposedException`，不批量替换；`Process.RunAndCaptureText` 无现有 Git 调用的输出上限、超时与进程树控制，保留原实现。
+- 已修（功能）：`tools/PiWeft.AotSmoke` 仍解析已从目录移除的 `claude-sonnet-4-5`，启动即抛 `claude-sonnet-4-5 is missing from the catalog`；改为 `claude-sonnet-5-6`。
+- 已修（测试稳定性）：`IdleTimeoutStreamTests.ProgressKeepsTheStreamAlivePastTheTimeout` 原本 80 ms 间隔、300 ms 超时、8 字节；全量并行时一次 `Task.Delay` 抖动就会误判超时。改为 12 字节、700 ms 超时，仍跨过超时窗口验证续期，抖动余量从 220 ms 提到 620 ms。
+- 并行审查后补修（正确性）：MCP SSE 订阅 JSON 分支遇到非法 JSON 不再静默当成功；`ParseFrame` 复用 `McpProtocol.Parse` 让订阅循环正常进入退避。Markdown 图片额外拒绝无 scheme 的绝对/UNC/盘符路径，`ImageSchemes=null` 仍回退 `LinkSchemes`。`BuildTree()` 与桌面 `BranchPanel` 改用 `CaptureTree()`，树与叶子同一修订且不再无锁读 `_labelsById`。
+- 并行审查后补修（目录/认证）：OpenRouter 账号刷新以缓存目录为基线并补入 `/models/user` 新模型；普通 provider 404 保留 `lastModified`，重启后仍能加载旧缓存。Copilot `/models` 跳过 `capabilities.type` 非 chat 项且只从 chat 模板生成；Copilot 刷新或登录时目录请求失败仍保存已换到的 token。`ModelsFile` 按转换后的类型计算 `Output`（chat→image 默认 `["image"]`，image→chat 清空）；API key/explicit/configured/env/command 任一覆盖存在时跳过 OAuth 账号目录过滤；`ModelRegistry.Get(provider,id)` 仅在非 chat 唯一时回落；`GitProcessEnvironment.Apply` 同时尊重 `GIT_SSH`。
+- 并行审查后补修（性能/稳定）：`OAuthStore.HasCredential` 复用 `AuthStore.ReadRoot` 的 mtime+length 缓存，计费标签不再每个 2xx 重读 auth.json；`JsonPayload.NodeContent` 按 JSON 树估算初始容量，OnPayload 传入现有字节数；`PngCodec` 压缩缓冲改 `ArrayPool<byte>`，`PngCompat` 改 `ArrayBufferWriter<byte>`，LlamaRouter 临时 client 不释放注入的 handler；补 Markdown 图片闸门/PNG 字节一致与损坏输入/JSON 节点/SessionJson 节点/并发快照/OpenRouter 目录/ModelsFile 类型转换测试。
+- 审查未采纳：Radius 旧网关 token 泄漏为误报，`ReadRadiusCredentialAsync` 已检查 `RadiusOAuth.IsCurrentGateway`；Google `DisabledThinkingConfig` 回退 `Budget=0` 与 pi `packages/ai/src/api/google-shared.ts` 的 `getDisabledGoogleThinkingConfig` 一致；`CaptureTree` 持锁建树与 `SerializeEntryNode` 缓冲复用暂缓。
+- 验证：`dotnet build PiWeft.slnx` 0 警告 0 错误；`xvfb-run -a dotnet test PiWeft.slnx --no-build` 10 个项目共 4700 项全部通过；`dotnet publish tools/PiWeft.AotSmoke -c Release -r linux-x64` 后运行输出 `AOT SMOKE OK`。
 
 ## 诊断面板
 

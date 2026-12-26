@@ -1,6 +1,7 @@
 using System.Text;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Session;
+using PiWeft.CodingAgent.Tools;
 
 namespace PiWeft.Cli;
 
@@ -95,7 +96,7 @@ internal static class CliInput
 	}
 
 	public static string ResolvePath(string value, string cwd) =>
-		Path.GetFullPath(UserPath.ExpandTilde(value), cwd);
+		ToolPaths.ResolveReadPath(value, cwd);
 
 	private static string? TryResolveExistingFile(string value, string cwd)
 	{

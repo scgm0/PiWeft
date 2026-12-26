@@ -218,6 +218,56 @@ public class ClassifierTests
 	};
 
 	[Fact]
+	public async Task PiDecisionPostsContextAndParsesCanonicalAnswersAndUsage()
+	{
+		const string body = """
+			{
+			  "answers": {
+			    "sentiment": { "type": "choice", "choice": "positive", "probabilities": { "positive": 0.9, "negative": 0.1 }, "confidence": 0.8 },
+			    "quality": { "type": "score", "score": 4, "confidence": 0.75 },
+			    "spam": { "type": "bool", "probability": 0.05 }
+			  },
+			  "usage": { "input": 100, "output": 20, "totalTokens": 140, "cost": { "input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 4, "total": 60 } }
+			}
+			""";
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => new HttpResponseMessage(HttpStatusCode.OK)
+			{
+				Content = new StringContent(body, Encoding.UTF8, "application/json"),
+			},
+		};
+		var provider = new PiDecisionClassifierProvider(new HttpClient(handler));
+		var model = SystemOneModel("radius") with
+		{
+			Id = "judge",
+			Api = PiDecisionClassifierProvider.ApiId,
+			BaseUrl = "https://gateway.example/v1",
+		};
+
+		var result = await provider.ClassifyAsync(
+			model,
+			SystemOneContext(),
+			new ProviderRequestOptions { ApiKey = "key", SessionId = "session-1" });
+
+		Assert.True(result.StopReason == StopReason.Stop, result.ErrorMessage);
+		Assert.Equal("positive", Assert.IsType<ClassifierChoiceAnswer>(result.Answers["sentiment"]).Choice);
+		Assert.Equal(4, Assert.IsType<ClassifierScoreAnswer>(result.Answers["quality"]).Score);
+		Assert.Equal(0.05, Assert.IsType<ClassifierBoolAnswer>(result.Answers["spam"]).Probability);
+		Assert.Equal(60, result.Usage!.Cost.Total);
+		Assert.Equal(140, result.Usage.TotalTokens);
+		Assert.EndsWith("/decision", handler.LastRequest!.RequestUri!.ToString());
+		using var request = JsonDocument.Parse(handler.LastBody!);
+		Assert.Equal("judge", request.RootElement.GetProperty("model").GetString());
+		Assert.Equal("session-1", request.RootElement.GetProperty("options").GetProperty("sessionId").GetString());
+		var spam = request.RootElement.GetProperty("context").GetProperty("questions").GetProperty("spam");
+		Assert.Equal("unsolicited", spam.GetProperty("criteria").GetProperty("true").GetString());
+		Assert.Equal("wanted", spam.GetProperty("criteria").GetProperty("false").GetString());
+		Assert.Equal("aW1n", request.RootElement.GetProperty("context").GetProperty("images")[0]
+			.GetProperty("data").GetString());
+	}
+
+	[Fact]
 	public async Task SystemOneParsesAnswersAndUsesOptInImageAssets()
 	{
 		var handler = new FakeHttpHandler
@@ -242,6 +292,49 @@ public class ClassifierTests
 		Assert.Equal("noul", document.RootElement.GetProperty("questions").GetProperty("spam").GetProperty("type").GetString());
 		Assert.Equal("image", document.RootElement.GetProperty("assets").GetProperty("<image-1>").GetProperty("type").GetString());
 		Assert.Equal("<image-1>", document.RootElement.GetProperty("state")[0].GetString());
+	}
+
+	[Fact]
+	public async Task SystemOneUsesModelImageLimitAndNamesTheModelInErrors()
+	{
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => new HttpResponseMessage(HttpStatusCode.OK)
+			{
+				Content = new StringContent(SystemOneResponse, Encoding.UTF8, "application/json"),
+			},
+		};
+		var provider = new SystemOneClassifierProvider(cloudflare: false, new HttpClient(handler));
+		var model = SystemOneModel("typesafe") with
+		{
+			Id = "clef-2",
+			InputLimits = new JsonObject { ["images"] = new JsonObject { ["maxPerRequest"] = 2 } },
+		};
+		var images = Enumerable.Range(0, 3)
+			.Select(static index => new ImageContent { Data = $"aW1n{index}", MimeType = "image/png" })
+			.ToList();
+
+		var result = await provider.ClassifyAsync(
+			model,
+			SystemOneContext() with { Images = images },
+			new ProviderRequestOptions { ApiKey = "key" });
+
+		Assert.Equal(StopReason.Error, result.StopReason);
+		Assert.Contains("accepts at most 2 images for clef-2, got 3", result.ErrorMessage);
+		Assert.Empty(handler.Bodies);
+
+		var allowed = model with
+		{
+			InputLimits = new JsonObject { ["images"] = new JsonObject { ["maxPerRequest"] = 3 } },
+		};
+		var ok = await provider.ClassifyAsync(
+			allowed,
+			SystemOneContext() with { Images = images },
+			new ProviderRequestOptions { ApiKey = "key" });
+		Assert.Equal(StopReason.Stop, ok.StopReason);
+		using var body = JsonDocument.Parse(handler.LastBody!);
+		Assert.Equal(3, body.RootElement.GetProperty("assets").EnumerateObject().Count());
+		Assert.Single(handler.Bodies);
 	}
 
 	[Fact]

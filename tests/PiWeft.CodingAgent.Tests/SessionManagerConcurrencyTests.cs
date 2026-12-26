@@ -46,6 +46,61 @@ public class SessionManagerConcurrencyTests
 	}
 
 	[Fact]
+	public async Task CaptureTreeAndEntriesWithLeafStayConsistentDuringAppendsAndLabels()
+	{
+		var manager = SessionManager.InMemory(Path.GetTempPath());
+		manager.AppendMessage(new UserMessage { Content = MessageContent.FromText("seed") });
+		var failure = default(Exception);
+
+		var writer = Task.Run(() =>
+		{
+			for (var i = 0; i < 300; i++)
+			{
+				var id = manager.AppendMessage(new UserMessage { Content = MessageContent.FromText($"w{i}") });
+				if (i % 5 == 0)
+				{
+					manager.AppendLabelChange(id, $"label-{i}");
+				}
+			}
+		});
+
+		var reader = Task.Run(() =>
+		{
+			try
+			{
+				for (var i = 0; i < 500; i++)
+				{
+					var (entries, leaf) = manager.CaptureEntriesWithLeaf();
+					Assert.NotEmpty(entries);
+					Assert.Equal(entries[^1].Id, leaf);
+
+					var (roots, treeLeaf) = manager.CaptureTree();
+					Assert.Equal(Deepest(roots), treeLeaf);
+					Assert.NotEmpty(manager.BuildTree());
+				}
+			}
+			catch (Exception exception)
+			{
+				failure = exception;
+			}
+		});
+
+		await Task.WhenAll(writer, reader);
+		Assert.Null(failure);
+
+		static string? Deepest(IReadOnlyList<SessionTreeNode> nodes)
+		{
+			var node = Assert.Single(nodes);
+			while (node.Children.Count > 0)
+			{
+				node = Assert.Single(node.Children);
+			}
+
+			return node.Entry.Id;
+		}
+	}
+
+	[Fact]
 	public async Task ConcurrentLabelAppendsAndReadsDoNotThrow()
 	{
 		var manager = SessionManager.InMemory(Path.GetTempPath());

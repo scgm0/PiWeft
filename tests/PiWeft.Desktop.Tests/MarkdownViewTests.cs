@@ -98,6 +98,56 @@ public sealed class MarkdownViewTests
 	}
 
 	[Fact]
+	public void ImageSchemeGateCanBeStricterThanLinkSchemeGate()
+	{
+		var options = new PiWeft.Markdown.MarkdownOptions
+		{
+			LinkSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https", "file" },
+			ImageSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https" },
+		};
+		var document = MarkdownParser.Parse(
+			"[local](file:///tmp/a.cs) [web](https://example.com) ![local-img](file:///tmp/a.png) ![web-img](https://example.com/a.png) ![abs-img](/tmp/a.png) ![unc-img](//server/share/a.png) ![drive-img](C:\\a.png) ![rel-img](images/a.png)",
+			options);
+		var runs = document.Blocks[0].Runs;
+
+		Assert.Contains(runs, run => run.Text == "local" && run.Url == "file:///tmp/a.cs");
+		Assert.Contains(runs, run => run.Text == "web" && run.Url == "https://example.com");
+		Assert.Contains(runs, run => run.Image && run.Text == "local-img" && run.Url is null);
+		Assert.Contains(runs, run => run.Image && run.Text == "web-img" && run.Url == "https://example.com/a.png");
+		Assert.Contains(runs, run => run.Image && run.Text == "abs-img" && run.Url is null);
+		Assert.Contains(runs, run => run.Image && run.Text == "unc-img" && run.Url is null);
+		Assert.Contains(runs, run => run.Image && run.Text == "drive-img" && run.Url is null);
+		Assert.Contains(runs, run => run.Image && run.Text == "rel-img" && run.Url == "images/a.png");
+	}
+
+	[Fact]
+	public void ImageSchemesNullFallsBackToLinkSchemes()
+	{
+		var options = new PiWeft.Markdown.MarkdownOptions
+		{
+			LinkSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https" },
+		};
+		var document = MarkdownParser.Parse(
+			"![web](https://example.com/a.png) ![file](file:///tmp/a.png) ![abs](/tmp/a.png)", options);
+		var runs = document.Blocks[0].Runs;
+
+		Assert.Contains(runs, run => run.Image && run.Text == "web" && run.Url == "https://example.com/a.png");
+		Assert.Contains(runs, run => run.Image && run.Text == "file" && run.Url is null);
+		Assert.Contains(runs, run => run.Image && run.Text == "abs" && run.Url is null);
+	}
+
+	[Fact]
+	public void SharedDesktopOptionsAllowFileLinksButKeepFileImagesBlocked()
+	{
+		var document = MarkdownParser.Parse(
+			"[local](file:///tmp/a.cs) ![img](file:///tmp/a.png) ![abs](/tmp/a.png)", AssistantMessageView.SharedMarkdownOptions);
+		var runs = document.Blocks[0].Runs;
+		Assert.Contains(runs, run => run.Text == "local" && run.Url == "file:///tmp/a.cs");
+		Assert.Contains(runs, run => run.Image && run.Text == "img" && run.Url is null);
+		Assert.Contains(runs, run => run.Image && run.Text == "abs" && run.Url is null);
+	}
+
+	[Fact]
 	public void TomlFrontMatterIsSkippedLikeYaml()
 	{
 		// Markdig 1.8 新增 TOML front matter；它继承 YamlFrontMatterBlock，映射时按元数据跳过。

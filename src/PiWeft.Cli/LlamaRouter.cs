@@ -12,6 +12,8 @@ public static class LlamaRouter
 	public const string ApiKeyVariable = "LLAMA_API_KEY";
 	public const string DefaultBaseUrl = "http://127.0.0.1:9931";
 
+	private static readonly HttpClient SharedClient = new() { Timeout = TimeSpan.FromSeconds(30) };
+
 	public sealed record ModelInfo(
 		string Id,
 		string Status,
@@ -345,8 +347,8 @@ public static class LlamaRouter
 		HttpMessageHandler? handler,
 		CancellationToken cancellationToken)
 	{
-		using var client = handler is null ? new HttpClient() : new HttpClient(handler);
-		client.Timeout = TimeSpan.FromSeconds(30);
+		using var owned = handler is null ? null : new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+		var client = owned ?? SharedClient;
 		using var request = new HttpRequestMessage(HttpMethod.Get, url);
 		request.Headers.TryAddWithoutValidation("accept", "application/json");
 		if (Environment.GetEnvironmentVariable("HF_TOKEN") is { Length: > 0 } token)
@@ -355,13 +357,13 @@ public static class LlamaRouter
 		}
 
 		using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-		var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+		var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
 		if (!response.IsSuccessStatusCode)
 		{
-			throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {body}");
+			throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Encoding.UTF8.GetString(bytes)}");
 		}
 
-		return body.Length > 0 ? JsonNode.Parse(body) : null;
+		return bytes.Length > 0 ? JsonNode.Parse(bytes.AsSpan()) : null;
 	}
 
 	private static int? IntOf(JsonNode? node) =>
@@ -390,8 +392,8 @@ public static class LlamaRouter
 		HttpMessageHandler? handler,
 		CancellationToken cancellationToken)
 	{
-		using var client = handler is null ? new HttpClient() : new HttpClient(handler);
-		client.Timeout = TimeSpan.FromSeconds(30);
+		using var owned = handler is null ? null : new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+		var client = owned ?? SharedClient;
 		using var request = new HttpRequestMessage(method, BaseUrl + path);
 		request.Headers.TryAddWithoutValidation("accept", "application/json");
 		if (Environment.GetEnvironmentVariable(ApiKeyVariable) is { Length: > 0 } key)
@@ -405,19 +407,23 @@ public static class LlamaRouter
 		}
 
 		using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-		var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+		var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
 		JsonNode? payload = null;
-		try
+		if (bytes.Length > 0)
 		{
-			payload = text.Length > 0 ? JsonNode.Parse(text) : null;
-		}
-		catch (JsonException)
-		{
-			// 非 JSON 的成功响应按空处理。
+			try
+			{
+				payload = JsonNode.Parse(bytes.AsSpan());
+			}
+			catch (JsonException)
+			{
+				// 非 JSON 的成功响应按空处理。
+			}
 		}
 
 		if (!response.IsSuccessStatusCode)
 		{
+			var text = Encoding.UTF8.GetString(bytes);
 			var message = payload?["error"]?.ToString() ?? text.Trim();
 			throw new InvalidOperationException(
 				$"llama.cpp HTTP {(int)response.StatusCode}{(message.Length > 0 ? $": {message}" : string.Empty)}");

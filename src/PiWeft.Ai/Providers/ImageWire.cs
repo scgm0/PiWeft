@@ -16,7 +16,7 @@ internal static class ImageWire
 	{
 		var request = new HttpRequestMessage(HttpMethod.Post, url)
 		{
-			Content = new StringContent(body.ToJsonString(PiJson.NodeOptions), Encoding.UTF8, "application/json"),
+			Content = JsonPayload.NodeContent(body),
 		};
 		request.Headers.TryAddWithoutValidation("user-agent", SharedHttpClient.UserAgent);
 		ImageJson.ApplyJsonRequestHeaders(request, apiKey, model, options);

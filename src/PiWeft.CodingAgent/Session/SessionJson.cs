@@ -51,6 +51,24 @@ public static class SessionJson
 		return Encoding.UTF8.GetString(buffer.WrittenSpan);
 	}
 
+	/// <summary>把单个会话条目写成 JSON 对象，供 RPC 与扩展事件直接复用。</summary>
+	public static JsonObject SerializeEntryNode(SessionEntry entry)
+	{
+		var buffer = new ArrayBufferWriter<byte>(512);
+		var writer = RentLineWriter(buffer);
+		try
+		{
+			WriteEntry(writer, entry);
+			writer.Flush();
+		}
+		finally
+		{
+			ParkLineWriter(writer);
+		}
+
+		return JsonNode.Parse(buffer.WrittenSpan) as JsonObject ?? new JsonObject();
+	}
+
 	public static void WriteHeaderLine(IBufferWriter<byte> buffer, SessionHeader header)
 	{
 		var writer = RentLineWriter(buffer);

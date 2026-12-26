@@ -832,12 +832,11 @@ public sealed partial class CodingAgentSession : IDisposable
 			streamExtensions.ListensTo("provider_stream_event");
 		var extensionPayloadEvents = Extensions is { } payloadExtensions &&
 			payloadExtensions.ListensTo("before_provider_request");
-		var extensionResponseEvents = Extensions is { } responseExtensions &&
-			responseExtensions.ListensTo("after_provider_response");
 		_streamOptions = attached with
 		{
 			OnPayload = _userOnPayload is null && !extensionPayloadEvents ? null : OnProviderPayload,
-			OnResponse = _userOnResponse is null && !extensionResponseEvents ? null : OnProviderResponse,
+			// 计费追踪依赖每个 2xx 响应头，因此即使没有宿主动手或扩展监听也要挂回调。
+			OnResponse = OnProviderResponse,
 			OnProviderStreamEvent = _userOnProviderStreamEvent is null && !extensionStreamEvents
 				? null
 				: (data, model) =>
@@ -901,6 +900,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			BeforeToolCall = GuardedBeforeToolCallAsync,
 			// 工具结果的图片也要过一遍限制（MCP/扩展/截图工具）；用户钩子先跑，再归一化它的输出。
 			AfterToolCall = NormalizeToolResultImagesAsync,
+			MissingToolError = toolCall => FindDirectCallError(toolCall.Name),
 			PrepareNextTurn = PrepareNextTurnAsync,
 			FinishTurn = FinishTurnAsync,
 			WillRetry = ShouldRetryAssistant,
@@ -959,12 +959,10 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		var extensionPayloadEvents = Extensions is { } payloadExtensions &&
 			payloadExtensions.ListensTo("before_provider_request");
-		var extensionResponseEvents = Extensions is { } responseExtensions &&
-			responseExtensions.ListensTo("after_provider_response");
 		_streamOptions = _streamOptions with
 		{
 			OnPayload = _userOnPayload is null && !extensionPayloadEvents ? null : OnProviderPayload,
-			OnResponse = _userOnResponse is null && !extensionResponseEvents ? null : OnProviderResponse,
+			OnResponse = OnProviderResponse,
 		};
 		_agent.SetStreamOptions(_streamOptions);
 	}
@@ -1498,7 +1496,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	}
 
 	private static IReadOnlyList<ContentBlock>? ReadContent(JsonNode? node) =>
-		node is JsonArray ? PiJson.DeserializeBlocks(node.ToJsonString()) : null;
+		node is JsonArray ? PiJson.DeserializeBlocks(node) : null;
 
 	/// 扩展的 <c>agent_end</c>：本轮结束、自动重试与后续队列尚未决定时触发。
 	private void DispatchAgentEnd(AgentEndEvent end)
@@ -1506,7 +1504,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		var messages = new JsonArray();
 		foreach (var message in end.Messages)
 		{
-			messages.Add(JsonNode.Parse(PiJson.SerializeMessage(message)));
+			messages.Add(PiJson.SerializeMessageNode(message));
 		}
 
 		DispatchExtension("agent_end", new JsonObject
@@ -3118,7 +3116,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			var payload = new System.Text.Json.Nodes.JsonObject
 			{
 				["toolName"] = context.ToolCall.Name,
-				["arguments"] = System.Text.Json.Nodes.JsonNode.Parse(context.Arguments.ToJsonString()),
+				["arguments"] = context.Arguments.DeepClone(),
 			};
 			// 用返回值：处理器在 JS 侧改的是那一份对象，宿主拿回的是重新解析的副本，
 			// 读原 payload 看不到扩展的改写（第一版在这里漏掉了拦截）。
@@ -3409,6 +3407,16 @@ public sealed partial class CodingAgentSession : IDisposable
 			PendingNamespaces = AllPendingNamespaces,
 		});
 
+	/// 只在 codemode 活跃时给「可被脚本调用但没直接声明」的工具一个明确去处；
+	/// 顺序批次里 tool_search 刚加载的工具下一轮就会被声明，这里不再拦。
+	private string? FindDirectCallError(string name)
+	{
+		if (!_callableByName.ContainsKey(CodeModeToolFactory.Name)) return null;
+		if (_agent?.DeclaredTools.Any(tool => string.Equals(tool.Name, name, StringComparison.Ordinal)) == true) return null;
+		if (!_callableByName.ContainsKey(name)) return null;
+		return $"Tool {name} is not available as a direct tool call: call it from a {CodeModeToolFactory.Name} script, as `await tools.{CodeModeIdentifier.ToIdentifier(name)}(args)`";
+	}
+
 	private HashSet<string> LoadedToolNames()
 	{
 		var names = new HashSet<string>(StringComparer.Ordinal);
@@ -3619,7 +3627,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			return new AgentToolCallOutcome
 			{
 				ToolCall = toolCall,
-				Result = AgentToolResult.Error($"Tool {name} not found"),
+				Result = AgentToolResult.Error(FindDirectCallError(name) ?? $"Tool {name} not found"),
 				IsError = true,
 			};
 		}
@@ -3765,8 +3773,8 @@ public sealed partial class CodingAgentSession : IDisposable
 				throw new ArgumentException("models.getModelOfType(type, provider, id) expects three strings");
 			}
 
-			var model = registry.Get(request.Provider, request.Id);
-			return model is null || model.Type != type ? null : ModelInfo(model);
+			var model = registry.Get(request.Provider, request.Id, type);
+			return model is null ? null : ModelInfo(model);
 		}
 
 		IEnumerable<Model> models = registry.List(request.Provider).Where(model => model.Type == type);
@@ -3774,10 +3782,12 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			// 与 pi 的 getAvailableOfType 一致：凭据可来自 --api-key、models.json、auth.json
 			// （API key / 命令型 / env）或进程环境；OAuth 过期刷新留给实际请求。
-			var available = AvailableProviders(registry);
-			if (available is not null)
+			var available = AvailableCredentials(registry);
+			if (available is { } credentials)
 			{
-				models = models.Where(model => available.Contains(model.Provider));
+				models = models.Where(model => credentials.Providers.Contains(model.Provider) &&
+					(credentials.OAuth.GetValueOrDefault(model.Provider) is not { } credential ||
+						CredentialModelFilter.Allows(model, credential)));
 			}
 		}
 
@@ -3789,7 +3799,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	/// <summary>
 	/// 有凭据的 provider 集合；<c>null</c> 表示会话没有凭据来源（测试或嵌入宿主），不做过滤。
 	/// </summary>
-	private HashSet<string>? AvailableProviders(ModelRegistry registry)
+	private (HashSet<string> Providers, IReadOnlyDictionary<string, OAuthCredential> OAuth)? AvailableCredentials(
+		ModelRegistry registry)
 	{
 		if (_apiKeyForProvider is null)
 		{
@@ -3797,27 +3808,39 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		var names = new HashSet<string>(StringComparer.Ordinal);
+		var keyProviders = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var provider in registry.Providers)
 		{
 			if (_apiKeyForProvider(provider) is { Length: > 0 } ||
 				ProviderEnvironment.ResolveEnvironmentKey(provider) is { Length: > 0 })
 			{
 				names.Add(provider);
+				keyProviders.Add(provider);
 			}
 		}
 
 		// 命令型凭据只算「已配置」，不在这里执行命令；实际请求仍走 ReadApiKeyAsync。
 		foreach (var (provider, credential) in AuthStore.ReadAllStoredApiKeys())
 		{
-			if (credential.IsConfigured) names.Add(provider);
+			if (credential.IsConfigured)
+			{
+				names.Add(provider);
+				keyProviders.Add(provider);
+			}
 		}
 
-		foreach (var (provider, _) in OAuthStore.ReadAll())
+		var oauth = OAuthStore.ReadAll();
+		var activeOAuth = new Dictionary<string, OAuthCredential>(StringComparer.Ordinal);
+		foreach (var (provider, credential) in oauth)
 		{
 			names.Add(provider);
+			if (!keyProviders.Contains(provider))
+			{
+				activeOAuth[provider] = credential;
+			}
 		}
 
-		return names;
+		return (names, activeOAuth);
 	}
 
 	private static JsonObject ModelInfo(Model model)
@@ -3835,7 +3858,10 @@ public sealed partial class CodingAgentSession : IDisposable
 		CancellationToken cancellationToken)
 	{
 		var registry = _registry ?? FallbackModelRegistry.Value;
-		var model = registry.Resolve(call.Provider, call.Id)
+		var requestedType = string.Equals(call.Operation, "classify", StringComparison.Ordinal)
+			? ModelType.Classifier
+			: string.Equals(call.Operation, "generateImages", StringComparison.Ordinal) ? ModelType.Image : (ModelType?)null;
+		var model = registry.Resolve(call.Provider, call.Id, requestedType)
 			?? throw new InvalidOperationException($"Unknown model \"{call.Provider}/{call.Id}\"");
 		var options = new ProviderRequestOptions
 		{
@@ -4640,21 +4666,21 @@ public sealed partial class CodingAgentSession : IDisposable
 			case TurnEndEvent turn:
 				DispatchExtension("turn_end", () => new JsonObject
 				{
-					["message"] = JsonNode.Parse(PiJson.SerializeMessage(turn.Message)),
+					["message"] = PiJson.SerializeMessageNode(turn.Message),
 					["toolResults"] = new JsonArray([.. turn.ToolResults.Select(static result =>
-						JsonNode.Parse(PiJson.SerializeMessage(result)))]),
+						PiJson.SerializeMessageNode(result))]),
 				});
 				break;
 			case MessageStartEvent start:
 				DispatchExtension("message_start", () => new JsonObject
 				{
-					["message"] = JsonNode.Parse(PiJson.SerializeMessage(start.Message)),
+					["message"] = PiJson.SerializeMessageNode(start.Message),
 				});
 				break;
 			case MessageEndEvent end:
 				DispatchExtension("message_end", () => new JsonObject
 				{
-					["message"] = JsonNode.Parse(PiJson.SerializeMessage(end.Message)),
+					["message"] = PiJson.SerializeMessageNode(end.Message),
 				});
 				break;
 			case ToolExecutionStartEvent start:
@@ -4709,6 +4735,7 @@ public sealed partial class CodingAgentSession : IDisposable
 	private void OnProviderResponse(ProviderResponse response, Model model)
 	{
 		_userOnResponse?.Invoke(response, model);
+		UpdateBillingFromResponse(response, model);
 		if (Extensions is not { } extensions || !extensions.ListensTo("after_provider_response"))
 		{
 			return;
@@ -5602,6 +5629,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		}
 
 		_agent.SetModel(model);
+		PublishBillingChanged();
 		// 提示词里的 model 章节跟着换：留着旧名字会让模型以为还是上一个。
 		_systemPromptSections = _systemPromptSections with { Model = model };
 		if (_contextFold is not null)
@@ -5756,16 +5784,17 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	private void EmitEntryAppended(string entryId)
 	{
+		if (_listeners.Length == 0)
+		{
+			return;
+		}
+
 		if (Session.GetEntry(entryId) is not { } entry)
 		{
 			return;
 		}
 
-		var json = System.Text.Json.Nodes.JsonNode.Parse(SessionJson.Serialize(entry));
-		if (json is System.Text.Json.Nodes.JsonObject obj)
-		{
-			Emit(new EntryAppendedEvent { Entry = obj });
-		}
+		Emit(new EntryAppendedEvent { Entry = SessionJson.SerializeEntryNode(entry) });
 	}
 
 	public void Dispose()

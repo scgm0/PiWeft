@@ -29,6 +29,12 @@ public sealed record ModelsProviderEntry
 	public IReadOnlyList<JsonObject>? Models { get; init; }
 
 	public IReadOnlyDictionary<string, ModelsOverrideEntry>? ModelOverrides { get; init; }
+
+	/// 图像模型的覆盖表，与 <c>modelOverrides</c> 同形；chat 与 image 同 id 时各改各的。
+	public IReadOnlyDictionary<string, ModelsOverrideEntry>? ImageModelOverrides { get; init; }
+
+	/// 分类器模型的覆盖表；分类器与 chat 同 id 时各改各的。
+	public IReadOnlyDictionary<string, ModelsOverrideEntry>? ClassifierModelOverrides { get; init; }
 }
 
 public sealed record ModelsOverrideEntry
@@ -62,6 +68,8 @@ public sealed record ModelsOverrideEntry
 
 	public JsonObject? InputLimits { get; init; }
 
+	public IReadOnlyList<string>? Output { get; init; }
+
 	public Dictionary<string, int>? PromptCache { get; init; }
 
 	public JsonObject? SamplingParams { get; init; }
@@ -76,6 +84,8 @@ public sealed record ModelCostPatch
 	public double? CacheRead { get; init; }
 
 	public double? CacheWrite { get; init; }
+
+	public double? ImageOutput { get; init; }
 }
 
 public sealed record ModelsFile
@@ -222,6 +232,8 @@ public static partial class ModelsFileLoader
 		foreach (var (_, provider) in providers)
 		{
 			if (provider.ModelOverrides is { Count: > 0 } providerOverrides) overrideCount += providerOverrides.Count;
+			if (provider.ImageModelOverrides is { Count: > 0 } imageOverrides) overrideCount += imageOverrides.Count;
+			if (provider.ClassifierModelOverrides is { Count: > 0 } classifierOverrides) overrideCount += classifierOverrides.Count;
 		}
 
 		return new Applied
@@ -244,32 +256,48 @@ public static partial class ModelsFileLoader
 		var applied = 0;
 		foreach (var existing in registry.List())
 		{
-			if (ResolveOverride(user, project, existing.Provider, existing.Id) is not { } entry)
+			if (ResolveOverride(user, project, existing.Provider, existing.Id, existing.Type) is not { } entry)
 			{
 				continue;
 			}
 
 			var api = string.IsNullOrWhiteSpace(entry.Api) ? existing.Api : entry.Api.Trim();
 			var baseUrl = string.IsNullOrWhiteSpace(entry.BaseUrl) ? existing.BaseUrl : entry.BaseUrl.Trim();
+			var nextType = entry.Type ?? existing.Type;
+			IReadOnlyList<string>? output;
+			if (nextType == ModelType.Image)
+			{
+				output = entry.Output ?? (existing.Type == ModelType.Image ? existing.Output : null) ?? ["image"];
+			}
+			else
+			{
+				output = existing.Type == ModelType.Image ? null : existing.Output;
+			}
+
+			if (nextType != existing.Type)
+			{
+				// 旧类型条目留在目录里会多出一个同名模型；先删再按新类型加。
+				registry.Remove(existing.Provider, existing.Id, existing.Type);
+			}
+
 			registry.Add(existing with
 			{
 				Name = entry.Name ?? existing.Name,
 				Api = api,
 				BaseUrl = baseUrl,
-				Type = entry.Type ?? existing.Type,
+				Type = nextType,
 				Input = entry.Input ?? existing.Input,
+				Output = output,
 				Reasoning = entry.Reasoning ?? existing.Reasoning,
 				ContextWindow = entry.ContextWindow ?? existing.ContextWindow,
 				MaxTokens = entry.MaxTokens ?? existing.MaxTokens,
 				Cost = MergeCost(existing.Cost, entry.Cost),
-				ThinkingLevelMap = entry.ThinkingLevelMap is { Count: > 0 } map
-					? new Dictionary<string, string?>(map)
-					: existing.ThinkingLevelMap,
+				ThinkingLevelMap = MergeNullableMap(existing.ThinkingLevelMap, entry.ThinkingLevelMap),
 				Headers = MergeHeaders(existing.Headers, entry.Headers),
-				Compat = DeepSeekCompat.ApplyDefaults(MergeNodes(existing.Compat, entry.Compat), existing.Provider, baseUrl, existing.Id, api),
-				InputLimits = entry.InputLimits ?? existing.InputLimits,
-				PromptCache = entry.PromptCache ?? existing.PromptCache,
-				SamplingParams = entry.SamplingParams ?? existing.SamplingParams,
+				Compat = DeepSeekCompat.ApplyDefaults(MergeCompat(existing.Compat, entry.Compat), existing.Provider, baseUrl, existing.Id, api),
+				InputLimits = MergeInputLimits(existing.InputLimits, entry.InputLimits),
+				PromptCache = MergeIntMap(existing.PromptCache, entry.PromptCache),
+				SamplingParams = MergeNodes(existing.SamplingParams, entry.SamplingParams),
 			});
 
 			applied++;
@@ -284,15 +312,36 @@ public static partial class ModelsFileLoader
 		if (file?.Providers is null) return false;
 		foreach (var (_, provider) in file.Providers)
 		{
-			if (provider.ModelOverrides is { Count: > 0 }) return true;
+			if (provider.ModelOverrides is { Count: > 0 } ||
+				provider.ImageModelOverrides is { Count: > 0 } ||
+				provider.ClassifierModelOverrides is { Count: > 0 })
+			{
+				return true;
+			}
 		}
 
 		return false;
 	}
 
-	/// <summary>根级 modelOverrides 按模型 id 作用于所有供应商；供应商内的 modelOverrides 只作用于该供应商。</summary>
-	private static ModelsOverrideEntry? ResolveOverride(ModelsFile? user, ModelsFile? project, string providerId, string id)
+	/// 根级 modelOverrides 按模型 id 作用于所有供应商；供应商内的 modelOverrides 只作用于该供应商。
+	/// <c>modelOverrides</c> 只改 chat，图像与分类器各走自己的覆盖表，避免同 id 的两种模型互相覆盖。
+	private static ModelsOverrideEntry? ResolveOverride(
+		ModelsFile? user,
+		ModelsFile? project,
+		string providerId,
+		string id,
+		ModelType type)
 	{
+		if (type == ModelType.Image)
+		{
+			return ResolveProviderMap(user, project, providerId, id, static provider => provider.ImageModelOverrides);
+		}
+
+		if (type == ModelType.Classifier)
+		{
+			return ResolveProviderMap(user, project, providerId, id, static provider => provider.ClassifierModelOverrides);
+		}
+
 		ModelsOverrideEntry? entry = null;
 		if (user?.ModelOverrides is { } userRoot && userRoot.TryGetValue(id, out var rootEntry)) entry = rootEntry;
 		if (user?.Providers is { } userProviders && userProviders.TryGetValue(providerId, out var userProvider) &&
@@ -300,6 +349,21 @@ public static partial class ModelsFileLoader
 		if (project?.ModelOverrides is { } projectRoot && projectRoot.TryGetValue(id, out var projectRootEntry)) entry = projectRootEntry;
 		if (project?.Providers is { } projectProviders && projectProviders.TryGetValue(providerId, out var projectProvider) &&
 			projectProvider.ModelOverrides is { } projectOverrides && projectOverrides.TryGetValue(id, out var projectProviderEntry)) entry = projectProviderEntry;
+		return entry;
+	}
+
+	private static ModelsOverrideEntry? ResolveProviderMap(
+		ModelsFile? user,
+		ModelsFile? project,
+		string providerId,
+		string id,
+		Func<ModelsProviderEntry, IReadOnlyDictionary<string, ModelsOverrideEntry>?> select)
+	{
+		ModelsOverrideEntry? entry = null;
+		if (user?.Providers is { } userProviders && userProviders.TryGetValue(providerId, out var userProvider) &&
+			select(userProvider) is { } userMap && userMap.TryGetValue(id, out var userEntry)) entry = userEntry;
+		if (project?.Providers is { } projectProviders && projectProviders.TryGetValue(providerId, out var projectProvider) &&
+			select(projectProvider) is { } projectMap && projectMap.TryGetValue(id, out var projectEntry)) entry = projectEntry;
 		return entry;
 	}
 
@@ -353,8 +417,95 @@ public static partial class ModelsFileLoader
 				Output = patch.Output ?? existing.Output,
 				CacheRead = patch.CacheRead ?? existing.CacheRead,
 				CacheWrite = patch.CacheWrite ?? existing.CacheWrite,
+				ImageOutput = patch.ImageOutput ?? existing.ImageOutput,
 				Tiers = existing.Tiers,
 			};
+
+	private static Dictionary<string, string?>? MergeNullableMap(
+		Dictionary<string, string?>? existing,
+		IReadOnlyDictionary<string, string?>? patch)
+	{
+		if (patch is not { Count: > 0 }) return existing;
+		var merged = existing is null
+			? new Dictionary<string, string?>(StringComparer.Ordinal)
+			: new Dictionary<string, string?>(existing, StringComparer.Ordinal);
+		foreach (var (key, value) in patch) merged[key] = value;
+		return merged;
+	}
+
+	private static Dictionary<string, int>? MergeIntMap(
+		Dictionary<string, int>? existing,
+		Dictionary<string, int>? patch)
+	{
+		if (patch is not { Count: > 0 }) return existing;
+		var merged = existing is null
+			? new Dictionary<string, int>(StringComparer.Ordinal)
+			: new Dictionary<string, int>(existing, StringComparer.Ordinal);
+		foreach (var (key, value) in patch) merged[key] = value;
+		return merged;
+	}
+
+	private static JsonObject? MergeCompat(JsonObject? existing, JsonObject? patch)
+	{
+		if (patch is null) return existing;
+		var merged = existing is null ? new JsonObject() : (JsonObject)existing.DeepClone();
+		foreach (var (key, value) in patch)
+		{
+			// 与 pi 的 mergeCompat 同义：嵌套表逐 key 合并，其余字段覆盖。
+			if (key is "openRouterRouting" or "vercelGatewayRouting" or "chatTemplateKwargs" or "chatTemplateArgs" &&
+				merged[key] is JsonObject baseObject && value is JsonObject patchObject)
+			{
+				var nested = (JsonObject)baseObject.DeepClone();
+				foreach (var (nestedKey, nestedValue) in patchObject)
+				{
+					nested[nestedKey] = nestedValue?.DeepClone();
+				}
+
+				merged[key] = nested;
+				continue;
+			}
+
+			merged[key] = value?.DeepClone();
+		}
+
+		return merged;
+	}
+
+	private static JsonObject? MergeInputLimits(JsonObject? existing, JsonObject? patch)
+	{
+		if (patch is null) return existing;
+		var merged = existing is null ? new JsonObject() : (JsonObject)existing.DeepClone();
+		foreach (var (key, value) in patch)
+		{
+			if (key == "images" && merged["images"] is JsonObject baseImages && value is JsonObject patchImages)
+			{
+				var images = (JsonObject)baseImages.DeepClone();
+				foreach (var (imageKey, imageValue) in patchImages)
+				{
+					if (imageKey == "resize" && images["resize"] is JsonObject baseResize && imageValue is JsonObject patchResize)
+					{
+						var resize = (JsonObject)baseResize.DeepClone();
+						foreach (var (resizeKey, resizeValue) in patchResize)
+						{
+							resize[resizeKey] = resizeValue?.DeepClone();
+						}
+
+						images["resize"] = resize;
+						continue;
+					}
+
+					images[imageKey] = imageValue?.DeepClone();
+				}
+
+				merged["images"] = images;
+				continue;
+			}
+
+			merged[key] = value?.DeepClone();
+		}
+
+		return merged;
+	}
 
 	private static JsonObject? MergeNodes(JsonObject? existing, JsonObject? patch)
 	{
@@ -453,8 +604,51 @@ public static partial class ModelsFileLoader
 			?? throw new InvalidOperationException($"A model of provider '{providerId}' in models.json has no id");
 
 		var model = JsonSerializer.Deserialize(raw, ModelsJsonContext.Default.Model) ?? new Model();
-		var api = FirstNonEmpty(model.Api, provider.Api) ?? "openai-completions";
-		var baseUrl = FirstNonEmpty(model.BaseUrl, provider.BaseUrl) ?? string.Empty;
+		var nonChat = model.Type is ModelType.Image or ModelType.Classifier;
+		Model? replaced = null;
+		if (nonChat &&
+			(string.IsNullOrWhiteSpace(model.Api) ||
+				string.IsNullOrWhiteSpace(FirstNonEmpty(model.BaseUrl, provider.BaseUrl))))
+		{
+			replaced = ModelRegistry.LoadDefault().Get(providerId, id, model.Type);
+		}
+
+		if (nonChat && string.IsNullOrWhiteSpace(model.Api) && string.IsNullOrWhiteSpace(replaced?.Api))
+		{
+			// provider.api 只管 chat 模型；图像与分类器必须各自声明协议，或替换同类型同 id 的内置模型继承它。
+			throw new InvalidOperationException(
+				$"Provider {providerId}, model {id}: no \"api\" specified. Set it on the {model.Type.ToString().ToLowerInvariant()} model.");
+		}
+
+		var api = nonChat
+			? FirstNonEmpty(model.Api, replaced?.Api)!
+			: FirstNonEmpty(model.Api, provider.Api) ?? "openai-completions";
+		if (ModelApiTypes.KindOf(api) is { } apiKind && apiKind != model.Type)
+		{
+			var kind = apiKind == ModelType.Image ? "an image" : apiKind == ModelType.Classifier ? "a classifier" : "a chat";
+			var fix = apiKind == ModelType.Chat
+				? "Remove \"type\" or set it to \"chat\""
+				: $"Set \"type\": \"{apiKind.ToString().ToLowerInvariant()}\"";
+			throw new InvalidOperationException(
+				$"Provider {providerId}, model {id}: \"{api}\" is {kind} API. {fix}.");
+		}
+
+		var baseUrl = FirstNonEmpty(FirstNonEmpty(model.BaseUrl, provider.BaseUrl), replaced?.BaseUrl) ?? string.Empty;
+		if (nonChat && string.IsNullOrEmpty(baseUrl))
+		{
+			throw new InvalidOperationException(
+				$"Provider {providerId}, model {id}: no \"baseUrl\" specified. Set it on the model or the provider.");
+		}
+
+		if (model.Type == ModelType.Classifier && model.ContextWindow <= 0)
+		{
+			throw new InvalidOperationException($"Provider {providerId}, model {id}: invalid contextWindow");
+		}
+
+		if (model.Type == ModelType.Image && model.Output is null)
+		{
+			model = model with { Output = ["image"] };
+		}
 
 		return model with
 		{

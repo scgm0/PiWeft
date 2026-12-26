@@ -1,7 +1,10 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Net.Http.Headers;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using PiWeft.Ai.Json;
 
 namespace PiWeft.Ai.Providers;
 
@@ -28,6 +31,63 @@ internal static class JsonPayload
 
 		// 直接交出缓冲切片：ToArray 会为每个请求再复制一份整块请求体（长会话是几十 MB）。
 		return buffer.WrittenMemory;
+	}
+
+	public static ReadOnlyMemory<byte> WriteNode(JsonNode node, int estimatedBytes = 4096) =>
+		Write(writer => node.WriteTo(writer, PiJson.NodeOptions), estimatedBytes);
+
+	/// <summary>把节点写为 JSON 请求体；未指定估算时按节点内容估算容量，避免大 base64 反复扩容。</summary>
+	public static ReadOnlyMemoryContent NodeContent(JsonNode node, int estimatedBytes = 0)
+	{
+		var content = new ReadOnlyMemoryContent(WriteNode(node, estimatedBytes > 0 ? estimatedBytes : EstimateNodeBytes(node)));
+		content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+		return content;
+	}
+
+	private static int EstimateNodeBytes(JsonNode? node)
+	{
+		long total = 16;
+		Estimate(node, ref total);
+		return total > int.MaxValue ? int.MaxValue : (int)total;
+	}
+
+	private static void Estimate(JsonNode? node, ref long total)
+	{
+		switch (node)
+		{
+			case null:
+				total += 4;
+				break;
+			case JsonObject obj:
+				total += 2;
+				foreach (var pair in obj)
+				{
+					total += pair.Key.Length + 4;
+					Estimate(pair.Value, ref total);
+				}
+				break;
+			case JsonArray array:
+				total += 2;
+				foreach (var item in array)
+				{
+					total += 1;
+					Estimate(item, ref total);
+				}
+				break;
+			case JsonValue value:
+				if (value.GetValueKind() == JsonValueKind.String)
+				{
+					total += value.GetValue<string>().Length + 2L;
+				}
+				else
+				{
+					total += 24;
+				}
+				break;
+			default:
+				total += 64;
+				break;
+		}
 	}
 }
 

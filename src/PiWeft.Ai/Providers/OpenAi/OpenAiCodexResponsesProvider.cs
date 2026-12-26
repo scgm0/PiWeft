@@ -190,7 +190,7 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 			var node = JsonNode.Parse(bytes.Span);
 			if (node is not null && onPayload(node, model) is { } replaced)
 			{
-				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
+				bytes = JsonPayload.WriteNode(replaced, bytes.Length);
 			}
 		}
 
@@ -251,7 +251,7 @@ public sealed class OpenAiCodexResponsesProvider : IApiProvider
 
 			var payload = JsonNode.Parse(body.Span) as JsonObject ?? new JsonObject();
 			payload["type"] = "response.create";
-			var frame = Encoding.UTF8.GetBytes(payload.ToJsonString(PiJson.NodeOptions));
+			var frame = JsonPayload.WriteNode(payload, body.Length + 64);
 			await socket.SendAsync(frame, WebSocketMessageType.Text, endOfMessage: true, connectTimeout.Token).ConfigureAwait(false);
 
 			var state = new OpenAiResponsesStreamState(model, stream, startedAt, ApiId, configurationUpdateEffort);

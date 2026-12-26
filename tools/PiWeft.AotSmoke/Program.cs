@@ -26,8 +26,8 @@ using ZLogger;
 var registry = ModelRegistry.LoadDefault();
 Console.WriteLine($"catalog: {registry.Count} models across {registry.Providers.Count} providers");
 
-var model = registry.Resolve("anthropic", "claude-sonnet-4-5")
-	?? throw new InvalidOperationException("claude-sonnet-4-5 is missing from the catalog");
+var model = registry.Resolve("anthropic", "claude-sonnet-5-6")
+	?? throw new InvalidOperationException("claude-sonnet-5-6 is missing from the catalog");
 Console.WriteLine($"model: {model.Id} ctx={model.ContextWindow} max={model.MaxTokens}");
 
 var roundTrip = PiWeft.Ai.Json.PiJson.DeserializeMessage(PiWeft.Ai.Json.PiJson.SerializeMessage(new AssistantMessage
@@ -66,7 +66,7 @@ Console.WriteLine("js script function: 42");
 
 const string streamBody = """
 	event: message_start
-	data: {"type":"message_start","message":{"id":"msg_aot","model":"claude-sonnet-4-5","usage":{"input_tokens":5}}}
+	data: {"type":"message_start","message":{"id":"msg_aot","model":"claude-sonnet-5-6","usage":{"input_tokens":5}}}
 
 	event: content_block_start
 	data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
@@ -861,7 +861,7 @@ static async Task VerifyHostLogsAsync()
 		Environment.SetEnvironmentVariable("PI_LOG_LEVEL", "Information");
 		using (AppLog.Start("aot-smoke"))
 		{
-			var args = CliArguments.Parse(["--mode", "rpc", "--model", "anthropic/claude-sonnet-4-5", "--no-tools", "--no-session", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates"]).Arguments!;
+			var args = CliArguments.Parse(["--mode", "rpc", "--model", "anthropic/claude-sonnet-5-6", "--no-tools", "--no-session", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates"]).Arguments!;
 			var (environment, error) = CliEnvironment.Create(args, directory);
 			var runner = new CliRunner(environment ?? throw new InvalidOperationException(error), new StringWriter(), new StringWriter());
 			if (await runner.RunAsync(args, directory, new StringReader("{\"type\":\"exit\"}"), CancellationToken.None) != 0)

@@ -27,19 +27,35 @@ public static class RadiusOAuth
 	public static bool IsCurrentGateway(OAuthCredential credential) =>
 		credential.Gateway is not { Length: > 0 } issuer || string.Equals(issuer, GatewayOrigin, StringComparison.Ordinal);
 
+	public static void AssertCurrentGateway(OAuthCredential credential)
+	{
+		if (!IsCurrentGateway(credential))
+		{
+			throw new CodexAuthException(
+				$"This Radius sign-in is from {credential.Gateway}, not {GatewayOrigin}. Sign in to Radius again.");
+		}
+	}
+
 	public static async Task<OAuthCredential> LoginAsync(
 		TextWriter output,
 		string? agentDir = null,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		string? product = null)
 	{
 		using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+		var form = new Dictionary<string, string>
+		{
+			["client_id"] = ClientId,
+			["scope"] = Scope,
+		};
+		if (!string.IsNullOrWhiteSpace(product))
+		{
+			form["product"] = product;
+		}
+
 		using var start = await http.PostAsync(
 			$"{Gateway}/v1/oauth/device",
-			new FormUrlEncodedContent(new Dictionary<string, string>
-			{
-				["client_id"] = ClientId,
-				["scope"] = Scope,
-			}),
+			new FormUrlEncodedContent(form),
 			cancellationToken).ConfigureAwait(false);
 		var startBody = await start.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 		if (!start.IsSuccessStatusCode)
@@ -168,6 +184,8 @@ public static class RadiusOAuth
 			Access = access,
 			Refresh = refresh,
 			Expires = DateTimeOffset.UtcNow.AddSeconds(expiresIn).AddMinutes(-1).ToUnixTimeSeconds(),
+			// 凭据签发即记账：后面 /v1/config 失败也不能丢掉网关归属。
+			Gateway = GatewayOrigin,
 		};
 	}
 
@@ -192,7 +210,6 @@ public static class RadiusOAuth
 			return credential with
 			{
 				BaseUrl = baseUrl is { Length: > 0 } ? baseUrl : credential.BaseUrl,
-				Gateway = GatewayOrigin,
 			};
 		}
 		catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException)

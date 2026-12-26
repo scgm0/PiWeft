@@ -250,6 +250,40 @@ public class JsonEscapingTests
 		Assert.DoesNotContain("\\u6211", messageJson);
 	}
 
+	[Fact]
+	public void SerializeMessageNodeAndDeserializeBlocksMatchStringForms()
+	{
+		var message = new AssistantMessage
+		{
+			Api = "openai-responses",
+			Provider = "openai",
+			Model = "gpt-6.2-sol",
+			StopReason = StopReason.ToolUse,
+			Timestamp = 1_700_000_000_000,
+			Content =
+			[
+				new TextContent { Text = "中文 😀 \"quoted\"" },
+				new ThinkingContent { Thinking = "reasoning", ThinkingSignature = "sig" },
+				new ToolCall
+				{
+					Id = "call_1",
+					Name = "bash",
+					Arguments = new JsonObject { ["command"] = "echo \"你好\" 😀" },
+				},
+			],
+		};
+
+		var expected = PiJson.SerializeMessage(message);
+		var node = PiJson.SerializeMessageNode(message);
+		Assert.NotNull(node);
+		Assert.Equal(JsonNode.Parse(expected)!.ToJsonString(), node!.ToJsonString());
+
+		var blocksJson = PiJson.SerializeBlocks(message.Content)!.ToJsonString();
+		var fromNode = PiJson.DeserializeBlocks(JsonNode.Parse(blocksJson));
+		Assert.NotNull(fromNode);
+		Assert.Equal(blocksJson, PiJson.SerializeBlocks(fromNode)!.ToJsonString());
+	}
+
 	private static string SerializeThroughContext(string text)
 	{
 		var model = new Model { Id = text, Provider = "test", Name = text };

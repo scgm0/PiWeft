@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using Aprillz.MewUI.Resources;
@@ -62,7 +63,7 @@ internal static class PngCompat
 		idat = [];
 		var sawHeader = false;
 		var sawIdat = false;
-		using var compressed = new MemoryStream();
+		ArrayBufferWriter<byte>? compressed = null;
 		var offset = 8;
 		while (offset + 12 <= data.Length)
 		{
@@ -112,7 +113,7 @@ internal static class PngCompat
 				// 8 位 PNG 只校验结构，不复制压缩数据。
 				if (header.BitDepth == 16)
 				{
-					compressed.Write(chunk);
+					(compressed ??= new ArrayBufferWriter<byte>()).Write(chunk);
 				}
 			}
 			else if (type.SequenceEqual("IEND"u8))
@@ -122,7 +123,7 @@ internal static class PngCompat
 					return false;
 				}
 
-				idat = compressed.ToArray();
+				idat = compressed?.WrittenSpan.ToArray() ?? [];
 				return true;
 			}
 		}
@@ -154,13 +155,8 @@ internal static class PngCompat
 		}
 
 		var raw = new byte[expected];
-		try
-		{
-			using var source = new MemoryStream(idat, writable: false);
-			using var zlib = new ZLibStream(source, CompressionMode.Decompress);
-			zlib.ReadExactly(raw);
-		}
-		catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+		using var decoder = new ZLibDecoder();
+		if (decoder.Decompress(idat, raw, out _, out var written) != OperationStatus.Done || written != raw.Length)
 		{
 			return false;
 		}

@@ -77,14 +77,15 @@ public sealed class MarkdownLinkInteractionTests
 		using var focus = new TextFocusScrollGuard(new ScrollViewer());
 		var view = new AssistantMessageView(new ChatEntry
 		{
-			Role = ChatRole.Assistant, Text = "[file](src/file.cs:12) [web](https://example.com)",
+			Role = ChatRole.Assistant,
+			Text = "[file](src/file.cs:12) [uri](file:///tmp/file.cs#L3) [web](https://example.com)",
 		}, _ => { }, focus, openLink: opened.Add);
 		var markdown = VisualTree.Find<MarkdownView>(view.View).Single();
-		foreach (var url in new[] { "src/file.cs:12", "https://example.com" })
+		foreach (var url in new[] { "src/file.cs:12", "file:///tmp/file.cs#L3", "https://example.com" })
 		{
 			markdown.RaiseLinkForTest(url);
 		}
-		Assert.Equal(new[] { "src/file.cs:12", "https://example.com" }, opened);
+		Assert.Equal(new[] { "src/file.cs:12", "file:///tmp/file.cs#L3", "https://example.com" }, opened);
 		UiLifetime.Release(view.View);
 	}
 }

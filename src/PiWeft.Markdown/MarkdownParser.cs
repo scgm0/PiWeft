@@ -817,18 +817,27 @@ public static class MarkdownParser
 			Alert = block.Alert,
 		};
 
-	/// Scheme gate for <see cref="MarkdownOptions.LinkSchemes"/>: absolute URLs with a scheme
-	/// outside the allowlist render as plain text (links and images alike); anchors, relative
-	/// URLs and unset options always pass. The host still decides what to open on activation.
-	private static bool IsLinkAllowed(MarkdownOptions options, string? url)
+	/// Absolute URLs with a scheme outside the allowlist render as plain text; anchors, relative
+	/// URLs and unset schemes always pass. Links use <see cref="MarkdownOptions.LinkSchemes"/>,
+	/// images use <see cref="MarkdownOptions.ImageSchemes"/> or fall back to the link gate.
+	/// 图片带下限时，无 scheme 的根路径（/x、\\server\x）也拒绝：Uri 会把它们解析成本地文件。
+	private static bool IsSchemeAllowed(IReadOnlySet<string>? schemes, string? url, bool rejectFilesystemPath = false)
 	{
-		if (options.LinkSchemes is not { } schemes || string.IsNullOrEmpty(url) || url.StartsWith('#'))
+		if (schemes is null || string.IsNullOrEmpty(url) || url.StartsWith('#'))
 		{
 			return true;
 		}
 		int colon = url.IndexOf(':');
 		if (colon <= 0)
 		{
+			if (rejectFilesystemPath)
+			{
+				var path = url.AsSpan().TrimStart();
+				if (path.Length > 0 && (path[0] == '/' || path[0] == '\\'))
+				{
+					return false;
+				}
+			}
 			return true;
 		}
 		int slash = url.IndexOf('/');
@@ -924,7 +933,7 @@ public static class MarkdownParser
 					{
 						url = "mailto:" + url;
 					}
-					AddRun(url, IsLinkAllowed(options, url) ? state with { Url = url } : state, autolink, runs);
+					AddRun(url, IsSchemeAllowed(options.LinkSchemes, url) ? state with { Url = url } : state, autolink, runs);
 					break;
 				}
 
@@ -1034,7 +1043,8 @@ public static class MarkdownParser
 	{
 		string? url = link.Url?.ToString();
 		string? title = link.Title?.ToString();
-		if (!IsLinkAllowed(options, url))
+		var schemes = link.IsImage ? options.ImageSchemes ?? options.LinkSchemes : options.LinkSchemes;
+		if (!IsSchemeAllowed(schemes, url, link.IsImage))
 		{
 			url = null;
 			title = null;

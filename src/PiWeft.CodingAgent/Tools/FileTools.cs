@@ -46,9 +46,15 @@ public static class FileTools
 		var path = RequiredString(invocation, "path");
 		var offset = OptionalInt(invocation, "offset");
 		var limit = OptionalInt(invocation, "limit");
-		var absolutePath = ToolPaths.ResolveReadPath(path, cwd);
+		var lookup = ToolPaths.ProbeExisting(path, cwd);
+		if (lookup.Status == ToolPaths.PathLookupStatus.Failed)
+		{
+			return AgentToolResult.Error(ToolPaths.DescribeLookupFailure(lookup));
+		}
+		var absolutePath = lookup.Candidate.AbsolutePath;
+		var shownPath = lookup.Candidate.Spelling;
 
-		if (!File.Exists(absolutePath))
+		if (lookup.Status != ToolPaths.PathLookupStatus.Found || !File.Exists(absolutePath))
 		{
 			// 模型给错路径是常见情况：返回错误结果而不是抛异常，否则调试器会在
 			// 第一次异常处中断，模型也拿不到可继续的错误信息。
@@ -67,10 +73,11 @@ public static class FileTools
 				mimeType,
 				ImageResizeOptions.FromInputLimits(currentModel?.InputLimits),
 				autoResize?.Invoke() ?? true);
-			var note = $"Read image file [{mimeType}]";
+			// 结果里写明文件：连续读了几张截图后模型才知道哪张来自哪个文件。
+			var note = $"Read image file {shownPath} [{mimeType}]";
 			if (processed.Ok)
 			{
-				note = $"Read image file [{processed.MimeType}]";
+				note = $"Read image file {shownPath} [{processed.MimeType}]";
 				foreach (var hint in processed.Hints)
 				{
 					note += "\n" + hint;
@@ -500,14 +507,21 @@ public static class FileTools
 	private static AgentToolResult EditFile(string cwd, AgentToolInvocation invocation, FileReadState? readState)
 	{
 		var path = RequiredString(invocation, "path");
-		var absolutePath = ToolPaths.ResolveToCwd(path, cwd);
+		var lookup = ToolPaths.ProbeExisting(path, cwd);
+		if (lookup.Status == ToolPaths.PathLookupStatus.Failed)
+		{
+			throw new InvalidOperationException(
+				$"Could not edit file: {lookup.Candidate.Spelling}. {lookup.Error!.Message}.", lookup.Error);
+		}
+		var absolutePath = lookup.Candidate.AbsolutePath;
+		var shownPath = lookup.Candidate.Spelling;
 		// 顶层 agent loop 会执行 PrepareArguments；直接调用工具（测试、codemode 之外的宿主）
 		// 时也要接受 pi 的三种旧式参数，否则一个 JSON 字符串 edits 就会直接失败。
 		var arguments = PrepareEditArguments(invocation.Arguments);
 
 		return FileMutationQueue.Mutate(
 			absolutePath,
-			() => ApplyEdits(path, absolutePath, arguments, invocation.CancellationToken, readState));
+			() => ApplyEdits(shownPath, absolutePath, arguments, invocation.CancellationToken, readState));
 	}
 
 	private static AgentToolResult ApplyEdits(

@@ -29,6 +29,21 @@ public sealed class RadiusOAuthTests
 	}
 
 	[Fact]
+	public void ForeignCredentialGuardNamesBothGateways()
+	{
+		var error = Assert.Throws<CodexAuthException>(() => RadiusOAuth.AssertCurrentGateway(new OAuthCredential
+		{
+			Access = "a",
+			Refresh = "r",
+			Gateway = "https://other.example",
+		}));
+
+		Assert.Contains("https://other.example", error.Message);
+		Assert.Contains(RadiusOAuth.GatewayOrigin, error.Message);
+		Assert.Contains("Sign in to Radius again", error.Message);
+	}
+
+	[Fact]
 	public async Task RefreshDoesNotSendAnotherGatewaysToken()
 	{
 		var refreshed = await RadiusOAuth.RefreshAsync(new OAuthCredential

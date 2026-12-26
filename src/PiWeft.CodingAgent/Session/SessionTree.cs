@@ -25,11 +25,21 @@ public sealed partial class SessionManager
 
 	public bool Contains(string id) => _byId.ContainsKey(id);
 
-	public IReadOnlyList<SessionEntry>? EntriesSince(string sinceId)
-	{
-		var entries = Entries;
-		var index = -1;
+	public IReadOnlyList<SessionEntry>? EntriesSince(string sinceId) =>
+		EntriesSinceWithLeaf(sinceId).Entries;
 
+	/// <summary>找到 since 之后的条目，并与当前叶子取自同一修订。</summary>
+	public (IReadOnlyList<SessionEntry>? Entries, string? LeafId) EntriesSinceWithLeaf(string sinceId)
+	{
+		IReadOnlyList<SessionEntry> entries;
+		string? leafId;
+		using (var scope = _stateGate.EnterScope())
+		{
+			entries = EntrySnapshotLocked();
+			leafId = _leafId;
+		}
+
+		var index = -1;
 		for (var i = 0; i < entries.Count; i++)
 		{
 			if (entries[i].Id == sinceId)
@@ -39,19 +49,29 @@ public sealed partial class SessionManager
 			}
 		}
 
-		if (index < 0)
-		{
-			return null;
-		}
-
-		return [.. entries.Skip(index + 1)];
+		return index < 0 ? (null, leafId) : ([.. entries.Skip(index + 1)], leafId);
 	}
 
-	/// 会话以条目树的形式呈现。结果是数组，因为一个会话可能有多个根：
-	/// 父条目缺失（文件损坏或被裁剪）的条目会各自成为一棵树的根。
-	public IReadOnlyList<SessionTreeNode> BuildTree()
+	/// <summary>会话以条目树的形式呈现。结果是数组，因为一个会话可能有多个根：
+	/// 父条目缺失（文件损坏或被裁剪）的条目会各自成为一棵树的根。</summary>
+	public IReadOnlyList<SessionTreeNode> BuildTree() => CaptureTree().Tree;
+
+	/// <summary>同一把锁内生成树与当前叶子，避免树和 leafId 落在不同修订。</summary>
+	public (IReadOnlyList<SessionTreeNode> Tree, string? LeafId) CaptureTree()
 	{
-		var entries = Entries;
+		using var scope = _stateGate.EnterScope();
+		return (BuildTree(EntrySnapshotLocked()), _leafId);
+	}
+
+	/// <summary>同一把锁内捕获条目快照与当前叶子。</summary>
+	public (IReadOnlyList<SessionEntry> Entries, string? LeafId) CaptureEntriesWithLeaf()
+	{
+		using var scope = _stateGate.EnterScope();
+		return (EntrySnapshotLocked(), _leafId);
+	}
+
+	private IReadOnlyList<SessionTreeNode> BuildTree(IReadOnlyList<SessionEntry> entries)
+	{
 		var childrenByParent = new Dictionary<string, List<SessionEntry>>(StringComparer.Ordinal);
 		var roots = new List<SessionEntry>();
 		var labelTimestamps = new Dictionary<string, string>(StringComparer.Ordinal);

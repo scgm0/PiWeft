@@ -8,6 +8,25 @@ namespace PiWeft.Ai.Providers.Bedrock;
 
 internal static class BedrockWire
 {
+	public static bool HasPreferredStrictTools(Model model, IReadOnlyList<Tool> tools, bool disablePreferredStrictTools)
+	{
+		if (disablePreferredStrictTools || !ModelCompat.FlagOr(model, "supportsStrictMode", false))
+		{
+			return false;
+		}
+
+		foreach (var tool in tools)
+		{
+			if (ConstrainedSampling.PrefersStrictJsonSchema(tool) &&
+				ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode: true) == true)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	public static void WriteRequest(
 		Utf8JsonWriter writer,
 		Model model,
@@ -15,7 +34,8 @@ internal static class BedrockWire
 		IReadOnlyList<Tool> tools,
 		StreamOptions options,
 		int? thinkingBudget,
-		int? maxTokens)
+		int? maxTokens,
+		bool disablePreferredStrictTools = false)
 	{
 		writer.WriteStartObject();
 
@@ -44,7 +64,9 @@ internal static class BedrockWire
 			writer.WriteStartArray();
 			foreach (var tool in tools)
 			{
-				var strict = ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode);
+				var strict = disablePreferredStrictTools && ConstrainedSampling.PrefersStrictJsonSchema(tool)
+					? null
+					: ConstrainedSampling.ResolveStrictJsonSchema(tool, supportsStrictMode);
 				writer.WriteStartObject();
 				writer.WritePropertyName("toolSpec");
 				writer.WriteStartObject();

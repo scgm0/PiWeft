@@ -78,6 +78,34 @@ public sealed class PngCompatTests
 	}
 
 	[Fact]
+	public void AverageFilterSixteenBitRowsAreReconstructed()
+	{
+		ushort[] samples = [0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000];
+		var png = Png16(3, 2, colorType: 0, channels: 1, samples, filters: [3, 0]);
+
+		Assert.True(PngCompat.TryPrepare(png, out var prepared));
+		Assert.True(ImageDecoders.TryDecode(prepared, out var decoded));
+		for (var i = 0; i < samples.Length; i++)
+		{
+			Assert.Equal((byte)(samples[i] >> 8), decoded.Data[i * 4]);
+		}
+	}
+
+	[Fact]
+	public void CorruptIdatOrInvalidFilterInSixteenBitPngIsRejected()
+	{
+		var png = Png16(2, 1, colorType: 0, channels: 1, [0x1200, 0x3400]);
+		// IHDR 25 字节 + IDAT 头 8 字节：压缩数据从偏移 41 开始，破坏首字节让 ZLibDecoder 报 InvalidData。
+		var corrupt = (byte[])png.Clone();
+		corrupt[41] = 0xFF;
+		corrupt[42] = 0xFF;
+		Assert.False(PngCompat.TryPrepare(corrupt, out _));
+
+		var badFilter = Png16(2, 1, colorType: 0, channels: 1, [0x1200, 0x3400], filters: [5]);
+		Assert.False(PngCompat.TryPrepare(badFilter, out _));
+	}
+
+	[Fact]
 	public void SupportedPngIsPassedThrough()
 	{
 		var png = PngCodec.Encode(PixelImage.Create(2, 2));

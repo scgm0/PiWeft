@@ -15,6 +15,12 @@ public sealed record OAuthCredential
 	public IReadOnlyList<string>? Scopes { get; init; }
 	public string? AccountId { get; init; }
 
+	/// 账号目录筛选出的聊天/图像模型 ID；缺失表示不按账号目录过滤（旧凭据或 API Key）。
+	public IReadOnlyList<string>? AvailableModelIds { get; init; }
+
+	/// 账号目录筛选出的分类器模型 ID；缺失表示不过滤。
+	public IReadOnlyList<string>? AvailableClassifierModelIds { get; init; }
+
 	public string? BaseUrl { get; init; }
 
 	public string? EnterpriseUrl { get; init; }
@@ -31,7 +37,13 @@ public static class OAuthStore
 		System.IO.Path.Combine(agentDir ?? AgentPaths.AgentDirectory(), "auth.json");
 
 	public static OAuthCredential? Read(string provider, string? agentDir = null) =>
-		ReadCredential(ReadRoot(agentDir)?[provider]);
+		ReadCredential(AuthStore.ReadRoot(agentDir)?[provider]);
+
+	/// <summary>是否存在该 provider 的 OAuth 凭据，只读共享缓存且不构造凭据对象。</summary>
+	public static bool HasCredential(string provider, string? agentDir = null) =>
+		AuthStore.ReadRoot(agentDir)?[provider] is JsonObject entry &&
+		Text(entry, "type") == "oauth" &&
+		Text(entry, "access") is { Length: > 0 };
 
 	public static async Task<OAuthCredential?> ReadAsync(
 		string provider,
@@ -44,7 +56,7 @@ public static class OAuthStore
 	public static IReadOnlyDictionary<string, OAuthCredential> ReadAll(string? agentDir = null)
 	{
 		var result = new Dictionary<string, OAuthCredential>(StringComparer.Ordinal);
-		if (ReadRoot(agentDir) is not { } root) return result;
+		if (AuthStore.ReadRoot(agentDir) is not { } root) return result;
 		foreach (var (provider, node) in root)
 		{
 			if (ReadCredential(node) is { } credential) result[provider] = credential;
@@ -75,10 +87,25 @@ public static class OAuthStore
 			ClientId = Text(entry, "clientId"),
 			Scopes = scopes,
 			AccountId = Text(entry, "accountId"),
+			AvailableModelIds = IdArray(entry["availableModelIds"]),
+			AvailableClassifierModelIds = IdArray(entry["availableClassifierModelIds"]),
 			BaseUrl = Text(entry, "baseUrl"),
 			EnterpriseUrl = Text(entry, "enterpriseUrl"),
 			Gateway = Text(entry, "gateway"),
 		};
+	}
+
+	// 数组里有非字符串时整项视为缺失，与 pi 一样回退到不过滤，而不是误挡掉所有模型。
+	private static List<string>? IdArray(JsonNode? node)
+	{
+		if (node is not JsonArray array) return null;
+		var result = new List<string>(array.Count);
+		foreach (var item in array)
+		{
+			if (item is not JsonValue value || value.GetValueKind() != System.Text.Json.JsonValueKind.String) return null;
+			result.Add(value.GetValue<string>());
+		}
+		return result;
 	}
 
 	private static string? Text(JsonObject entry, string key) =>
@@ -115,6 +142,8 @@ public static class OAuthStore
 				["clientId"] = credential.ClientId,
 				["scopes"] = scopes,
 				["accountId"] = credential.AccountId,
+				["availableModelIds"] = IdArrayNode(credential.AvailableModelIds),
+				["availableClassifierModelIds"] = IdArrayNode(credential.AvailableClassifierModelIds),
 				["baseUrl"] = credential.BaseUrl,
 				["enterpriseUrl"] = credential.EnterpriseUrl,
 				["gateway"] = credential.Gateway,
@@ -122,6 +151,9 @@ public static class OAuthStore
 			Write(root, agentDir);
 		}
 	}
+
+	private static JsonArray? IdArrayNode(IReadOnlyList<string>? ids) =>
+		ids is null ? null : new JsonArray([.. ids.Select(static id => (JsonNode?)JsonValue.Create(id))]);
 
 	public static bool RemoveProvider(string provider, string? agentDir = null)
 	{

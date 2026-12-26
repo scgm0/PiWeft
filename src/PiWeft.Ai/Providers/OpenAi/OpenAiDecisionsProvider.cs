@@ -79,7 +79,7 @@ public sealed class OpenAiDecisionsProvider : IClassifierApiProvider
 				: ProviderEnvironment.ExpandBaseUrl(model.Provider, model.BaseUrl).TrimEnd('/');
 			using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/decisions")
 			{
-				Content = new StringContent(body.ToJsonString(PiJson.NodeOptions), Encoding.UTF8, "application/json"),
+				Content = JsonPayload.NodeContent(body),
 			};
 			request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 			request.Headers.TryAddWithoutValidation("accept", "application/json");

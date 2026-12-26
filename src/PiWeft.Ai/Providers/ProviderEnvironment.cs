@@ -124,7 +124,7 @@ internal static class ProviderHttp
 
 	public static ProviderResponse FromResponse(HttpResponseMessage response)
 	{
-		var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		Dictionary<string, string> headers = [with(16, StringComparer.OrdinalIgnoreCase)];
 		foreach (var (name, values) in response.Headers)
 		{
 			headers[name] = string.Join(", ", values);
@@ -472,6 +472,11 @@ public static partial class ProviderEnvironment
 		var oauth = Auth.OAuthStore.ReadCredential(root?[provider]);
 		if (oauth is { Access.Length: > 0 })
 		{
+			if (string.Equals(provider, Auth.RadiusOAuth.ProviderKey, StringComparison.Ordinal))
+			{
+				Auth.RadiusOAuth.AssertCurrentGateway(oauth);
+			}
+
 			if (oauth.ExpiresAt <= DateTimeOffset.UtcNow && oauth.Refresh.Length > 0)
 			{
 				var refreshed = await RefreshOAuthAsync(provider, oauth, agentDir, cancellationToken).ConfigureAwait(false);

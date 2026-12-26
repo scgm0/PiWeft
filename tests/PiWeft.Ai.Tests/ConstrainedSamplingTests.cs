@@ -263,6 +263,8 @@ public class ConstrainedSamplingTests
 		Assert.True(ConstrainedSampling.IsStrictToolLimitError(
 			"Schemas contains too many parameters with union types (17)"));
 		Assert.True(ConstrainedSampling.IsStrictToolLimitError("The compiled grammar is too large"));
+		Assert.True(ConstrainedSampling.IsStrictToolLimitError(
+			"tools.create_ticket.input_schema: property 'x-order' at '#/properties/title' is not supported, because it is not a JSON Schema keyword. Remove it."));
 		Assert.False(ConstrainedSampling.IsStrictToolLimitError("invalid request: bad model"));
 		Assert.False(ConstrainedSampling.IsStrictToolLimitError(null));
 	}

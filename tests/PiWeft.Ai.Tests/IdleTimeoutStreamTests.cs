@@ -113,8 +113,8 @@ public class IdleTimeoutStreamTests
 	{
 		using var request = new CancellationTokenSource();
 		await using var stream = new IdleTimeoutStream(
-			new TrickleStream(bytes: 8, interval: TimeSpan.FromMilliseconds(80)),
-			TimeSpan.FromMilliseconds(300),
+			new TrickleStream(bytes: 12, interval: TimeSpan.FromMilliseconds(80)),
+			TimeSpan.FromMilliseconds(700),
 			request.Token);
 
 		var buffer = new byte[16];
@@ -130,7 +130,7 @@ public class IdleTimeoutStreamTests
 			total += read;
 		}
 
-		Assert.Equal(8, total);
+		Assert.Equal(12, total);
 	}
 
 	[Fact]

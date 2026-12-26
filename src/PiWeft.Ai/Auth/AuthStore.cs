@@ -671,7 +671,7 @@ public static partial class AuthStore
 	}
 
 	/// 缓存里的 JsonObject 只供只读使用（调用方都只读）；要改写走 ReadRootForWrite。
-	private static JsonObject? ReadRoot(string? agentDir)
+	internal static JsonObject? ReadRoot(string? agentDir)
 	{
 		try
 		{

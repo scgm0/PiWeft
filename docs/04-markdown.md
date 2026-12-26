@@ -46,7 +46,7 @@
 
 Markdig 1.x 不识别 `> [!NOTE]`：解析 QuoteBlock 时识别 `NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`，打上 `Alert` 并从首段剥掉标记（独占一行时移除首段）。视图渲染彩色左缘 + 同色淡底 + 加粗标签；标签是装饰，不进文本单元。颜色/文案经 `MarkdownTheme.AlertColorSelector` / `AlertLabel` 注入，缺省回退 Accent 与英文标签。
 
-`YamlFrontMatterBlock`（继承 CodeBlock）在启用 YAML 时整块跳过；Markdig 1.8 的 `TomlFrontMatterBlock` 继承它，启用 TOML 时同样跳过；`EmojiInline`（继承 CodeInline）取 `ToString()` 字符。`MarkdownOptions.LinkSchemes` 把协议白名单下沉到控件库：白名单外绝对协议渲染为纯文本，图片不进入 resolver；锚点与相对 URL 恒通过。
+`YamlFrontMatterBlock`（继承 CodeBlock）在启用 YAML 时整块跳过；Markdig 1.8 的 `TomlFrontMatterBlock` 继承它，启用 TOML 时同样跳过；`EmojiInline`（继承 CodeInline）取 `ToString()` 字符。`MarkdownOptions.LinkSchemes` 与 `ImageSchemes` 把协议白名单下沉到控件库：白名单外绝对链接渲染为纯文本，锚点与相对 URL 恒通过；图片用 `ImageSchemes`（null 时沿用 `LinkSchemes`），协议不在白名单时不进入 resolver。桌面链接放行 `file` 并交给 `MessageLinkTarget` / `Shell` 校验本地路径与行号；图片仍只放行 `http`/`https`。
 
 ## 高度缓存与分块布局
 
@@ -113,7 +113,8 @@ var view = new MarkdownView
     Options = new MarkdownOptions
     {
         ConfigurePipeline = builder => builder.UseMathematics(),
-        LinkSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https" },
+        LinkSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https", "file" },
+        ImageSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https" },
     },
     MarkdownTheme = new MarkdownTheme
     {

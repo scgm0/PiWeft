@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.ServerSentEvents;
@@ -29,8 +28,6 @@ public sealed class AnthropicProvider : IApiProvider
 	public const string DefaultBaseUrl = "https://api.anthropic.com";
 
 	private static readonly byte[] DoneMarker = "[DONE]"u8.ToArray();
-	private static readonly ConcurrentDictionary<string, byte> StrictToolLimitSessions = new(StringComparer.Ordinal);
-	private const int MaxStrictToolLimitSessions = 1024;
 
 	private readonly HttpClient _http;
 
@@ -70,8 +67,8 @@ public sealed class AnthropicProvider : IApiProvider
 
 			// Claude 对严格工具的额度/文法有上限（工具数、联合类型参数数），超了整个请求 400。
 			// 命中时把「希望严格」的降级成普通 schema 重发一次；声明了 require 的仍会报错。
-			var hasPreferredStrictTools = HasPreferredStrictTools(model, tools);
-			var disablePreferredStrictTools = StrictToolsDisabledForSession(options);
+			var disablePreferredStrictTools = StrictToolRejections.HaveRejected(options.SessionId);
+			var diagnostics = new List<AssistantDiagnostic>();
 			// message thread：session id 存在且端点支持时，后续请求只发新增消息。
 			var threadSessionId = ThreadSessionId(model, options);
 			var nativeToolChanges = AnthropicWire.NativeToolChanges(model, messages);
@@ -81,6 +78,7 @@ public sealed class AnthropicProvider : IApiProvider
 				// 上一次尝试可能已经把响应头等到了（严限重试）：先收掉它的计时器。
 				headerTimeout?.Dispose();
 				headerTimeout = ProviderHttp.BeginHeaderTimeout(options);
+				var hasPreferredStrictTools = !disablePreferredStrictTools && HasPreferredStrictTools(model, tools);
 				var bytes = BuildPayload(model, messages, tools, options, thinking, maxTokens, disablePreferredStrictTools, isAnthropicOAuth, claudeCodeToolNames);
 				JsonObject? fullBody = null;
 				if (threadSessionId is { } session)
@@ -111,7 +109,7 @@ public sealed class AnthropicProvider : IApiProvider
 						.ReadBodyAsync(response, options, options.CancellationToken)
 						.ConfigureAwait(false);
 
-					await ParseAsync(bodyStream, model, options, stream, startedAt, tools, claudeCodeToolNames, options.CancellationToken)
+					await ParseAsync(bodyStream, model, options, stream, startedAt, tools, claudeCodeToolNames, hasPreferredStrictTools, diagnostics, options.CancellationToken)
 						.ConfigureAwait(false);
 					if (threadSessionId is { } recordSession && fullBody is not null)
 					{
@@ -123,10 +121,15 @@ public sealed class AnthropicProvider : IApiProvider
 
 				var bodyText = await ProviderHttp.ReadBodyTextAsync(response, options, options.CancellationToken).ConfigureAwait(false);
 				if (!disablePreferredStrictTools && hasPreferredStrictTools &&
-					(int)response.StatusCode == 400 && ConstrainedSampling.IsStrictToolLimitError(bodyText))
+					(int)response.StatusCode == 400 && IsInvalidRequestError(bodyText) &&
+					StrictToolRejections.Reason(bodyText) is { } rejectionReason)
 				{
 					disablePreferredStrictTools = true;
-					RememberStrictToolLimit(options);
+					StrictToolRejections.Mark(options.SessionId);
+					diagnostics.Add(StrictToolRejections.Diagnostic(
+						"anthropic_strict_tools_fallback",
+						rejectionReason,
+						AnthropicErrorMessage(bodyText)));
 					continue;
 				}
 
@@ -222,7 +225,7 @@ public sealed class AnthropicProvider : IApiProvider
 			var node = JsonNode.Parse(bytes.Span);
 			if (node is not null && onPayload(node, model) is { } replaced)
 			{
-				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
+				bytes = JsonPayload.WriteNode(replaced, bytes.Length);
 			}
 		}
 
@@ -392,9 +395,15 @@ public sealed class AnthropicProvider : IApiProvider
 		long startedAt,
 		IReadOnlyList<Tool> tools,
 		bool claudeCodeToolNames,
+		bool hasPreferredStrictTools,
+		IReadOnlyList<AssistantDiagnostic> diagnostics,
 		CancellationToken cancellationToken)
 	{
 		var state = new AnthropicStreamState(model, stream, startedAt, tools, claudeCodeToolNames);
+		foreach (var diagnostic in diagnostics)
+		{
+			state.AddDiagnostic(diagnostic);
+		}
 		var sse = new SseJsonReader();
 		var parser = SseParser.Create<bool>(new TrailingNewlineStream(body), (eventType, span) =>
 		{
@@ -415,6 +424,15 @@ public sealed class AnthropicProvider : IApiProvider
 			{
 				break; // data: [DONE]
 			}
+		}
+
+		if (hasPreferredStrictTools && state.RawStopReason == "schema_enforcement_failed")
+		{
+			// 下一次请求起把「希望严格」的工具直接发成普通 schema，免得再撞同一错误。
+			StrictToolRejections.Mark(options.SessionId);
+			state.AddDiagnostic(StrictToolRejections.Diagnostic(
+				"anthropic_strict_tools_fallback",
+				"schema_enforcement_failed"));
 		}
 
 		state.FinishStream();
@@ -503,26 +521,36 @@ public sealed class AnthropicProvider : IApiProvider
 		return maxTokens;
 	}
 
-	private static bool StrictToolsDisabledForSession(StreamOptions options) =>
-		options.SessionId is { Length: > 0 } sessionId && StrictToolLimitSessions.ContainsKey(sessionId);
-
-	/// 严格工具被 Claude 拒绝后，本会话后续请求直接发普通 schema，避免每轮都撞一次 400。
-	private static void RememberStrictToolLimit(StreamOptions options)
+	private static bool IsInvalidRequestError(string body)
 	{
-		if (options.SessionId is not { Length: > 0 } sessionId)
+		try
 		{
-			return;
+			return JsonNode.Parse(body)?["error"]?["type"] is JsonValue type &&
+				type.TryGetValue<string>(out var value) &&
+				string.Equals(value, "invalid_request_error", StringComparison.Ordinal);
 		}
-
-		if (StrictToolLimitSessions.Count >= MaxStrictToolLimitSessions)
+		catch (JsonException)
 		{
-			StrictToolLimitSessions.Clear();
+			return false;
 		}
-
-		StrictToolLimitSessions[sessionId] = 0;
 	}
 
-	internal static void ResetSessionStrictTools(string sessionId) => StrictToolLimitSessions.TryRemove(sessionId, out _);
+	private static string? AnthropicErrorMessage(string body)
+	{
+		try
+		{
+			return JsonNode.Parse(body)?["error"]?["message"] is JsonValue message &&
+				message.TryGetValue<string>(out var value)
+				? value
+				: null;
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	internal static void ResetSessionStrictTools(string sessionId) => StrictToolRejections.Reset(sessionId);
 
 	private static Task<string?> ResolveApiKeyAsync(Model model, StreamOptions options, CancellationToken cancellationToken) =>
 		ProviderEnvironment.ResolveApiKeyAsync(model.Provider, options, cancellationToken);

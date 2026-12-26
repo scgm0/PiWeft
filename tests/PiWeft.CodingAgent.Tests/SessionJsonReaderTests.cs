@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Session;
 using Xunit;
@@ -149,6 +150,16 @@ public sealed class SessionJsonReaderTests
 		Assert.True(text.IsTextDeferred);
 		Assert.Equal(body.Length, text.TextLength);
 		Assert.Equal(body, text.Text);
+	}
+
+	[Fact]
+	public void SerializeEntryNodeMatchesStringSerialization()
+	{
+		var line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"中文 😀 \"q\""}],"api":"openai-responses","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","timestamp":1}}""";
+		var entry = SessionLines.Entry(SessionJson.ParseLine(line));
+
+		var node = SessionJson.SerializeEntryNode(entry);
+		Assert.Equal(JsonNode.Parse(SessionJson.Serialize(entry))!.ToJsonString(), node.ToJsonString());
 	}
 
 	[Fact]

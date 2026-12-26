@@ -309,7 +309,7 @@ public class GoogleGenerativeAiProviderTests
 
 		var generationConfig = root.GetProperty("generationConfig");
 		Assert.Equal(4096, generationConfig.GetProperty("maxOutputTokens").GetInt32());
-		Assert.Equal(16384, generationConfig.GetProperty("thinkingConfig").GetProperty("thinkingBudget").GetInt32());
+		Assert.Equal(24576, generationConfig.GetProperty("thinkingConfig").GetProperty("thinkingBudget").GetInt32());
 		Assert.True(generationConfig.GetProperty("thinkingConfig").GetProperty("includeThoughts").GetBoolean());
 	}
 
@@ -447,19 +447,78 @@ public class GoogleGenerativeAiProviderTests
 	}
 
 	[Fact]
-	public void ThinkingBudgetFollowsLevelAndModelSupport()
+	public void ThinkingConfigFollowsLevelAndModelSupport()
 	{
 		var model = Model();
 
-		Assert.Equal(16384, GoogleGenerativeAiProvider.ResolveThinkingBudget(model, new StreamOptions { ThinkingLevel = ThinkingLevels.High }));
-		Assert.Equal(0, GoogleGenerativeAiProvider.ResolveThinkingBudget(model, new StreamOptions { ThinkingLevel = ThinkingLevels.Off }));
-		Assert.Null(GoogleGenerativeAiProvider.ResolveThinkingBudget(model with { Reasoning = false }, new StreamOptions()));
+		var high = GoogleGenerativeAiProvider.ResolveThinkingConfig(model, new StreamOptions { ThinkingLevel = ThinkingLevels.High });
+		Assert.NotNull(high);
+		Assert.Equal(24576, high.Value.Budget);
+		Assert.Null(high.Value.Level);
+		Assert.True(high.Value.IncludeThoughts);
+
+		var off = GoogleGenerativeAiProvider.ResolveThinkingConfig(model, new StreamOptions { ThinkingLevel = ThinkingLevels.Off });
+		Assert.NotNull(off);
+		Assert.Equal(0, off.Value.Budget);
+		Assert.False(off.Value.IncludeThoughts);
+
+		Assert.Null(GoogleGenerativeAiProvider.ResolveThinkingConfig(model with { Reasoning = false }, new StreamOptions()));
 
 		var mapped = model with
 		{
 			ThinkingLevelMap = new Dictionary<string, string?> { ["high"] = "24576" },
 		};
-		Assert.Equal(24576, GoogleGenerativeAiProvider.ResolveThinkingBudget(mapped, new StreamOptions { ThinkingLevel = ThinkingLevels.High }));
+		Assert.Equal(24576, GoogleGenerativeAiProvider.ResolveThinkingConfig(mapped, new StreamOptions { ThinkingLevel = ThinkingLevels.High })!.Value.Budget);
+	}
+
+	[Fact]
+	public void ThinkingLevelModelsUseCompatAndThinkingLevelMap()
+	{
+		// gemini-helium 的 ID 没有版本号，靠目录 compat 才知道用 thinkingLevel、工具调用 id 与严格模式。
+		var helium = Model("gemini-helium") with
+		{
+			Compat = new System.Text.Json.Nodes.JsonObject
+			{
+				["thinkingConfig"] = "level",
+				["requiresToolCallId"] = true,
+				["supportsStrictMode"] = true,
+			},
+			ThinkingLevelMap = new Dictionary<string, string?>
+			{
+				["minimal"] = "minimal",
+				["low"] = "low",
+				["medium"] = "medium",
+				["high"] = "high",
+				["xhigh"] = "xhigh",
+			},
+		};
+
+		var high = GoogleGenerativeAiProvider.ResolveThinkingConfig(helium, new StreamOptions { ThinkingLevel = ThinkingLevels.High });
+		Assert.NotNull(high);
+		Assert.Equal("high", high.Value.Level);
+		Assert.Null(high.Value.Budget);
+		Assert.True(high.Value.IncludeThoughts);
+		Assert.True(GoogleWire.RequiresToolCallId(helium));
+		Assert.True(GoogleWire.SupportsStrictToolSampling(helium));
+
+		// compat 优先于 ID 推断：老 ID 也能用 level，新的版本化 ID 也能用 budget。
+		var forcedLevel = Model("gemini-2.5-flash") with
+		{
+			Compat = new System.Text.Json.Nodes.JsonObject { ["thinkingConfig"] = "level" },
+		};
+		Assert.Equal("high", GoogleGenerativeAiProvider.ResolveThinkingConfig(forcedLevel, new StreamOptions { ThinkingLevel = ThinkingLevels.High })!.Value.Level);
+
+		var forcedBudget = Model("gemini-3.8-flash") with
+		{
+			Compat = new System.Text.Json.Nodes.JsonObject { ["thinkingConfig"] = "budget" },
+		};
+		var budgetConfig = GoogleGenerativeAiProvider.ResolveThinkingConfig(forcedBudget, new StreamOptions { ThinkingLevel = ThinkingLevels.High });
+		Assert.NotNull(budgetConfig);
+		Assert.Null(budgetConfig.Value.Level);
+		Assert.Equal(-1, budgetConfig.Value.Budget);
+
+		var disabled = Model("gemini-2.5-flash") with { Compat = new System.Text.Json.Nodes.JsonObject { ["requiresToolCallId"] = true } };
+		Assert.True(GoogleWire.RequiresToolCallId(disabled));
 	}
 
 	[Theory]
@@ -478,7 +537,7 @@ public class GoogleGenerativeAiProviderTests
 		// Claude 也用 id 配对工具调用；这里只关心 Gemini 的版本判定不因前缀失效。
 		if (id.Contains("gemini", StringComparison.Ordinal))
 		{
-			Assert.Equal(strict, GoogleWire.RequiresToolCallId(id));
+			Assert.Equal(strict, GoogleWire.RequiresToolCallId(model));
 		}
 	}
 

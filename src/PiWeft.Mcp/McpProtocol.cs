@@ -290,6 +290,18 @@ internal static class McpProtocol
 		}
 	}
 
+	public static JsonObject? Parse(ReadOnlySpan<byte> json)
+	{
+		try
+		{
+			return JsonNode.Parse(json) as JsonObject;
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
 	public static string? StringOf(JsonObject record, string name) =>
 		record[name]?.GetValueKind() == JsonValueKind.String ? record[name]!.GetValue<string>() : null;
 }

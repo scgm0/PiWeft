@@ -368,6 +368,7 @@ public static class AuthCommands
 			return 1;
 		}
 
+		ModelCatalogStore.CancelProviderRefresh(provider);
 		output.WriteLine($"Removed {provider} credentials from {OAuthStore.Path(agentDir)}");
 		return 0;
 	}

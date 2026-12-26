@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using PiWeft.Ai.Json;
@@ -31,7 +32,7 @@ public sealed class BedrockConverseProvider : IApiProvider
 	{
 		var startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 		// 超时只覆盖「等响应头」：正文长流（长时间思考、慢生成）不能被固定时限切断。
-		using var headerTimeout = ProviderHttp.BeginHeaderTimeout(options);
+		HeaderTimeoutScope? headerTimeout = null;
 		var cancellationToken = options.CancellationToken;
 
 		try
@@ -51,39 +52,67 @@ public sealed class BedrockConverseProvider : IApiProvider
 			var tools = Transcript.GetTools(messages);
 			var thinkingBudget = ResolveThinkingBudget(model, options);
 			var maxTokens = options.MaxTokens ?? (model.MaxTokens > 0 ? model.MaxTokens : null);
+			var disablePreferredStrictTools = StrictToolRejections.HaveRejected(options.SessionId);
+			var diagnostics = new List<AssistantDiagnostic>();
 
-			using var request = BuildRequest(
-				model,
-				messages,
-				tools,
-				options,
-				thinkingBudget,
-				maxTokens,
-				credentials);
-
-			using var response = await _http
-				.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token)
-				.ConfigureAwait(false);
-			headerTimeout.Stop();
-
-			options.OnResponse?.Invoke(ProviderHttp.FromResponse(response), model);
-
-			if (!response.IsSuccessStatusCode)
+			while (true)
 			{
-				var body = await ProviderHttp.ReadBodyTextAsync(response, options, options.CancellationToken).ConfigureAwait(false);
-				PushFailure(stream, model, startedAt, $"Bedrock request failed ({(int)response.StatusCode}): {Truncate(body, 2000)}");
+				headerTimeout?.Dispose();
+				headerTimeout = ProviderHttp.BeginHeaderTimeout(options);
+				var hasPreferredStrictTools = BedrockWire.HasPreferredStrictTools(model, tools, disablePreferredStrictTools);
+				using var request = BuildRequest(
+					model,
+					messages,
+					tools,
+					options,
+					thinkingBudget,
+					maxTokens,
+					credentials,
+					disablePreferredStrictTools);
+
+				using var response = await _http
+					.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token)
+					.ConfigureAwait(false);
+				headerTimeout.Stop();
+
+				options.OnResponse?.Invoke(ProviderHttp.FromResponse(response), model);
+
+				if (!response.IsSuccessStatusCode)
+				{
+					var body = await ProviderHttp.ReadBodyTextAsync(response, options, options.CancellationToken).ConfigureAwait(false);
+					if (!disablePreferredStrictTools && hasPreferredStrictTools &&
+						IsValidationException(response, body) &&
+						StrictToolRejections.Reason(body) is { } rejectionReason)
+					{
+						disablePreferredStrictTools = true;
+						StrictToolRejections.Mark(options.SessionId);
+						diagnostics.Add(StrictToolRejections.Diagnostic(
+							"bedrock_strict_tools_fallback",
+							rejectionReason,
+							AwsErrorMessage(body)));
+						continue;
+					}
+
+					PushFailure(stream, model, startedAt, $"Bedrock request failed ({(int)response.StatusCode}): {Truncate(body, 2000)}");
+					return;
+				}
+
+				await using var bodyStream = await ProviderHttp.ReadBodyAsync(response, options, cancellationToken).ConfigureAwait(false);
+
+				var state = new BedrockStreamState(model, stream, startedAt);
+				foreach (var diagnostic in diagnostics)
+				{
+					state.AddDiagnostic(diagnostic);
+				}
+
+				await foreach (var message in AwsEventStream.ReadAsync(bodyStream, cancellationToken).ConfigureAwait(false))
+				{
+					state.Handle(message);
+				}
+
+				state.FinishAtEof();
 				return;
 			}
-
-			await using var bodyStream = await ProviderHttp.ReadBodyAsync(response, options, cancellationToken).ConfigureAwait(false);
-
-			var state = new BedrockStreamState(model, stream, startedAt);
-			await foreach (var message in AwsEventStream.ReadAsync(bodyStream, cancellationToken).ConfigureAwait(false))
-			{
-				state.Handle(message);
-			}
-
-			state.FinishAtEof();
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{
@@ -91,11 +120,16 @@ public sealed class BedrockConverseProvider : IApiProvider
 		}
 		catch (OperationCanceledException)
 		{
-			PushFailure(stream, model, startedAt, ProviderHttp.TimeoutMessage(headerTimeout));
+			PushFailure(stream, model, startedAt,
+				headerTimeout is { } timeout ? ProviderHttp.TimeoutMessage(timeout) : "Request timed out");
 		}
 		catch (Exception ex)
 		{
 			PushFailure(stream, model, startedAt, ProviderHttp.DescribeError(ex));
+		}
+		finally
+		{
+			headerTimeout?.Dispose();
 		}
 	}
 
@@ -106,10 +140,19 @@ public sealed class BedrockConverseProvider : IApiProvider
 		StreamOptions options,
 		int? thinkingBudget,
 		int? maxTokens,
-		AwsCredentials credentials)
+		AwsCredentials credentials,
+		bool disablePreferredStrictTools)
 	{
 		var bytes = JsonPayload.Write(
-			writer => BedrockWire.WriteRequest(writer, model, messages, tools, options, thinkingBudget, maxTokens),
+			writer => BedrockWire.WriteRequest(
+				writer,
+				model,
+				messages,
+				tools,
+				options,
+				thinkingBudget,
+				maxTokens,
+				disablePreferredStrictTools),
 			Transcript.EstimateRequestBytes(messages, tools));
 
 		if (options.OnPayload is { } onPayload)
@@ -117,7 +160,7 @@ public sealed class BedrockConverseProvider : IApiProvider
 			var node = JsonNode.Parse(bytes.Span);
 			if (node is not null && onPayload(node, model) is { } replaced)
 			{
-				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
+				bytes = JsonPayload.WriteNode(replaced, bytes.Length);
 			}
 		}
 
@@ -198,6 +241,31 @@ public sealed class BedrockConverseProvider : IApiProvider
 		return level == ThinkingLevels.Off
 			? null
 			: Anthropic.AnthropicProvider.BudgetFor(level, options.ThinkingBudgets);
+	}
+
+	private static bool IsValidationException(HttpResponseMessage response, string body)
+	{
+		if (response.Headers.TryGetValues("x-amzn-errortype", out var values) &&
+			values.Any(static value => value.StartsWith("ValidationException", StringComparison.OrdinalIgnoreCase)))
+		{
+			return true;
+		}
+
+		return body.Contains("ValidationException", StringComparison.Ordinal);
+	}
+
+	private static string? AwsErrorMessage(string body)
+	{
+		try
+		{
+			var node = JsonNode.Parse(body) as JsonObject;
+			var value = node?["message"] ?? node?["Message"];
+			return value is JsonValue message && message.TryGetValue<string>(out var text) ? text : null;
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
 	}
 
 	private static void PushFailure(

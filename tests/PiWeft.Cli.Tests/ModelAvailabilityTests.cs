@@ -10,6 +10,7 @@ public sealed class ModelAvailabilityTests : IDisposable
 	private readonly string _root = Path.Combine(Path.GetTempPath(), "pi-available-" + Guid.NewGuid().ToString("N"));
 	private readonly Dictionary<string, string?> _previous = new();
 	private static readonly string[] Variables = ["PI_CODING_AGENT_DIR", "FIXTURE_AVAILABLE_API_KEY", "AZURE_OPENAI_API_KEY",
+		"OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN",
 		"GOOGLE_CLOUD_API_KEY", "GOOGLE_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
 		"GOOGLE_PROJECT_ID", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION",
 		"CLOUDFLARE_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID",
@@ -104,6 +105,93 @@ public sealed class ModelAvailabilityTests : IDisposable
 		Assert.Single(ModelAvailability.Filter([oauth], new Dictionary<string, string>()));
 		Assert.True(OAuthStore.RemoveProvider("fixture-oauth", _root));
 		Assert.Empty(ModelAvailability.Filter([oauth], new Dictionary<string, string>()));
+	}
+
+	[Fact]
+	public void OAuthAccountCatalogFiltersCopilotChatAndClassifierModels()
+	{
+		OAuthStore.Save("github-copilot", new OAuthCredential
+		{
+			Access = "access",
+			Refresh = "refresh",
+			AvailableModelIds = ["allowed-chat"],
+			AvailableClassifierModelIds = ["allowed-clf"],
+		}, _root);
+		var allowedChat = Model(id: "allowed-chat", provider: "github-copilot");
+		var blockedChat = Model(id: "blocked-chat", provider: "github-copilot");
+		var allowedClf = Model(id: "allowed-clf", provider: "github-copilot", api: "openai-decisions") with
+		{
+			Type = ModelType.Classifier,
+		};
+		var blockedClf = Model(id: "blocked-clf", provider: "github-copilot", api: "openai-decisions") with
+		{
+			Type = ModelType.Classifier,
+		};
+
+		Assert.Equal([allowedChat, allowedClf],
+			ModelAvailability.Filter([allowedChat, blockedChat, allowedClf, blockedClf], new Dictionary<string, string>()));
+
+		// 旧凭据没有模型列表，不过滤；API Key 认证同样不应用 OAuth 账号目录限制。
+		OAuthStore.Save("github-copilot", new OAuthCredential { Access = "access", Refresh = "refresh" }, _root);
+		Assert.Equal([allowedChat, blockedChat],
+			ModelAvailability.Filter([allowedChat, blockedChat], new Dictionary<string, string>()));
+		OAuthStore.RemoveProvider("github-copilot", _root);
+		AuthStore.SaveApiKey("github-copilot", "key", _root);
+		Assert.Equal([allowedChat, blockedChat],
+			ModelAvailability.Filter([allowedChat, blockedChat], new Dictionary<string, string>()));
+	}
+
+	[Fact]
+	public void OpenAiChatGptOAuthHidesClassifiersButApiKeyKeepsThem()
+	{
+		OAuthStore.Save("openai", new OAuthCredential { Access = "access", Refresh = "refresh" }, _root);
+		var chat = Model(id: "chat", provider: "openai", api: "openai-responses");
+		var classifier = Model(id: "classifier", provider: "openai", api: "openai-decisions") with
+		{
+			Type = ModelType.Classifier,
+		};
+		Assert.Equal([chat], ModelAvailability.Filter([chat, classifier], new Dictionary<string, string>()));
+
+		OAuthStore.RemoveProvider("openai", _root);
+		AuthStore.SaveApiKey("openai", "key", _root);
+		Assert.Equal([chat, classifier], ModelAvailability.Filter([chat, classifier], new Dictionary<string, string>()));
+	}
+
+	[Fact]
+	public void ApiKeyOverrideBypassesOAuthAccountCatalogFiltering()
+	{
+		OAuthStore.Save("github-copilot", new OAuthCredential
+		{
+			Access = "access",
+			Refresh = "refresh",
+			AvailableModelIds = ["allowed-chat"],
+			AvailableClassifierModelIds = ["allowed-clf"],
+		}, _root);
+		var allowedChat = Model(id: "allowed-chat", provider: "github-copilot");
+		var blockedChat = Model(id: "blocked-chat", provider: "github-copilot");
+		var allowedClf = Model(id: "allowed-clf", provider: "github-copilot", api: "openai-decisions") with
+		{
+			Type = ModelType.Classifier,
+		};
+		var blockedClf = Model(id: "blocked-clf", provider: "github-copilot", api: "openai-decisions") with
+		{
+			Type = ModelType.Classifier,
+		};
+
+		Assert.Equal([allowedChat], ModelAvailability.Filter([allowedChat, blockedChat], new Dictionary<string, string>()));
+		Assert.Equal([allowedChat, blockedChat, allowedClf, blockedClf],
+			ModelAvailability.Filter([allowedChat, blockedChat, allowedClf, blockedClf],
+				new Dictionary<string, string> { ["github-copilot"] = "key" }));
+
+		OAuthStore.Save("openai", new OAuthCredential { Access = "access", Refresh = "refresh" }, _root);
+		var chat = Model(id: "chat", provider: "openai", api: "openai-responses");
+		var classifier = Model(id: "classifier", provider: "openai", api: "openai-decisions") with
+		{
+			Type = ModelType.Classifier,
+		};
+		Assert.Equal([chat], ModelAvailability.Filter([chat, classifier], new Dictionary<string, string>()));
+		Assert.Equal([chat, classifier],
+			ModelAvailability.Filter([chat, classifier], new Dictionary<string, string>(), "explicit-key"));
 	}
 
 	[Fact]

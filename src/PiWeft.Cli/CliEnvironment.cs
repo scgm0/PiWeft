@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using PiWeft.Agent;
 using PiWeft.Ai;
+using PiWeft.Ai.Auth;
 using PiWeft.Ai.Providers;
 using PiWeft.Ai.Providers.Anthropic;
 using PiWeft.Ai.Providers.Bedrock;
@@ -76,6 +77,7 @@ public sealed class CliEnvironment
 		images.Register(new OpenDesignImagesProvider());
 		var classifiers = new ClassifiersGateway();
 		classifiers.Register(new OpenAiDecisionsProvider());
+		classifiers.Register(new PiDecisionClassifierProvider());
 		classifiers.Register(new SystemOneClassifierProvider(cloudflare: false));
 		classifiers.Register(new SystemOneClassifierProvider(cloudflare: true));
 		return new CliEnvironment(registry, gateway, images, classifiers, settings, model, tools, new Dictionary<string, string>(), projectTrusted: true)
@@ -206,6 +208,7 @@ public sealed class CliEnvironment
 		images.Register(new OpenDesignImagesProvider(httpClient));
 		var classifiers = new ClassifiersGateway();
 		classifiers.Register(new OpenAiDecisionsProvider(httpClient));
+		classifiers.Register(new PiDecisionClassifierProvider(httpClient));
 		classifiers.Register(new SystemOneClassifierProvider(cloudflare: false, httpClient));
 		classifiers.Register(new SystemOneClassifierProvider(cloudflare: true, httpClient));
 
@@ -333,7 +336,7 @@ public sealed class CliEnvironment
 				}
 
 				// 裸 id 同时命中多个 provider 且凭据无法区分时，提示用户用 --provider 消歧。
-				error = registry.FindById(requested).Count > 1
+				error = registry.FindById(requested, ModelType.Chat).Count > 1
 					? $"Ambiguous model '{requested}': multiple providers share this id. Pass --provider to disambiguate."
 					: $"Model not found: {requested}";
 				return null;
@@ -355,9 +358,12 @@ public sealed class CliEnvironment
 		{
 			foreach (var (providerId, modelId) in DefaultModelPerProvider)
 			{
+				var preferredId = providerId == RadiusOAuth.ProviderKey
+					? ModelCatalogStore.RecommendedModelId(providerId) ?? modelId
+					: modelId;
 				if (available.FirstOrDefault(model =>
 					string.Equals(model.Provider, providerId, StringComparison.Ordinal) &&
-					string.Equals(model.Id, modelId, StringComparison.Ordinal)) is { } preferred)
+					string.Equals(model.Id, preferredId, StringComparison.Ordinal)) is { } preferred)
 				{
 					return preferred;
 				}
@@ -443,7 +449,7 @@ public sealed class CliEnvironment
 
 		// 裸 id 命中多个 provider：优先有凭据者；不知道凭据情况或仍然并列时返回「有歧义」，
 		// 让调用方报错，不猜一个。
-		var byId = registry.FindById(pattern)
+		var byId = registry.FindById(pattern, ModelType.Chat)
 			.Where(m => SupportsApi(m.Api))
 			.Where(m => provider is null || string.Equals(m.Provider, provider, StringComparison.Ordinal))
 			.ToList();

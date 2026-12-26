@@ -361,6 +361,80 @@ public class BedrockConverseProviderTests
 	}
 
 	[Fact]
+	public async Task StrictToolValidationRejectionIsRetriedAndDiagnosed()
+	{
+		var attempts = 0;
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ =>
+			{
+				attempts++;
+				if (attempts == 1)
+				{
+					var response = new HttpResponseMessage(HttpStatusCode.BadRequest)
+					{
+						Content = new StringContent(
+							"{\"message\":\"Too many strict tools (20)\"}",
+							Encoding.UTF8,
+							"application/json"),
+					};
+					response.Headers.TryAddWithoutValidation("x-amzn-errortype", "ValidationException");
+					return response;
+				}
+
+				return BinaryStream(StreamFrame);
+			},
+		};
+		var provider = new BedrockConverseProvider(new HttpClient(handler));
+		var model = Model() with { Compat = new System.Text.Json.Nodes.JsonObject { ["supportsStrictMode"] = true } };
+		var tool = new Tool
+		{
+			Name = "read",
+			Description = "read a file",
+			Parameters = new System.Text.Json.Nodes.JsonObject
+			{
+				["type"] = "object",
+				["properties"] = new System.Text.Json.Nodes.JsonObject
+				{
+					["path"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string" },
+				},
+			},
+			ConstrainedSampling = ConstrainedSampling.JsonSchema(),
+		};
+		var sessionId = "bedrock-strict-" + Guid.NewGuid().ToString("N");
+
+		AssistantMessage? done = null;
+		await WithCredentialsAsync(async () =>
+		{
+			var stream = provider.Stream(
+				model,
+				new Context
+				{
+					Messages = [new UserMessage { Content = MessageContent.FromText("hi") }],
+					Tools = [tool],
+				},
+				new StreamOptions { SessionId = sessionId });
+
+			await foreach (var @event in stream)
+			{
+				if (@event is DoneEvent ok) done = ok.Partial;
+			}
+		});
+
+		Assert.Equal(2, attempts);
+		using var first = JsonDocument.Parse(handler.Bodies[0]);
+		using var second = JsonDocument.Parse(handler.Bodies[1]);
+		Assert.True(first.RootElement.GetProperty("toolConfig").GetProperty("tools")[0]
+			.GetProperty("toolSpec").GetProperty("strict").GetBoolean());
+		Assert.False(second.RootElement.GetProperty("toolConfig").GetProperty("tools")[0]
+			.GetProperty("toolSpec").TryGetProperty("strict", out _));
+		var diagnostic = Assert.Single(done!.Diagnostics!);
+		Assert.Equal("bedrock_strict_tools_fallback", diagnostic.Type);
+		Assert.Equal("strict_tool_limits_exceeded", diagnostic.Details?["reason"]?.GetValue<string>());
+		Assert.Equal("Too many strict tools (20)", diagnostic.Error?["message"]?.GetValue<string>());
+	}
+
+	[Fact]
 	public async Task ServiceExceptionsBecomeErrorEvents()
 	{
 		var handler = new FakeHttpHandler { Responder = _ => BinaryStream(Combine(

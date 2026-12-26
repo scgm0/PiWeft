@@ -20,11 +20,35 @@ internal static class ModelAvailability
 		var oauthCredentials = OAuthStore.ReadAll();
 		var providers = new Dictionary<(string Provider, string Api), bool>();
 		var oauthProviders = new Dictionary<string, bool>(StringComparer.Ordinal);
+		var keyOverrides = new Dictionary<string, bool>(StringComparer.Ordinal);
+		bool HasNonOAuthKey(string provider)
+		{
+			if (keyOverrides.TryGetValue(provider, out var overridden))
+			{
+				return overridden;
+			}
+
+			overridden = explicitKey is { Length: > 0 } ||
+				configuredKeys.GetValueOrDefault(provider) is { Length: > 0 } ||
+				stored.GetValueOrDefault(provider) is { Length: > 0 } ||
+				ProviderEnvironment.ResolveEnvironmentKey(provider) is { Length: > 0 } ||
+				commandProviders.Contains(provider);
+			keyOverrides[provider] = overridden;
+			return overridden;
+		}
+
 		return [.. models.Where(model =>
 		{
-			if (!CliEnvironment.SupportsApi(model.Api)) return false;
+			if (!CliEnvironment.SupportsApi(model.Api) && ModelApiTypes.KindOf(model.Api) is not (ModelType.Image or ModelType.Classifier))
+			{
+				return false;
+			}
 			// 虚拟模型本身不需要凭据；它的路由目标会在请求时由 provider 校验。
 			if (VirtualModels.IsVirtual(model)) return true;
+			// API Key / 命令型认证优先于 OAuth，存在覆盖凭据时不能再用旧 OAuth 账号清单限制模型。
+			if (!HasNonOAuthKey(model.Provider) &&
+				oauthCredentials.TryGetValue(model.Provider, out var oauthCredential) &&
+				!CredentialModelFilter.Allows(model, oauthCredential)) return false;
 			var identity = (model.Provider, model.Api);
 			if (!providers.TryGetValue(identity, out var available))
 			{

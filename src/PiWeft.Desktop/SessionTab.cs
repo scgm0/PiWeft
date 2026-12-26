@@ -958,6 +958,7 @@ public sealed partial class SessionTab : IDisposable
 			else NotifyError(message);
 		};
 		if (!ReferenceEquals(_chat.Session, session)) _chat.Attach(session);
+		Session.BillingChanged += OnBillingChanged;
 		if (Session.Linked is { } linked)
 		{
 			linked.Changed += OnLinkedSessionsChanged;
@@ -1304,12 +1305,22 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		_chat.Changed -= OnChatChanged;
+		Session.BillingChanged -= OnBillingChanged;
 		_chat.Dispose();
 		UiLifetime.Release(View);
 		UiLifetime.Release(_usagePanel.View);
 		ViewDisposed?.Invoke();
 		ViewDisposed = null;
 		GC.SuppressFinalize(this);
+	}
+
+	private void OnBillingChanged(string? _)
+	{
+		if (_disposed) return;
+		Dispatch(() =>
+		{
+			if (!_disposed) RefreshPickers();
+		});
 	}
 
 	private void OnChatChanged()
@@ -2686,10 +2697,11 @@ public sealed partial class SessionTab : IDisposable
 	private void RefreshPickers()
 	{
 		var modelName = Session.Model.Name.Length > 0 ? Session.Model.Name : Session.Model.Id;
+		var billing = Session.BillingLabel is { Length: > 0 } label ? $" {label}" : string.Empty;
 		// 铭牌在窄列里只写模型名：provider 前缀完整写在提示里，不为了它把工具条挤成两行。
-		_modelLabel.Text(_compactComposer ? modelName : $"{Session.Model.Provider}/{modelName}")
+		_modelLabel.Text((_compactComposer ? modelName : $"{Session.Model.Provider}/{modelName}") + billing)
 			.TextTrimming(TextTrimming.CharacterEllipsis);
-		_modelButton.HoverTip($"{Session.Model.Provider}/{Session.Model.Id}\n{Strings.ModelCapabilities(Session.Model)}");
+		_modelButton.HoverTip($"{Session.Model.Provider}/{Session.Model.Id}{billing}\n{Strings.ModelCapabilities(Session.Model)}");
 
 		UpdateSecurityButton();
 

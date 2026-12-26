@@ -56,8 +56,7 @@ public sealed class BranchPanel
 			return;
 		}
 
-		var leafId = session.Session.LeafId;
-		var roots = session.Session.BuildTree();
+		var (roots, leafId) = session.Session.CaptureTree();
 
 		foreach (var root in roots)
 		{

@@ -213,6 +213,8 @@ public static class RetryClassifier
 			"timed? out",
 			"timeout",
 			"terminated",
+			// Claude 5.6+ 的输出不满足严格 schema；请求本身没错，重发可能成功。
+			"schema_enforcement_failed",
 
 			// WebSocket 传输
 			"websocket.?closed",

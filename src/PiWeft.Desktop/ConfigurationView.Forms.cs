@@ -444,12 +444,15 @@ internal sealed partial class ConfigurationView
 		{
 			foreach (var (key, _) in provider)
 			{
-				if (key is "baseUrl" or "api" or "apiKey" or "headers" or "models" or "compat" or "modelOverrides") continue;
+				if (key is "baseUrl" or "api" or "apiKey" or "headers" or "models" or "compat" or
+					"modelOverrides" or "imageModelOverrides" or "classifierModelOverrides") continue;
 				preserved.Add(key);
 			}
 			if (provider["headers"] is JsonObject headers &&
 				headers.Any(pair => !string.Equals(pair.Key, "User-Agent", StringComparison.OrdinalIgnoreCase))) preserved.Add("headers");
 			if (provider["modelOverrides"] is JsonObject overrides && overrides.Count > 0) preserved.Add("modelOverrides");
+			if (provider["imageModelOverrides"] is JsonObject imageOverrides && imageOverrides.Count > 0) preserved.Add("imageModelOverrides");
+			if (provider["classifierModelOverrides"] is JsonObject classifierOverrides && classifierOverrides.Count > 0) preserved.Add("classifierModelOverrides");
 		}
 
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(name, Strings.ConfigName);

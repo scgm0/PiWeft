@@ -41,6 +41,10 @@ public static class PiJson
 	public static string SerializeMessage(Message message) =>
 		JsonSerializer.Serialize(message, PiJsonContext.Default.Message);
 
+	/// <summary>把消息直接序列化为独立的 JSON 节点，跳过中间的字符串与二次解析。</summary>
+	public static JsonNode? SerializeMessageNode(Message message) =>
+		JsonSerializer.SerializeToNode(message, PiJsonContext.Default.Message);
+
 	public static JsonNode? SerializeModelNode(Model model) =>
 		JsonSerializer.SerializeToNode(model, PiJsonContext.Default.Model);
 
@@ -61,4 +65,8 @@ public static class PiJson
 	/// 读回扩展返回的内容块列表；不是数组时调用方应视为未修改。
 	public static List<ContentBlock>? DeserializeBlocks(string json) =>
 		JsonSerializer.Deserialize(json, PiJsonContext.Default.ListContentBlock);
+
+	/// <summary>直接从 JSON 节点读取内容块列表，节点为空时返回 null。</summary>
+	public static List<ContentBlock>? DeserializeBlocks(JsonNode? node) =>
+		node is null ? null : JsonSerializer.Deserialize(node, PiJsonContext.Default.ListContentBlock);
 }

@@ -1,6 +1,6 @@
 using System.Text;
+using System.Text.Unicode;
 using PiWeft.Ai;
-using PiWeft.Ai.Utils;
 
 namespace PiWeft.CodingAgent.ContextFold;
 
@@ -49,39 +49,32 @@ public static class FoldText
 	/// <summary>去掉孤立的 UTF-16 代理项：序列化到 JSON 时会让整条请求被上游拒绝。</summary>
 	public static string ScrubLoneSurrogates(string text)
 	{
-		// 常见文本没有代理项：向量化预检直接返回，省掉逐字符扫描。
-		if (!TextSanitizer.HasSurrogates(text))
+		if (Utf16.IsValid(text))
 		{
 			return text;
 		}
 
-		StringBuilder? builder = null;
-		for (var index = 0; index < text.Length; index++)
+		var builder = new StringBuilder(text.Length);
+		var index = 0;
+		while (true)
 		{
-			var character = text[index];
-			if (char.IsHighSurrogate(character))
+			var relative = Utf16.IndexOfInvalidSubsequence(text.AsSpan(index));
+			if (relative < 0)
 			{
-				if (index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
-				{
-					builder?.Append(character).Append(text[index + 1]);
-					index++;
-					continue;
-				}
-
-				(builder ??= new StringBuilder(text.Length).Append(text, 0, index)).Append('\uFFFD');
-				continue;
+				builder.Append(text, index, text.Length - index);
+				break;
 			}
 
-			if (char.IsLowSurrogate(character))
+			if (relative > 0)
 			{
-				(builder ??= new StringBuilder(text.Length).Append(text, 0, index)).Append('\uFFFD');
-				continue;
+				builder.Append(text, index, relative);
 			}
 
-			builder?.Append(character);
+			builder.Append('\uFFFD');
+			index += relative + 1;
 		}
 
-		return builder?.ToString() ?? text;
+		return builder.ToString();
 	}
 
 	/// <summary>去掉正文里回显的 ACP 引用标签。标签是上下文元数据，不属于用户可见正文。</summary>

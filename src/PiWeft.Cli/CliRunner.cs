@@ -504,8 +504,8 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 	/// `--version` 报告的是**兼容的 pi 版本**，不是本端口的契约版本：PiDeck 拿它做功能门槛
 	/// （`piVersionAtLeast(version, "0.99.0")`、`MIN_PI_VERSION = "1.0.0"`）与「有新版本」比较。
 	/// 报 1.3.0 会让 PiDeck 每轮都提示升级到一个它实际用不上的 npm 包；
-	/// 报得比实现高又会让它启用本端口没有的能力。这里取对齐基准 pi `v1.10.0`。
-	public const string PiCompatibilityVersion = "1.10.0";
+	/// 报得比实现高又会让它启用本端口没有的能力。这里取对齐基准 pi `v1.12.0`。
+	public const string PiCompatibilityVersion = "1.12.0";
 
 	public static string VersionString => PiCompatibilityVersion;
 
@@ -952,19 +952,24 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 				case "get_entries":
 				{
 					var since = command["since"]?.GetValue<string>();
-					IReadOnlyList<SessionEntry>? entries = session.Session.Entries;
+					IReadOnlyList<SessionEntry>? entries;
+					string? leafId;
 
 					if (since is { Length: > 0 })
 					{
-						entries = session.Session.EntriesSince(since);
+						(entries, leafId) = session.Session.EntriesSinceWithLeaf(since);
 						if (entries is null)
 						{
 							WriteRecord(Response(id, "get_entries", false, null, $"Unknown entry id: {since}"));
 							break;
 						}
 					}
+					else
+					{
+						(entries, leafId) = session.Session.CaptureEntriesWithLeaf();
+					}
 
-					WriteRecord(Response(id, "get_entries", true, EntriesRecord(session.Session, entries!), null));
+					WriteRecord(Response(id, "get_entries", true, EntriesRecord(entries, leafId), null));
 					break;
 				}
 
@@ -1107,7 +1112,7 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 					var messages = new List<JsonNode?>(visible.Count);
 					foreach (var message in visible)
 					{
-						messages.Add(JsonNode.Parse(SerializeMessage(message)));
+						messages.Add(PiWeft.Ai.Json.PiJson.SerializeMessageNode(message));
 					}
 
 					WriteRecord(Response(
@@ -2740,5 +2745,4 @@ public sealed partial class CliRunner(CliEnvironment environment, TextWriter out
 		}
 	}
 
-	private static string SerializeMessage(Message message) => PiWeft.Ai.Json.PiJson.SerializeMessage(message);
 }

@@ -78,7 +78,7 @@ internal static class VirtualModelScript
 				_ => "continuation",
 			},
 			["messages"] = new JsonArray([.. request.Messages.Select(static message =>
-				(JsonNode?)JsonNode.Parse(PiJson.SerializeMessage(message)))]),
+				PiJson.SerializeMessageNode(message))]),
 		};
 
 		if (request.PreviousModel is { } previous)
@@ -96,7 +96,7 @@ internal static class VirtualModelScript
 		{
 			var node = new JsonObject
 			{
-				["message"] = JsonNode.Parse(PiJson.SerializeMessage(failed)),
+				["message"] = PiJson.SerializeMessageNode(failed),
 			};
 			if (request.Registry.Get(failed.Provider, failed.Model) is { } failedModel && !VirtualModels.IsVirtual(failedModel))
 			{

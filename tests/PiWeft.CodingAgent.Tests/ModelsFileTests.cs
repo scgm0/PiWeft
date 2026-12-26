@@ -314,6 +314,42 @@ public class ModelsFileTests : IDisposable
 		Assert.Equal("custom-api", model.Api);
 		Assert.Equal("https://proxy.example.test/v1", model.BaseUrl);
 		Assert.Equal(ModelType.Image, model.Type);
+		Assert.Equal(["image"], model.Output);
+	}
+
+	[Fact]
+	public void ModelOverrideConvertingImageToChatClearsOldImageOutput()
+	{
+		var registry = new ModelRegistry();
+		registry.Add(new Model
+		{
+			Provider = "p",
+			Id = "img",
+			Type = ModelType.Image,
+			Api = "openrouter-images",
+			Output = ["image"],
+		});
+		WriteUser("""
+			{
+			  "providers": {
+			    "p": {
+			      "api": "openai-completions",
+			      "baseUrl": "https://p.example.test/v1",
+			      "imageModelOverrides": { "img": { "type": "chat" } }
+			    }
+			  }
+			}
+			""");
+
+		var applied = ModelsFileLoader.ApplyOverrides(
+			registry,
+			ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir)),
+			null);
+
+		Assert.Equal(1, applied);
+		var chat = registry.Get("p", "img", ModelType.Chat)!;
+		Assert.Null(chat.Output);
+		Assert.Null(registry.Get("p", "img", ModelType.Image));
 	}
 
 	[Fact]
@@ -454,7 +490,7 @@ public class ModelsFileTests : IDisposable
 	{
 		Directory.CreateDirectory(AgentDir);
 		File.WriteAllText(Path.Combine(AgentDir, "models-store.json"), """
-			{"providers":{"anthropic":{"models":[{"id":"cached-catalog-model","name":"Cached","api":"anthropic-messages","provider":"anthropic","baseUrl":"https://api.anthropic.com","headers":{"X-Existing":"model"}}]}}}
+			{"providers":{"anthropic":{"lastModified":4102444800000,"models":[{"id":"cached-catalog-model","name":"Cached","api":"anthropic-messages","provider":"anthropic","baseUrl":"https://api.anthropic.com","headers":{"X-Existing":"model"}}]}}}
 			""");
 		var registry = ModelRegistry.LoadDefault();
 		ModelCatalogStore.LoadCached(registry, AgentDir);
@@ -624,6 +660,177 @@ public class ModelsFileTests : IDisposable
 
 		var usage = CostCalculator.Calculate(model, new Usage { Input = 1000, Output = 1000 });
 		Assert.Equal(0, usage.Cost.Total);
+	}
+
+	[Fact]
+	public void ProviderOverrideMapsOnlyTouchTheirOwnModelType()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "openrouter": {
+			      "modelOverrides": { "google/gemini-3-pro-image": { "name": "Chat Name" } },
+			      "imageModelOverrides": { "google/gemini-3-pro-image": { "name": "Image Name" } }
+			    },
+			    "openai": {
+			      "modelOverrides": { "gpt-6-luna": { "name": "Luna Chat" } },
+			      "classifierModelOverrides": { "gpt-6-luna": { "name": "Luna Decision" } }
+			    }
+			  }
+			}
+			""");
+
+		var registry = ModelRegistry.LoadDefault();
+		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir));
+		Assert.True(ModelsFileLoader.ApplyOverrides(registry, file, null) >= 4);
+
+		var chat = registry.Get("openrouter", "google/gemini-3-pro-image")!;
+		var image = registry.Get("openrouter", "google/gemini-3-pro-image", ModelType.Image)!;
+		Assert.Equal(ModelType.Chat, chat.Type);
+		Assert.Equal("Chat Name", chat.Name);
+		Assert.Equal("Image Name", image.Name);
+
+		var lunaChat = registry.Get("openai", "gpt-6-luna", ModelType.Chat)!;
+		var lunaClassifier = registry.Get("openai", "gpt-6-luna", ModelType.Classifier)!;
+		Assert.Equal("Luna Chat", lunaChat.Name);
+		Assert.Equal("Luna Decision", lunaClassifier.Name);
+	}
+
+	[Fact]
+	public void ModelOverrideMergesObjectFieldsAndPreservesOutputAndImageCost()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "p": {
+			      "api": "openai-completions",
+			      "baseUrl": "https://p.example.test/v1",
+			      "models": [
+			        { "id": "m", "thinkingLevelMap": { "low": "L", "medium": null } },
+			        { "id": "img", "type": "image", "api": "openrouter-images", "output": ["image"] }
+			      ],
+			      "modelOverrides": {
+			        "m": {
+			          "thinkingLevelMap": { "high": "H" },
+			          "inputLimits": { "images": { "maxPerRequest": 8, "resize": { "maxHeight": 2000 } } },
+			          "samplingParams": { "top_p": 0.5 },
+			          "promptCache": { "retention": 2 },
+			          "cost": { "output": 3, "imageOutput": 9 }
+			        }
+			      },
+			      "imageModelOverrides": {
+			        "img": { "output": ["image", "text"], "cost": { "imageOutput": 12 } }
+			      }
+			    }
+			  }
+			}
+			""");
+
+		var registry = new ModelRegistry();
+		registry.Add(new Model
+		{
+			Provider = "p",
+			Id = "m",
+			Api = "openai-completions",
+			ContextWindow = 1000,
+			MaxTokens = 100,
+			ThinkingLevelMap = new Dictionary<string, string?> { ["low"] = "L" },
+			InputLimits = new JsonObject
+			{
+				["images"] = new JsonObject
+				{
+					["maxPerRequest"] = 4,
+					["resize"] = new JsonObject { ["maxWidth"] = 1000 },
+				},
+			},
+			SamplingParams = new JsonObject { ["temperature"] = 1 },
+			PromptCache = new Dictionary<string, int> { ["a"] = 1 },
+			Cost = new ModelCost { Input = 1, Output = 2 },
+		});
+		registry.Add(new Model
+		{
+			Provider = "p",
+			Id = "img",
+			Type = ModelType.Image,
+			Api = "openrouter-images",
+			Output = ["image"],
+		});
+
+		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir));
+		Assert.Equal(2, ModelsFileLoader.ApplyOverrides(registry, file, null));
+
+		var m = registry.Get("p", "m")!;
+		Assert.Equal("L", m.ThinkingLevelMap!["low"]);
+		Assert.Equal("H", m.ThinkingLevelMap!["high"]);
+		Assert.Equal(8, m.InputLimits!["images"]!["maxPerRequest"]!.GetValue<int>());
+		Assert.Equal(1000, m.InputLimits["images"]!["resize"]!["maxWidth"]!.GetValue<int>());
+		Assert.Equal(2000, m.InputLimits["images"]!["resize"]!["maxHeight"]!.GetValue<int>());
+		Assert.Equal(1, m.SamplingParams!["temperature"]!.GetValue<int>());
+		Assert.Equal(0.5, m.SamplingParams["top_p"]!.GetValue<double>());
+		Assert.Equal(1, m.PromptCache!["a"]);
+		Assert.Equal(2, m.PromptCache["retention"]);
+		Assert.Equal(3, m.Cost.Output);
+		Assert.Equal(9, m.Cost.ImageOutput);
+
+		var image = registry.Get("p", "img", ModelType.Image)!;
+		Assert.Equal(["image", "text"], image.Output);
+		Assert.Equal(12, image.Cost.ImageOutput);
+	}
+
+	[Fact]
+	public void NonChatModelRequiresItsOwnApi()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "p": {
+			      "api": "openai-completions",
+			      "baseUrl": "https://p.example.test/v1",
+			      "models": [ { "id": "c", "type": "classifier", "contextWindow": 1000 } ]
+			    }
+			  }
+			}
+			""");
+
+		var diagnostics = new List<string>();
+		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir), diagnostics);
+		var applied = ModelsFileLoader.Load(file, null, diagnostics);
+
+		Assert.Empty(applied.Models);
+		Assert.Contains(diagnostics, item => item.Contains("no \"api\" specified"));
+	}
+
+	[Fact]
+	public void NonChatApiTypeMustMatchAndBuiltinReplacementInheritsApi()
+	{
+		WriteUser(
+			"""
+			{
+			  "providers": {
+			    "openrouter": {
+			      "baseUrl": "https://openrouter.ai/api/v1",
+			      "models": [
+			        { "id": "google/gemini-3-pro-image", "type": "image" },
+			        { "id": "bad", "type": "classifier", "api": "openai-completions", "contextWindow": 1000 }
+			      ]
+			    }
+			  }
+			}
+			""");
+
+		var diagnostics = new List<string>();
+		var file = ModelsFileLoader.Read(ModelsFileLoader.UserPath(AgentDir), diagnostics);
+		var applied = ModelsFileLoader.Load(file, null, diagnostics);
+
+		var replaced = Assert.Single(applied.Models);
+		Assert.Equal("google/gemini-3-pro-image", replaced.Id);
+		Assert.Equal(ModelType.Image, replaced.Type);
+		Assert.Equal("openrouter-chat-images", replaced.Api);
+		Assert.Equal(["image"], replaced.Output);
+		Assert.Contains(diagnostics, item => item.Contains("is a chat API. Remove \"type\" or set it to \"chat\"."));
 	}
 
 	[Fact]

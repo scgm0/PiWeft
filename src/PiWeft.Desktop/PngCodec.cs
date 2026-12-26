@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 
@@ -67,17 +68,29 @@ internal static class PngCodec
 		header[8] = 8;
 		header[9] = 6;
 
-		using var output = new MemoryStream();
-		output.Write(Signature);
-		WriteChunk(output, Ihdr, header);
-		using (var compressed = new MemoryStream())
+		var maxCompressed = checked((int)ZLibEncoder.GetMaxCompressedLength(raw.Length));
+		var rented = ArrayPool<byte>.Shared.Rent(maxCompressed);
+		try
 		{
-			using (var zlib = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true)) zlib.Write(raw);
-			WriteChunk(output, Idat, compressed.ToArray());
-		}
+			using var encoder = new ZLibEncoder();
+			var status = encoder.Compress(raw, rented.AsSpan(0, maxCompressed), out _, out var written, isFinalBlock: true);
+			if (status != OperationStatus.Done)
+			{
+				throw new InvalidOperationException($"PNG compression failed with {status}");
+			}
 
-		WriteChunk(output, Iend, []);
-		return output.ToArray();
+			var output = new byte[57 + written];
+			Signature.CopyTo(output.AsSpan());
+			var offset = 8;
+			offset = WriteChunk(output.AsSpan(), offset, Ihdr, header);
+			offset = WriteChunk(output.AsSpan(), offset, Idat, rented.AsSpan(0, written));
+			WriteChunk(output.AsSpan(), offset, Iend, []);
+			return output;
+		}
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(rented);
+		}
 	}
 
 	private static void ApplyFilter(byte filter, ReadOnlySpan<byte> current, ReadOnlySpan<byte> previous, Span<byte> target)
@@ -109,16 +122,13 @@ internal static class PngCodec
 		return toUp <= toUpLeft ? up : upLeft;
 	}
 
-	private static void WriteChunk(Stream output, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+	private static int WriteChunk(Span<byte> output, int offset, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
 	{
-		Span<byte> header = stackalloc byte[8];
-		BinaryPrimitives.WriteUInt32BigEndian(header, (uint)data.Length);
-		type.CopyTo(header[4..]);
-		output.Write(header);
-		output.Write(data);
-		Span<byte> crc = stackalloc byte[4];
-		BinaryPrimitives.WriteUInt32BigEndian(crc, Crc32.Compute(type, data));
-		output.Write(crc);
+		BinaryPrimitives.WriteUInt32BigEndian(output[offset..], (uint)data.Length);
+		type.CopyTo(output[(offset + 4)..]);
+		data.CopyTo(output[(offset + 8)..]);
+		BinaryPrimitives.WriteUInt32BigEndian(output[(offset + 8 + data.Length)..], Crc32.Compute(type, data));
+		return offset + 12 + data.Length;
 	}
 
 	private static class Crc32

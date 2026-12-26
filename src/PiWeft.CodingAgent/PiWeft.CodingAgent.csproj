@@ -10,6 +10,8 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="PiWeft.CodingAgent.Tests" />
+		<InternalsVisibleTo Include="PiWeft" />
+		<InternalsVisibleTo Include="PiWeft.Desktop.Tests" />
 	</ItemGroup>
 
 	<ItemGroup>

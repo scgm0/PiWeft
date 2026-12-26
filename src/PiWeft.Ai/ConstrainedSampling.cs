@@ -54,6 +54,8 @@ public static class ConstrainedSampling
 		"The compiled grammar is too large",
 		"Too many strict tools (",
 		"Schemas contains too many parameters with union types (",
+		// Claude 5.6+ 拒绝严格 schema 中的非 JSON Schema 关键词（nullable、x-order 等）。
+		"is not supported, because it is not a JSON Schema keyword",
 	];
 
 	/// 工具声明的便捷构造：<paramref name="require"/> 为 true 时不允许回落。

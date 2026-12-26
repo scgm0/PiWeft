@@ -498,6 +498,46 @@ public class RetryClassifierTests
 		Assert.Equal(0, RetryClassifier.DelayMs(new RetryPolicy(BaseDelayMs: 0), 3));
 
 	[Fact]
+	public void RegistryKeepsSameIdAcrossModelTypesAndResolvesByType()
+	{
+		var registry = new ModelRegistry();
+		registry.Add(new Model { Id = "shared", Provider = "p", Api = "openai-completions", Type = ModelType.Chat });
+		registry.Add(new Model { Id = "shared", Provider = "p", Api = "openai-decisions", Type = ModelType.Classifier });
+		registry.Add(new Model { Id = "shared", Provider = "p", Api = "openrouter-images", Type = ModelType.Image });
+
+		Assert.Equal(3, registry.Count);
+		Assert.Equal(ModelType.Chat, registry.Get("p", "shared")!.Type);
+		Assert.Equal("openai-decisions", registry.Get("p", "shared", ModelType.Classifier)!.Api);
+		Assert.Equal("openrouter-images", registry.Get("p", "shared", ModelType.Image)!.Api);
+		Assert.Single(registry.ChatModels("p"));
+		Assert.Single(registry.ClassifierModels("p"));
+		Assert.Single(registry.ImageModels("p"));
+		Assert.Equal(ModelType.Classifier, registry.Resolve("p", "shared", ModelType.Classifier)!.Type);
+
+		Assert.True(registry.Remove("p", "shared", ModelType.Image));
+		Assert.Null(registry.Get("p", "shared", ModelType.Image));
+		Assert.NotNull(registry.Get("p", "shared", ModelType.Classifier));
+
+		Assert.True(registry.Remove("p", "shared"));
+		Assert.Empty(registry.List());
+	}
+
+	[Fact]
+	public void RegistryGetFallsBackOnlyToUniqueNonChatModel()
+	{
+		var registry = new ModelRegistry();
+		registry.Add(new Model { Id = "shared", Provider = "p", Api = "openai-decisions", Type = ModelType.Classifier });
+		Assert.Equal(ModelType.Classifier, registry.Get("p", "shared")!.Type);
+
+		registry.Add(new Model { Id = "shared", Provider = "p", Api = "openrouter-images", Type = ModelType.Image });
+		Assert.Null(registry.Get("p", "shared"));
+		Assert.Equal(ModelType.Image, registry.Get("p", "shared", ModelType.Image)!.Type);
+
+		registry.Add(new Model { Id = "shared", Provider = "p", Api = "openai-completions", Type = ModelType.Chat });
+		Assert.Equal(ModelType.Chat, registry.Get("p", "shared")!.Type);
+	}
+
+	[Fact]
 	public void RegistryListCachesInvalidateOnAddAndRemove()
 	{
 		var registry = new ModelRegistry();

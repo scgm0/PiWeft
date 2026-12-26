@@ -40,7 +40,12 @@ public static class SearchTools
 		ThrowIfAborted(invocation.CancellationToken);
 		var path = JsonArgs.String(invocation.Arguments["path"]);
 		var limit = Math.Max(1, FileTools.OptionalInt(invocation, "limit") ?? 500);
-		var directory = path is null ? cwd : ToolPaths.ResolveToCwd(path, cwd);
+		var lookup = path is null ? (ToolPaths.PathLookupResult?)null : ToolPaths.ProbeExisting(path, cwd);
+		if (lookup is { Status: ToolPaths.PathLookupStatus.Failed } failed)
+		{
+			throw new InvalidOperationException(ToolPaths.DescribeLookupFailure(failed), failed.Error);
+		}
+		var directory = lookup?.Candidate.AbsolutePath ?? cwd;
 
 		if (!Directory.Exists(directory))
 		{
@@ -155,7 +160,12 @@ public static class SearchTools
 		var pattern = FileTools.RequiredString(invocation, "pattern");
 		var path = JsonArgs.String(invocation.Arguments["path"]);
 		var limit = Math.Max(1, FileTools.OptionalInt(invocation, "limit") ?? 1000);
-		var root = path is null ? cwd : ToolPaths.ResolveToCwd(path, cwd);
+		var lookup = path is null ? (ToolPaths.PathLookupResult?)null : ToolPaths.ProbeExisting(path, cwd);
+		if (lookup is { Status: ToolPaths.PathLookupStatus.Failed } failed)
+		{
+			throw new InvalidOperationException(ToolPaths.DescribeLookupFailure(failed), failed.Error);
+		}
+		var root = lookup?.Candidate.AbsolutePath ?? cwd;
 
 		if (!Directory.Exists(root))
 		{
@@ -322,7 +332,12 @@ public static class SearchTools
 		var excludeGlob = glob is { Length: > 1 } && glob[0] == '!';
 		var globPattern = excludeGlob ? glob![1..] : glob;
 		var globRegex = globPattern is null ? null : GlobToRegex(globPattern);
-		var root = path is null ? cwd : ToolPaths.ResolveToCwd(path, cwd);
+		var lookup = path is null ? (ToolPaths.PathLookupResult?)null : ToolPaths.ProbeExisting(path, cwd);
+		if (lookup is { Status: ToolPaths.PathLookupStatus.Failed } failed)
+		{
+			throw new InvalidOperationException(ToolPaths.DescribeLookupFailure(failed), failed.Error);
+		}
+		var root = lookup?.Candidate.AbsolutePath ?? cwd;
 		// 不带 '/' 的 glob 只比文件名：别为每个文件算一遍相对路径。
 		// 带 '/' 的 glob 才需要相对搜索根的路径；绝对 glob 才需要 GetFullPath。
 		var globAbsolute = globPattern is { Length: > 0 } && globPattern[0] == '/';

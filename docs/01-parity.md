@@ -2,7 +2,7 @@
 
 PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electron + React。本文记录桌面功能、配置安全边界与剩余差距。当前实现见 [状态](00-status.md)，视觉契约见 [DESIGN.md](../DESIGN.md)。
 
-对照基准（只读）：pi `v1.10.0`（`23b38e60d`，2026-12-11），并跟随到 `fc3d954eb`（2026-12-13）的未发布修复；PiDeck `0.14.1`（`e0f82c60d`，2026-11-29）；pi_agent_rust / pi-go 仅作方向参考。
+对照基准（只读）：pi `v1.12.0`（`145f6b3a1f`，2026-12-25），并跟随到 `32ce1851c8`（2026-12-26）的未发布修复；PiDeck `0.14.1`（`e0f82c60d`，2026-11-29）；pi_agent_rust / pi-go 仅作方向参考。
 
 ## 视觉与主题
 
@@ -25,7 +25,7 @@ PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electro
 |---|---|---|
 | 项目/会话 | cwd 分组、添加/移除项目（空目录也保留）、环境隔离、并行标签、会话与项目置顶、命名、归档/恢复（父会话恢复时按旁挂清单带回关联子会话）、行尾悬停菜单与右键菜单、点项目行展开/收起、项目行「+」常显、最近项目 | 项目拖拽排序、标签拖拽/分屏、批量操作 |
 | 搜索 | 元数据 + 有界正文搜索、会话内过滤、正文命中跳转到对应消息 | 正则、命中高亮 |
-| 消息 | Markdown、高亮、复制、图片放大、思考折叠 | 代码行号、跨行块注释、更多语言 |
+| 消息 | Markdown（本地文件链接经校验后打开）、高亮、复制、图片放大、思考折叠 | 代码行号、跨行块注释、更多语言 |
 | 工具 | 折叠摘要、状态/耗时、按工具分栏的参数与输出、统一/并排 diff、大文本固定视口虚拟化；shell 侧删除前备份进回收站、Windows `> nul` 改写、模型专用代理不传给 agent 命令；截断输出落盘失败时把原因写进工具结果与会话消息 | 完整文件交互 |
 | 历史 | 编辑重发、重试、继续生成、编辑助手回复（`context_edit`）、fork、分支树、跳转、HTML 导出 | 多选批量、删除消息、分支比较 |
 | 诊断提示 | `AssistantMessage.diagnostics` 随会话落盘；`notices.*` 四项读写，旧键 `showCacheMissNotices` 迁移到四项；已渲染缓存未命中与思考丢弃两类，文案与 pi 一致 | 缓存预热与压缩费用两类提示、压缩费用回执、缓存浪费总览 |
@@ -277,7 +277,7 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 ### 命令行与网络
 
 - `--agent-dir <dir>` 等价于 `PI_CODING_AGENT_DIR`，在日志、设置与子命令分发之前生效；`--` 之后的同名文本不当开关。
-- `--version` 报告**兼容的 pi 版本**（`1.10.0`），不是 RPC 契约版本：PiDeck 拿它做功能门槛与更新比较，报契约版本会让它一直提示升级到用不上的 npm 包。RPC 契约版本（`1.3.0`）留在 `/changelog` 与 `--bug` 报告里。
+- `--version` 报告**兼容的 pi 版本**（`1.12.0`），不是 RPC 契约版本：PiDeck 拿它做功能门槛与更新比较，报契约版本会让它一直提示升级到用不上的 npm 包。RPC 契约版本（`1.3.0`）留在 `/changelog` 与 `--bug` 报告里。
 - `--offline` / `PI_OFFLINE=1` 跳过模型目录刷新、包更新和启动目录拉取；显式登录、安装与对话照常。
 - `pi update` 在 NativeAOT 构建里提示用发行页更新本体；`pi update --extensions` 更新包并报告 npm 版本或 git commit 变化；`--all` 同时提示本体与更新包。
 - 未知长选项按 `--flag=value` / `--flag value` / 布尔 `--flag` 收集，交给扩展；无人注册报错退出 2。短选项立即报错。
@@ -324,8 +324,8 @@ PiDeck 用环境变量把宿主能力交给 pi；把 `customPiPath` 指向本端
 | PI-05 | codemode / tool_search | 已实现（含 worker 排队、`PI_CODEMODE_MAX_WORKERS`、检索 `$ref`、prelude lockdown、`api()`、系统提示 `codemode` 章节、pending 命名空间与大小写/标点不敏感成员解析）；余项只有顶层 `arguments`、titled 类型复用等轻微差异 |
 | PI-06 | MCP 高级运行时 | OAuth/PKCE/客户端凭据、`callbackUrl`、`clientRegistration` 的 `auto`/`dcr`/`cimd`、与 pi 共享 `mcp-auth.json`、401 重放、HTTP 通知、瞬时故障重试、`mcp.log`、后台并行连接与首轮 direct 等待、direct 工具的参数名可声明性降级、宿主退出时杀 stdio 进程树已覆盖；缺跨进程刷新锁 |
 | PI-07 | 认证 | OAuth + API Key 全覆盖；桌面与 `pi login` 共用供应商目录，支持 Cloudflare/Vertex/Bedrock 多字段与凭据 env；缺 AWS 配置文件/实例元数据链、OIDC/SSO、多账号 |
-| PI-08 | 动态模型目录 | 远程刷新、离线缓存、账号目录、条件请求、6 小时节流已实现；缺账号能力同步与增量合并 |
-| PI-09 | 高级模型运行时 | 虚拟模型、cache warming、samplingParams、Codex WebSocket、生图/分类已实现（图像含 Radius 的 `pi-image` 与 OpenDesign 的 `opendesign-images`（任务式轮询，含参考图 uploads/commit））；缺 `pi-decision` 分类方言、扩展注册 route、连接复用、生图入口 |
+| PI-08 | 动态模型目录 | 远程刷新、离线缓存、账号目录（Radius 解析 models/decision/images 与 defaultModel；OpenRouter 按 key 过滤 chat 并保留 image/classifier 与目录元数据）、条件请求、6 小时节流、scoped refresh 按 provider 节流与并发 generation 代际、内嵌 catalog `generatedAt` 旧缓存校验、Copilot/OpenAI OAuth 凭据级模型过滤已实现；缺账号能力同步与增量合并 |
+| PI-09 | 高级模型运行时 | 虚拟模型、cache warming、samplingParams、Codex WebSocket、生图/分类已实现（图像含 Radius 的 `pi-image` 与 OpenDesign 的 `opendesign-images`（任务式轮询，含参考图 uploads/commit）；分类含 `pi-decision`）；缺扩展注册 route、连接复用、生图入口 |
 | PI-10 | 资源/主题 | 发现、解析、热重载已实现；缺资源编辑界面与包筛选可视化 |
 | PI-11 | 项目信任 | 已实现 |
 | PI-12 | 行内 shell 与环境变量 | 已实现 |

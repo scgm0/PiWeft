@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using PiWeft.Ai.Json;
 
@@ -10,6 +11,8 @@ public sealed class ModelRegistry
 {
 	/// 内嵌目录的资源名后缀；在线目录更新用它校验兜底基线。
 	public const string EmbeddedCatalogResourceSuffix = "Resources.models.json";
+
+	private const string EmbeddedCatalogMetaResourceSuffix = "Resources.models.meta.json";
 
 	private readonly Dictionary<string, Model> _byKey = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, List<Model>> _byProvider = new(StringComparer.Ordinal);
@@ -51,10 +54,10 @@ public sealed class ModelRegistry
 	public void Add(Model model)
 	{
 		ArgumentNullException.ThrowIfNull(model);
-		var key = Key(model.Provider, model.Id);
-		if (!VirtualModels.IsVirtual(model))
+		var key = Key(model.Provider, model.Id, model.Type);
+		if (!VirtualModels.IsVirtual(model) && model.Type == ModelType.Chat)
 		{
-			_virtual.Remove(key);
+			_virtual.Remove(Key(model.Provider, model.Id, ModelType.Chat));
 		}
 
 		_byKey[key] = model;
@@ -64,18 +67,42 @@ public sealed class ModelRegistry
 			_byProvider[model.Provider] = list;
 		}
 
-		list.RemoveAll(m => string.Equals(m.Id, model.Id, StringComparison.Ordinal));
+		// 同 id 的不同类型共存（chat 与 classifier/image 可同名）；只有同类型同 id 才覆盖。
+		list.RemoveAll(m => string.Equals(m.Id, model.Id, StringComparison.Ordinal) && m.Type == model.Type);
 		list.Add(model);
 		InvalidateCaches();
 	}
 
-	public Model? Get(string provider, string id) =>
-		_byKey.TryGetValue(Key(provider, id), out var model) ? model : null;
+	/// 按 id 找模型；同名时优先对话模型，没有才回落到唯一的非对话模型。
+	public Model? Get(string provider, string id)
+	{
+		if (_byKey.TryGetValue(Key(provider, id, ModelType.Chat), out var chat))
+		{
+			return chat;
+		}
+
+		Model? fallback = null;
+		if (_byKey.TryGetValue(Key(provider, id, ModelType.Image), out var image))
+		{
+			fallback = image;
+		}
+
+		if (_byKey.TryGetValue(Key(provider, id, ModelType.Classifier), out var classifier))
+		{
+			return fallback is null ? classifier : null;
+		}
+
+		return fallback;
+	}
+
+	/// 按 provider、id 与类型精确定位模型。
+	public Model? Get(string provider, string id, ModelType type) =>
+		_byKey.TryGetValue(Key(provider, id, type), out var model) ? model : null;
 
 	public void AddVirtual(VirtualModelDefinition definition)
 	{
 		ArgumentNullException.ThrowIfNull(definition);
-		var key = Key(definition.Provider, definition.Id);
+		var key = Key(definition.Provider, definition.Id, ModelType.Chat);
 		if (_byKey.TryGetValue(key, out var existing) && !VirtualModels.IsVirtual(existing))
 		{
 			throw new InvalidOperationException(
@@ -87,11 +114,11 @@ public sealed class ModelRegistry
 	}
 
 	public VirtualModelDefinition? Virtual(string provider, string id) =>
-		_virtual.TryGetValue(Key(provider, id), out var definition) ? definition : null;
+		_virtual.TryGetValue(Key(provider, id, ModelType.Chat), out var definition) ? definition : null;
 
 	public bool RemoveVirtual(string provider, string id)
 	{
-		var key = Key(provider, id);
+		var key = Key(provider, id, ModelType.Chat);
 		if (!_virtual.Remove(key))
 		{
 			return false;
@@ -102,9 +129,11 @@ public sealed class ModelRegistry
 
 	public bool Remove(string provider, string id)
 	{
-		var key = Key(provider, id);
-		_virtual.Remove(key);
-		if (!_byKey.Remove(key))
+		_virtual.Remove(Key(provider, id, ModelType.Chat));
+		var removed = _byKey.Remove(Key(provider, id, ModelType.Chat)) |
+			_byKey.Remove(Key(provider, id, ModelType.Image)) |
+			_byKey.Remove(Key(provider, id, ModelType.Classifier));
+		if (!removed)
 		{
 			return false;
 		}
@@ -112,6 +141,32 @@ public sealed class ModelRegistry
 		if (_byProvider.TryGetValue(provider, out var list))
 		{
 			list.RemoveAll(model => string.Equals(model.Id, id, StringComparison.Ordinal));
+			if (list.Count == 0)
+			{
+				_byProvider.Remove(provider);
+			}
+		}
+
+		InvalidateCaches();
+		return true;
+	}
+
+	/// 按类型移除模型；覆盖把 chat 改成 image 时旧类型条目要一起清掉。
+	public bool Remove(string provider, string id, ModelType type)
+	{
+		if (type == ModelType.Chat)
+		{
+			_virtual.Remove(Key(provider, id, ModelType.Chat));
+		}
+
+		if (!_byKey.Remove(Key(provider, id, type)))
+		{
+			return false;
+		}
+
+		if (_byProvider.TryGetValue(provider, out var list))
+		{
+			list.RemoveAll(model => string.Equals(model.Id, id, StringComparison.Ordinal) && model.Type == type);
 			if (list.Count == 0)
 			{
 				_byProvider.Remove(provider);
@@ -167,46 +222,66 @@ public sealed class ModelRegistry
 		return built;
 	}
 
-	public Model? Resolve(string providerOrModel, string? modelId = null)
+	public Model? Resolve(string providerOrModel, string? modelId = null, ModelType? type = null)
 	{
 		if (modelId is not null)
 		{
-			return Get(providerOrModel, modelId);
+			return type is { } requestedType ? Get(providerOrModel, modelId, requestedType) : Get(providerOrModel, modelId);
 		}
 
-		// "provider/id" 直接解析，因为目录的键就是这么存的。
-		if (_byKey.TryGetValue(providerOrModel, out var qualified))
+		if (type is { } explicitType)
+		{
+			var slashIndex = providerOrModel.IndexOf('/');
+			if (slashIndex > 0 && Get(providerOrModel[..slashIndex], providerOrModel[(slashIndex + 1)..], explicitType) is { } qualifiedTyped)
+			{
+				return qualifiedTyped;
+			}
+
+			var typed = FindById(providerOrModel, explicitType);
+			return typed.Count == 1 ? typed[0] : null;
+		}
+
+		// "provider/id" 直接解析：同名时对话模型优先，否则唯一的非对话模型。
+		var slash = providerOrModel.IndexOf('/');
+		if (slash > 0 && Get(providerOrModel[..slash], providerOrModel[(slash + 1)..]) is { } qualified)
 		{
 			return qualified;
 		}
 
-		Model? match = null;
-		foreach (var candidate in FindById(providerOrModel))
+		var chats = FindById(providerOrModel, ModelType.Chat);
+		if (chats.Count > 0)
 		{
-			if (match is not null)
-			{
-				return null; // 有歧义
-			}
-
-			match = candidate;
+			return chats.Count == 1 ? chats[0] : null;
 		}
 
-		return match;
+		var all = FindById(providerOrModel);
+		return all.Count == 1 ? all[0] : null;
 	}
 
-	public IReadOnlyList<Model> FindById(string modelId)
+	public IReadOnlyList<Model> FindById(string modelId) => FindById(modelId, type: null);
+
+	public IReadOnlyList<Model> FindById(string modelId, ModelType? type)
 	{
-		if (_idCache.TryGetValue(modelId, out var cached)) return cached;
+		var cacheKey = type is { } requestedType ? $"{modelId}\u0000{(int)requestedType}" : modelId;
+		if (_idCache.TryGetValue(cacheKey, out var cached)) return cached;
 		var version = Volatile.Read(ref _cacheVersion);
 		var matches = new List<Model>();
 		foreach (var candidate in _byKey.Values)
 		{
-			if (string.Equals(candidate.Id, modelId, StringComparison.Ordinal)) matches.Add(candidate);
+			if (string.Equals(candidate.Id, modelId, StringComparison.Ordinal) &&
+				(type is { } expectedType ? candidate.Type == expectedType : true))
+			{
+				matches.Add(candidate);
+			}
 		}
 
-		if (Volatile.Read(ref _cacheVersion) == version) _idCache.TryAdd(modelId, matches);
+		if (Volatile.Read(ref _cacheVersion) == version) _idCache.TryAdd(cacheKey, matches);
 		return matches;
 	}
+
+	/// 内部复合键：对话模型保持 <c>provider/id</c>，其他类型加类型后缀，让同名不同类共存。
+	private static string Key(string provider, string id, ModelType type) =>
+		type == ModelType.Chat ? $"{provider}/{id}" : $"{provider}/{id}\u0000{(int)type}";
 
 	/// 打开内嵌模型目录。调用方负责释放。
 	public static Stream OpenEmbeddedCatalog()
@@ -226,6 +301,46 @@ public sealed class ModelRegistry
 
 	/// 内嵌目录已解析的 provider 分组；在线目录的状态检查复用同一份，不重复反序列化。
 	internal static IReadOnlyDictionary<string, List<Model>> EmbeddedCatalogProviders => EmbeddedProviders.Value;
+
+	/// 内嵌目录数据清单里的生成时间；用来拒绝比内置数据更旧的远程目录缓存。
+	internal static DateTimeOffset? EmbeddedCatalogGeneratedAt => EmbeddedMeta.Value;
+
+	private static readonly Lazy<DateTimeOffset?> EmbeddedMeta = new(LoadEmbeddedGeneratedAt);
+
+	private static DateTimeOffset? LoadEmbeddedGeneratedAt()
+	{
+		var assembly = typeof(ModelRegistry).Assembly;
+		var name = Array.Find(assembly.GetManifestResourceNames(),
+			n => n.EndsWith(EmbeddedCatalogMetaResourceSuffix, StringComparison.Ordinal));
+		if (name is null)
+		{
+			return null;
+		}
+
+		try
+		{
+			using var stream = assembly.GetManifestResourceStream(name);
+			if (stream is null)
+			{
+				return null;
+			}
+
+			using var document = JsonDocument.Parse(stream);
+			if (document.RootElement.TryGetProperty("generatedAt", out var value) &&
+				value.ValueKind == JsonValueKind.String &&
+				DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture,
+					DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+			{
+				return parsed;
+			}
+		}
+		catch (Exception exception) when (exception is JsonException or IOException or FormatException)
+		{
+			// 元数据损坏时退化为不按时间过滤缓存，不影响目录本身可用。
+		}
+
+		return null;
+	}
 
 	/// 读取内嵌模型目录的新注册表。
 	public static ModelRegistry LoadDefault()
@@ -324,15 +439,19 @@ public sealed class ModelRegistry
 		{
 			foreach (var model in incoming)
 			{
-				var key = Key(model.Provider, model.Id);
+				var key = Key(model.Provider, model.Id, model.Type);
 				if (!_byProvider.TryGetValue(model.Provider, out var list))
 				{
 					list = [];
 					_byProvider[model.Provider] = list;
 				}
 
-				// 目录里重复 id：与 Add 一样后者覆盖前者，不能留下两条。
-				if (_byKey.ContainsKey(key)) list.RemoveAll(candidate => string.Equals(candidate.Id, model.Id, StringComparison.Ordinal));
+				// 同类型同 id 重复时后者覆盖前者；不同类型同名各留一条。
+				if (_byKey.ContainsKey(key))
+				{
+					list.RemoveAll(candidate => string.Equals(candidate.Id, model.Id, StringComparison.Ordinal) && candidate.Type == model.Type);
+				}
+
 				_byKey[key] = model;
 				list.Add(model);
 			}
@@ -369,6 +488,4 @@ public sealed class ModelRegistry
 		};
 	}
 
-	// 每次 Get/Add/Resolve 都走这里；string.Concat 省掉中间的 provider+"/" 临时串。
-	private static string Key(string provider, string id) => string.Concat(provider, "/", id);
 }

@@ -23,6 +23,9 @@ public sealed record ModelCostTier : ModelCostRates
 public sealed record ModelCost : ModelCostRates
 {
 	public IReadOnlyList<ModelCostTier>? Tiers { get; init; }
+
+	/// 图像输出计价；对话与分类器模型为 null。
+	public double? ImageOutput { get; init; }
 }
 
 [JsonConverter(typeof(ModelTypeJsonConverter))]
@@ -31,6 +34,34 @@ public enum ModelType
 	Chat,
 	Image,
 	Classifier,
+}
+
+/// 本端口实现的内置协议各自服务的模型类型；models.json 拒绝把内置 API 声明给另一种类型。
+public static class ModelApiTypes
+{
+	private static readonly HashSet<string> ChatApis = new(StringComparer.Ordinal)
+	{
+		"anthropic-messages", "azure-openai-responses", "bedrock-converse-stream", "google-generative-ai",
+		"google-vertex", "mistral-conversations", "openai-codex-responses", "openai-completions", "openai-responses",
+		"pi-messages",
+	};
+
+	private static readonly HashSet<string> ImageApis = new(StringComparer.Ordinal)
+	{
+		"opendesign-images", "openrouter-chat-images", "openrouter-images", "pi-image",
+	};
+
+	private static readonly HashSet<string> ClassifierApis = new(StringComparer.Ordinal)
+	{
+		"cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision", "typesafe-system-one",
+	};
+
+	/// 内置 API 属于哪种模型类型；未注册/扩展 API 返回 null。
+	public static ModelType? KindOf(string api) =>
+		ChatApis.Contains(api) ? ModelType.Chat
+		: ImageApis.Contains(api) ? ModelType.Image
+		: ClassifierApis.Contains(api) ? ModelType.Classifier
+		: null;
 }
 
 /// provider 模型目录中的一个条目。默认类型是 chat，因此 pi 目录里没有显式

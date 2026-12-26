@@ -43,6 +43,29 @@ public sealed class OAuthStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void SaveAndReadRoundTripsAvailableModelListsAndRejectsMalformedEntries()
+	{
+		OAuthStore.Save("github-copilot", new OAuthCredential
+		{
+			Access = "access",
+			Refresh = "refresh",
+			Expires = 1,
+			AvailableModelIds = ["chat-a", "chat-b"],
+			AvailableClassifierModelIds = [],
+		}, _root);
+		var read = OAuthStore.Read("github-copilot", _root);
+		Assert.Equal(["chat-a", "chat-b"], read!.AvailableModelIds);
+		Assert.Empty(read.AvailableClassifierModelIds!);
+
+		File.WriteAllText(Path.Combine(_root, "auth.json"), """
+			{"bad":{"type":"oauth","access":"a","refresh":"r","availableModelIds":["ok",2],"availableClassifierModelIds":["clf"]}}
+			""");
+		var malformed = OAuthStore.Read("bad", _root);
+		Assert.Null(malformed!.AvailableModelIds);
+		Assert.Equal(["clf"], malformed.AvailableClassifierModelIds);
+	}
+
+	[Fact]
 	public async Task ReadAsyncRoundTripsOAuthCredential()
 	{
 		OAuthStore.Save("anthropic", new OAuthCredential

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using Aprillz.MewUI.Resources;
 using Xunit;
 
@@ -59,6 +60,52 @@ public sealed class ClipboardImageCodecTests
 		var png = PngCodec.Encode(image);
 		Assert.True(ImageDecoders.TryDecode(png, out var decoded));
 		Assert.Equal(image.Bgra, decoded.Data);
+	}
+
+	[Fact]
+	public void EncodedPngIdatMatchesOptimalZlibStream()
+	{
+		var png = PngCodec.Encode(Sample());
+		var compressed = IdatBytes(png);
+
+		byte[] raw;
+		using (var source = new MemoryStream(compressed, writable: false))
+		using (var zlib = new ZLibStream(source, CompressionMode.Decompress))
+		using (var rawStream = new MemoryStream())
+		{
+			zlib.CopyTo(rawStream);
+			raw = rawStream.ToArray();
+		}
+
+		using var expected = new MemoryStream();
+		using (var zlib = new ZLibStream(expected, CompressionLevel.Optimal, leaveOpen: true))
+		{
+			zlib.Write(raw);
+		}
+
+		Assert.Equal(expected.ToArray(), compressed);
+	}
+
+	private static byte[] IdatBytes(byte[] png)
+	{
+		var offset = 8;
+		while (offset + 12 <= png.Length)
+		{
+			var length = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(offset));
+			if (length < 0 || offset + 12 + length > png.Length)
+			{
+				break;
+			}
+
+			if (png.AsSpan(offset + 4, 4).SequenceEqual("IDAT"u8))
+			{
+				return png.AsSpan(offset + 8, length).ToArray();
+			}
+
+			offset += 12 + length;
+		}
+
+		throw new InvalidOperationException("PNG has no IDAT chunk");
 	}
 
 	[Fact]

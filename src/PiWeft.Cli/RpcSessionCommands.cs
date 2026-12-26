@@ -160,17 +160,21 @@ public sealed partial class CliRunner
 		return stats;
 	}
 
-	private static JsonObject EntriesRecord(SessionManager manager, IReadOnlyList<SessionEntry> entries) => new()
+	private static JsonObject EntriesRecord(IReadOnlyList<SessionEntry> entries, string? leafId) => new()
 	{
 		["entries"] = new JsonArray([.. entries.Select(EntryRecord)]),
-		["leafId"] = manager.LeafId,
+		["leafId"] = leafId,
 	};
 
-	private static JsonObject TreeRecord(SessionManager manager) => new()
+	private static JsonObject TreeRecord(SessionManager manager)
 	{
-		["tree"] = new JsonArray([.. manager.BuildTree().Select(TreeNodeRecord)]),
-		["leafId"] = manager.LeafId,
-	};
+		var (tree, leafId) = manager.CaptureTree();
+		return new JsonObject
+		{
+			["tree"] = new JsonArray([.. tree.Select(TreeNodeRecord)]),
+			["leafId"] = leafId,
+		};
+	}
 
 	private static JsonNode TreeNodeRecord(SessionTreeNode node) => new JsonObject
 	{
@@ -180,7 +184,7 @@ public sealed partial class CliRunner
 		["labelTimestamp"] = node.LabelTimestamp,
 	};
 
-	private static JsonNode EntryRecord(SessionEntry entry) => JsonNode.Parse(SessionJson.Serialize(entry))!;
+	private static JsonNode EntryRecord(SessionEntry entry) => SessionJson.SerializeEntryNode(entry);
 
 	private JsonObject CommandsRecord(CodingAgentSession session)
 	{

@@ -163,7 +163,7 @@ public sealed class AzureOpenAiResponsesProvider : IApiProvider
 			var node = JsonNode.Parse(bytes.Span);
 			if (node is not null && onPayload(node, model) is { } replaced)
 			{
-				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
+				bytes = JsonPayload.WriteNode(replaced, bytes.Length);
 			}
 		}
 

@@ -302,10 +302,6 @@ public static partial class ShellRunner
 		}
 
 		using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-		if (timeoutSeconds is { } timeout)
-		{
-			cancellation.CancelAfter(TimeSpan.FromSeconds(timeout));
-		}
 
 		using var capture = new OutputCapture(
 			invocation?.TempFilePrefix ?? "pi-bash",
@@ -328,6 +324,8 @@ public static partial class ShellRunner
 		int? processGroupId = null;
 		WindowsJobObject? job = null;
 		var killOnExit = invocation?.KillContainerOnExit == true;
+		var startedAt = Stopwatch.GetTimestamp();
+		long? exitedAt = null;
 
 		try
 		{
@@ -357,12 +355,18 @@ public static partial class ShellRunner
 				}
 			}
 
+			// Windows 到目前为止是挂起启动的：运行时长与超时从进程真正开始跑时算。
+			startedAt = Stopwatch.GetTimestamp();
+			if (timeoutSeconds is { } timeout)
+			{
+				cancellation.CancelAfter(TimeSpan.FromSeconds(timeout));
+			}
+
 			using var readCancellation = new CancellationTokenSource();
 			var updateGate = new Lock();
 			var stdout = PumpAsync(process.StandardOutput.BaseStream, OutputCapture.OutputChannel.Stdout, capture, onOutput, onSnapshot, updateGate, readCancellation.Token);
 			var stderr = PumpAsync(process.StandardError.BaseStream, OutputCapture.OutputChannel.Stderr, capture, onOutput, onSnapshot, updateGate, readCancellation.Token);
 			var pumps = Task.WhenAll(stdout, stderr);
-			var startedAt = Stopwatch.GetTimestamp();
 
 			try
 			{
@@ -382,6 +386,7 @@ public static partial class ShellRunner
 
 				// WaitForExitAsync 只等 shell 自己退出，不等它留给后台进程的管道。
 				await process.WaitForExitAsync(cancellation.Token).ConfigureAwait(false);
+				exitedAt = Stopwatch.GetTimestamp();
 
 				// shell 退出后仍可能有后代在写（`npm run dev &`）。像 pi 的 waitForChildProcess
 				// 一样按管道空闲收尾，但整个收尾仍受 timeout/abort 约束：否则 shell 先退出时，
@@ -406,7 +411,7 @@ public static partial class ShellRunner
 			catch (OperationCanceledException)
 			{
 				var timedOut = !cancellationToken.IsCancellationRequested;
-				var shellExit = DescribeShellExit(process, startedAt);
+				var shellExit = DescribeShellExit(process, startedAt, exitedAt);
 				TryKill(process, scope, job, processGroupId);
 				await DrainAfterCancellationAsync(pumps, readCancellation).ConfigureAwait(false);
 
@@ -557,7 +562,7 @@ public static partial class ShellRunner
 	}
 
 	/// <summary>取消发生时 shell 是否已经退出；超时状态行需要同时报告这个事实。</summary>
-	private static (int ExitCode, double Seconds)? DescribeShellExit(Process process, long startedAt)
+	private static (int ExitCode, double Seconds)? DescribeShellExit(Process process, long startedAt, long? exitedAt)
 	{
 		try
 		{
@@ -566,7 +571,8 @@ public static partial class ShellRunner
 				return null;
 			}
 
-			return (process.ExitCode, Math.Round(Stopwatch.GetElapsedTime(startedAt).TotalSeconds * 10) / 10);
+			var finishedAt = exitedAt ?? Stopwatch.GetTimestamp();
+			return (process.ExitCode, Math.Round(Stopwatch.GetElapsedTime(startedAt, finishedAt).TotalSeconds * 10) / 10);
 		}
 		catch (InvalidOperationException)
 		{

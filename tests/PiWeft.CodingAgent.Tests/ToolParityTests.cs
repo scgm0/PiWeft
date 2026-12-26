@@ -124,6 +124,153 @@ public sealed class ToolParityTests : IDisposable
 	}
 
 	[Fact]
+	public async Task Read_MatchesPiSpellingVariantsForExistingFiles()
+	{
+		Write("会議 メモ.md", "plain");
+		var spaced = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject { ["path"] = "会議\u3000メモ.md" }));
+		Assert.Equal("plain", Text(spaced));
+
+		// 同目录两种写法都存在时原写法优先。
+		Write("会議\u3000メモ.md", "unicode");
+		var exact = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject { ["path"] = "会議\u3000メモ.md" }));
+		Assert.Equal("unicode", Text(exact));
+
+		Write("report 9.30\u202FAM.txt", "narrow");
+		var ampm = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject { ["path"] = "report 9.30 AM.txt" }));
+		Assert.Equal("narrow", Text(ampm));
+
+		Write("it\u2019s.txt", "curly");
+		var quote = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject { ["path"] = "it's.txt" }));
+		Assert.Equal("curly", Text(quote));
+
+		var decomposed = "caf\u00E9.txt".Normalize(NormalizationForm.FormD);
+		Write(decomposed, "decomposed");
+		var nfd = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject { ["path"] = "caf\u00E9.txt" }));
+		Assert.Equal("decomposed", Text(nfd));
+	}
+
+	[Fact]
+	public async Task Write_KeepsPathAsWrittenForAtPrefixAndUnicodeSpaces()
+	{
+		Write("plain.txt", "old");
+		await FileTools.Write(_root).Execute(Invoke("write", new JsonObject
+		{
+			["path"] = "@plain.txt",
+			["content"] = "new",
+		}));
+
+		Assert.Equal("old", File.ReadAllText(Path.Combine(_root, "plain.txt")));
+		Assert.Equal("new", File.ReadAllText(Path.Combine(_root, "@plain.txt")));
+
+		await FileTools.Write(_root).Execute(Invoke("write", new JsonObject
+		{
+			["path"] = "会議\u3000メモ.md",
+			["content"] = "unicode",
+		}));
+
+		Assert.True(File.Exists(Path.Combine(_root, "会議\u3000メモ.md")));
+	}
+
+	[Fact]
+	public async Task Edit_ReportsAndPatchesMatchedSpelling()
+	{
+		Write("会議 メモ.md", "hello");
+
+		var result = await FileTools.Edit(_root).Execute(Invoke("edit", new JsonObject
+		{
+			["path"] = "会議\u3000メモ.md",
+			["edits"] = new JsonArray(new JsonObject { ["oldText"] = "hello", ["newText"] = "hi" }),
+		}));
+
+		// 命中的是普通空格那个拼写，消息与 patch 都报它，不报请求里的全角空格写法。
+		Assert.Contains("会議 メモ.md", Text(result));
+		Assert.Contains("会議 メモ.md", result.Details?["patch"]?.GetValue<string>());
+	}
+
+	[Fact]
+	public async Task Read_DoesNotFallBackPastAFileWhereADirectoryWasExpected()
+	{
+		if (OperatingSystem.IsWindows()) return;
+		Write("dir space/x.txt", "alternative");
+		Write("dir\u3000space", "blocker");
+
+		var result = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject
+		{
+			["path"] = "dir\u3000space/x.txt",
+		}));
+		Assert.True(result.IsError);
+		Assert.Contains("Could not check", Text(result));
+		Assert.DoesNotContain("alternative", Text(result));
+
+		await Assert.ThrowsAsync<InvalidOperationException>(() => FileTools.Edit(_root).Execute(Invoke("edit", new JsonObject
+		{
+			["path"] = "dir\u3000space/x.txt",
+			["edits"] = new JsonArray(new JsonObject { ["oldText"] = "alternative", ["newText"] = "changed" }),
+		})));
+		Assert.Equal("alternative", File.ReadAllText(Path.Combine(_root, "dir space/x.txt")));
+
+		var lsError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+			SearchTools.Ls(_root).Execute(Invoke("ls", new JsonObject { ["path"] = "dir\u3000space/x.txt" })));
+		Assert.Contains("Could not check", lsError.Message);
+	}
+
+	[Fact]
+	public async Task DanglingSymlinkWinsOverPlainSpaceAlternate()
+	{
+		if (OperatingSystem.IsWindows()) return;
+		Write("dangling space.txt", "alternative");
+		var link = Path.Combine(_root, "dangling\u3000space.txt");
+		File.CreateSymbolicLink(link, Path.Combine(_root, "missing-target"));
+
+		var probe = ToolPaths.ProbeExisting("dangling\u3000space.txt", _root);
+		Assert.Equal(ToolPaths.PathLookupStatus.Found, probe.Status);
+		Assert.Equal(link, probe.Candidate.AbsolutePath);
+
+		await Assert.ThrowsAnyAsync<IOException>(() => FileTools.Read(_root).Execute(Invoke("read", new JsonObject
+		{
+			["path"] = "dangling\u3000space.txt",
+		})));
+		await Assert.ThrowsAnyAsync<IOException>(() => FileTools.Edit(_root).Execute(Invoke("edit", new JsonObject
+		{
+			["path"] = "dangling\u3000space.txt",
+			["edits"] = new JsonArray(new JsonObject { ["oldText"] = "alternative", ["newText"] = "changed" }),
+		})));
+		Assert.Equal("alternative", File.ReadAllText(Path.Combine(_root, "dangling space.txt")));
+	}
+
+	[Fact]
+	public async Task PermissionFailureStopsBeforeTryingAlternateSpelling()
+	{
+		if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+		var locked = Path.Combine(_root, "locked\u3000dir");
+		Directory.CreateDirectory(locked);
+		File.WriteAllText(Path.Combine(locked, "file.txt"), "real");
+		Write("locked dir/file.txt", "alternative");
+		File.SetUnixFileMode(locked, UnixFileMode.None);
+		try
+		{
+			var result = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject
+			{
+				["path"] = "locked\u3000dir/file.txt",
+			}));
+			Assert.True(result.IsError);
+			Assert.Contains("Could not check", Text(result));
+			Assert.DoesNotContain("alternative", Text(result));
+
+			await Assert.ThrowsAsync<InvalidOperationException>(() => FileTools.Edit(_root).Execute(Invoke("edit", new JsonObject
+			{
+				["path"] = "locked\u3000dir/file.txt",
+				["edits"] = new JsonArray(new JsonObject { ["oldText"] = "alternative", ["newText"] = "changed" }),
+			})));
+			Assert.Equal("alternative", File.ReadAllText(Path.Combine(_root, "locked dir/file.txt")));
+		}
+		finally
+		{
+			File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+		}
+	}
+
+	[Fact]
 	public async Task Read_DetectsImagesByMagicBytesNotByExtension()
 	{
 		Write("fake.png", "this is plain text");
@@ -135,7 +282,7 @@ public sealed class ToolParityTests : IDisposable
 
 		var imageResult = await FileTools.Read(_root).Execute(Invoke("read", new JsonObject { ["path"] = "image.txt" }));
 		Assert.Contains(imageResult.Content, static block => block is ImageContent);
-		Assert.Contains("Read image file [image/png]", Text(imageResult));
+		Assert.Contains("Read image file image.txt [image/png]", Text(imageResult));
 	}
 
 	[Fact]

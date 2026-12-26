@@ -536,8 +536,10 @@ internal sealed class AssistantMessageView : IDisposable
 	/// 对 HashSet 与委托字段按实例比较，每视图新建一份会让跨实例缓存不命中。
 	internal static readonly MarkdownOptions SharedMarkdownOptions = new()
 	{
-		// 与应用层「链接只放行 http/https」一致，下沉为控件库的第二道闸门（图片同样受限）。
-		LinkSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https" },
+		// 本地 file 链接由 MessageLinkTarget/Shell 再校验存在与行号；图片单独收紧，
+		// 不让模型输出的 ![x](file:///...) 触发本地文件读取。
+		LinkSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https", "file" },
+		ImageSchemes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "http", "https" },
 	};
 
 	internal static readonly MarkdownTheme SharedMarkdownTheme = new()

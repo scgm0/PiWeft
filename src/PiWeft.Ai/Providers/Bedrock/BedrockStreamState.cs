@@ -30,6 +30,7 @@ internal sealed class BedrockStreamState
 	private StopReason _stopReason = StopReason.Pending;
 	private string? _rawStopReason;
 	private string? _errorMessage;
+	private readonly List<AssistantDiagnostic> _diagnostics = [];
 	private string? _requestId;
 	private bool _started;
 	private bool _finished;
@@ -47,6 +48,8 @@ internal sealed class BedrockStreamState
 			StopReason = StopReason.Pending,
 		};
 	}
+
+	internal void AddDiagnostic(AssistantDiagnostic diagnostic) => _diagnostics.Add(diagnostic);
 
 	public void Handle(AwsEventStreamMessage message)
 	{
@@ -351,6 +354,7 @@ internal sealed class BedrockStreamState
 			StopReason = reason,
 			RawStopReason = _rawStopReason,
 			ResponseId = _requestId,
+			Diagnostics = _diagnostics.Count > 0 ? [.. _diagnostics] : null,
 		};
 
 		return _partial;

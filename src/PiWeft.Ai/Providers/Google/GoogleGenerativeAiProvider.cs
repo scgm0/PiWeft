@@ -7,6 +7,9 @@ using System.Text.Json.Nodes;
 using PiWeft.Ai.Json;
 namespace PiWeft.Ai.Providers.Google;
 
+/// Gemini 请求里的 <c>thinkingConfig</c>：按模型用 <c>thinkingLevel</c>（自适应思考）或 <c>thinkingBudget</c>。
+internal readonly record struct GoogleThinkingConfig(int? Budget, string? Level, bool IncludeThoughts);
+
 /// Google Generative Language API（<c>google-generative-ai</c>）的流式适配器，覆盖 Gemini 系列。
 /// 配置好端点与鉴权后，同样的线格式也服务于 <c>google-vertex</c>。
 public sealed class GoogleGenerativeAiProvider : IApiProvider
@@ -40,13 +43,13 @@ public sealed class GoogleGenerativeAiProvider : IApiProvider
 		{
 			var messages = Transcript.Normalize(context, model);
 			var tools = Transcript.GetTools(messages);
-			var thinkingBudget = ResolveThinkingBudget(model, options);
+			var thinking = ResolveThinkingConfig(model, options);
 			var maxOutputTokens = options.MaxTokens ?? (model.MaxTokens > 0 ? model.MaxTokens : null);
 			var apiKey = await ProviderEnvironment
 				.ResolveApiKeyAsync(model.Provider, options, cancellationToken)
 				.ConfigureAwait(false);
 
-			using var request = BuildRequest(model, messages, tools, options, thinkingBudget, maxOutputTokens, apiKey);
+			using var request = BuildRequest(model, messages, tools, options, thinking, maxOutputTokens, apiKey);
 
 			using var response = await _http
 				.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token)
@@ -108,12 +111,12 @@ public sealed class GoogleGenerativeAiProvider : IApiProvider
 		IReadOnlyList<Message> messages,
 		IReadOnlyList<Tool> tools,
 		StreamOptions options,
-		int? thinkingBudget,
+		GoogleThinkingConfig? thinking,
 		int? maxOutputTokens,
 		string? apiKey)
 	{
 		var bytes = JsonPayload.Write(
-			writer => GoogleWire.WriteRequest(writer, model, messages, tools, options, thinkingBudget, maxOutputTokens),
+			writer => GoogleWire.WriteRequest(writer, model, messages, tools, options, thinking, maxOutputTokens),
 			Transcript.EstimateRequestBytes(messages, tools));
 
 		if (options.OnPayload is { } onPayload)
@@ -121,7 +124,7 @@ public sealed class GoogleGenerativeAiProvider : IApiProvider
 			var node = JsonNode.Parse(bytes.Span);
 			if (node is not null && onPayload(node, model) is { } replaced)
 			{
-				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
+				bytes = JsonPayload.WriteNode(replaced, bytes.Length);
 			}
 		}
 
@@ -154,9 +157,9 @@ public sealed class GoogleGenerativeAiProvider : IApiProvider
 		return request;
 	}
 
-	/// 把 pi 的思考级别映射到 Gemini 的 <c>thinkingConfig.thinkingBudget</c>。返回 <c>null</c> 表示不带该字段，
-	/// 这正是非推理模型所期望的。
-	internal static int? ResolveThinkingBudget(Model model, StreamOptions options)
+	/// 按模型选择 Gemini 的思考开关格式：<c>compat.thinkingConfig</c>（<c>level</c>/<c>budget</c>）优先，
+	/// 缺省时按模型 ID 推断。返回 <c>null</c> 表示不带 <c>thinkingConfig</c>，非推理模型即如此。
+	internal static GoogleThinkingConfig? ResolveThinkingConfig(Model model, StreamOptions options)
 	{
 		if (!model.Reasoning)
 		{
@@ -164,35 +167,25 @@ public sealed class GoogleGenerativeAiProvider : IApiProvider
 		}
 
 		var level = ThinkingLevelResolver.Clamp(model, options.ThinkingLevel ?? ThinkingLevels.Medium);
+		if (level == ThinkingLevels.Off)
+		{
+			return GoogleWire.DisabledThinkingConfig(model);
+		}
 
-		// Gemini 用零预算表示关闭思考；目录里已有映射值时按原值使用。
+		if (GoogleWire.UsesThinkingLevel(model))
+		{
+			return new GoogleThinkingConfig(null, GoogleWire.ResolveThinkingLevel(model, level), IncludeThoughts: true);
+		}
+
+		// 旧版目录给预算型模型写数字映射；仍按数字预算处理。
 		if (model.ThinkingLevelMap?.TryGetValue(level, out var mapped) == true &&
 			mapped is { Length: > 0 } &&
 			int.TryParse(mapped, out var mappedBudget))
 		{
-			return mappedBudget;
+			return new GoogleThinkingConfig(mappedBudget, null, IncludeThoughts: true);
 		}
 
-		if (level == ThinkingLevels.Off)
-		{
-			return 0;
-		}
-
-		if (options.ThinkingBudgets?.TryGetValue(level, out var custom) == true && custom > 0)
-		{
-			return custom;
-		}
-
-		return level switch
-		{
-			ThinkingLevels.Minimal => 512,
-			ThinkingLevels.Low => 2048,
-			ThinkingLevels.Medium => 8192,
-			ThinkingLevels.High => 16384,
-			ThinkingLevels.XHigh => 24576,
-			ThinkingLevels.Max => 32768,
-			_ => 8192,
-		};
+		return new GoogleThinkingConfig(GoogleWire.ResolveThinkingBudget(model, level, options.ThinkingBudgets), null, IncludeThoughts: true);
 	}
 
 	private static void PushFailure(

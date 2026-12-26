@@ -25,8 +25,12 @@ public sealed record MarkdownOptions
 	/// the diff, so a delegate makes comparisons reference-based.
 	public Action<MarkdownPipelineBuilder>? ConfigurePipeline { get; init; }
 
-	/// Link scheme allowlist ("http", "https", ...). Null keeps every link. When set, absolute
-	/// links with another scheme render as plain text and image runs with such URLs are never
-	/// resolved; anchors and relative URLs always pass — the host still decides what to open.
+	/// Link scheme allowlist ("http", "https", "file", ...). Null keeps every link. When set,
+	/// absolute links with another scheme render as plain text; anchors and relative URLs always
+	/// pass — the host still decides what to open.
 	public IReadOnlySet<string>? LinkSchemes { get; init; }
+
+	/// Image URL scheme allowlist. Null falls back to <see cref="LinkSchemes"/> so existing callers
+	/// keep one gate; desktop sets it separately so local file links do not open image loading.
+	public IReadOnlySet<string>? ImageSchemes { get; init; }
 }

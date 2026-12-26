@@ -426,8 +426,12 @@ internal static class ProviderAuthService
 	public static bool HasStoredKey(string providerId, string agentDir) =>
 		AuthStore.ReadStoredApiKey(providerId, agentDir) is not null;
 
-	public static bool Logout(string providerId, string agentDir) =>
-		AuthStore.RemoveCredential(providerId, agentDir);
+	public static bool Logout(string providerId, string agentDir)
+	{
+		var removed = AuthStore.RemoveCredential(providerId, agentDir);
+		if (removed) ModelCatalogStore.CancelProviderRefresh(providerId);
+		return removed;
+	}
 
 	public static async Task<bool> RefreshAsync(AuthProvider provider, string agentDir, CancellationToken cancellationToken)
 	{

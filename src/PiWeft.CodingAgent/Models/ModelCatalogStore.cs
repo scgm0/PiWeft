@@ -15,6 +15,7 @@ public static class ModelCatalogStore
 	public const string CatalogBaseUrl = "https://pi.dev";
 	private const int MaxResponseBytes = 4 * 1024 * 1024;
 	private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+	private static readonly string[] AccountProviders = ["openrouter", "radius", "github-copilot"];
 
 	private static readonly HttpClient SharedClient = new(new SocketsHttpHandler
 	{
@@ -25,6 +26,18 @@ public static class ModelCatalogStore
 	{
 		Timeout = Timeout.InfiniteTimeSpan,
 	};
+
+	private sealed class RefreshState
+	{
+		public int Generation { get; init; }
+
+		public required CancellationTokenSource Cancellation { get; init; }
+	}
+
+	// 保护代际表与 models-store.json 的读改写：每个 provider 独立跑网络，落盘时按 provider 合并。
+	private static readonly object RefreshGate = new();
+	private static readonly Dictionary<string, RefreshState> Refreshes = new(StringComparer.Ordinal);
+	private static readonly Dictionary<string, int> Generations = new(StringComparer.Ordinal);
 
 	public static string PathFor(string? agentDir = null) =>
 		Path.Combine(agentDir ?? SessionPaths.GetAgentDir(), "models-store.json");
@@ -45,6 +58,14 @@ public static class ModelCatalogStore
 				continue;
 			}
 
+			var personalized = IsPersonalized(node);
+			// 凭证个性化目录直接来自账号；普通 pi.dev 目录必须比内嵌模型数据新才覆盖。
+			if (!personalized && !RemoteCatalogIsNewer(node))
+			{
+				continue;
+			}
+
+			if (personalized) IfPersonalized(node, providerId, registry);
 			MigrateOpenRouterChatImages(models);
 
 			foreach (var raw in models)
@@ -62,7 +83,9 @@ public static class ModelCatalogStore
 						continue;
 					}
 
-					var template = registry.Resolve(providerId, model.Id) ?? registry.List(providerId).FirstOrDefault();
+					var template = registry.Resolve(providerId, model.Id, model.Type) ??
+						registry.List(providerId).FirstOrDefault(item => item.Type == model.Type) ??
+						registry.List(providerId).FirstOrDefault();
 					registry.Add(model with
 					{
 						Provider = providerId,
@@ -81,6 +104,58 @@ public static class ModelCatalogStore
 		}
 
 		return added;
+	}
+
+	private static bool IsPersonalized(JsonNode? node) =>
+		node?["personalized"] is JsonValue marker &&
+		marker.TryGetValue<bool>(out var personalized) &&
+		personalized;
+
+	private static bool RemoteCatalogIsNewer(JsonNode? node)
+	{
+		// 内嵌数据没有清单时间（手改或旧资源）时保持原来的覆盖行为。
+		var generatedAt = ModelRegistry.EmbeddedCatalogGeneratedAt;
+		if (generatedAt is null)
+		{
+			return true;
+		}
+
+		if (node?["lastModified"] is not JsonValue value || !value.TryGetValue<long>(out var lastModified) ||
+			lastModified <= 0)
+		{
+			return false;
+		}
+
+		return lastModified > generatedAt.Value.ToUnixTimeMilliseconds();
+	}
+
+	private static bool LastModifiedIsNewer(long lastModified)
+	{
+		var generatedAt = ModelRegistry.EmbeddedCatalogGeneratedAt;
+		return generatedAt is null || lastModified > generatedAt.Value.ToUnixTimeMilliseconds();
+	}
+
+	private static void Report(Action<string>? onError, string message)
+	{
+		if (onError is null) return;
+		lock (onError)
+		{
+			onError(message);
+		}
+	}
+
+	/// 账号级/过滤后的目录是整份替换，不是叠在内置条目上；否则被账号挡掉的 chat 模型仍留在目录里。
+	private static void IfPersonalized(JsonNode node, string providerId, ModelRegistry registry)
+	{
+		if (!IsPersonalized(node))
+		{
+			return;
+		}
+
+		foreach (var existing in registry.List(providerId).ToList())
+		{
+			registry.Remove(providerId, existing.Id);
+		}
 	}
 
 	/// <summary>
@@ -114,58 +189,199 @@ public static class ModelCatalogStore
 		HttpMessageHandler? handler = null,
 		CancellationToken cancellationToken = default)
 	{
-		var root = ReadRoot(agentDir) ?? new JsonObject();
-		var providerNodes = root["providers"] as JsonObject ?? new JsonObject();
-		root["providers"] = providerNodes;
-		using var client = handler is null ? null : new HttpClient(handler);
-		var http = client ?? SharedClient;
-		var updated = provider switch
+		if (provider is not ("openrouter" or "radius" or "github-copilot"))
 		{
-			"openrouter" => await RefreshOpenRouterAsync(http, providerNodes, agentDir, cancellationToken).ConfigureAwait(false),
-			"radius" => await RefreshRadiusAsync(http, providerNodes, agentDir, cancellationToken).ConfigureAwait(false),
-			"github-copilot" => await RefreshGitHubCopilotAsync(http, providerNodes, agentDir, cancellationToken).ConfigureAwait(false),
-			_ => false,
-		};
-
-		if (updated)
-		{
-			WriteRoot(root, agentDir);
+			return false;
 		}
 
-		return updated;
+		using var client = handler is null ? null : new HttpClient(handler);
+		var http = client ?? SharedClient;
+		if (provider == "openrouter")
+		{
+			var key = await ResolveOpenRouterKeyAsync(agentDir, cancellationToken).ConfigureAwait(false);
+			if (key is not { Length: > 0 })
+			{
+				return false;
+			}
+
+			var (generation, state, token) = BeginRefresh(provider, cancellationToken);
+			try
+			{
+				var baseline = ModelRegistry.LoadDefault();
+				AddCachedOpenRouterModels(baseline, ReadRoot(agentDir)?["providers"]?["openrouter"] as JsonObject);
+				var node = await BuildOpenRouterNodeAsync(http, baseline, key, agentDir, token)
+					.ConfigureAwait(false);
+				return node is not null && ReplaceProviderNode(provider, generation, agentDir, node);
+			}
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+			{
+				return false;
+			}
+			finally
+			{
+				EndRefresh(provider, generation, state);
+			}
+		}
+
+		if (provider == "radius")
+		{
+			var (generation, state, token) = BeginRefresh(provider, cancellationToken);
+			try
+			{
+				var credential = await ReadRadiusCredentialAsync(agentDir, token).ConfigureAwait(false);
+				if (credential is null)
+				{
+					return false;
+				}
+
+				var node = await BuildRadiusNodeAsync(http, credential, token).ConfigureAwait(false);
+				return node is not null && ReplaceProviderNode(provider, generation, agentDir, node);
+			}
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+			{
+				return false;
+			}
+			finally
+			{
+				EndRefresh(provider, generation, state);
+			}
+		}
+
+		var (copilotGeneration, copilotState, copilotToken) = BeginRefresh(provider, cancellationToken);
+		try
+		{
+			var credential = await ReadGitHubCopilotCredentialAsync(agentDir, copilotToken).ConfigureAwait(false);
+			if (credential is null)
+			{
+				return false;
+			}
+
+			var node = await BuildGitHubCopilotNodeAsync(http, credential, copilotToken).ConfigureAwait(false);
+			return node is not null && ReplaceProviderNode(provider, copilotGeneration, agentDir, node);
+		}
+		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+		{
+			return false;
+		}
+		finally
+		{
+			EndRefresh(provider, copilotGeneration, copilotState);
+		}
 	}
 
 	public static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(6);
 
-	/// 是否该刷了：取缓存里最新的 <c>checkedAt</c> 与 <see cref="RefreshInterval"/> 比较。
-	/// 没有缓存，或时间戳缺失、在未来（手改文件、时钟回拨）时返回 <see langword="true"/>。
-	/// 节流不该变成永不刷新。
+	/// 是否该刷了：缓存里任意一个 provider 过期、缺时间戳或属于别的 Radius 网关时返回 true。
+	/// 节流按 provider 判断，一个刚刷过的供应商不再拖住其它供应商。
 	public static bool ShouldRefresh(string? agentDir = null, TimeSpan? interval = null, DateTimeOffset? now = null)
 	{
 		var root = ReadRoot(agentDir);
-		if (root?["providers"] is not JsonObject providers)
+		if (root?["providers"] is not JsonObject providers || providers.Count == 0)
 		{
 			return true;
 		}
 
-		var newest = 0L;
+		var stamp = (now ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds();
+		var window = (long)(interval ?? RefreshInterval).TotalMilliseconds;
 		foreach (var (providerId, node) in providers)
 		{
-			// 别的网关的缓存不该拖住当前网关的首次刷新。
-			if (IsForeignGateway(providerId, node)) continue;
-			if (node?["checkedAt"] is JsonValue value && value.TryGetValue<long>(out var checkedAt) && checkedAt > newest)
+			if (IsForeignGateway(providerId, node) || !IsFreshNode(node, window, stamp))
 			{
-				newest = checkedAt;
+				return true;
 			}
 		}
 
-		if (newest <= 0)
+		return false;
+	}
+
+	/// 单个 provider 是否需要刷新；没有缓存、缺字段、时间戳在未来或属于别的网关都视为该刷。
+	public static bool ShouldRefreshProvider(
+		string provider,
+		string? agentDir = null,
+		TimeSpan? interval = null,
+		DateTimeOffset? now = null)
+	{
+		var node = ReadRoot(agentDir)?["providers"]?[provider];
+		if (node is null)
 		{
 			return true;
 		}
 
-		var elapsed = (now ?? DateTimeOffset.UtcNow) - DateTimeOffset.FromUnixTimeMilliseconds(newest);
-		return elapsed >= (interval ?? RefreshInterval);
+		if (IsForeignGateway(provider, node))
+		{
+			return true;
+		}
+
+		var stamp = (now ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds();
+		var window = (long)(interval ?? RefreshInterval).TotalMilliseconds;
+		return !IsFreshNode(node, window, stamp);
+	}
+
+	private static bool IsFreshNode(JsonNode? node, long windowMs, long nowMs)
+	{
+		if (node is not JsonObject obj)
+		{
+			return false;
+		}
+
+		if (obj["checkedAt"] is not JsonValue checkedValue || !checkedValue.TryGetValue<long>(out var checkedAt) || checkedAt <= 0)
+		{
+			return false;
+		}
+
+		if (checkedAt > nowMs)
+		{
+			return false;
+		}
+
+		// 普通 pi.dev 目录缺少 lastModified 时不能拿来判断新旧，下次必须重拉；
+		// 账号个性化目录只有 checkedAt，按 checkedAt 节流。
+		if (!IsPersonalized(obj) &&
+			(obj["lastModified"] is not JsonValue modifiedValue || !modifiedValue.TryGetValue<long>(out _)))
+		{
+			return false;
+		}
+
+		return nowMs - checkedAt < windowMs;
+	}
+
+	/// 取消某个 provider 正在进行的刷新并让其结果作废（退出登录、切换账号时调用）。
+	public static void CancelProviderRefresh(string provider)
+	{
+		CancellationTokenSource? cancellation = null;
+		lock (RefreshGate)
+		{
+			if (Refreshes.Remove(provider, out var state))
+			{
+				cancellation = state.Cancellation;
+			}
+		}
+
+		if (cancellation is not null)
+		{
+			try
+			{
+				cancellation.Cancel();
+			}
+			catch (ObjectDisposedException)
+			{
+			}
+		}
+	}
+
+	/// 最近一次成功认证目录刷新里网关给的推荐默认模型；没有记录或来自别的网关时返回 null。
+	public static string? RecommendedModelId(string provider, string? agentDir = null)
+	{
+		var node = ReadRoot(agentDir)?["providers"]?[provider];
+		if (node is null || IsForeignGateway(provider, node))
+		{
+			return null;
+		}
+
+		return node["defaultModel"] is JsonValue value &&
+			value.TryGetValue<string>(out var id) && id.Length > 0
+				? id
+				: null;
 	}
 
 	public sealed record RefreshOutcome(int Updated, int Failed, int NotModified)
@@ -173,12 +389,15 @@ public static class ModelCatalogStore
 		public bool NothingToDo => Updated == 0 && Failed == 0 && NotModified == 0;
 	}
 
+	/// 刷新模型目录。传 <paramref name="providers"/> 时只刷新这些 provider；未传时刷新全部。
+	/// 每个 provider 独立节流、并发执行，并用代际号丢弃被后发刷新取代的结果。
 	public static async Task<RefreshOutcome> RefreshAllAsync(
 		string? agentDir = null,
 		Action<string>? onError = null,
 		HttpMessageHandler? handler = null,
 		bool force = false,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyCollection<string>? providers = null)
 	{
 		// 离线模式：目录刷新是「自动/批量」网络操作，直接跳过；缓存的目录仍然可用。
 		if (PiEnvironment.Offline)
@@ -186,242 +405,738 @@ public static class ModelCatalogStore
 			return new RefreshOutcome(0, 0, 0);
 		}
 
-		if (!force && !ShouldRefresh(agentDir))
+		var selected = providers is null ? null : new HashSet<string>(providers, StringComparer.Ordinal);
+		if (selected is { Count: 0 })
+		{
+			return new RefreshOutcome(0, 0, 0);
+		}
+
+		if (selected is null && !force && !ShouldRefresh(agentDir))
 		{
 			return new RefreshOutcome(0, 0, 0);
 		}
 
 		var registry = ModelCatalogOverlay.CreateRegistry();
-		var providers = registry.Providers.OrderBy(static id => id, StringComparer.Ordinal).ToList();
-		var root = ReadRoot(agentDir) ?? new JsonObject();
-		var providerNodes = root["providers"] as JsonObject ?? new JsonObject();
-		root["providers"] = providerNodes;
+		var catalogProviders = registry.Providers
+			.Where(static id => id is not ("radius" or "openrouter" or "github-copilot"))
+			.Where(id => selected is null || selected.Contains(id))
+			.OrderBy(static id => id, StringComparer.Ordinal)
+			.Select(id => id)
+			.ToList();
+		foreach (var account in AccountProviders)
+		{
+			if (registry.Providers.Contains(account, StringComparer.Ordinal) &&
+				(selected is null || selected.Contains(account)))
+			{
+				catalogProviders.Add(account);
+			}
+		}
+
+		using var client = handler is null ? null : new HttpClient(handler);
+		var http = client ?? SharedClient;
+		var results = await Task.WhenAll(catalogProviders.Select(providerId =>
+			RefreshProviderAsync(http, providerId, agentDir, onError, force, cancellationToken))).ConfigureAwait(false);
 
 		var updated = 0;
 		var failed = 0;
 		var notModified = 0;
-		// 只要有任何一次网络往返（含 304）就要落盘新的 checkedAt：否则节流窗口永远推不动，
-		// 每次启动都会重新全量拉一遍。
-		var touched = false;
-		using var client = handler is null ? null : new HttpClient(handler);
-		var http = client ?? SharedClient;
-
-		foreach (var providerId in providers)
+		foreach (var result in results)
 		{
-			cancellationToken.ThrowIfCancellationRequested();
-			var url = $"{CatalogBaseUrl}/api/models/providers/{Uri.EscapeDataString(providerId)}?types=chat,image,classifier";
-			using var request = new HttpRequestMessage(HttpMethod.Get, url);
-			request.Headers.TryAddWithoutValidation("accept", "application/json");
-			request.Headers.TryAddWithoutValidation("user-agent", "PiWeft/0.1.0");
-
-			// 条件请求：目录是按 provider 全量返回的大 JSON，绝大多数刷新其实什么都没变。
-			// 把缓存里的 ETag / Last-Modified 带回去，命中 304 就不用传也不用解析。
-			if (providerNodes[providerId] is JsonObject cached)
-			{
-				if (cached["etag"] is JsonValue etag && etag.TryGetValue<string>(out var tag) && !string.IsNullOrWhiteSpace(tag))
-				{
-					request.Headers.TryAddWithoutValidation("if-none-match", tag);
-				}
-
-				if (cached["lastModified"] is JsonValue modified && modified.TryGetValue<long>(out var modifiedMs) && modifiedMs > 0)
-				{
-					request.Headers.TryAddWithoutValidation("if-modified-since",
-						DateTimeOffset.FromUnixTimeMilliseconds(modifiedMs).ToUniversalTime().ToString("R"));
-				}
-			}
-
-			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-			timeout.CancelAfter(RequestTimeout);
-
-			try
-			{
-				using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-					.ConfigureAwait(false);
-				if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented)
-				{
-					continue;
-				}
-
-				if (response.StatusCode == HttpStatusCode.NotModified)
-				{
-					// 内容没变：模型保持缓存里那份，只推进 checkedAt。
-					notModified++;
-					touched = true;
-					if (providerNodes[providerId] is JsonObject unchanged)
-					{
-						unchanged["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-					}
-
-					continue;
-				}
-
-				if (!response.IsSuccessStatusCode)
-				{
-					failed++;
-					onError?.Invoke($"{providerId}: HTTP {(int)response.StatusCode}");
-					continue;
-				}
-
-				var body = await ReadBoundedAsync(response.Content, timeout.Token).ConfigureAwait(false);
-				var models = ParseProviderCatalog(body);
-				if (models is null)
-				{
-					failed++;
-					onError?.Invoke($"{providerId}: invalid catalog payload");
-					continue;
-				}
-
-				providerNodes[providerId] = new JsonObject
-				{
-					["models"] = models,
-					// 服务端没给 Last-Modified 时留 0，不把「现在」当成资源修改时间：
-					// 后者会让下一次的 If-Modified-Since 说是现在，撞上时钟偏差就永久 304。
-					["lastModified"] = response.Content.Headers.LastModified?.ToUnixTimeMilliseconds() ?? 0,
-					["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-					["etag"] = response.Headers.ETag?.Tag,
-				};
-				updated++;
-				touched = true;
-			}
-			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-			{
-				failed++;
-				onError?.Invoke($"{providerId}: timeout");
-			}
-			catch (HttpRequestException exception)
-			{
-				failed++;
-				onError?.Invoke($"{providerId}: {exception.Message}");
-			}
-		}
-
-		// 账号级目录：OpenRouter 按 key 过滤，Radius 用 gateway 的 /v1/config。
-		if (await RefreshOpenRouterAsync(http, providerNodes, agentDir, cancellationToken).ConfigureAwait(false))
-		{
-			updated++;
-		}
-
-		if (await RefreshRadiusAsync(http, providerNodes, agentDir, cancellationToken).ConfigureAwait(false))
-		{
-			updated++;
-		}
-
-		if (await RefreshGitHubCopilotAsync(http, providerNodes, agentDir, cancellationToken).ConfigureAwait(false))
-		{
-			updated++;
-		}
-
-		if (touched || updated > 0)
-		{
-			WriteRoot(root, agentDir);
+			updated += result.Updated;
+			failed += result.Failed;
+			notModified += result.NotModified;
 		}
 
 		return new RefreshOutcome(updated, failed, notModified);
 	}
 
-	private static async Task<bool> RefreshOpenRouterAsync(
+	private readonly record struct Counters(int Updated, int Failed, int NotModified)
+	{
+		public static readonly Counters None = new(0, 0, 0);
+	}
+
+	private static Task<Counters> RefreshProviderAsync(
 		HttpClient http,
-		JsonObject providerNodes,
+		string providerId,
+		string? agentDir,
+		Action<string>? onError,
+		bool force,
+		CancellationToken cancellationToken)
+	{
+		if (providerId == "radius")
+		{
+			return RefreshRadiusProviderAsync(http, agentDir, force, cancellationToken);
+		}
+
+		if (providerId == "github-copilot")
+		{
+			return RefreshAccountOrRemoteProviderAsync(http, providerId, agentDir, onError, force, cancellationToken);
+		}
+
+		if (providerId == "openrouter")
+		{
+			return RefreshOpenRouterProviderAsync(http, agentDir, onError, force, cancellationToken);
+		}
+
+		return RefreshRemoteProviderAsync(http, providerId, agentDir, onError, force, cancellationToken);
+	}
+
+	private static async Task<Counters> RefreshOpenRouterProviderAsync(
+		HttpClient http,
+		string? agentDir,
+		Action<string>? onError,
+		bool force,
+		CancellationToken cancellationToken)
+	{
+		if (!force && !ShouldRefreshProvider("openrouter", agentDir))
+		{
+			return Counters.None;
+		}
+
+		var key = await ResolveOpenRouterKeyAsync(agentDir, cancellationToken).ConfigureAwait(false);
+		if (key is not { Length: > 0 })
+		{
+			return await RefreshRemoteProviderAsync(http, "openrouter", agentDir, onError, force, cancellationToken)
+				.ConfigureAwait(false);
+		}
+
+		var (generation, state, token) = BeginRefresh("openrouter", cancellationToken);
+		try
+		{
+			var cached = ReadRoot(agentDir)?["providers"]?["openrouter"] as JsonObject;
+			var fetch = await FetchRemoteCatalogAsync(http, "openrouter", cached, generation, token, cancellationToken)
+				.ConfigureAwait(false);
+			if (fetch.Kind == RemoteFetchKind.Discarded)
+			{
+				return Counters.None;
+			}
+
+			if (fetch.Kind == RemoteFetchKind.Failed)
+			{
+				var touched = TouchProvider(agentDir, "openrouter", generation, node =>
+					node["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+				if (touched) Report(onError, $"openrouter: {fetch.Error}");
+				return touched ? new Counters(0, 1, 0) : Counters.None;
+			}
+
+			if (!IsCurrentRefresh("openrouter", generation))
+			{
+				return Counters.None;
+			}
+
+			var baseline = ModelRegistry.LoadDefault();
+			if (fetch.Kind is RemoteFetchKind.NotFound or RemoteFetchKind.NotModified)
+			{
+				// 远程目录 304/404 时旧缓存仍是当前可用目录，不能让账号过滤把远程独有模型删掉。
+				AddCachedOpenRouterModels(baseline, cached);
+			}
+
+			if (fetch.Kind == RemoteFetchKind.Ok && fetch.Models is not null && LastModifiedIsNewer(fetch.LastModified))
+			{
+				AddCatalogModels(baseline, "openrouter", fetch.Models);
+			}
+
+			var node = await BuildOpenRouterNodeAsync(http, baseline, key, agentDir, token).ConfigureAwait(false);
+			if (node is null)
+			{
+				Report(onError, "openrouter: invalid model list response");
+				return new Counters(0, 1, 0);
+			}
+
+			if (fetch.Kind == RemoteFetchKind.Ok)
+			{
+				node["lastModified"] = fetch.LastModified;
+				node["etag"] = fetch.ETag;
+			}
+			else if (fetch.Kind == RemoteFetchKind.NotModified && cached is not null)
+			{
+				if (cached["lastModified"] is { } lastModified) node["lastModified"] = lastModified.DeepClone();
+				if (cached["etag"] is { } etag) node["etag"] = etag.DeepClone();
+			}
+
+			return ReplaceProviderNode("openrouter", generation, agentDir, node)
+				? new Counters(1, 0, 0)
+				: Counters.None;
+		}
+		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+		{
+			return Counters.None;
+		}
+		finally
+		{
+			EndRefresh("openrouter", generation, state);
+		}
+	}
+
+	private static async Task<Counters> RefreshAccountOrRemoteProviderAsync(
+		HttpClient http,
+		string providerId,
+		string? agentDir,
+		Action<string>? onError,
+		bool force,
+		CancellationToken cancellationToken)
+	{
+		if (providerId == "openrouter")
+		{
+			return await RefreshOpenRouterProviderAsync(http, agentDir, onError, force, cancellationToken).ConfigureAwait(false);
+		}
+
+		var credential = await ReadGitHubCopilotCredentialAsync(agentDir, cancellationToken).ConfigureAwait(false);
+		if (credential is null)
+		{
+			return await RefreshRemoteProviderAsync(http, providerId, agentDir, onError, force, cancellationToken)
+				.ConfigureAwait(false);
+		}
+
+		if (!force && !ShouldRefreshProvider(providerId, agentDir))
+		{
+			return Counters.None;
+		}
+
+		var (generation, state, token) = BeginRefresh(providerId, cancellationToken);
+		try
+		{
+			credential = await ReadGitHubCopilotCredentialAsync(agentDir, token).ConfigureAwait(false);
+			if (credential is null)
+			{
+				return Counters.None;
+			}
+
+			var node = await BuildGitHubCopilotNodeAsync(http, credential, token).ConfigureAwait(false);
+			return node is not null && ReplaceProviderNode(providerId, generation, agentDir, node)
+				? new Counters(1, 0, 0)
+				: Counters.None;
+		}
+		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+		{
+			return Counters.None;
+		}
+		finally
+		{
+			EndRefresh(providerId, generation, state);
+		}
+	}
+
+	private static async Task<Counters> RefreshRadiusProviderAsync(
+		HttpClient http,
+		string? agentDir,
+		bool force,
+		CancellationToken cancellationToken)
+	{
+		if (!force && !ShouldRefreshProvider("radius", agentDir))
+		{
+			return Counters.None;
+		}
+
+		var (generation, state, token) = BeginRefresh("radius", cancellationToken);
+		try
+		{
+			var credential = await ReadRadiusCredentialAsync(agentDir, token).ConfigureAwait(false);
+			if (credential is null)
+			{
+				return Counters.None;
+			}
+
+			var node = await BuildRadiusNodeAsync(http, credential, token).ConfigureAwait(false);
+			return node is not null && ReplaceProviderNode("radius", generation, agentDir, node)
+				? new Counters(1, 0, 0)
+				: Counters.None;
+		}
+		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+		{
+			return Counters.None;
+		}
+		finally
+		{
+			EndRefresh("radius", generation, state);
+		}
+	}
+
+	private static async Task<Counters> RefreshRemoteProviderAsync(
+		HttpClient http,
+		string providerId,
+		string? agentDir,
+		Action<string>? onError,
+		bool force,
+		CancellationToken cancellationToken)
+	{
+		if (!force && !ShouldRefreshProvider(providerId, agentDir))
+		{
+			return Counters.None;
+		}
+
+		var (generation, state, token) = BeginRefresh(providerId, cancellationToken);
+		try
+		{
+			var cached = ReadRoot(agentDir)?["providers"]?[providerId] as JsonObject;
+			var fetch = await FetchRemoteCatalogAsync(http, providerId, cached, generation, token, cancellationToken)
+				.ConfigureAwait(false);
+			switch (fetch.Kind)
+			{
+				case RemoteFetchKind.Discarded:
+					return Counters.None;
+				case RemoteFetchKind.NotFound:
+					// 404/501 也算「已检查」：保留旧模型与 lastModified，这样重启加载缓存时不会因时间戳被清零而丢掉模型。
+					TouchProvider(agentDir, providerId, generation, node =>
+					{
+						node["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+						node["etag"] = null;
+					});
+					return Counters.None;
+				case RemoteFetchKind.NotModified:
+					if (!TouchProvider(agentDir, providerId, generation, node =>
+						node["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+					{
+						return Counters.None;
+					}
+
+					return new Counters(0, 0, 1);
+				case RemoteFetchKind.Failed:
+					// 失败保留旧缓存与 ETag，只把 checkedAt 推进到这次检查，避免每次启动都撞同一个故障。
+					var touched = TouchProvider(agentDir, providerId, generation, node =>
+						node["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+					if (touched) Report(onError, $"{providerId}: {fetch.Error}");
+					return touched ? new Counters(0, 1, 0) : Counters.None;
+				default:
+					var node = new JsonObject
+					{
+						["models"] = fetch.Models ?? new JsonArray(),
+						// 服务端没给 Last-Modified 时留 0，不把「现在」当成资源修改时间。
+						["lastModified"] = fetch.LastModified,
+						["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+						["etag"] = fetch.ETag,
+					};
+					return ReplaceProviderNode(providerId, generation, agentDir, node)
+						? new Counters(1, 0, 0)
+						: Counters.None;
+			}
+		}
+		catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+		{
+			return Counters.None;
+		}
+		finally
+		{
+			EndRefresh(providerId, generation, state);
+		}
+	}
+
+	private enum RemoteFetchKind
+	{
+		Ok,
+		NotModified,
+		NotFound,
+		Failed,
+		Discarded,
+	}
+
+	private readonly record struct RemoteCatalogFetch(
+		RemoteFetchKind Kind,
+		JsonArray? Models = null,
+		long LastModified = 0,
+		string? ETag = null,
+		string? Error = null);
+
+	private static async Task<RemoteCatalogFetch> FetchRemoteCatalogAsync(
+		HttpClient http,
+		string providerId,
+		JsonObject? cached,
+		int generation,
+		CancellationToken token,
+		CancellationToken callerToken)
+	{
+		var url = $"{CatalogBaseUrl}/api/models/providers/{Uri.EscapeDataString(providerId)}?types=chat,image,classifier";
+		using var request = new HttpRequestMessage(HttpMethod.Get, url);
+		request.Headers.TryAddWithoutValidation("accept", "application/json");
+		request.Headers.TryAddWithoutValidation("user-agent", "PiWeft/0.1.0");
+
+		// 只有缓存确实带着模型时才发校验器，304 不能让目录覆盖变空。
+		if (cached?["models"] is JsonArray { Count: > 0 } &&
+			cached["etag"] is JsonValue etag && etag.TryGetValue<string>(out var tag) && !string.IsNullOrWhiteSpace(tag))
+		{
+			request.Headers.TryAddWithoutValidation("if-none-match", tag);
+		}
+
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+		timeout.CancelAfter(RequestTimeout);
+		try
+		{
+			using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+				.ConfigureAwait(false);
+			if (!IsCurrentRefresh(providerId, generation))
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.Discarded);
+			}
+
+			if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented)
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.NotFound);
+			}
+
+			if (response.StatusCode == HttpStatusCode.NotModified)
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.NotModified);
+			}
+
+			if (!response.IsSuccessStatusCode)
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.Failed, Error: $"HTTP {(int)response.StatusCode}");
+			}
+
+			var body = await ReadBoundedAsync(response.Content, timeout.Token).ConfigureAwait(false);
+			if (!IsCurrentRefresh(providerId, generation))
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.Discarded);
+			}
+
+			var models = ParseProviderCatalog(body);
+			if (models is null)
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.Failed, Error: "invalid catalog payload");
+			}
+
+			return new RemoteCatalogFetch(
+				RemoteFetchKind.Ok,
+				models,
+				response.Content.Headers.LastModified?.ToUnixTimeMilliseconds() ?? 0,
+				response.Headers.ETag?.Tag);
+		}
+		catch (OperationCanceledException)
+		{
+			if (callerToken.IsCancellationRequested)
+			{
+				throw;
+			}
+
+			if (!IsCurrentRefresh(providerId, generation))
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.Discarded);
+			}
+
+			return timeout.IsCancellationRequested
+				? new RemoteCatalogFetch(RemoteFetchKind.Failed, Error: "timeout")
+				: new RemoteCatalogFetch(RemoteFetchKind.Discarded);
+		}
+		catch (HttpRequestException exception)
+		{
+			if (!IsCurrentRefresh(providerId, generation))
+			{
+				return new RemoteCatalogFetch(RemoteFetchKind.Discarded);
+			}
+
+			return new RemoteCatalogFetch(RemoteFetchKind.Failed, Error: exception.Message);
+		}
+	}
+
+	private static (int Generation, RefreshState State, CancellationToken Token) BeginRefresh(
+		string provider,
+		CancellationToken callerToken)
+	{
+		CancellationTokenSource? previous = null;
+		RefreshState current;
+		int generation;
+		lock (RefreshGate)
+		{
+			generation = Generations.TryGetValue(provider, out var last) ? last + 1 : 1;
+			Generations[provider] = generation;
+			previous = Refreshes.TryGetValue(provider, out var existing) ? existing.Cancellation : null;
+			current = new RefreshState
+			{
+				Generation = generation,
+				Cancellation = CancellationTokenSource.CreateLinkedTokenSource(callerToken),
+			};
+			Refreshes[provider] = current;
+		}
+
+		if (previous is not null)
+		{
+			try
+			{
+				previous.Cancel();
+			}
+			catch (ObjectDisposedException)
+			{
+			}
+		}
+
+		return (generation, current, current.Cancellation.Token);
+	}
+
+	private static void EndRefresh(string provider, int generation, RefreshState state)
+	{
+		lock (RefreshGate)
+		{
+			if (Refreshes.TryGetValue(provider, out var current) && current.Generation == generation &&
+				ReferenceEquals(current, state))
+			{
+				Refreshes.Remove(provider);
+			}
+		}
+
+		state.Cancellation.Dispose();
+	}
+
+	private static bool IsCurrentRefresh(string provider, int generation)
+	{
+		lock (RefreshGate)
+		{
+			return Refreshes.TryGetValue(provider, out var state) &&
+				state.Generation == generation &&
+				!state.Cancellation.IsCancellationRequested;
+		}
+	}
+
+	private static bool ReplaceProviderNode(string provider, int generation, string? agentDir, JsonObject node)
+	{
+		lock (RefreshGate)
+		{
+			if (!IsCurrentRefreshLocked(provider, generation))
+			{
+				return false;
+			}
+
+			var root = ReadRoot(agentDir) ?? new JsonObject();
+			var providers = root["providers"] as JsonObject ?? new JsonObject();
+			root["providers"] = providers;
+			providers[provider] = node.DeepClone();
+			WriteRoot(root, agentDir);
+			return true;
+		}
+	}
+
+	/// 只改指定 provider 的节点；节点不存在时新建空模型数组。用于推进 checkedAt 或 404 标记。
+	private static bool TouchProvider(
+		string? agentDir,
+		string provider,
+		int generation,
+		Action<JsonObject>? node)
+	{
+		lock (RefreshGate)
+		{
+			if (!IsCurrentRefreshLocked(provider, generation))
+			{
+				return false;
+			}
+
+			var root = ReadRoot(agentDir) ?? new JsonObject();
+			var providers = root["providers"] as JsonObject ?? new JsonObject();
+			root["providers"] = providers;
+			var entry = providers[provider] as JsonObject ?? new JsonObject { ["models"] = new JsonArray() };
+			node?.Invoke(entry);
+			providers[provider] = entry;
+			WriteRoot(root, agentDir);
+			return true;
+		}
+	}
+
+	private static bool IsCurrentRefreshLocked(string provider, int generation) =>
+		Refreshes.TryGetValue(provider, out var state) &&
+		state.Generation == generation &&
+		!state.Cancellation.IsCancellationRequested;
+
+	private static async Task<string?> ResolveOpenRouterKeyAsync(
 		string? agentDir,
 		CancellationToken cancellationToken)
 	{
-		var key = (await OAuthStore.ReadAsync("openrouter", agentDir, cancellationToken).ConfigureAwait(false))?.Access ??
-			await AuthStore.ReadApiKeyAsync("openrouter", agentDir, cancellationToken).ConfigureAwait(false) ??
-			Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
-		if (key is not { Length: > 0 })
+		var oauth = await OAuthStore.ReadAsync("openrouter", agentDir, cancellationToken).ConfigureAwait(false);
+		if (oauth?.Access is { Length: > 0 } access)
 		{
-			return false;
+			return access;
 		}
 
-		using var request = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/models/user");
+		var stored = await AuthStore.ReadApiKeyAsync("openrouter", agentDir, cancellationToken).ConfigureAwait(false);
+		if (stored is { Length: > 0 })
+		{
+			return stored;
+		}
+
+		return Environment.GetEnvironmentVariable("OPENROUTER_API_KEY") is { Length: > 0 } env ? env : null;
+	}
+
+	private static async Task<OAuthCredential?> ReadRadiusCredentialAsync(
+		string? agentDir,
+		CancellationToken cancellationToken)
+	{
+		var credential = await OAuthStore.ReadAsync("radius", agentDir, cancellationToken).ConfigureAwait(false);
+		// 换过网关就不再拿旧网关的令牌去问新网关。
+		return credential is not null && RadiusOAuth.IsCurrentGateway(credential) ? credential : null;
+	}
+
+	private static async Task<OAuthCredential?> ReadGitHubCopilotCredentialAsync(
+		string? agentDir,
+		CancellationToken cancellationToken) =>
+		await OAuthStore.ReadAsync("github-copilot", agentDir, cancellationToken).ConfigureAwait(false);
+
+	private static async Task<JsonObject?> BuildOpenRouterNodeAsync(
+		HttpClient http,
+		ModelRegistry baseline,
+		string key,
+		string? agentDir,
+		CancellationToken cancellationToken)
+	{
+		var baseUrl = ModelsFileLoader.Read(ModelsFileLoader.UserPath(agentDir))?.Providers?["openrouter"]?.BaseUrl;
+		if (string.IsNullOrWhiteSpace(baseUrl))
+		{
+			baseUrl = baseline.List("openrouter").FirstOrDefault()?.BaseUrl;
+		}
+		baseUrl = string.IsNullOrWhiteSpace(baseUrl) ? "https://openrouter.ai/api/v1" : baseUrl.TrimEnd('/');
+
+		using var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/models/user");
 		request.Headers.TryAddWithoutValidation("accept", "application/json");
 		request.Headers.TryAddWithoutValidation("authorization", $"Bearer {key}");
 		try
 		{
 			using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-			if (!response.IsSuccessStatusCode)
+			Dictionary<string, JsonObject>? allowed = null;
+			if (response.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound))
 			{
-				return false;
+				if (!response.IsSuccessStatusCode)
+				{
+					return null;
+				}
+
+				var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+				if (body.Length == 0 || JsonNode.Parse(body.AsSpan())?["data"] is not JsonArray data)
+				{
+					return null;
+				}
+
+				allowed = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+				foreach (var item in data)
+				{
+					if (item is JsonObject entry && entry["id"] is JsonValue idValue && idValue.TryGetValue<string>(out var id))
+					{
+						allowed[id] = entry;
+					}
+				}
 			}
 
-			var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-			var models = ParseOpenRouterModels(body);
-			if (models is not { Count: > 0 })
+			// 401/403/404 时原样返回目录，例如 models.json 配的代理不提供 /models/user。
+			var models = new JsonArray();
+			var known = new HashSet<string>(StringComparer.Ordinal);
+			foreach (var model in baseline.List("openrouter"))
 			{
-				return false;
+				known.Add(model.Id);
+				var serialized = JsonSerializer.SerializeToNode(model, ModelsJsonContext.Default.Model) as JsonObject;
+				if (serialized is null)
+				{
+					continue;
+				}
+
+				if (model.Type != ModelType.Chat || allowed is null)
+				{
+					models.Add((JsonNode)serialized);
+					continue;
+				}
+
+				if (!allowed.TryGetValue(model.Id, out var entry))
+				{
+					continue;
+				}
+
+				ApplyOpenRouterUserLimits(serialized, entry);
+				models.Add((JsonNode)serialized);
 			}
 
-			providerNodes["openrouter"] = new JsonObject
+			// 账号清单里出现但本地目录没有的新模型也要保留，否则 personalized 替换会直接丢掉它们。
+			if (allowed is not null)
+			{
+				foreach (var (id, entry) in allowed)
+				{
+					if (known.Contains(id))
+					{
+						continue;
+					}
+
+					var serialized = new JsonObject
+					{
+						["id"] = id,
+						["name"] = entry["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var name) && name.Length > 0
+							? name
+							: id,
+						["provider"] = "openrouter",
+						["api"] = "openai-completions",
+						["baseUrl"] = baseUrl,
+						["type"] = "chat",
+					};
+					ApplyOpenRouterUserLimits(serialized, entry);
+					models.Add((JsonNode)serialized);
+				}
+			}
+
+			return new JsonObject
 			{
 				["models"] = models,
+				["personalized"] = true,
 				["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			};
-			return true;
 		}
-		catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
+		catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidOperationException)
 		{
-			return false;
+			return null;
 		}
 	}
 
-	private static JsonArray? ParseOpenRouterModels(string body)
+	private static void AddCachedOpenRouterModels(ModelRegistry baseline, JsonObject? cached)
 	{
-		JsonNode? node;
-		try
+		if (cached?["models"] is not JsonArray { Count: > 0 } cachedModels)
 		{
-			node = JsonNode.Parse(body);
-		}
-		catch (JsonException)
-		{
-			return null;
+			return;
 		}
 
-		if (node?["data"] is not JsonArray data)
+		MigrateOpenRouterChatImages(cachedModels);
+		AddCatalogModels(baseline, "openrouter", cachedModels);
+	}
+
+	private static void ApplyOpenRouterUserLimits(JsonObject model, JsonObject entry)
+	{
+		// /models/user 只给当前 key 的限额与价格；缺失项保留目录值。
+		var contextWindow = IntOf(entry["top_provider"]?["context_length"]) ?? IntOf(entry["context_length"]);
+		if (contextWindow is > 0)
 		{
-			return null;
+			model["contextWindow"] = contextWindow;
 		}
 
-		var result = new JsonArray();
-		foreach (var item in data)
+		var maxTokens = IntOf(entry["top_provider"]?["max_completion_tokens"]);
+		if (maxTokens is > 0)
 		{
-			if (item is not JsonObject model || model["id"]?.GetValue<string>() is not { Length: > 0 } id)
+			model["maxTokens"] = maxTokens.Value;
+		}
+
+		if (entry["pricing"] is JsonObject pricing)
+		{
+			model["cost"] = new JsonObject
+			{
+				["input"] = Price(pricing["prompt"]),
+				["output"] = Price(pricing["completion"]),
+				["cacheRead"] = Price(pricing["input_cache_read"]),
+				["cacheWrite"] = Price(pricing["input_cache_write"]),
+			};
+		}
+	}
+
+	private static void AddCatalogModels(ModelRegistry registry, string providerId, JsonArray models)
+	{
+		foreach (var raw in models)
+		{
+			if (raw is not JsonObject obj)
 			{
 				continue;
 			}
 
-			var contextWindow = IntOf(model["context_length"]) ?? IntOf(model["top_provider"]?["context_length"]) ?? 128000;
-			var maxTokens = IntOf(model["top_provider"]?["max_completion_tokens"]) ?? 16384;
-			var cost = model["pricing"] as JsonObject;
-			var input = model["architecture"]?["input_modalities"] is JsonArray modalities &&
-				modalities.Any(static value => value?.GetValue<string>() == "image")
-					? new JsonArray("text", "image")
-					: new JsonArray("text");
-			var supported = model["supported_parameters"] is JsonArray parameters &&
-				parameters.Any(static value => value?.GetValue<string>() is "reasoning" or "include_reasoning");
-
-			result.Add((JsonNode)new JsonObject
+			try
 			{
-				["id"] = id,
-				["name"] = model["name"]?.GetValue<string>() ?? id,
-				["api"] = "openai-completions",
-				["provider"] = "openrouter",
-				["baseUrl"] = "https://openrouter.ai/api/v1",
-				["reasoning"] = supported,
-				["input"] = input,
-				["contextWindow"] = contextWindow,
-				["maxTokens"] = maxTokens,
-				["cost"] = new JsonObject
+				var model = JsonSerializer.Deserialize(obj, ModelsJsonContext.Default.Model);
+				if (model is not null && !string.IsNullOrEmpty(model.Id))
 				{
-					["input"] = Price(cost?["prompt"]),
-					["output"] = Price(cost?["completion"]),
-					["cacheRead"] = Price(cost?["input_cache_read"]),
-					["cacheWrite"] = Price(cost?["input_cache_write"]),
-				},
-				["type"] = "chat",
-			});
+					registry.Add(model with { Provider = providerId });
+				}
+			}
+			catch (JsonException)
+			{
+				// 单条坏数据不影响其它模型。
+			}
 		}
-
-		return result;
 	}
 
 	/// 缓存里的 Radius 模型来自另一个网关时不可用：baseUrl 与令牌都绑定那个网关。
@@ -432,19 +1147,11 @@ public static class ModelCatalogStore
 		gateway.Length > 0 &&
 		!string.Equals(gateway, RadiusOAuth.GatewayOrigin, StringComparison.Ordinal);
 
-	private static async Task<bool> RefreshRadiusAsync(
+	private static async Task<JsonObject?> BuildRadiusNodeAsync(
 		HttpClient http,
-		JsonObject providerNodes,
-		string? agentDir,
+		OAuthCredential credential,
 		CancellationToken cancellationToken)
 	{
-		var credential = await OAuthStore.ReadAsync("radius", agentDir, cancellationToken).ConfigureAwait(false);
-		// 换过网关就不再拿旧网关的令牌去问新网关。
-		if (credential is null || !PiWeft.Ai.Auth.RadiusOAuth.IsCurrentGateway(credential))
-		{
-			return false;
-		}
-
 		var gateway = (Environment.GetEnvironmentVariable("PI_RADIUS_GATEWAY") is { Length: > 0 } value
 			? value
 			: "https://radius.pi.dev").TrimEnd('/');
@@ -456,57 +1163,84 @@ public static class ModelCatalogStore
 			using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
 			if (!response.IsSuccessStatusCode)
 			{
-				return false;
+				return null;
 			}
 
-			var json = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)) as JsonObject;
-			if (json?["models"] is not JsonArray models || json["baseUrl"]?.GetValue<string>() is not { Length: > 0 } baseUrl)
+			var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+			var json = body.Length == 0 ? null : JsonNode.Parse(body.AsSpan()) as JsonObject;
+			if (json?["models"] is not JsonArray models ||
+				json["baseUrl"] is not JsonValue baseUrlValue ||
+				!baseUrlValue.TryGetValue<string>(out var baseUrl) ||
+				baseUrl.Length == 0)
 			{
-				return false;
+				return null;
 			}
 
 			var items = new JsonArray();
-			foreach (var item in models)
-			{
-				if (item is not JsonObject model || model["id"]?.GetValue<string>() is not { Length: > 0 } id)
-				{
-					continue;
-				}
+			AddRadiusModels(items, models, "pi-messages", "chat", baseUrl, null);
+			AddRadiusModels(items, json["decision"] as JsonArray, "pi-decision", "classifier", baseUrl, null);
+			AddRadiusModels(items, json["images"] as JsonArray, "pi-image", "image", baseUrl, new JsonArray("image"));
 
-				var copy = (JsonObject)model.DeepClone();
-				copy["provider"] = "radius";
-				copy["api"] = "pi-messages";
-				copy["baseUrl"] = baseUrl;
-				copy["type"] = "chat";
-				items.Add((JsonNode)copy);
-			}
-
-			providerNodes["radius"] = new JsonObject
+			var node = new JsonObject
 			{
 				["models"] = items,
+				["personalized"] = true,
 				["gateway"] = RadiusOAuth.GatewayOrigin,
 				["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			};
-			return true;
+			if (json["defaultModel"] is JsonValue defaultModelValue &&
+				defaultModelValue.TryGetValue<string>(out var defaultModel) && defaultModel.Length > 0)
+			{
+				node["defaultModel"] = defaultModel;
+			}
+
+			return node;
 		}
-		catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
+		catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidOperationException)
 		{
-			return false;
+			return null;
 		}
 	}
 
-	private static async Task<bool> RefreshGitHubCopilotAsync(
-		HttpClient http,
-		JsonObject providerNodes,
-		string? agentDir,
-		CancellationToken cancellationToken)
+	private static void AddRadiusModels(
+		JsonArray items,
+		JsonArray? models,
+		string api,
+		string type,
+		string baseUrl,
+		JsonArray? defaultOutput)
 	{
-		var credential = await OAuthStore.ReadAsync("github-copilot", agentDir, cancellationToken).ConfigureAwait(false);
-		if (credential is null)
+		if (models is null)
 		{
-			return false;
+			return;
 		}
 
+		foreach (var item in models)
+		{
+			if (item is not JsonObject model || model["id"]?.GetValue<string>() is not { Length: > 0 })
+			{
+				continue;
+			}
+
+			var copy = (JsonObject)model.DeepClone();
+			copy["provider"] = "radius";
+			copy["api"] = api;
+			copy["baseUrl"] = baseUrl;
+			copy["type"] = type;
+			if (defaultOutput is not null && copy["output"] is null)
+			{
+				copy["output"] = defaultOutput.DeepClone();
+			}
+
+			items.Add((JsonNode)copy);
+		}
+	}
+
+	private static async Task<JsonObject?> BuildGitHubCopilotNodeAsync(
+		HttpClient http,
+		OAuthCredential credential,
+		CancellationToken token)
+	{
 		var baseUrl = credential.BaseUrl ?? "https://api.individual.githubcopilot.com";
 		using var request = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/models");
 		request.Headers.TryAddWithoutValidation("accept", "application/json");
@@ -518,32 +1252,45 @@ public static class ModelCatalogStore
 		request.Headers.TryAddWithoutValidation("x-github-api-version", "2026-06-01");
 		try
 		{
-			using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+			using var response = await http.SendAsync(request, token).ConfigureAwait(false);
 			if (!response.IsSuccessStatusCode)
 			{
-				return false;
+				return null;
 			}
 
-			var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-			if ((JsonNode.Parse(body) as JsonObject)?["data"] is not JsonArray data)
+			var body = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+			if (body.Length == 0 || (JsonNode.Parse(body.AsSpan()) as JsonObject)?["data"] is not JsonArray data)
 			{
-				return false;
+				return null;
 			}
 
 			var registry = ModelCatalogOverlay.CreateRegistry();
 			var items = new JsonArray();
 			foreach (var item in data)
 			{
-				if (item is not JsonObject model || model["id"]?.GetValue<string>() is not { Length: > 0 } id)
+				if (item is not JsonObject model || model["id"] is not JsonValue idValue ||
+					!idValue.TryGetValue<string>(out var id) || id.Length == 0)
 				{
 					continue;
 				}
 
-				var template = registry.Resolve("github-copilot", id) ?? registry.List("github-copilot").FirstOrDefault();
+				// /models 里也可能有 decisions 等非 chat 条目；模板只能从 chat 模型里找，不能按同名取到分类器/图像模板。
+				if (model["capabilities"] is JsonObject capabilities &&
+					capabilities["type"] is JsonValue typeValue &&
+					typeValue.TryGetValue<string>(out var entryType) &&
+					!string.Equals(entryType, "chat", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				var template = registry.Get("github-copilot", id, ModelType.Chat) ??
+					registry.List("github-copilot").FirstOrDefault(static candidate => candidate.Type == ModelType.Chat);
 				items.Add((JsonNode)new JsonObject
 				{
 					["id"] = id,
-					["name"] = model["name"]?.GetValue<string>() ?? template?.Name ?? id,
+					["name"] = model["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var name) && name.Length > 0
+						? name
+						: template?.Name ?? id,
 					["api"] = template?.Api ?? "openai-completions",
 					["provider"] = "github-copilot",
 					["baseUrl"] = baseUrl,
@@ -560,16 +1307,31 @@ public static class ModelCatalogStore
 				});
 			}
 
-			providerNodes["github-copilot"] = new JsonObject
+			// 非 chat 模型不在账号的 /models 清单里，保持目录里的分类器/图像模型。
+			foreach (var model in registry.List("github-copilot"))
+			{
+				if (model.Type == ModelType.Chat)
+				{
+					continue;
+				}
+
+				var serialized = JsonSerializer.SerializeToNode(model, ModelsJsonContext.Default.Model);
+				if (serialized is not null)
+				{
+					items.Add(serialized);
+				}
+			}
+
+			return new JsonObject
 			{
 				["models"] = items,
+				["personalized"] = true,
 				["checkedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
 			};
-			return true;
 		}
-		catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
+		catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidOperationException)
 		{
-			return false;
+			return null;
 		}
 	}
 
@@ -578,9 +1340,24 @@ public static class ModelCatalogStore
 
 	private static double Price(JsonNode? node)
 	{
-		var text = node?.GetValue<string>();
-		if (!double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var perToken) ||
-			perToken < 0)
+		double perToken;
+		if (node is JsonValue value && value.TryGetValue<double>(out var number))
+		{
+			perToken = number;
+		}
+		else if (node is JsonValue textValue && textValue.TryGetValue<string>(out var text))
+		{
+			if (!double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out perToken))
+			{
+				return 0;
+			}
+		}
+		else
+		{
+			return 0;
+		}
+
+		if (!double.IsFinite(perToken) || perToken < 0)
 		{
 			return 0;
 		}

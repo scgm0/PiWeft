@@ -245,7 +245,7 @@ public static class ExtensionPackageCache
 			StandardErrorEncoding = Encoding.UTF8,
 		};
 		// 非交互：npm/git 在等密码或确认时应当失败，而不是把扩展加载卡死。
-		startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+		Resources.GitProcessEnvironment.Apply(startInfo);
 		startInfo.Environment["npm_config_yes"] = "true";
 		foreach (var argument in arguments)
 		{

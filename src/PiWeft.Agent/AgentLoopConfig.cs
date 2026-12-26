@@ -83,6 +83,9 @@ public sealed record AgentLoopConfig
 
 	public Func<AfterToolCallContext, CancellationToken, ValueTask<AfterToolCallResult?>>? AfterToolCall { get; init; }
 
+	/// 未找到工具时的说明；返回 null 仍用默认的 `Tool <name> not found`。
+	public Func<ToolCall, string?>? MissingToolError { get; init; }
+
 	public Func<AgentTurnContext, CancellationToken, ValueTask<AgentTurnAction>>? FinishTurn { get; init; }
 
 	public Func<PrepareRequestContext, CancellationToken, ValueTask<PrepareRequestUpdate?>>? PrepareRequest { get; init; }

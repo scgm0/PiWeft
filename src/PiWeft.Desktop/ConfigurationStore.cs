@@ -178,6 +178,8 @@ public sealed class ConfigurationStore
 					StringMap(provider, "headers");
 					ObjectFields(provider, "compat");
 					ValidateModelOverrides(provider, "modelOverrides");
+					ValidateModelOverrides(provider, "imageModelOverrides");
+					ValidateModelOverrides(provider, "classifierModelOverrides");
 					if (provider.TryGetPropertyValue("models", out var modelsNode) && modelsNode is not JsonArray)
 						throw new ArgumentException(Strings.ConfigModelsRequired);
 					if (modelsNode is not JsonArray models) continue;
@@ -340,6 +342,7 @@ public sealed class ConfigurationStore
 			BoolFields(entry, "reasoning");
 			IntFields(entry, "contextWindow", "maxTokens");
 			StringArray(entry, "input");
+			StringArray(entry, "output");
 			StringMap(entry, "headers");
 			ObjectFields(entry, "compat", "inputLimits", "samplingParams");
 			NullableStringMap(entry, "thinkingLevelMap");
@@ -347,7 +350,7 @@ public sealed class ConfigurationStore
 			if (entry.TryGetPropertyValue("cost", out var costNode) && costNode is not null)
 			{
 				if (costNode is not JsonObject cost) throw new ArgumentException(Strings.ConfigInvalidValue("cost"));
-				NumberFields(cost, "input", "output", "cacheRead", "cacheWrite");
+				NumberFields(cost, "input", "output", "cacheRead", "cacheWrite", "imageOutput");
 			}
 		}
 	}

@@ -493,7 +493,7 @@ public class AnthropicProviderTests
 					return new HttpResponseMessage(HttpStatusCode.BadRequest)
 					{
 						Content = new StringContent(
-							"{\"error\":{\"message\":\"The compiled grammar is too large\"}}",
+							"{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The compiled grammar is too large\"}}",
 							Encoding.UTF8,
 							"application/json"),
 					};
@@ -542,6 +542,75 @@ public class AnthropicProviderTests
 
 		Assert.Single(handler.Bodies);
 		Assert.DoesNotContain("\"strict\":true", handler.Bodies[0]);
+	}
+
+	[Fact]
+	public async Task SchemaEnforcementFailedIsRetryableAndDisablesPreferredStrictToolsForSession()
+	{
+		const string failedBody = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":10}}}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"output_tokens":1}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		const string okBody = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_2","model":"claude-sonnet-4-5","usage":{"input_tokens":10}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":0}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+
+		var attempts = 0;
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => Sse(++attempts == 1 ? failedBody : okBody),
+		};
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var sessionId = "schema-" + Guid.NewGuid().ToString("N");
+		var context = new Context
+		{
+			Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }],
+			Tools = [StrictReadTool()],
+		};
+
+		var first = provider.Stream(StrictSonnet(), context, new StreamOptions { ApiKey = "test-key", SessionId = sessionId });
+		AssistantMessageEvent? last = null;
+		await foreach (var @event in first)
+		{
+			last = @event;
+		}
+
+		var error = Assert.IsType<ErrorEvent>(last);
+		Assert.Equal(StopReason.Error, error.Reason);
+		Assert.True(RetryClassifier.IsRetryable(error.Error));
+		Assert.Contains("strict", handler.Bodies[0]);
+
+		var second = provider.Stream(StrictSonnet(), context, new StreamOptions { ApiKey = "test-key", SessionId = sessionId });
+		await foreach (var _ in second)
+		{
+		}
+
+		Assert.Equal(2, attempts);
+		Assert.DoesNotContain("\"strict\":true", handler.Bodies[1]);
 	}
 
 	[Fact]
@@ -1145,6 +1214,50 @@ public class AnthropicProviderTests
 		Assert.False(second.RootElement.GetProperty("tools")[0].TryGetProperty("strict", out _));
 		Assert.False(second.RootElement.GetProperty("tools")[0]
 			.GetProperty("input_schema").TryGetProperty("additionalProperties", out _));
+	}
+
+	[Fact]
+	public async Task StrictSchemaKeywordRejectionIsRetriedAndDiagnosed()
+	{
+		var attempts = 0;
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ =>
+			{
+				attempts++;
+				return attempts == 1
+					? new HttpResponseMessage(HttpStatusCode.BadRequest)
+					{
+						Content = new StringContent(
+							"{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"tools.read.input_schema: property 'nullable' at '#/properties/path' is not supported, because it is not a JSON Schema keyword. Remove it.\"}}",
+							Encoding.UTF8,
+							"application/json"),
+					}
+					: Sse(StreamBody);
+			},
+		};
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var sessionId = "strict-schema-" + Guid.NewGuid().ToString("N");
+		var stream = provider.Stream(
+			StrictSonnet(),
+			new Context
+			{
+				Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }],
+				Tools = [StrictReadTool()],
+			},
+			new StreamOptions { ApiKey = "test-key", SessionId = sessionId });
+
+		AssistantMessage? done = null;
+		await foreach (var @event in stream)
+		{
+			if (@event is DoneEvent ok) done = ok.Partial;
+		}
+
+		Assert.Equal(2, attempts);
+		var diagnostic = Assert.Single(done!.Diagnostics!);
+		Assert.Equal("anthropic_strict_tools_fallback", diagnostic.Type);
+		Assert.Equal("strict_tool_schema_unsupported", diagnostic.Details?["reason"]?.GetValue<string>());
+		Assert.Contains("not a JSON Schema keyword", diagnostic.Error?["message"]?.GetValue<string>());
 	}
 
 	[Fact]

@@ -18,6 +18,7 @@
 	<!-- SSE parsing comes from the shared framework on .NET 10 (System.Net.ServerSentEvents). -->
 	<!-- Models are large; ship them as a (trim-safe) source-generated JSON resource. -->
 	<EmbeddedResource Include="Resources\models.json" />
+	<EmbeddedResource Include="Resources\models.meta.json" />
   </ItemGroup>
 
 </Project>

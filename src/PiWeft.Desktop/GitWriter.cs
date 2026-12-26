@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using PiWeft.CodingAgent.Resources;
 
 namespace PiWeft.Desktop;
 
@@ -891,8 +892,9 @@ public static class GitWriter
 		}
 	}
 
-	/// 网络操作：关掉终端提示。<c>GIT_TERMINAL_PROMPT=0</c> 把「等用户输入密码」从挂死
-	/// （要等满 120 秒超时）变成立刻返回可分类的认证错误，凭据管理器与 askpass 不受影响。
+	/// 网络操作：关掉终端提示并在未配置 <c>GIT_SSH_COMMAND</c> 时强制 SSH BatchMode。
+	/// 把「等用户输入密码/主机指纹」从挂死（要等满 120 秒超时）变成立刻返回可分类的认证错误，
+	/// 凭据管理器与 askpass 不受影响。
 	private static GitResult RunNetwork(string cwd, string[] arguments, string successMessage)
 	{
 		lock (RepoLockFor(cwd))
@@ -1002,7 +1004,7 @@ public static class GitWriter
 
 		if (disableTerminalPrompt)
 		{
-			startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+			GitProcessEnvironment.Apply(startInfo);
 		}
 
 		if (literalPathspecs)

@@ -31,9 +31,13 @@ internal sealed class AnthropicStreamState
 	private long _cacheWrite;
 	private StopReason _stopReason = StopReason.Pending;
 	private string? _rawStopReason;
+
+	/// 服务给出的原始 stop_reason；提供方用它识别 <c>schema_enforcement_failed</c> 等特殊错误。
+	internal string? RawStopReason => _rawStopReason;
 	private string? _responseId;
 	private string? _responseModel;
 	private JsonArray? _inputTransformations;
+	private readonly List<AssistantDiagnostic> _diagnostics = [];
 
 	// 每次收尾都要读的三个键；静态数组避免每条诊断重分配。
 	private static readonly string[] TransformationKeys = ["type", "path", "reason"];
@@ -62,6 +66,8 @@ internal sealed class AnthropicStreamState
 			StopReason = StopReason.Pending,
 		};
 	}
+
+	internal void AddDiagnostic(AssistantDiagnostic diagnostic) => _diagnostics.Add(diagnostic);
 
 	public void Handle(string? eventType, JsonElement root)
 	{
@@ -517,6 +523,17 @@ internal sealed class AnthropicStreamState
 
 		usage = CostCalculator.Calculate(_model, usage);
 
+		List<AssistantDiagnostic>? diagnostics = _diagnostics.Count > 0 ? [.. _diagnostics] : null;
+		if (_inputTransformations is { Count: > 0 } transformations)
+		{
+			(diagnostics ??= []).Add(new AssistantDiagnostic
+			{
+				Type = "anthropic_input_transformations",
+				Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+				Details = new JsonObject { ["transformations"] = transformations.DeepClone() },
+			});
+		}
+
 		_partial = _partial with
 		{
 			Content = ContentBlocks.Materialize(_content),
@@ -525,16 +542,7 @@ internal sealed class AnthropicStreamState
 			RawStopReason = _rawStopReason,
 			ResponseId = _responseId,
 			ResponseModel = _responseModel,
-			Diagnostics = _inputTransformations is { Count: > 0 } transformations
-				? [
-					new AssistantDiagnostic
-					{
-						Type = "anthropic_input_transformations",
-						Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-						Details = new JsonObject { ["transformations"] = transformations.DeepClone() },
-					},
-				]
-				: null,
+			Diagnostics = diagnostics,
 		};
 
 		return _partial;
@@ -589,6 +597,14 @@ internal sealed class AnthropicStreamState
 			case "sensitive":
 				_stopReason = StopReason.Error;
 				_partial = _partial with { ErrorMessage = "Provider stopped with: sensitive" };
+				break;
+			case "schema_enforcement_failed":
+				// Claude 5.6+ 的输出匹配不上严格 schema；回复不可用，重发即可。
+				_stopReason = StopReason.Error;
+				_partial = _partial with
+				{
+					ErrorMessage = "Claude's output did not match a strict schema (schema_enforcement_failed); the request can be sent again",
+				};
 				break;
 			default:
 				// 未知 stop_reason 说明响应线格式变了，不能当正常结束静默吞掉：

@@ -52,6 +52,11 @@ public sealed class ProcessPackageCommandRunner : IPackageCommandRunner
 			StandardErrorEncoding = Encoding.UTF8,
 		};
 
+		if (GitProcessEnvironment.IsGit(fileName))
+		{
+			GitProcessEnvironment.Apply(startInfo);
+		}
+
 		foreach (var argument in arguments)
 		{
 			startInfo.ArgumentList.Add(argument);

@@ -17,7 +17,6 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 	public const string CloudflareApiId = "cloudflare-workers-ai-system-one";
 
 	private const string ImageOptInHeader = "TypeSafe-Danger-Zone-Images";
-	private const int MaxDataUrlImages = 4;
 
 	private readonly HttpClient _http;
 	private readonly bool _cloudflare;
@@ -81,7 +80,7 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 
 			using var request = new HttpRequestMessage(HttpMethod.Post, url)
 			{
-				Content = new StringContent(body.ToJsonString(PiJson.NodeOptions), Encoding.UTF8, "application/json"),
+				Content = JsonPayload.NodeContent(body),
 			};
 			request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 			request.Headers.TryAddWithoutValidation("accept", "application/json");
@@ -159,20 +158,21 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 			return body;
 		}
 
+		if (MaxImagesFor(model) is { } maxImages && images.Count > maxImages)
+		{
+			// 发之前就拦：服务端也会拒，但那时所有图片都已经上传了。
+			throw new InvalidOperationException($"{Label} accepts at most {maxImages} images for {model.Id}, got {images.Count}");
+		}
+
 		var imageInput = ImageInputFor(model);
 		if (imageInput == "images")
 		{
-			if (images.Count > MaxDataUrlImages)
-			{
-				throw new InvalidOperationException($"{Label} accepts at most {MaxDataUrlImages} images, got {images.Count}");
-			}
-
 			var list = new JsonArray();
 			foreach (var image in images)
 			{
 				if (image.MimeType is not ("image/png" or "image/jpeg" or "image/webp"))
 				{
-					throw new InvalidOperationException($"{Label} accepts PNG, JPEG and WebP images, got {image.MimeType}");
+					throw new InvalidOperationException($"{Label} accepts PNG, JPEG, and WebP images for {model.Id}, got {image.MimeType}");
 				}
 
 				list.Add((JsonNode?)$"data:{image.MimeType};base64,{image.Data}");
@@ -208,7 +208,7 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 			{
 				"image/png" => "png",
 				"image/jpeg" => "jpeg",
-				_ => throw new InvalidOperationException($"{Label} accepts PNG and JPEG images, got {image.MimeType}"),
+				_ => throw new InvalidOperationException($"{Label} accepts PNG and JPEG images for {model.Id}, got {image.MimeType}"),
 			};
 			var name = $"<image-{index + 1}>";
 			names.Add((JsonNode?)name);
@@ -229,6 +229,23 @@ public sealed class SystemOneClassifierProvider : IClassifierApiProvider
 		}
 
 		return body;
+	}
+
+	private static int? MaxImagesFor(Model model)
+	{
+		if (model.InputLimits is not { } limits || limits["images"] is not JsonObject images)
+		{
+			return null;
+		}
+
+		return images["maxPerRequest"] switch
+		{
+			JsonValue value when value.TryGetValue<int>(out var count) => count,
+			JsonValue value when value.TryGetValue<long>(out var count) && count is > 0 and <= int.MaxValue => (int)count,
+			JsonValue value when value.TryGetValue<JsonElement>(out var element) &&
+				element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var count) => count,
+			_ => null,
+		};
 	}
 
 	private string ImageInputFor(Model model)

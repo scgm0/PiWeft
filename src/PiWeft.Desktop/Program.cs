@@ -238,6 +238,8 @@ public static class Program
 		}
 		finally
 		{
+			// 界面循环结束但 OAuth 刷新可能已轮换 token 还没写回 auth.json；等它落盘再退。
+			PiWeft.Ai.Auth.CredentialWrites.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
 			PrimarySelectionText.Service = null;
 			ClipboardImages.Service = null;
 		}

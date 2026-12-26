@@ -55,7 +55,7 @@ public sealed class GoogleVertexProvider : IApiProvider
 
 			var messages = Transcript.Normalize(context, model);
 			var tools = Transcript.GetTools(messages);
-			var thinkingBudget = GoogleGenerativeAiProvider.ResolveThinkingBudget(model, options);
+			var thinking = GoogleGenerativeAiProvider.ResolveThinkingConfig(model, options);
 			var maxOutputTokens = options.MaxTokens ?? (model.MaxTokens > 0 ? model.MaxTokens : null);
 
 			using var request = BuildRequest(
@@ -63,7 +63,7 @@ public sealed class GoogleVertexProvider : IApiProvider
 				messages,
 				tools,
 				options,
-				thinkingBudget,
+				thinking,
 				maxOutputTokens,
 				apiKey,
 				bearer,
@@ -133,14 +133,14 @@ public sealed class GoogleVertexProvider : IApiProvider
 		IReadOnlyList<Message> messages,
 		IReadOnlyList<Tool> tools,
 		StreamOptions options,
-		int? thinkingBudget,
+		GoogleThinkingConfig? thinking,
 		int? maxOutputTokens,
 		string? apiKey,
 		string? bearer,
 		IReadOnlyDictionary<string, string>? stored)
 	{
 		var bytes = JsonPayload.Write(
-			writer => GoogleWire.WriteRequest(writer, model, messages, tools, options, thinkingBudget, maxOutputTokens),
+			writer => GoogleWire.WriteRequest(writer, model, messages, tools, options, thinking, maxOutputTokens),
 			Transcript.EstimateRequestBytes(messages, tools));
 
 		if (options.OnPayload is { } onPayload)
@@ -148,7 +148,7 @@ public sealed class GoogleVertexProvider : IApiProvider
 			var node = JsonNode.Parse(bytes.Span);
 			if (node is not null && onPayload(node, model) is { } replaced)
 			{
-				bytes = Encoding.UTF8.GetBytes(replaced.ToJsonString(PiJson.NodeOptions));
+				bytes = JsonPayload.WriteNode(replaced, bytes.Length);
 			}
 		}
 

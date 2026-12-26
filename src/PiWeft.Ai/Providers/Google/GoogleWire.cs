@@ -14,7 +14,7 @@ internal static class GoogleWire
 		IReadOnlyList<Message> messages,
 		IReadOnlyList<Tool> tools,
 		StreamOptions options,
-		int? thinkingBudget,
+		GoogleThinkingConfig? thinking,
 		int? maxOutputTokens)
 	{
 		writer.WriteStartObject();
@@ -103,12 +103,24 @@ internal static class GoogleWire
 			writer.WriteNumber("maxOutputTokens", tokens);
 		}
 
-		if (thinkingBudget is { } budget)
+		if (thinking is { } thinkingConfig)
 		{
 			writer.WritePropertyName("thinkingConfig");
 			writer.WriteStartObject();
-			writer.WriteBoolean("includeThoughts", budget > 0);
-			writer.WriteNumber("thinkingBudget", budget);
+			if (thinkingConfig.IncludeThoughts)
+			{
+				writer.WriteBoolean("includeThoughts", true);
+			}
+
+			if (thinkingConfig.Level is { Length: > 0 } level)
+			{
+				writer.WriteString("thinkingLevel", level.ToUpperInvariant());
+			}
+			else if (thinkingConfig.Budget is { } budget)
+			{
+				writer.WriteNumber("thinkingBudget", budget);
+			}
+
 			writer.WriteEndObject();
 		}
 
@@ -139,7 +151,7 @@ internal static class GoogleWire
 		// Gemini 3+ 接受 functionResponse.parts 里的图片；更老的模型只能另起一条 user content。
 		var inlineFunctionImages = SupportsMultimodalFunctionResponse(model.Id);
 		// 只有一部分模型用 id 配对工具调用；两边要么都带，要么都不带。
-		var includeToolCallId = RequiresToolCallId(model.Id);
+		var includeToolCallId = RequiresToolCallId(model);
 
 		void FlushToolResults()
 		{
@@ -416,7 +428,7 @@ internal static class GoogleWire
 					writer.WriteString("name", call.Name);
 					writer.WritePropertyName("args");
 					call.Arguments.WriteTo(writer);
-					if (RequiresToolCallId(model.Id) && !string.IsNullOrEmpty(call.Id))
+					if (RequiresToolCallId(model) && !string.IsNullOrEmpty(call.Id))
 					{
 						writer.WriteString("id", call.Id);
 					}
@@ -446,10 +458,120 @@ internal static class GoogleWire
 		GeminiMajorVersion(modelId) is not { } major || major >= 3;
 
 	/// 只有 Claude、gpt-oss 和 Gemini 3+ 用 id 配对工具调用；其余模型收到 id 会被当成未知字段。
-	internal static bool RequiresToolCallId(string modelId) =>
-		modelId.StartsWith("claude-", StringComparison.OrdinalIgnoreCase) ||
-		modelId.StartsWith("gpt-oss-", StringComparison.OrdinalIgnoreCase) ||
-		GeminiMajorVersion(modelId) is { } major && major >= 3;
+	/// <c>compat.requiresToolCallId</c> 覆盖 ID 推断，给版本号藏在名字里的 Gemini 3+ 用。
+	internal static bool RequiresToolCallId(Model model) =>
+		ModelCompat.Flag(model, "requiresToolCallId") ?? (
+			model.Id.StartsWith("claude-", StringComparison.OrdinalIgnoreCase) ||
+			model.Id.StartsWith("gpt-oss-", StringComparison.OrdinalIgnoreCase) ||
+			GeminiMajorVersion(model.Id) is { } major && major >= 3);
+
+	/// 该模型用离散的 <c>thinkingLevel</c> 而非 <c>thinkingBudget</c>：<c>compat.thinkingConfig</c> 优先，
+	/// 缺省时按模型 ID 推断。
+	internal static bool UsesThinkingLevel(Model model) =>
+		ModelCompat.Text(model, "thinkingConfig") is { } format
+			? string.Equals(format, "level", StringComparison.OrdinalIgnoreCase)
+			: UsesThinkingLevelById(model.Id);
+
+	/// 关闭思考时的 <c>thinkingConfig</c>：预算型模型给 0；级别型模型若不能关则回落到它支持的最低档位。
+	internal static GoogleThinkingConfig DisabledThinkingConfig(Model model)
+	{
+		if (UsesThinkingLevel(model))
+		{
+			var fallback = ThinkingLevelResolver.Clamp(model, ThinkingLevels.Off);
+			if (!string.Equals(fallback, ThinkingLevels.Off, StringComparison.Ordinal))
+			{
+				return new GoogleThinkingConfig(null, ResolveThinkingLevel(model, fallback), IncludeThoughts: false);
+			}
+		}
+
+		return new GoogleThinkingConfig(0, null, IncludeThoughts: false);
+	}
+
+	/// 把 pi 档位按模型映射成 Google 的 <c>thinkingLevel</c> 值（小写，写请求时转大写）。
+	internal static string ResolveThinkingLevel(Model model, string level)
+	{
+		var mapped = model.ThinkingLevelMap?.TryGetValue(level, out var value) == true ? value : null;
+		var resolved = mapped is { Length: > 0 } ? mapped.ToLowerInvariant() : level;
+		return resolved switch
+		{
+			"minimal" or "low" or "medium" or "high" or "xhigh" => resolved,
+			"max" => "xhigh",
+			_ => level is "minimal" or "low" or "medium" or "high" or "xhigh" ? level : "medium",
+		};
+	}
+
+	/// 预算型模型的 token 预算：自定义预算优先，其次模型 ID 的默认档，最后 -1（动态）。
+	/// 旧版目录的数字映射由调用方处理。
+	internal static int ResolveThinkingBudget(
+		Model model,
+		string level,
+		IReadOnlyDictionary<string, int>? customBudgets)
+	{
+		var budgetLevel = string.Equals(level, ThinkingLevels.XHigh, StringComparison.Ordinal) ? ThinkingLevels.High : level;
+		if (customBudgets?.TryGetValue(budgetLevel, out var custom) == true)
+		{
+			return custom;
+		}
+
+		if (model.Id.Contains("2.5-pro", StringComparison.Ordinal))
+		{
+			return budgetLevel switch { "minimal" => 128, "low" => 2048, "medium" => 8192, _ => 32768 };
+		}
+
+		if (model.Id.Contains("2.5-flash-lite", StringComparison.Ordinal))
+		{
+			return budgetLevel switch { "minimal" => 512, "low" => 2048, "medium" => 8192, _ => 24576 };
+		}
+
+		if (model.Id.Contains("2.5-flash", StringComparison.Ordinal))
+		{
+			return budgetLevel switch { "minimal" => 128, "low" => 2048, "medium" => 8192, _ => 24576 };
+		}
+
+		return -1;
+	}
+
+	/// 模型 ID 是否指向用 <c>thinkingLevel</c> 的模型：Gemini 3 Pro/Flash、Gemini 4+、Gemma 4，
+	/// 以及两个不带版本号的 rolling alias。
+	internal static bool UsesThinkingLevelById(string modelId)
+	{
+		var id = modelId.ToLowerInvariant();
+		if (id is "gemini-flash-latest" or "gemini-flash-lite-latest")
+		{
+			return true;
+		}
+
+		if (id.Contains("gemma4", StringComparison.Ordinal) || id.Contains("gemma-4", StringComparison.Ordinal))
+		{
+			return true;
+		}
+
+		if (GeminiMajorVersion(id) is { } major && major >= 4)
+		{
+			return true;
+		}
+
+		var index = id.IndexOf("gemini-3", StringComparison.Ordinal);
+		if (index < 0)
+		{
+			return false;
+		}
+
+		var next = index + "gemini-3".Length;
+		if (next < id.Length && id[next] == '.')
+		{
+			next++;
+			while (next < id.Length && char.IsAsciiDigit(id[next])) next++;
+		}
+
+		if (next >= id.Length || id[next] != '-')
+		{
+			return false;
+		}
+
+		var rest = id[(next + 1)..];
+		return rest.StartsWith("pro", StringComparison.Ordinal) || rest.StartsWith("flash", StringComparison.Ordinal);
+	}
 
 	// 每个请求要问好几次版本号；手写解析避开正则与 ToLowerInvariant 的分配。
 	// 版本号可以带供应商前缀（vendor-gemini-4-argon），所以不在开头锚定。
