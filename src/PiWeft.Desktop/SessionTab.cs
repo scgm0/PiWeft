@@ -3992,7 +3992,7 @@ public sealed partial class SessionTab : IDisposable
 			AppTheme.FontSizeChat,
 			_textFocus,
 			PreviewImage,
-			OpenMessageLink);
+			OpenMessageLink).BodyText();
 		markdown.SearchQuery = _filter;
 		markdown.Source = entry.Text;
 
@@ -4028,7 +4028,7 @@ public sealed partial class SessionTab : IDisposable
 		MultiLineTextBox? body = null;
 		if (text.Length > 0)
 		{
-			body = MessageText.Create(collapsible ? collapsedText : text);
+			body = MessageText.Create(collapsible ? collapsedText : text).BodyText();
 			UserReferenceRichText.Attach(body, editable: false,
 				onOpen: path => Shell.OpenMessageLink(path, Session.WorkingDirectory, message => NotifyError(message)),
 				cwdProvider: () => Session.WorkingDirectory, skillLocation: SkillLocation, commandNames: ReferenceCommandNames);

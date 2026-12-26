@@ -530,7 +530,7 @@ internal sealed class AssistantMessageView : IDisposable
 		text.WithTheme((theme, view) => AppStyles.RefreshTextView(view));
 	}
 
-	private MarkdownView EnsureBodyMarkdown() => _bodyMarkdown ??= CreateMarkdownView(AppTheme.FontSizeChat);
+	private MarkdownView EnsureBodyMarkdown() => _bodyMarkdown ??= CreateMarkdownView(AppTheme.FontSizeChat).BodyText();
 
 	/// 全部消息视图共享同一份 Options 与 Theme 实例：两者都进高度缓存的 MeasureKey，而 record
 	/// 对 HashSet 与委托字段按实例比较，每视图新建一份会让跨实例缓存不命中。

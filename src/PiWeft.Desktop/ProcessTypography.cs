@@ -4,7 +4,7 @@ using Aprillz.MewUI.Controls;
 
 namespace PiWeft.Desktop;
 
-/// 过程层字号跟随会话正文：主行比正文小两档，细节小四档，并设下限防止小字号时糊成一片。
+/// 过程层与展开文本字号跟随阅读偏好：过程和细节统一为 max(14, 正文 - 2)。
 /// 现有行视图不重建，靠弱引用登记在阅读偏好变化时原地改字号；虚拟化回收后弱引用自动失效。
 internal static class ProcessTypography
 {
@@ -12,6 +12,7 @@ internal static class ProcessTypography
 	{
 		Row,
 		Detail,
+		Body,
 	}
 
 	private static readonly ConditionalWeakTable<TextElement, Entry> Tracked = new();
@@ -26,6 +27,9 @@ internal static class ProcessTypography
 	public static T ProcessRowText<T>(this T element) where T : TextElement => Track(element, Level.Row);
 
 	public static T ProcessDetailText<T>(this T element) where T : TextElement => Track(element, Level.Detail);
+
+	/// <summary>正文文本跟随阅读字号，偏好变化后由 Markdown/文本控件按新字号重排。</summary>
+	public static T BodyText<T>(this T element) where T : TextElement => Track(element, Level.Body);
 
 	private static T Track<T>(T element, Level level) where T : TextElement
 	{
@@ -49,7 +53,12 @@ internal static class ProcessTypography
 	}
 
 	private static void Apply(TextElement element, Level level) =>
-		element.FontSize = level == Level.Row ? AppTheme.FontSizeChatRow : AppTheme.FontSizeChatDetail;
+		element.FontSize = level switch
+		{
+			Level.Body => AppTheme.FontSizeChat,
+			Level.Row => AppTheme.FontSizeChatRow,
+			_ => AppTheme.FontSizeChatDetail,
+		};
 
 	private static void RefreshAll()
 	{

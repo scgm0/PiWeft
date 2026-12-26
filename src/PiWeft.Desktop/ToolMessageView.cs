@@ -243,7 +243,7 @@ internal sealed class ToolMessageView
 				.ProcessDetailText().SubtleText()
 				.Margin(new Thickness(0, 1, 12, 1)).VerticalAlignment(VerticalAlignment.Center);
 			// 值用可选中文本控件：路径、模式可以直接拖选复制，和 bash 命令一致。
-			// 居中而不是顶对齐：值用的字号比标签大，顶对齐会让文字基线差两三像素。
+			// 垂直居中，避免多行值与标签首行视觉错位。
 			var value = Code(field.Value).Margin(new Thickness(0, 1, 0, 1))
 				.VerticalAlignment(VerticalAlignment.Center);
 			grid.Children(label.Row(index).Column(0), value.Row(index).Column(1));

@@ -2,6 +2,7 @@ using System.Reflection;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
+using PiWeft.Markdown;
 using Xunit;
 using static PiWeft.Desktop.Tests.VisualTree;
 
@@ -35,20 +36,67 @@ public sealed class SessionPolishTests
 		};
 		var row = new TextBlock().ProcessRowText();
 		var detail = new TextBlock().ProcessDetailText();
+		var body = new TextBlock().BodyText();
 		try
 		{
+			ReadingPreferences.Apply(original with { ChatFontSize = 16 });
+			Assert.Equal(14, row.FontSize);
+			Assert.Equal(14, detail.FontSize);
+			Assert.Equal(16, body.FontSize);
+
 			ReadingPreferences.Apply(original with { ChatFontSize = 22 });
 			Assert.Equal(20, row.FontSize);
-			Assert.Equal(18, detail.FontSize);
+			Assert.Equal(20, detail.FontSize);
+			Assert.Equal(22, body.FontSize);
 			Assert.Equal(20, AppTheme.FontSizeChatRow);
-			Assert.Equal(18, AppTheme.FontSizeChatDetail);
+			Assert.Equal(20, AppTheme.FontSizeChatDetail);
 
 			ReadingPreferences.Apply(original with { ChatFontSize = 14 });
-			Assert.Equal(13, row.FontSize);
-			Assert.Equal(12, detail.FontSize);
+			Assert.Equal(14, row.FontSize);
+			Assert.Equal(14, detail.FontSize);
+			Assert.Equal(14, body.FontSize);
 		}
 		finally
 		{
+			ReadingPreferences.Apply(original);
+		}
+	}
+
+	[Fact]
+	public void ExpandedThinkingUsesUnifiedProcessFontAndFollowsPreference()
+	{
+		var original = new DesktopPreference
+		{
+			ChatFontSize = ReadingPreferences.FontSize,
+			ReadingWidth = ReadingPreferences.Width,
+			ChatLineHeight = ReadingPreferences.LineHeight,
+		};
+		var baseline = original with { ChatFontSize = 16 };
+		using var guard = new TextFocusScrollGuard(new ScrollViewer());
+		var entry = new ChatEntry
+		{
+			Role = ChatRole.Assistant,
+			Text = string.Empty,
+			Thinking = "思考正文",
+			EntryId = "entry/1",
+			Timestamp = 1,
+		};
+		var view = new AssistantMessageView(entry, _ => { }, guard);
+		try
+		{
+			ReadingPreferences.Apply(baseline);
+			view.View.Measure(new Size(560, 240));
+			view.View.Arrange(new Rect(0, 0, 560, 240));
+			Find<Expander>(view.View).Single().IsExpanded = true;
+			var markdown = Find<MarkdownView>(view.View).Single();
+			Assert.Equal(14, markdown.FontSize);
+
+			ReadingPreferences.Apply(baseline with { ChatFontSize = 22 });
+			Assert.Equal(20, markdown.FontSize);
+		}
+		finally
+		{
+			UiLifetime.Release(view.View);
 			ReadingPreferences.Apply(original);
 		}
 	}

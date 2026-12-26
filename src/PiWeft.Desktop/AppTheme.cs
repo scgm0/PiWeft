@@ -159,11 +159,11 @@ public static class AppTheme
 	public const double FontSizeControl = 14;
 	public static double FontSizeChat => ReadingPreferences.FontSize;
 
-	/// <summary>过程层主行字号：随会话正文缩放，最小 13。</summary>
-	public static double FontSizeChatRow => Math.Max(FontSizeCaption, ReadingPreferences.FontSize - 2);
+	/// <summary>过程层与展开文本字号：max(14, 会话正文 - 2)。</summary>
+	public static double FontSizeChatRow => Math.Max(14, ReadingPreferences.FontSize - 2);
 
-	/// <summary>过程层细节字号：随会话正文缩放，最小 12。</summary>
-	public static double FontSizeChatDetail => Math.Max(FontSizeMicro, ReadingPreferences.FontSize - 4);
+	/// <summary>过程细节字号，当前与过程主行统一。</summary>
+	public static double FontSizeChatDetail => FontSizeChatRow;
 
 	public const double FontSizeTitle = 17;
 	public const double FontSizeBrand = 18;
