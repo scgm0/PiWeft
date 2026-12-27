@@ -85,6 +85,18 @@ internal sealed class TrajectoryRecord
 
 	public string? Detail { get; init; }
 
+	/// 过程记录关联的条目 id：压缩的保留起点、分支摘要的来源、上下文编辑/书签的目标。
+	public string? RelatedId { get; init; }
+
+	public bool? FromHook { get; init; }
+
+	public string? Note { get; init; }
+
+	internal TrajectoryPromptSnapshot? Prompt { get; init; }
+
+	/// 保留源条目引用：按需回读的扩展数据（折叠快照）只在检查器打开时读取，不拖慢每秒重建。
+	internal SessionEntry? Entry { get; init; }
+
 	internal Message? Source { get; init; }
 
 	internal ToolCall? Call { get; init; }
@@ -117,6 +129,9 @@ internal sealed record TrajectoryTurn(
 	public bool HasUser { get; init; }
 
 	public bool HasSystemPrompt { get; init; }
+
+	/// 本轮结束时的提示词装载状态；尾部增量重建从这里接着重放，旧轮共享同一份不可变状态。
+	internal TrajectoryPromptState? PromptState { get; init; }
 }
 
 internal sealed record TrajectoryModel(
@@ -136,6 +151,300 @@ internal readonly record struct TrajectorySource(
 	bool Busy,
 	IReadOnlyDictionary<long, ChatThinkingTiming>? ThinkingTimings = null,
 	long ThinkingTimingsRevision = 0);
+
+/// 一次系统提示词快照：按会话顺序重放 system 条目与压缩检查点得到。
+/// 与 PiDeck 同口径：初始/更新/压缩快照只在装载真的变化时产出，带相对上一份的节与工具差量。
+internal sealed record TrajectoryPromptSnapshot(
+	string Kind,
+	string Text,
+	bool Truncated,
+	IReadOnlyList<string> Tools)
+{
+	public IReadOnlyList<string> ToolsAdded { get; init; } = [];
+
+	public IReadOnlyList<string> ToolsRemoved { get; init; } = [];
+
+	public IReadOnlyList<string> SectionsAdded { get; init; } = [];
+
+	public IReadOnlyList<string> SectionsUpdated { get; init; } = [];
+
+	public IReadOnlyList<string> SectionsRemoved { get; init; } = [];
+}
+
+/// 轮尾的不可变提示词装载：增量重建尾部时从这里继续重放，不重读前面的系统消息。
+internal sealed class TrajectoryPromptState
+{
+	public required string Content { get; init; }
+
+	public required IReadOnlyDictionary<string, string> Sections { get; init; }
+
+	public required IReadOnlyDictionary<string, Tool> Tools { get; init; }
+
+	public required bool Emitted { get; init; }
+}
+
+/// 提示词重放器：节覆盖/删除、工具增删，压缩检查点用完整快照重置。
+internal sealed class TrajectoryPromptReplay
+{
+	private const int MaxPromptCharacters = 96_000;
+
+	private const int MaxPromptBytes = 262_144;
+
+	private const int MaxTools = 200;
+
+	private string _content;
+	private readonly OrderedDictionary<string, string> _sections = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, Tool> _tools = new(StringComparer.Ordinal);
+	private string _previousText = string.Empty;
+	private List<string> _previousTools = [];
+	private readonly OrderedDictionary<string, string> _previousSections = new(StringComparer.Ordinal);
+	private int _emitted;
+	private long _version;
+
+	public TrajectoryPromptReplay(TrajectoryPromptState? state = null)
+	{
+		_content = state?.Content ?? string.Empty;
+		if (state is not null)
+		{
+			foreach (var (name, value) in state.Sections)
+			{
+				_sections[name] = value;
+			}
+		}
+
+		if (state is not null)
+		{
+			foreach (var (name, tool) in state.Tools)
+			{
+				_tools[name] = tool;
+			}
+		}
+
+		if (state is { Emitted: true })
+		{
+			_emitted = 1;
+			_version = 1;
+			_previousText = RenderText();
+			_previousTools = SortedToolNames();
+			CopySections(_sections, _previousSections);
+		}
+	}
+
+	public long Version => _version;
+
+	/// 应用一条普通系统消息（节补丁与工具增量），返回实际变化后的快照。
+	public TrajectoryPromptSnapshot? ApplySystemMessage(SystemMessage system)
+	{
+		// 与新格式一致：content 只有非空时才替换，sections 按名字覆盖/null 删除。
+		if (system.Text.Length > 0)
+		{
+			_content = system.Text;
+		}
+
+		ApplySections(system.Sections);
+		ApplyTools(system, clear: false);
+		_version++;
+		return TakeSnapshot("update");
+	}
+
+	/// 压缩检查点的 systemMessage 是完整快照：替换整份装载后再取快照。
+	public TrajectoryPromptSnapshot? ApplyCompactionSnapshot(SystemMessage snapshot)
+	{
+		_content = snapshot.Text;
+		if (snapshot.Sections is not null)
+		{
+			_sections.Clear();
+			ApplySections(snapshot.Sections);
+		}
+
+		if (snapshot.ToolsAdded is not null)
+		{
+			_tools.Clear();
+			ApplyTools(snapshot, clear: true);
+		}
+
+		_version++;
+		return TakeSnapshot("snapshot");
+	}
+
+	/// 取当前装载的不可变副本，交轮尾保存；只有 Version 变了才需要取。
+	public TrajectoryPromptState TakeState()
+	{
+		var sections = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+		CopySections(_sections, sections);
+		return new TrajectoryPromptState
+		{
+			Content = _content,
+			Sections = sections,
+			Tools = new Dictionary<string, Tool>(_tools, StringComparer.Ordinal),
+			Emitted = _emitted > 0,
+		};
+	}
+
+	private void ApplySections(Dictionary<string, string?>? sections)
+	{
+		if (sections is not { Count: > 0 })
+		{
+			return;
+		}
+
+		foreach (var (name, value) in sections)
+		{
+			if (value is null)
+			{
+				_sections.Remove(name);
+			}
+			else
+			{
+				_sections[name] = value;
+			}
+		}
+	}
+
+	private void ApplyTools(SystemMessage system, bool clear)
+	{
+		if (!clear && system.ToolsRemoved is { Count: > 0 } removed)
+		{
+			foreach (var tool in removed)
+			{
+				_tools.Remove(tool.Name);
+			}
+		}
+
+		if (system.ToolsAdded is { Count: > 0 } added)
+		{
+			foreach (var tool in added)
+			{
+				if (tool.Name.Length > 0)
+				{
+					_tools[tool.Name] = tool;
+				}
+			}
+		}
+
+		if (clear && system.ToolsRemoved is { Count: > 0 } after)
+		{
+			foreach (var tool in after)
+			{
+				_tools.Remove(tool.Name);
+			}
+		}
+	}
+
+	private TrajectoryPromptSnapshot? TakeSnapshot(string updateKind)
+	{
+		var text = RenderText();
+		var tools = SortedToolNames();
+		var unchanged = _emitted > 0 &&
+			string.Equals(text, _previousText, StringComparison.Ordinal) &&
+			tools.SequenceEqual(_previousTools, StringComparer.Ordinal);
+		if (unchanged)
+		{
+			return null;
+		}
+
+		var kind = _emitted == 0 ? "initial" : updateKind;
+		List<string> toolsAdded = [];
+		List<string> toolsRemoved = [];
+		List<string> sectionsAdded = [];
+		List<string> sectionsUpdated = [];
+		List<string> sectionsRemoved = [];
+		if (_emitted > 0)
+		{
+			var previousTools = new HashSet<string>(_previousTools, StringComparer.Ordinal);
+			var currentTools = new HashSet<string>(tools, StringComparer.Ordinal);
+			foreach (var name in tools)
+			{
+				if (!previousTools.Contains(name))
+				{
+					toolsAdded.Add(name);
+				}
+			}
+
+			foreach (var name in _previousTools)
+			{
+				if (!currentTools.Contains(name))
+				{
+					toolsRemoved.Add(name);
+				}
+			}
+
+			foreach (var (name, value) in _sections)
+			{
+				if (!_previousSections.TryGetValue(name, out var previous))
+				{
+					sectionsAdded.Add(name);
+				}
+				else if (!string.Equals(previous, value, StringComparison.Ordinal))
+				{
+					sectionsUpdated.Add(name);
+				}
+			}
+
+			foreach (var name in _previousSections.Keys)
+			{
+				if (!_sections.ContainsKey(name))
+				{
+					sectionsRemoved.Add(name);
+				}
+			}
+		}
+
+		var clipped = TrajectoryText.TruncatePrompt(text, MaxPromptCharacters, MaxPromptBytes);
+		var snapshot = new TrajectoryPromptSnapshot(kind, clipped.Text, clipped.Truncated, tools)
+		{
+			ToolsAdded = toolsAdded,
+			ToolsRemoved = toolsRemoved,
+			SectionsAdded = sectionsAdded,
+			SectionsUpdated = sectionsUpdated,
+			SectionsRemoved = sectionsRemoved,
+		};
+		_emitted++;
+		_previousText = text;
+		_previousTools = tools;
+		_previousSections.Clear();
+		CopySections(_sections, _previousSections);
+		return snapshot;
+	}
+
+	private static void CopySections(OrderedDictionary<string, string> source, OrderedDictionary<string, string> target)
+	{
+		foreach (var (name, value) in source)
+		{
+			target[name] = value;
+		}
+	}
+
+	private List<string> SortedToolNames() =>
+		[.. _tools.Keys.OrderBy(static name => name, StringComparer.Ordinal).Take(MaxTools)];
+
+	private string RenderText()
+	{
+		var builder = new StringBuilder();
+		AppendPart(builder, _content);
+		foreach (var value in _sections.Values)
+		{
+			AppendPart(builder, value);
+		}
+
+		return builder.ToString();
+	}
+
+	private static void AppendPart(StringBuilder builder, string text)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return;
+		}
+
+		if (builder.Length > 0)
+		{
+			builder.Append("\n\n");
+		}
+
+		builder.Append(text);
+	}
+}
 
 /// 从 pi 会话分支构建轨迹。规则与 PiDeck 的 buildTrajectory 对齐：
 /// 用户消息开轮；思考/回复/工具归入当前轮；工具调用与结果按 callId 合并成一条记录；
@@ -224,8 +533,10 @@ internal static class TrajectoryBuilder
 		private int _leadingStartIndex = -1;
 		private int _entryIndex = -1;
 		private readonly int _reusedTurnCount;
+		private readonly TrajectoryPromptReplay _prompt;
+		private TrajectoryPromptState? _promptState;
+		private long _promptVersion;
 		private bool _sawUser;
-		private bool _sawSystem;
 
 		public Draft(
 			bool busy,
@@ -234,6 +545,9 @@ internal static class TrajectoryBuilder
 		{
 			_busy = busy;
 			_thinkingTimings = thinkingTimings;
+			_promptState = reuse is { Count: > 0 } ? reuse[^1].PromptState : null;
+			_prompt = new TrajectoryPromptReplay(_promptState);
+			_promptVersion = _prompt.Version;
 			if (reuse is null)
 			{
 				return;
@@ -244,7 +558,6 @@ internal static class TrajectoryBuilder
 			foreach (var turn in reuse)
 			{
 				_sawUser |= turn.HasUser;
-				_sawSystem |= turn.HasSystemPrompt;
 			}
 		}
 
@@ -265,7 +578,8 @@ internal static class TrajectoryBuilder
 
 				case ModelChangeEntry change:
 					AddProcess(entry.Id, TrajectoryKind.ModelChange, at,
-						$"{change.Provider}/{change.ModelId}".Trim('/'));
+						$"{change.Provider}/{change.ModelId}".Trim('/'),
+						provider: change.Provider, modelId: change.ModelId);
 					break;
 
 				case ThinkingLevelChangeEntry change:
@@ -275,12 +589,25 @@ internal static class TrajectoryBuilder
 				case CompactionEntry compaction:
 					AddProcess(entry.Id, TrajectoryKind.Compaction, at,
 						TrajectoryText.Summarize(compaction.Summary, SummaryLimit), tokensBefore: compaction.TokensBefore,
-						detail: compaction.Summary);
+						detail: compaction.Summary, usage: compaction.Usage,
+						relatedId: compaction.FirstKeptEntryId, fromHook: compaction.FromHook);
+					// 压缩检查点保存的是压缩边界处的完整提示词：它替代之前所有系统消息，
+					// 是独立的提示词快照记录，不能混进压缩摘要里。
+					if (compaction.SystemMessage is { } checkpoint)
+					{
+						var snapshot = _prompt.ApplyCompactionSnapshot(checkpoint);
+						if (snapshot is not null)
+						{
+							AddProcess($"{entry.Id}:snapshot", TrajectoryKind.SystemPrompt, at,
+								TrajectoryText.PromptSummary(snapshot), detail: snapshot.Kind, prompt: snapshot);
+						}
+					}
 					break;
 
 				case BranchSummaryEntry branch:
 					AddProcess(entry.Id, TrajectoryKind.BranchSummary, at,
-						TrajectoryText.Summarize(branch.Summary, SummaryLimit), detail: branch.Summary);
+						TrajectoryText.Summarize(branch.Summary, SummaryLimit), detail: branch.Summary,
+						usage: branch.Usage, relatedId: branch.FromId, fromHook: branch.FromHook);
 					break;
 
 				case UsageEntry usage:
@@ -288,13 +615,18 @@ internal static class TrajectoryBuilder
 						usage.Kind.Length > 0
 							? usage.Kind
 							: $"{TrajectoryFormat.CompactTokens(usage.Usage.Input)}→{TrajectoryFormat.CompactTokens(usage.Usage.Output)}",
-						usage: usage.Usage);
+						usage: usage.Usage, provider: usage.Provider, modelId: usage.Model, note: usage.Note);
 					break;
 
 				case CustomEntry custom:
+					var lazy = custom.IsLazyData;
+					var data = lazy ? null : custom.Data;
 					AddProcess(entry.Id, TrajectoryKind.Custom, at,
-						TrajectoryText.CustomSummary(custom.CustomType, custom.Data), customType: custom.CustomType,
-						detail: custom.Data?.ToJsonString(PiJson.NodeOptions));
+						lazy
+							? Strings.TrajectoryCustomLazy(custom.CustomType)
+							: TrajectoryText.CustomSummary(custom.CustomType, data),
+						customType: custom.CustomType,
+						detail: data?.ToJsonString(PiJson.NodeOptions), entry: custom);
 					break;
 
 				case CustomMessageEntry custom when custom.CustomType == PiWeftProtocol.ContinueGenerationRole:
@@ -310,15 +642,22 @@ internal static class TrajectoryBuilder
 					break;
 
 				case SessionInfoEntry info:
-					AddProcess(entry.Id, TrajectoryKind.SessionInfo, at, info.Name ?? string.Empty);
+					AddProcess(entry.Id, TrajectoryKind.SessionInfo, at,
+						info.Name ?? Strings.TrajectorySessionUnnamed);
 					break;
 
 				case ContextEditEntry edit:
-					AddProcess(entry.Id, TrajectoryKind.ContextEdit, at, edit.TargetId);
+					var replacement = edit.Replacement is { } content ? TrajectoryText.ContentText(content) : string.Empty;
+					AddProcess(entry.Id, TrajectoryKind.ContextEdit, at,
+						replacement.Length > 0
+							? TrajectoryText.Summarize(replacement, SummaryLimit)
+							: edit.TargetId,
+						detail: replacement, relatedId: edit.TargetId);
 					break;
 
 				case LabelEntry label:
-					AddProcess(entry.Id, TrajectoryKind.Label, at, label.Label ?? string.Empty);
+					AddProcess(entry.Id, TrajectoryKind.Label, at,
+						label.Label ?? Strings.TrajectoryLabelCleared, relatedId: label.TargetId);
 					break;
 
 				case UnknownSessionEntry unknown:
@@ -569,16 +908,23 @@ internal static class TrajectoryBuilder
 
 		private void AddSystemPrompt(SystemMessage system, string entryId, long at)
 		{
-			var initial = !_sawSystem;
-			_sawSystem = true;
+			// 装载没变的重复系统消息不留空记录；首个提示词与每次真实变更各产出一条快照。
+			var snapshot = _prompt.ApplySystemMessage(system);
+			if (snapshot is null)
+			{
+				return;
+			}
+
 			AddProcess(entryId, TrajectoryKind.SystemPrompt, at,
-				TrajectoryText.SystemPromptSummary(system, SummaryLimit),
-				detail: initial ? "initial" : "update", source: system);
+				TrajectoryText.PromptSummary(snapshot),
+				detail: snapshot.Kind, source: system, prompt: snapshot);
 		}
 
 		private void AddProcess(string entryId, TrajectoryKind kind, long at, string summary,
 			string? customType = null, string? detail = null, Usage? usage = null, long? tokensBefore = null,
-			Message? source = null)
+			Message? source = null, string? provider = null, string? modelId = null, string? relatedId = null,
+			bool? fromHook = null, string? note = null, TrajectoryPromptSnapshot? prompt = null,
+			SessionEntry? entry = null)
 		{
 			var stamp = at > 0 ? at : _lastTime;
 			var record = new TrajectoryRecord
@@ -594,6 +940,13 @@ internal static class TrajectoryBuilder
 				Detail = detail,
 				Usage = usage,
 				TokensBefore = tokensBefore,
+				Provider = provider,
+				ModelId = modelId,
+				RelatedId = relatedId,
+				FromHook = fromHook,
+				Note = note,
+				Prompt = prompt,
+				Entry = entry,
 				Source = source,
 			};
 			if (_current.Count > 0)
@@ -864,6 +1217,13 @@ internal static class TrajectoryBuilder
 				: _turnStartedAt > 0 ? _turnStartedAt
 				: minStart == long.MaxValue ? 0 : minStart;
 			var duration = !inFlight && start > 0 && end >= start ? end - start : (double?)null;
+			if (_prompt.Version != _promptVersion)
+			{
+				// 只有提示词真的被这条分支上的系统消息碰过才抄一份状态；没变的轮共享上一份。
+				_promptState = _prompt.TakeState();
+				_promptVersion = _prompt.Version;
+			}
+
 			_turns.Add(new TrajectoryTurn(index, start, inFlight ? null : end, inFlight, duration, [.. _current])
 			{
 				InputTokens = _turnInputTokens,
@@ -873,6 +1233,7 @@ internal static class TrajectoryBuilder
 				SourceStartIndex = _currentStartIndex,
 				HasUser = hasUser,
 				HasSystemPrompt = hasSystem,
+				PromptState = _promptState,
 			});
 			_current.Clear();
 			_currentStartIndex = -1;
@@ -1524,6 +1885,19 @@ internal static class TrajectoryText
 		? content.Text ?? string.Empty
 		: BlocksText(content.Blocks);
 
+	/// 有界取正文：搜索与大段输出检查只取前缀，不为几十 KB 的正文整篇复制。
+	public static string ContentText(MessageContent content, int maxCharacters)
+	{
+		if (maxCharacters <= 0)
+		{
+			return string.Empty;
+		}
+
+		return content.IsText
+			? Prefix(content.Text ?? string.Empty, maxCharacters)
+			: BlocksText(content.Blocks, maxCharacters);
+	}
+
 	public static string ContentSummary(MessageContent content, int limit = SummaryLimit) => content.IsText
 		? Summarize(content.Text, limit)
 		: BlocksSummary(content.Blocks, limit);
@@ -1570,12 +1944,11 @@ internal static class TrajectoryText
 		return Summarize(JsonPrefix(arguments));
 	}
 
-	/// 摘要只需要 JSON 前缀：最后一轮每秒重放时，几十 KB 的 codemode/扩展参数
-	/// 不能每次都整篇序列化只为取 96 个字符。
-	private static string JsonPrefix(System.Text.Json.Nodes.JsonNode node)
+	/// 摘要/搜索只需要 JSON 前缀：最后一轮每秒重放时，几十 KB 的 codemode/扩展参数
+	/// 不能每次都整篇序列化只为取 96 个字符或一段检索文本。
+	internal static string JsonPrefix(System.Text.Json.Nodes.JsonNode node, int maxBytes = 4096)
 	{
-		const int maxBytes = 4096;
-		var buffer = new BoundedBuffer(maxBytes);
+		var buffer = new BoundedBuffer(Math.Max(64, maxBytes));
 		try
 		{
 			using var writer = new Utf8JsonWriter(buffer, CompactJson);
@@ -1740,6 +2113,85 @@ internal static class TrajectoryText
 		return builder.ToString();
 	}
 
+	/// 单份提示词快照的字符/字节双上限裁剪，只在完整 Unicode 码点边界切。
+	/// 字符上限不够单独用：CJK 一个字三字节，按字符截会把载荷放大到三倍。
+	internal static (string Text, bool Truncated) TruncatePrompt(string text, int maxCharacters, int maxBytes)
+	{
+		if (text.Length == 0)
+		{
+			return (string.Empty, false);
+		}
+
+		var index = 0;
+		var units = 0;
+		var bytes = 0;
+		while (index < text.Length)
+		{
+			var width = char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1])
+				? 2
+				: 1;
+			var codePoint = width == 2
+				? char.ConvertToUtf32(text[index], text[index + 1])
+				: text[index];
+			var size = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+			if (units + width > maxCharacters || bytes + size > maxBytes)
+			{
+				break;
+			}
+
+			units += width;
+			bytes += size;
+			index += width;
+		}
+
+		return index >= text.Length ? (text, false) : (text[..index], true);
+	}
+
+	public static string PromptSummary(TrajectoryPromptSnapshot snapshot, int limit = SummaryLimit)
+	{
+		var parts = new List<string>
+		{
+			Strings.TrajectoryPromptMeta(snapshot.Text.Length, snapshot.Tools.Count),
+		};
+		if (snapshot.Kind != "initial")
+		{
+			var sections = Strings.TrajectoryPromptChange(
+				Strings.TrajectoryFieldSections,
+				JoinNames(snapshot.SectionsAdded),
+				JoinNames(snapshot.SectionsUpdated),
+				JoinNames(snapshot.SectionsRemoved));
+			var tools = Strings.TrajectoryPromptChange(
+				Strings.TrajectoryFieldTools,
+				JoinNames(snapshot.ToolsAdded),
+				string.Empty,
+				JoinNames(snapshot.ToolsRemoved));
+			if (sections.Length > 0)
+			{
+				parts.Add(sections);
+			}
+
+			if (tools.Length > 0)
+			{
+				parts.Add(tools);
+			}
+		}
+
+		return Summarize(string.Join(" · ", parts), limit);
+	}
+
+	private static string JoinNames(IReadOnlyList<string> names) =>
+		names.Count == 0 ? string.Empty : string.Join(",", names);
+
+	internal static string Prefix(string text, int maxCharacters)
+	{
+		if (maxCharacters <= 0 || text.Length == 0)
+		{
+			return string.Empty;
+		}
+
+		return text.Length <= maxCharacters ? text : text[..maxCharacters];
+	}
+
 	public static string InputOf(TrajectoryRecord record) => record switch
 	{
 		{ Kind: TrajectoryKind.Tool, Call: { } call } => call.ArgumentsError is { Length: > 0 } error
@@ -1767,13 +2219,139 @@ internal static class TrajectoryText
 			return record.Result is { } result ? BlocksText(result.Content, maxCharacters) : string.Empty;
 		}
 
+		if (record.Kind == TrajectoryKind.Assistant && record.Live is { } liveRow)
+		{
+			return liveRow.BodyText.Slice(0, Math.Min(liveRow.TextLength, maxCharacters));
+		}
+
+		if (record.Kind == TrajectoryKind.SystemPrompt && record.Prompt is { } prompt)
+		{
+			return Prefix(prompt.Text, maxCharacters);
+		}
+
 		return record.Source switch
 		{
 			AssistantMessage assistant => BlocksText(assistant.Content, maxCharacters),
 			ToolResultMessage result => BlocksText(result.Content, maxCharacters),
 			SystemMessage system => SystemPromptText(system, maxCharacters),
-			UserMessage user => ContentText(user.Content),
+			UserMessage user => ContentText(user.Content, maxCharacters),
 			_ => string.Empty,
 		};
+	}
+}
+
+/// 轨迹搜索：多词 AND、大小写不敏感，每个记录只索引有界前缀。
+/// 长会话里整段工具输出可能几十 KB；为所有记录存全文会把搜索索引变成几十 MB 的副本。
+internal static class TrajectorySearch
+{
+	public const int DocumentLimit = 2048;
+
+	public static string[] Terms(string query)
+	{
+		var parts = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+		if (parts.Length == 0)
+		{
+			return [];
+		}
+
+		var terms = new List<string>(parts.Length);
+		foreach (var part in parts)
+		{
+			var normalized = part.ToLowerInvariant();
+			if (!terms.Contains(normalized, StringComparer.Ordinal))
+			{
+				terms.Add(normalized);
+			}
+		}
+
+		return [.. terms];
+	}
+
+	public static string Document(TrajectoryRecord record)
+	{
+		var builder = new StringBuilder(256);
+		void Add(string? text, int limit)
+		{
+			if (string.IsNullOrEmpty(text) || builder.Length >= DocumentLimit || limit <= 0)
+			{
+				return;
+			}
+
+			if (builder.Length > 0)
+			{
+				builder.Append('\n');
+			}
+
+			var take = Math.Min(text.Length, Math.Min(limit, DocumentLimit - builder.Length));
+			if (take > 0 && take < text.Length && char.IsHighSurrogate(text[take - 1]))
+			{
+				take--;
+			}
+
+			builder.Append(text, 0, take);
+		}
+
+		Add(record.Summary, 128);
+		Add(record.Detail, 512);
+		Add(record.ToolName, 128);
+		Add(record.ToolCallId, 128);
+		Add(record.CustomType, 128);
+		Add(record.Provider, 128);
+		Add(record.ModelId, 128);
+		Add(record.ThinkingLevel, 64);
+		Add(record.Status, 64);
+		Add(record.RelatedId, 128);
+		Add(record.Note, 256);
+		if (record.Prompt is { } prompt)
+		{
+			Add(string.Join(' ', prompt.Tools), 256);
+			Add(prompt.Text, 768);
+		}
+
+		if (record.Call is { } call)
+		{
+			if (call.ArgumentsError is { Length: > 0 } error)
+			{
+				Add(error, 512);
+			}
+			else
+			{
+				Add(TrajectoryText.JsonPrefix(call.Arguments, 1024), 1024);
+			}
+		}
+
+		Add(TrajectoryText.OutputOf(record, 1024), 1024);
+		return builder.ToString().ToLowerInvariant();
+	}
+
+	public static bool Matches(string document, IReadOnlyList<string> terms)
+	{
+		foreach (var term in terms)
+		{
+			if (!document.Contains(term, StringComparison.Ordinal))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+}
+
+/// 概览时间区间：与记录区间相交即命中；进行中的记录一直延伸到区间之后。
+internal readonly record struct TrajectoryTimeRange(long Start, long End)
+{
+	public static TrajectoryTimeRange Between(long start, long end) =>
+		start <= end ? new(start, end) : new(end, start);
+
+	public bool Overlaps(TrajectoryRecord record)
+	{
+		if (record.StartedAt <= 0)
+		{
+			return false;
+		}
+
+		var ended = record.EndedAt ?? long.MaxValue;
+		return record.StartedAt <= End && ended >= Start;
 	}
 }

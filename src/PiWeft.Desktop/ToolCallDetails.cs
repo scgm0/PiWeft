@@ -79,6 +79,36 @@ internal sealed record ToolCallDetails(
 		}
 	}
 
+	/// 轨迹记录没有聊天投影的 ChatEntry：用调用参数与结果 details 拼一个最小投影来复用同一套解析。
+	internal static ToolCallDetails ForTrajectory(TrajectoryRecord record, string arguments)
+	{
+		if (record.Call is null || string.IsNullOrEmpty(arguments))
+		{
+			return Empty;
+		}
+
+		return For(new ChatEntry
+		{
+			Role = ChatRole.Tool,
+			Text = string.Empty,
+			Timestamp = record.StartedAt,
+			ToolName = record.ToolName,
+			ToolCallId = record.ToolCallId,
+			ToolArguments = arguments,
+			Patch = PatchOf(record.Result?.Details),
+			ToolDetails = record.Result?.Details,
+			IsStreaming = record.InFlight,
+			IsStopped = record.Status == "stopped",
+		});
+	}
+
+	/// 工具结果 details 里的统一 diff；修改类工具在检查器里用它展示改动。
+	internal static string? PatchOf(JsonNode? details) =>
+		details is JsonObject detailsObject && detailsObject["patch"] is JsonValue patch &&
+		patch.TryGetValue<string>(out var text) && text.Length > 0
+			? text
+			: null;
+
 	/// 组头与工具行摘要用的一行 todo 文案；读不到参数时返回 null，让调用方退回原文。
 	internal static string? TodoPreview(string? arguments)
 	{

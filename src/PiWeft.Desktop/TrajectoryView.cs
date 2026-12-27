@@ -4,6 +4,7 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Rendering;
 using PiWeft.Ai;
+using PiWeft.Ai.Json;
 using PiWeft.CodingAgent.Session;
 
 namespace PiWeft.Desktop;
@@ -51,19 +52,33 @@ internal sealed class TrajectoryView : IDisposable
 	private readonly TextBlock _foldAllLabel;
 	private readonly Button _foldAll;
 	private readonly Button _loadOlder;
+	private readonly TextBox _searchBox = new();
+	private readonly Button _clearSearch;
+	private readonly Button _clearRange;
 	private readonly Dictionary<string, TrajectoryRecord> _byId = new(StringComparer.Ordinal);
 	private readonly TrajectoryProjector _projector = new();
 	private readonly List<LedgerRow> _ledgerRows = [];
 	private readonly Dictionary<string, int> _rowIndexById = new(StringComparer.Ordinal);
 	private readonly HashSet<int> _folded = [];
+	private readonly HashSet<int> _filterFolded = [];
+	private readonly List<int> _filteredTurns = [];
 	private readonly HashSet<string> _expandedGroups = new(StringComparer.Ordinal);
 	private readonly Dictionary<int, (TextBlock Label, long StartedAt)> _liveDurations = [];
+	private readonly Dictionary<string, SearchCache> _searchIndex = new(StringComparer.Ordinal);
 
 	private TrajectoryModel _model = TrajectoryModel.Empty;
 	private SourceSignature? _signature;
 	private InspectorSignature? _inspectorSignature;
 	private string? _inspectedId;
 	private string? _selectedId;
+	private string _searchQuery = string.Empty;
+	private string[] _searchTerms = [];
+	private TrajectoryTimeRange? _range;
+	private int _matchedRecordCount;
+	private double _preFilterOffset;
+	private bool _preFilterFollowing;
+	private bool _hasFilterSnapshot;
+	private bool _emptyNoMatches;
 	private int _turnWindow = TrajectoryLedger.TurnWindowStep;
 	private bool _foldInitialized;
 	private bool _hasRendered;
@@ -85,6 +100,37 @@ internal sealed class TrajectoryView : IDisposable
 		_foldAll = LinkButton(_foldAllLabel, ToggleAllTurns);
 		_loadOlder = LinkButton(Strings.TrajectoryLoadOlder, LoadOlder);
 		_loadOlder.IsVisible(false);
+		_clearSearch = LinkButton(Strings.TrajectoryClearSearch, ClearSearch);
+		_clearSearch.IsVisible(false);
+		_clearRange = LinkButton(Strings.TrajectoryClearRange, ClearRange);
+		_clearRange.IsVisible(false);
+		_searchBox
+			.PrimarySelection()
+			.StyleName(AppStyles.TextInputLine)
+			.CornerRadius(AppTheme.RadiusMd)
+			.Height(AppTheme.ControlHeightSm)
+			.FontSize(AppTheme.FontSizeMicro)
+			.Width(132)
+			.Padding(new Thickness(AppTheme.Space2, 0, AppTheme.Space2, 0))
+			.VerticalAlignment(VerticalAlignment.Center)
+			.Placeholder(Strings.TrajectorySearchPlaceholder)
+			.OnTextChanged(value => ApplySearch(value))
+			.OnKeyDown(key =>
+			{
+				if (key.Key == Key.Escape)
+				{
+					key.Handled = true;
+					if (_searchQuery.Length > 0 || _searchBox.Text is { Length: > 0 })
+					{
+						ClearSearch();
+					}
+				}
+				else if (key.Key == Key.Enter)
+				{
+					key.Handled = true;
+					StepSearchMatch((key.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
+				}
+			});
 
 		var info = new StackPanel().Orientation(Orientation.Horizontal).Spacing(6)
 			.VerticalAlignment(VerticalAlignment.Center)
@@ -96,7 +142,7 @@ internal sealed class TrajectoryView : IDisposable
 				_foldAll);
 		var actions = new StackPanel().Orientation(Orientation.Horizontal).Spacing(2)
 			.HorizontalAlignment(HorizontalAlignment.Right).VerticalAlignment(VerticalAlignment.Center)
-			.Children(_loadOlder);
+			.Children(_clearSearch, _clearRange, _searchBox, _loadOlder);
 		var header = new Border()
 			.Padding(new Thickness(AppTheme.Space3, AppTheme.Space2, AppTheme.Space3, AppTheme.Space2))
 			.BorderThickness(new Thickness(0, 0, 0, 1))
@@ -106,6 +152,8 @@ internal sealed class TrajectoryView : IDisposable
 
 		_overview.HorizontalAlignment(HorizontalAlignment.Stretch);
 		_overview.RecordSelected += id => Select(id, scroll: true);
+		_overview.RangeSelected += range => ApplyRange(range);
+		_overview.RangeCleared += () => ApplyRange(null);
 		var laneLabels = new StackPanel().Spacing(0);
 		foreach (var lane in LaneOrder)
 		{
@@ -195,6 +243,14 @@ internal sealed class TrajectoryView : IDisposable
 	internal double InspectorHeightForTests => _inspectorHeight;
 
 	internal Border InspectorHostForTests => _inspectorHost;
+
+	internal TrajectoryModel ModelForTests => _model;
+
+	internal TrajectoryTimeRange? RangeForTests => _range;
+
+	internal int MatchedRecordCountForTests => _matchedRecordCount;
+
+	internal int LedgerRowCountForTests => _ledgerRows.Count;
 
 	internal void SetInspectorHeightForTests(double height) => SetInspectorHeight(height);
 
@@ -350,11 +406,14 @@ internal sealed class TrajectoryView : IDisposable
 		var folded = _model.Turns.Count(turn => _folded.Contains(turn.Index));
 		var window = TrajectoryLedger.Window(_model.Turns, _turnWindow);
 		var max = SmoothScroll.For(_ledgerScroll).MaxVerticalOffset;
+		var filter = IsFiltering
+			? $" filter={(_searchTerms.Length > 0 ? "search" : "-")}/{(_range is null ? "-" : "range")} matched={_matchedRecordCount}"
+			: string.Empty;
 		Console.WriteLine(
 			$"PiWeft: trajectory turns={_model.Turns.Count} records={_model.Records.Count} " +
 			$"folded={folded} window={window.Count} rows={_ledgerRows.Count} selected={_selectedId ?? "-"} " +
 			$"ledger={_ledger.Bounds.Width:0}x{_ledger.Bounds.Height:0} offset={_ledgerScroll.VerticalOffset:0}/{max:0} " +
-			$"turn0={(_model.Turns.Count > 0 ? $"{TrajectoryFormat.Time(_model.Turns[0].StartedAt)}..{TrajectoryFormat.Time(_model.Turns[0].EndedAt ?? 0)} dur={_model.Turns[0].DurationMs:0} live={_model.Turns[0].InFlight}" : "-")}");
+			$"turn0={(_model.Turns.Count > 0 ? $"{TrajectoryFormat.Time(_model.Turns[0].StartedAt)}..{TrajectoryFormat.Time(_model.Turns[0].EndedAt ?? 0)} dur={_model.Turns[0].DurationMs:0} live={_model.Turns[0].InFlight}" : "-")}{filter}");
 	}
 
 	public void SelectForSmoke() => SelectForSmoke(null);
@@ -393,22 +452,45 @@ internal sealed class TrajectoryView : IDisposable
 
 	private void Render(bool keepScroll, double offset = 0, bool follow = false)
 	{
-		SetText(_turns, Strings.TrajectoryTurns(_model.Turns.Count));
-		SetText(_recordCount, Strings.TrajectoryRecords(_model.Records.Count));
-		var allFolded = _model.Turns.Count > 0 && _model.Turns.All(turn => _folded.Contains(turn.Index));
-		SetText(_foldAllLabel, allFolded ? Strings.TrajectoryUnfoldAll : Strings.TrajectoryFoldAll);
-		_loadOlder.IsVisible(_model.Turns.Count > _turnWindow);
 		_overview.SetData(_model.Records, _model.DomainStart, _model.DomainEnd, _selectedId);
-
+		_overview.SetRange(_range);
 		BuildLedgerRows();
-		// 空会话不画四条空泳道和检查器：一块没有刻度的矩阵比一句说明更像坏掉的界面。
+		var filtering = IsFiltering;
+		SetText(_turns, Strings.TrajectoryTurns(_model.Turns.Count));
+		SetText(_recordCount, filtering
+			? Strings.TrajectoryFilteredRecords(_matchedRecordCount, _model.Records.Count)
+			: Strings.TrajectoryRecords(_model.Records.Count));
+		var allFolded = filtering
+			? _filteredTurns.Count > 0 && _filteredTurns.All(_filterFolded.Contains)
+			: _model.Turns.Count > 0 && _model.Turns.All(turn => _folded.Contains(turn.Index));
+		SetText(_foldAllLabel, allFolded ? Strings.TrajectoryUnfoldAll : Strings.TrajectoryFoldAll);
+		_loadOlder.IsVisible(!filtering && _model.Turns.Count > _turnWindow);
+		_clearSearch.IsVisible(_searchQuery.Length > 0);
+		_clearRange.IsVisible(_range is not null);
+
+		// 空会话不画四条空泳道和检查器；筛选无命中时保留概览与检查器，读者才能清除条件。
 		var empty = _ledgerRows.Count == 0;
+		var noModel = _model.Records.Count == 0;
+		if (noModel)
+		{
+			if (_emptyNoMatches)
+			{
+				_empty.Show(Strings.TrajectoryEmptyTitle, Strings.TrajectoryEmptyHint);
+				_emptyNoMatches = false;
+			}
+		}
+		else if (empty && !_emptyNoMatches)
+		{
+			_empty.Show(Strings.TrajectoryNoMatchesTitle, Strings.TrajectoryNoMatchesHint);
+			_emptyNoMatches = true;
+		}
+
 		_empty.View.IsVisible(empty);
 		_ledger.IsVisible(!empty);
-		_overviewHost.IsVisible(!empty);
-		_inspectorSash.IsVisible(!empty);
-		_inspectorHost.IsVisible(!empty);
-		_foldAll.IsVisible(!empty);
+		_overviewHost.IsVisible(!noModel);
+		_inspectorSash.IsVisible(!noModel);
+		_inspectorHost.IsVisible(!noModel);
+		_foldAll.IsVisible(!noModel);
 		// 重建会换掉所有行视图：先丢掉旧的进行中标签，等新行绑定时再登记。
 		_liveDurations.Clear();
 		_ledgerItems.Invalidate();
@@ -433,10 +515,55 @@ internal sealed class TrajectoryView : IDisposable
 		}
 	}
 
+	private bool IsFiltering => _searchTerms.Length > 0 || _range is not null;
+
 	private void BuildLedgerRows()
 	{
 		_ledgerRows.Clear();
 		_rowIndexById.Clear();
+		_filteredTurns.Clear();
+		_matchedRecordCount = 0;
+		if (IsFiltering)
+		{
+			// 筛选遍历整份会话而不是尾部窗口：搜索与时间区间要能找到更早轮次里的记录。
+			// 命中项直接平铺，不再折叠工具组；自动展开所属轮，读者点击行头仍可收起。
+			foreach (var turn in _model.Turns)
+			{
+				List<TrajectoryRecord>? matched = null;
+				foreach (var record in turn.Records)
+				{
+					if (!MatchesFilter(record))
+					{
+						continue;
+					}
+
+					(matched ??= []).Add(record);
+				}
+
+				if (matched is not { Count: > 0 })
+				{
+					continue;
+				}
+
+				_filteredTurns.Add(turn.Index);
+				_matchedRecordCount += matched.Count;
+				_ledgerRows.Add(new LedgerRow.Header(turn));
+				if (_filterFolded.Contains(turn.Index))
+				{
+					var peek = TrajectoryLedger.Peek(matched) ?? matched[0];
+					AddRow(new LedgerRow.Entry(peek), peek.Id);
+					continue;
+				}
+
+				foreach (var record in matched)
+				{
+					AddRow(new LedgerRow.Entry(record), record.Id);
+				}
+			}
+
+			return;
+		}
+
 		foreach (var turn in TrajectoryLedger.Window(_model.Turns, _turnWindow))
 		{
 			_ledgerRows.Add(new LedgerRow.Header(turn));
@@ -476,6 +603,151 @@ internal sealed class TrajectoryView : IDisposable
 			}
 		}
 	}
+
+	private bool MatchesFilter(TrajectoryRecord record)
+	{
+		if (_searchTerms.Length > 0 && !MatchesSearch(record))
+		{
+			return false;
+		}
+
+		return _range is not { } range || range.Overlaps(record);
+	}
+
+	private bool MatchesSearch(TrajectoryRecord record)
+	{
+		var textLength = record.Live?.TextLength ?? 0;
+		var thinkingLength = record.Live?.ThinkingLength ?? 0;
+		if (!_searchIndex.TryGetValue(record.Id, out var cached) ||
+			!ReferenceEquals(cached.Record, record) ||
+			cached.TextLength != textLength ||
+			cached.ThinkingLength != thinkingLength)
+		{
+			cached = new SearchCache(record, textLength, thinkingLength, TrajectorySearch.Document(record));
+			_searchIndex[record.Id] = cached;
+		}
+
+		return TrajectorySearch.Matches(cached.Document, _searchTerms);
+	}
+
+	private void ApplySearch(string value)
+	{
+		var next = value.Trim();
+		if (string.Equals(next, _searchQuery, StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		var wasFiltering = IsFiltering;
+		_searchQuery = next;
+		_searchTerms = TrajectorySearch.Terms(next);
+		if (_searchTerms.Length == 0)
+		{
+			_searchIndex.Clear();
+		}
+
+		ApplyFilterChange(wasFiltering, queryChanged: true);
+	}
+
+	private void ClearSearch()
+	{
+		_searchBox.Text = string.Empty;
+		ApplySearch(string.Empty);
+	}
+
+	private void ClearRange() => ApplyRange(null);
+
+	private void ApplyRange(TrajectoryTimeRange? range)
+	{
+		if (_range == range)
+		{
+			return;
+		}
+
+		var wasFiltering = IsFiltering;
+		_range = range;
+		ApplyFilterChange(wasFiltering, queryChanged: false);
+	}
+
+	private void ApplyFilterChange(bool wasFiltering, bool queryChanged)
+	{
+		var filtering = IsFiltering;
+		if (!wasFiltering && filtering)
+		{
+			// 记住筛选前的阅读位置；清除筛选后回到那里，而不是漂在筛选结果对应的偏移上。
+			_preFilterOffset = _ledgerScroll.VerticalOffset;
+			_preFilterFollowing = _hasRendered && IsAtBottom();
+			_hasFilterSnapshot = true;
+			_filterFolded.Clear();
+		}
+
+		if (!filtering)
+		{
+			_filterFolded.Clear();
+			if (wasFiltering && _hasFilterSnapshot)
+			{
+				var restoreOffset = _preFilterOffset;
+				var restoreFollow = _preFilterFollowing;
+				_hasFilterSnapshot = false;
+				Render(keepScroll: false);
+				RestoreScroll(restoreOffset, restoreFollow);
+				return;
+			}
+		}
+
+		if (filtering && queryChanged)
+		{
+			_filterFolded.Clear();
+			Render(keepScroll: false);
+			ScheduleAfterLayout(() => _ledgerScroll.SetScrollOffsets(0, 0));
+			return;
+		}
+
+		var offset = _ledgerScroll.VerticalOffset;
+		var follow = _hasRendered && IsAtBottom();
+		Render(keepScroll: true, offset, follow);
+	}
+
+	private void StepSearchMatch(int delta)
+	{
+		if (_searchTerms.Length == 0)
+		{
+			return;
+		}
+
+		List<LedgerRow.Entry> matches = [];
+		foreach (var row in _ledgerRows)
+		{
+			if (row is LedgerRow.Entry entry)
+			{
+				matches.Add(entry);
+			}
+		}
+
+		if (matches.Count == 0)
+		{
+			return;
+		}
+
+		var current = -1;
+		for (var index = 0; index < matches.Count; index++)
+		{
+			if (string.Equals(matches[index].Record.Id, _selectedId, StringComparison.Ordinal))
+			{
+				current = index;
+				break;
+			}
+		}
+
+		var next = current < 0
+			? (delta >= 0 ? 0 : matches.Count - 1)
+			: ((current + delta) % matches.Count + matches.Count) % matches.Count;
+		Select(matches[next].Record.Id, scroll: true);
+	}
+
+	private bool IsTurnFolded(int index) => IsFiltering ? _filterFolded.Contains(index) : _folded.Contains(index);
+
+	private sealed record SearchCache(TrajectoryRecord Record, int TextLength, int ThinkingLength, string Document);
 
 	private void AddRow(LedgerRow row, string recordId)
 	{
@@ -585,9 +857,26 @@ internal sealed class TrajectoryView : IDisposable
 
 	private void ToggleAllTurns()
 	{
-		var allFolded = _model.Turns.Count > 0 && _model.Turns.All(turn => _folded.Contains(turn.Index));
+		if (IsFiltering)
+		{
+			var allFolded = _filteredTurns.Count > 0 && _filteredTurns.All(_filterFolded.Contains);
+			_filterFolded.Clear();
+			if (!allFolded)
+			{
+				foreach (var turn in _filteredTurns)
+				{
+					_filterFolded.Add(turn);
+				}
+			}
+
+			Render(keepScroll: false);
+			ScheduleAfterLayout(() => _ledgerScroll.SetScrollOffsets(0, 0));
+			return;
+		}
+
+		var normalAllFolded = _model.Turns.Count > 0 && _model.Turns.All(turn => _folded.Contains(turn.Index));
 		_folded.Clear();
-		if (!allFolded)
+		if (!normalAllFolded)
 		{
 			foreach (var turn in _model.Turns)
 			{
@@ -603,6 +892,17 @@ internal sealed class TrajectoryView : IDisposable
 
 	private void ToggleTurn(int index)
 	{
+		if (IsFiltering)
+		{
+			if (!_filterFolded.Add(index))
+			{
+				_filterFolded.Remove(index);
+			}
+
+			Render(keepScroll: true, _ledgerScroll.VerticalOffset, IsAtBottom());
+			return;
+		}
+
 		if (!_folded.Add(index))
 		{
 			_folded.Remove(index);
@@ -623,7 +923,7 @@ internal sealed class TrajectoryView : IDisposable
 
 	private void LoadOlder()
 	{
-		if (_model.Turns.Count <= _turnWindow)
+		if (IsFiltering || _model.Turns.Count <= _turnWindow)
 		{
 			return;
 		}
@@ -646,6 +946,14 @@ internal sealed class TrajectoryView : IDisposable
 		if (!_byId.TryGetValue(id, out var record))
 		{
 			return;
+		}
+
+		// 概览点到筛选范围之外的记录：抬掉区间限制，别让检查器显示一条账本里找不到的行。
+		if (scroll && _range is { } range && !range.Overlaps(record))
+		{
+			_range = null;
+			_filterFolded.Clear();
+			_hasFilterSnapshot = false;
 		}
 
 		_selectedId = id;
@@ -688,6 +996,7 @@ internal sealed class TrajectoryView : IDisposable
 	{
 		EnsureTurnInWindow(record.TurnIndex);
 		_folded.Remove(record.TurnIndex);
+		_filterFolded.Remove(record.TurnIndex);
 
 		// 选中的记录可能藏在一段被折叠的连续工具里：那一段必须先展开。
 		foreach (var item in TrajectoryLedger.Fold(_model.Turns[record.TurnIndex].Records))
@@ -769,7 +1078,7 @@ internal sealed class TrajectoryView : IDisposable
 	private UIElement BuildTurnContent(TrajectoryTurn turn)
 	{
 		var summary = TrajectoryLedger.Summarize(turn);
-		var folded = _folded.Contains(turn.Index);
+		var folded = IsTurnFolded(turn.Index);
 		var chevron = new GlyphElement()
 			.Kind(folded ? GlyphKind.ChevronRight : GlyphKind.ChevronDown)
 			.GlyphSize(2.5)
@@ -1007,9 +1316,20 @@ internal sealed class TrajectoryView : IDisposable
 			details.Add((Strings.TrajectoryFieldTime, TrajectoryFormat.Time(record.StartedAt), true));
 		}
 
+		if (record.EndedAt is { } endedAt && endedAt > 0 && endedAt != record.StartedAt)
+		{
+			details.Add((Strings.TrajectoryFieldEndTime, TrajectoryFormat.Time(endedAt), true));
+		}
+
 		details.Add((Strings.TrajectoryFieldDuration, record.InFlight
 			? Strings.TrajectoryInFlight
 			: record.DurationMs is { } measured ? TrajectoryFormat.Duration(measured) : Strings.TrajectoryUnknownDuration, true));
+		if (record.DurationMs is > 0 && record.Usage?.Output is > 0 && record.Usage.Output is { } outputTokens)
+		{
+			details.Add((Strings.TrajectoryFieldThroughput,
+				Strings.TrajectoryThroughput(outputTokens / (record.DurationMs.Value / 1000.0)), true));
+		}
+
 		if (record.Status is { Length: > 0 } status)
 		{
 			details.Add((Strings.TrajectoryFieldStatus, StatusLabel(status), false));
@@ -1065,6 +1385,42 @@ internal sealed class TrajectoryView : IDisposable
 			details.Add((Strings.TrajectoryFieldTokensBefore, tokensBefore.ToString(CultureInfo.InvariantCulture), true));
 		}
 
+		if (record.Result is { } result && TrajectoryText.ImageCount(result.Content) is > 0 and var imageCount)
+		{
+			details.Add((Strings.TrajectoryFieldImages, Strings.TrajectoryImages(imageCount), false));
+		}
+
+		if (record.RelatedId is { Length: > 0 } relatedId)
+		{
+			var relatedLabel = record.Kind switch
+			{
+				TrajectoryKind.Compaction => Strings.TrajectoryFieldRelatedCompaction,
+				TrajectoryKind.BranchSummary => Strings.TrajectoryFieldRelatedBranch,
+				TrajectoryKind.ContextEdit or TrajectoryKind.Label => Strings.TrajectoryFieldRelatedTarget,
+				_ => null,
+			};
+			if (relatedLabel is not null)
+			{
+				details.Add((relatedLabel, relatedId, true));
+			}
+		}
+
+		if (record.FromHook is { } hook)
+		{
+			details.Add((Strings.TrajectoryFieldHook, hook ? Strings.AskYes : Strings.AskNo, false));
+		}
+
+		if (record.Note is { Length: > 0 } note)
+		{
+			details.Add((Strings.TrajectoryFieldNote, note, false));
+		}
+
+		if (record.Prompt is { } promptInfo)
+		{
+			details.Add((Strings.TrajectoryFieldPrompt,
+				Strings.TrajectoryPromptMeta(promptInfo.Text.Length, promptInfo.Tools.Count), true));
+		}
+
 		foreach (var (label, value, mono) in details)
 		{
 			fields.Children(Field(label, value, mono));
@@ -1084,11 +1440,36 @@ internal sealed class TrajectoryView : IDisposable
 			return;
 		}
 
+		if (record.Prompt is { } prompt)
+		{
+			ShowPromptInspector(prompt);
+			return;
+		}
+
 		var input = TrajectoryText.InputOf(record);
 		var hasBody = false;
-		if (input.Length > 0)
+		if (record.Kind == TrajectoryKind.Tool)
 		{
-			_inspectorBody.Children(TextSection(Strings.TrajectoryFieldInput, input));
+			if (input.Length > 0)
+			{
+				ShowToolInput(record, input);
+				hasBody = true;
+			}
+
+			if (record.Result?.Details is { } resultDetails &&
+				ToolCallDetails.PatchOf(resultDetails) is { Length: > 0 } patch)
+			{
+				_inspectorBody.Children(TextSection(Strings.ToolDiffLabel, patch,
+					truncated: patch.Length > InspectorTextLimit));
+				hasBody = true;
+			}
+		}
+		else if (input.Length > 0)
+		{
+			var label = record.Kind is TrajectoryKind.User or TrajectoryKind.InternalPrompt
+				? Strings.TrajectoryFieldUserContent
+				: Strings.TrajectoryFieldInput;
+			_inspectorBody.Children(TextSection(label, input));
 			hasBody = true;
 		}
 
@@ -1110,7 +1491,10 @@ internal sealed class TrajectoryView : IDisposable
 			}
 		}
 
-		var output = !liveOutputAdded ? TrajectoryText.OutputOf(record, InspectorTextLimit + 1) : string.Empty;
+		// 用户/内部注入的正文已经在输入区显示，不再抄一遍到输出区。
+		var output = !liveOutputAdded && record.Kind is not (TrajectoryKind.User or TrajectoryKind.InternalPrompt)
+			? TrajectoryText.OutputOf(record, InspectorTextLimit + 1)
+			: string.Empty;
 		if (output.Length > 0)
 		{
 			var label = record.Kind switch
@@ -1127,9 +1511,37 @@ internal sealed class TrajectoryView : IDisposable
 			hasBody = true;
 		}
 		else if (record.Detail is { Length: > 0 } detail &&
-			record.Detail is not ("initial" or "update"))
+			record.Detail is not ("initial" or "update" or "snapshot"))
 		{
-			_inspectorBody.Children(TextSection(Strings.TrajectoryFieldDetail, detail));
+			var detailLabel = record.Kind switch
+			{
+				TrajectoryKind.Compaction or TrajectoryKind.BranchSummary => Strings.TrajectoryFieldSummary,
+				TrajectoryKind.ContextEdit => Strings.TrajectoryFieldReplacement,
+				_ => Strings.TrajectoryFieldDetail,
+			};
+			_inspectorBody.Children(TextSection(detailLabel, detail));
+			hasBody = true;
+		}
+
+		if (!hasBody && record.Kind == TrajectoryKind.Custom &&
+			record.Entry is CustomEntry custom && custom.IsLazyData)
+		{
+			var loaded = custom.LoadData();
+			if (loaded?.ToJsonString(PiJson.NodeOptions) is { Length: > 0 } dataText)
+			{
+				_inspectorBody.Children(TextSection(Strings.TrajectoryFieldDetail, dataText,
+					truncated: dataText.Length > InspectorTextLimit));
+			}
+			else
+			{
+				_inspectorBody.Children(new TextBlock()
+					.Text(Strings.TrajectoryLazyUnreadable)
+					.FontSize(AppTheme.FontSizeMicro)
+					.SubtleText()
+					.TextWrapping(TextWrapping.Wrap)
+					.Margin(new Thickness(0, AppTheme.Space2, 0, 0)));
+			}
+
 			hasBody = true;
 		}
 
@@ -1139,6 +1551,113 @@ internal sealed class TrajectoryView : IDisposable
 			_inspectorBody.Children(TextSection(Strings.TrajectoryFieldDetail, record.Summary));
 		}
 	}
+
+	private void ShowPromptInspector(TrajectoryPromptSnapshot prompt)
+	{
+		if (prompt.Kind != "initial")
+		{
+			var lines = new List<string>(2);
+			var sections = Strings.TrajectoryPromptChange(
+				Strings.TrajectoryFieldSections,
+				JoinNames(prompt.SectionsAdded),
+				JoinNames(prompt.SectionsUpdated),
+				JoinNames(prompt.SectionsRemoved));
+			if (sections.Length > 0)
+			{
+				lines.Add(sections);
+			}
+
+			var tools = Strings.TrajectoryPromptChange(
+				Strings.TrajectoryFieldTools,
+				JoinNames(prompt.ToolsAdded),
+				string.Empty,
+				JoinNames(prompt.ToolsRemoved));
+			if (tools.Length > 0)
+			{
+				lines.Add(tools);
+			}
+
+			if (lines.Count > 0)
+			{
+				_inspectorBody.Children(TextSection(Strings.TrajectoryFieldPromptChanges, string.Join("\n", lines)));
+			}
+		}
+
+		if (prompt.Tools.Count > 0)
+		{
+			_inspectorBody.Children(TextSection(Strings.TrajectoryFieldTools, string.Join(", ", prompt.Tools)));
+		}
+
+		if (prompt.Truncated)
+		{
+			_inspectorBody.Children(new TextBlock()
+				.Text(Strings.TrajectoryPromptTruncated)
+				.FontSize(AppTheme.FontSizeMicro)
+				.Role(AppStyles.RoleWarning)
+				.TextWrapping(TextWrapping.Wrap)
+				.Margin(new Thickness(0, AppTheme.Space2, 0, 0)));
+		}
+
+		_inspectorBody.Children(TextSection(Strings.TrajectoryFieldPrompt, prompt.Text,
+			truncated: prompt.Text.Length > InspectorTextLimit));
+	}
+
+	private void ShowToolInput(TrajectoryRecord record, string input)
+	{
+		var details = ToolCallDetails.ForTrajectory(record, input);
+		var structured = details.Fields.Count > 0 ||
+			details.BlockText is { Length: > 0 } ||
+			details.Todos.Count > 0 ||
+			details.Exchanges.Count > 0;
+		if (!structured)
+		{
+			// 解析失败或嵌套 JSON：直接显示原文，复制拿到的仍是完整原始参数。
+			var display = details.Fallback is { Length: > 0 } fallback ? fallback : input;
+			_inspectorBody.Children(TextSection(Strings.TrajectoryFieldInput, display,
+				() => input, truncated: display.Length > InspectorTextLimit));
+			return;
+		}
+
+		var fields = new StackPanel().Spacing(1).Margin(new Thickness(0, AppTheme.Space1, 0, 0));
+		foreach (var field in details.Fields)
+		{
+			fields.Children(Field(field.Label, field.Value, mono: true));
+		}
+
+		_inspectorBody.Children(new StackPanel()
+			.Spacing(2)
+			.Margin(new Thickness(0, AppTheme.Space3, 0, 0))
+			.Children(SectionHeader(Strings.TrajectoryFieldInput, () => Copy(input)), fields));
+
+		if (details.BlockText is { Length: > 0 } block)
+		{
+			_inspectorBody.Children(TextSection(details.BlockLabel ?? Strings.ToolContentLabel, block,
+				truncated: block.Length > InspectorTextLimit));
+		}
+
+		if (details.Todos.Count > 0)
+		{
+			var lines = details.Todos.Select(static todo => $"[{Strings.ToolTodoStatus(todo.Status)}] {todo.Text}");
+			_inspectorBody.Children(TextSection(Strings.ToolPlanLabel, string.Join("\n", lines)));
+		}
+
+		if (details.Exchanges.Count > 0)
+		{
+			var lines = details.Exchanges.Select(static exchange => exchange.Answer is { Length: > 0 } answer
+				? $"{exchange.Question}\n→ {answer}"
+				: $"{exchange.Question}\n→ {Strings.TrajectoryAnswerUnanswered}");
+			_inspectorBody.Children(TextSection(Strings.ToolQuestionLabel, string.Join("\n\n", lines)));
+		}
+
+		if (details.Fallback is { Length: > 0 } rawFallback)
+		{
+			_inspectorBody.Children(TextSection(Strings.ToolArgsLabel, rawFallback,
+				() => input, truncated: rawFallback.Length > InspectorTextLimit));
+		}
+	}
+
+	private static string JoinNames(IReadOnlyList<string> names) =>
+		names.Count == 0 ? string.Empty : string.Join(", ", names);
 
 	private static UIElement Field(string label, string value, bool mono)
 	{
@@ -1160,6 +1679,20 @@ internal sealed class TrajectoryView : IDisposable
 				text.Column(1));
 	}
 
+	private UIElement SectionHeader(string label, Func<bool?> copy)
+	{
+		var button = CopyFeedback.Button(Strings.TrajectoryCopy, copy, size: 12);
+		button.Width(24).Height(24);
+		return new DockPanel().LastChildFill()
+			.Children(button.DockRight(),
+				new TextBlock()
+					.Text(label)
+					.FontSize(AppTheme.FontSizeMicro)
+					.FontWeight(FontWeight.SemiBold)
+					.SubtleText()
+					.VerticalAlignment(VerticalAlignment.Center));
+	}
+
 	private UIElement TextSection(string label, string text, Func<string>? fullText = null, bool truncated = false)
 	{
 		// 模型输出/系统提示可能是几百 KB：检查器只渲染前缀，复制按钮仍拿全文。
@@ -1167,16 +1700,7 @@ internal sealed class TrajectoryView : IDisposable
 		var display = !truncated && text.Length <= InspectorTextLimit
 			? text
 			: string.Concat(text.AsSpan(0, Math.Min(text.Length, InspectorTextLimit)), "\n", Strings.TrajectoryTextTruncated);
-		var copy = CopyFeedback.Button(Strings.TrajectoryCopy, () => Copy(fullText?.Invoke() ?? text), size: 12);
-		copy.Width(24).Height(24);
-		var header = new DockPanel().LastChildFill()
-			.Children(copy.DockRight(),
-				new TextBlock()
-					.Text(label)
-					.FontSize(AppTheme.FontSizeMicro)
-					.FontWeight(FontWeight.SemiBold)
-					.SubtleText()
-					.VerticalAlignment(VerticalAlignment.Center));
+		var header = SectionHeader(label, () => Copy(fullText?.Invoke() ?? text));
 		// 用有界 MultiLineTextBox，不在检查器里再套 ScrollViewer：嵌套的 SmoothScrollViewer
 		// 会把滚轮判给外层（检查点页修过同一个问题）。文本框也不装 SmoothScrolling：
 		// 它嵌在检查器的平滑视口里，平滑控制器接管滚轮后要经滚动条回写文本偏移，
@@ -1289,7 +1813,11 @@ internal sealed class TrajectoryView : IDisposable
 		TrajectoryKind.Error => Strings.TrajectoryKindError,
 		TrajectoryKind.SystemPrompt => record.Detail == "initial"
 			? Strings.TrajectoryKindSystemPromptInitial
-			: record.Detail == "update" ? Strings.TrajectoryKindSystemPromptUpdate : Strings.TrajectoryKindSystemPrompt,
+			: record.Detail == "update"
+				? Strings.TrajectoryKindSystemPromptUpdate
+				: record.Detail == "snapshot"
+					? Strings.TrajectoryKindSystemPromptSnapshot
+					: Strings.TrajectoryKindSystemPrompt,
 		TrajectoryKind.ModelChange => Strings.TrajectoryKindModelChange,
 		TrajectoryKind.ThinkingChange => Strings.TrajectoryKindThinkingChange,
 		TrajectoryKind.Compaction => Strings.TrajectoryKindCompaction,
@@ -1352,11 +1880,17 @@ internal sealed class TrajectoryView : IDisposable
 	};
 }
 
-/// 概览泳道：四条 lane 上按时间布刻度，点击刻度选中对应记录。
+/// 概览泳道：四条 lane 上按时间布刻度，点击刻度选中记录，拖选时间区间、滚轮缩放、双击清除。
 /// 与 PiDeck 的轨迹概览同义；只画数据，不建控件，几百条记录也不会变成几百个可命中的按钮。
 internal sealed class TrajectoryOverview : FrameworkElement
 {
 	public const double LaneHeight = 15;
+
+	private const double MinDragDistance = 4;
+
+	private const double MinZoomSpanMs = 40;
+
+	private const double ZoomStep = 0.8;
 
 	private static readonly TrajectoryLane[] LaneOrder =
 	[TrajectoryLane.Input, TrajectoryLane.Model, TrajectoryLane.Tools, TrajectoryLane.Process];
@@ -1368,6 +1902,13 @@ internal sealed class TrajectoryOverview : FrameworkElement
 	private long _domainStart;
 	private long _domainEnd;
 	private string? _selectedId;
+	private long? _rangeStart;
+	private long? _rangeEnd;
+	private bool _pressed;
+	private bool _dragging;
+	private double _dragOriginX;
+	private double _dragCurrentX;
+	private string? _pendingTickId;
 
 	public TrajectoryOverview()
 	{
@@ -1376,6 +1917,12 @@ internal sealed class TrajectoryOverview : FrameworkElement
 	}
 
 	public event Action<string>? RecordSelected;
+
+	public event Action<TrajectoryTimeRange>? RangeSelected;
+
+	public event Action? RangeCleared;
+
+	internal TrajectoryTimeRange? RangeForTests => CurrentRange();
 
 	public void SetData(IReadOnlyList<TrajectoryRecord> records, long domainStart, long domainEnd, string? selectedId)
 	{
@@ -1434,6 +1981,20 @@ internal sealed class TrajectoryOverview : FrameworkElement
 		InvalidateVisual();
 	}
 
+	public void SetRange(TrajectoryTimeRange? range)
+	{
+		var start = range?.Start;
+		var end = range?.End;
+		if (_rangeStart == start && _rangeEnd == end)
+		{
+			return;
+		}
+
+		_rangeStart = start;
+		_rangeEnd = end;
+		InvalidateVisual();
+	}
+
 	protected override Size MeasureContent(Size availableSize) =>
 		new(double.IsFinite(availableSize.Width) ? availableSize.Width : 320, LaneHeight * LaneOrder.Length);
 
@@ -1441,20 +2002,266 @@ internal sealed class TrajectoryOverview : FrameworkElement
 
 	protected override void OnMouseDown(MouseEventArgs args)
 	{
-		if (_records.Count == 0)
+		if (_records.Count == 0 || args.Button != MouseButton.Left)
 		{
 			return;
 		}
 
 		var position = args.GetPosition(this);
-		var index = Math.Clamp((int)(position.Y / LaneHeight), 0, LaneOrder.Length - 1);
+		if (args.ClickCount >= 2)
+		{
+			args.Handled = true;
+			DoubleClick();
+			return;
+		}
+
+		PointerDown(position.X, position.Y);
+		if (FindVisualRoot() is Window window)
+		{
+			window.CaptureMouse(this, OnCaptureLost);
+		}
+
+		args.Handled = true;
+	}
+
+	protected override void OnMouseMove(MouseEventArgs args)
+	{
+		base.OnMouseMove(args);
+		if (!_pressed)
+		{
+			return;
+		}
+
+		PointerMove(args.GetPosition(this).X);
+		if (_dragging)
+		{
+			args.Handled = true;
+		}
+	}
+
+	protected override void OnMouseUp(MouseEventArgs args)
+	{
+		base.OnMouseUp(args);
+		if (!_pressed)
+		{
+			return;
+		}
+
+		PointerUp(args.GetPosition(this).X);
+		if (FindVisualRoot() is Window window)
+		{
+			window.ReleaseMouseCapture();
+		}
+
+		args.Handled = true;
+	}
+
+	protected override void OnMouseDoubleClick(MouseEventArgs args)
+	{
+		base.OnMouseDoubleClick(args);
+		if (_records.Count == 0 || args.Button != MouseButton.Left)
+		{
+			return;
+		}
+
+		args.Handled = true;
+		DoubleClick();
+	}
+
+	protected override void OnMouseWheel(MouseWheelEventArgs args)
+	{
+		base.OnMouseWheel(args);
+		if (_records.Count == 0 || args.Delta.Y == 0)
+		{
+			return;
+		}
+
+		args.Handled = true;
+		WheelAt(args.GetPosition(this).X, args.Delta.Y);
+	}
+
+	/// 无头测试没有窗口坐标：指针逻辑收在这些局部坐标入口，真实鼠标事件只负责换算。
+	internal void PointerDown(double x, double y, int clickCount = 1)
+	{
+		if (_records.Count == 0)
+		{
+			return;
+		}
+
+		if (clickCount >= 2)
+		{
+			DoubleClick();
+			return;
+		}
+
+		_pressed = true;
+		_dragging = false;
+		_dragOriginX = x;
+		_dragCurrentX = x;
+		_pendingTickId = TickNear(x, y);
+	}
+
+	internal void PointerMove(double x)
+	{
+		if (!_pressed)
+		{
+			return;
+		}
+
+		if (!_dragging && Math.Abs(x - _dragOriginX) >= MinDragDistance && _domainEnd > _domainStart)
+		{
+			_dragging = true;
+			_pendingTickId = null;
+		}
+
+		if (_dragging)
+		{
+			_dragCurrentX = x;
+			InvalidateVisual();
+		}
+	}
+
+	internal void PointerUp(double x)
+	{
+		if (!_pressed)
+		{
+			return;
+		}
+
+		_pressed = false;
+		if (_dragging)
+		{
+			_dragging = false;
+			_dragCurrentX = x;
+			var range = DraftRange();
+			_pendingTickId = null;
+			InvalidateVisual();
+			if (range is { } selected && selected.End > selected.Start && _domainEnd > _domainStart)
+			{
+				RangeSelected?.Invoke(selected);
+			}
+
+			return;
+		}
+
+		var pending = _pendingTickId;
+		_pendingTickId = null;
+		if (pending is not null)
+		{
+			RecordSelected?.Invoke(pending);
+		}
+	}
+
+	internal void DoubleClick()
+	{
+		_pressed = false;
+		_dragging = false;
+		_pendingTickId = null;
+		if (_rangeStart is null && _rangeEnd is null)
+		{
+			return;
+		}
+
+		_rangeStart = null;
+		_rangeEnd = null;
+		InvalidateVisual();
+		RangeCleared?.Invoke();
+	}
+
+	internal void WheelAt(double x, double deltaY)
+	{
+		if (_records.Count == 0 || deltaY == 0 || _domainEnd <= _domainStart)
+		{
+			return;
+		}
+
+		var domainSpan = _domainEnd - _domainStart;
+		var current = CommittedRange();
+		var start = current?.Start ?? _domainStart;
+		var end = current?.End ?? _domainEnd;
+		if (end <= start)
+		{
+			start = _domainStart;
+			end = _domainEnd;
+		}
+
+		var currentSpan = Math.Max(1, end - start);
+		// MewUI 的滚轮向上为正：向上滚放大（区间变窄），向下滚缩小。
+		var factor = Math.Pow(ZoomStep, Math.Clamp(deltaY, -4, 4));
+		var newSpan = Math.Clamp(currentSpan * factor, Math.Min(MinZoomSpanMs, (double)domainSpan), domainSpan);
+		if (newSpan >= domainSpan - 0.5)
+		{
+			if (current is null)
+			{
+				return;
+			}
+
+			_rangeStart = null;
+			_rangeEnd = null;
+			InvalidateVisual();
+			RangeCleared?.Invoke();
+			return;
+		}
+
+		var anchor = Math.Clamp(TimeAt(x), start, end);
+		var fraction = (anchor - start) / (double)currentSpan;
+		var newStart = Math.Clamp(anchor - newSpan * fraction, _domainStart, _domainEnd - newSpan);
+		var startMs = (long)Math.Round(newStart);
+		var endMs = (long)Math.Round(newStart + newSpan);
+		if (endMs <= startMs)
+		{
+			endMs = Math.Min(_domainEnd, startMs + 1);
+		}
+
+		if (startMs == _rangeStart && endMs == _rangeEnd)
+		{
+			return;
+		}
+
+		_rangeStart = startMs;
+		_rangeEnd = endMs;
+		InvalidateVisual();
+		RangeSelected?.Invoke(new TrajectoryTimeRange(startMs, endMs));
+	}
+
+	private void OnCaptureLost()
+	{
+		if (!_pressed && !_dragging)
+		{
+			return;
+		}
+
+		_pressed = false;
+		_dragging = false;
+		_pendingTickId = null;
+		InvalidateVisual();
+	}
+
+	internal TrajectoryTimeRange? CurrentRange() => _dragging ? DraftRange() : CommittedRange();
+
+	private TrajectoryTimeRange? CommittedRange() =>
+		_rangeStart is { } start && _rangeEnd is { } end ? TrajectoryTimeRange.Between(start, end) : null;
+
+	private TrajectoryTimeRange? DraftRange()
+	{
+		if (_domainEnd <= _domainStart)
+		{
+			return null;
+		}
+
+		return TrajectoryTimeRange.Between(TimeAt(_dragOriginX), TimeAt(_dragCurrentX));
+	}
+
+	private string? TickNear(double x, double y)
+	{
+		var index = Math.Clamp((int)(y / LaneHeight), 0, LaneOrder.Length - 1);
 		var lane = LaneOrder[index];
 		var buckets = BuildBuckets(lane);
 		Bucket? nearest = null;
 		var distance = double.MaxValue;
 		foreach (var bucket in buckets)
 		{
-			var delta = Math.Abs(XOf(bucket.X, Bounds.Width) - position.X);
+			var delta = Math.Abs(XOf(bucket.X, Bounds.Width) - x);
 			if (delta >= distance)
 			{
 				continue;
@@ -1464,11 +2271,19 @@ internal sealed class TrajectoryOverview : FrameworkElement
 			nearest = bucket;
 		}
 
-		if (nearest is { } hit && distance <= 8)
+		return nearest is { } hit && distance <= 8 ? hit.RecordId : null;
+	}
+
+	private long TimeAt(double x)
+	{
+		if (_domainEnd <= _domainStart)
 		{
-			args.Handled = true;
-			RecordSelected?.Invoke(hit.RecordId);
+			return _domainStart;
 		}
+
+		var width = Math.Max(1, Bounds.Width - 16);
+		var ratio = Math.Clamp((x - 8) / width, 0, 1);
+		return _domainStart + (long)Math.Round(ratio * (_domainEnd - _domainStart));
 	}
 
 	protected override void OnRender(IGraphicsContext context)
@@ -1489,6 +2304,18 @@ internal sealed class TrajectoryOverview : FrameworkElement
 		{
 			var y = Snap(box.Y + index * LaneHeight, scale);
 			context.DrawLine(new Point(box.X + 2, y), new Point(box.Right - 2, y), palette.BorderSubtle.WithAlpha(0x66), 1, pixelSnap: true);
+		}
+
+		if (CurrentRange() is { } range && _domainEnd > _domainStart)
+		{
+			var left = Snap(box.X + XOf(RatioOf(range.Start), box.Width), scale);
+			var right = Snap(box.X + XOf(RatioOf(range.End), box.Width), scale);
+			if (right > left)
+			{
+				context.FillRectangle(new Rect(left, box.Y + 1, right - left, box.Height - 2), palette.Accent.WithAlpha(0x24));
+				context.DrawLine(new Point(left, box.Y + 1), new Point(left, box.Bottom - 1), palette.Accent.WithAlpha(0x99), 1, pixelSnap: true);
+				context.DrawLine(new Point(right, box.Y + 1), new Point(right, box.Bottom - 1), palette.Accent.WithAlpha(0x99), 1, pixelSnap: true);
+			}
 		}
 
 		if (SelectedRecord() is { } selected)

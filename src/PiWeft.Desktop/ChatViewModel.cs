@@ -1471,7 +1471,7 @@ public sealed class ChatViewModel : IDisposable
 					Deferred = DeferredText.Of(result.Content, stripTags: true),
 					Images = ImagesOfBlocks(result.Content),
 					Timestamp = result.Timestamp,
-					Patch = PatchOf(result.Details),
+					Patch = ToolCallDetails.PatchOf(result.Details),
 					ToolDetails = result.Details,
 					IsError = result.IsError,
 					DurationMs = result.DurationMs,
@@ -1650,7 +1650,7 @@ public sealed class ChatViewModel : IDisposable
 	/// 历史会话没有补丁时 write 按整篇新增、edit 按参数里的 oldText/newText 估算。
 	private static FileChangeInfo ComputeFileChange(ToolCall call, ToolResultMessage result, string path)
 	{
-		if (PatchOf(result.Details) is { } patch)
+		if (ToolCallDetails.PatchOf(result.Details) is { } patch)
 		{
 			var (added, removed) = DiffStats.Count(patch);
 			return new FileChangeInfo(added, removed, patch);
@@ -1698,12 +1698,6 @@ public sealed class ChatViewModel : IDisposable
 
 	private static string? StringOf(JsonNode? node) =>
 		node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
-
-	private static string? PatchOf(JsonNode? details) =>
-		details is JsonObject detailsObject && detailsObject["patch"] is JsonValue patch &&
-		patch.TryGetValue<string>(out var text) && text.Length > 0
-			? text
-			: null;
 
 	private static string TextOf(MessageContent content) =>
 		content.Blocks is { Count: > 0 } blocks

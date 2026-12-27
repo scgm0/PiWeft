@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using PiWeft.Ai;
 using PiWeft.Ai.Json;
 using Xunit;
 
@@ -24,6 +25,42 @@ public sealed class ToolCallDetailsTests
 
 	private static string? Field(ToolCallDetails details, string label) =>
 		details.Fields.FirstOrDefault(field => field.Label == label).Value;
+
+	[Fact]
+	public void TrajectoryToolDetailsReuseStructuredEditAndPatch()
+	{
+		const string raw = """{"path":"src/App.cs","edits":[{"oldText":"old","newText":"new"}]}""";
+		const string patch = "--- a/src/App.cs\n+++ b/src/App.cs\n@@ -1 +1 @@\n-old\n+new\n";
+		var record = new TrajectoryRecord
+		{
+			Id = "tool",
+			Kind = TrajectoryKind.Tool,
+			Lane = TrajectoryLane.Tools,
+			Summary = "edit · src/App.cs",
+			StartedAt = 1_700_000_000_000,
+			ToolName = "edit",
+			ToolCallId = "c1",
+			Call = new ToolCall
+			{
+				Id = "c1",
+				Name = "edit",
+				Arguments = JsonNode.Parse(raw)!.AsObject(),
+			},
+			Result = new ToolResultMessage
+			{
+				ToolCallId = "c1",
+				ToolName = "edit",
+				Content = [TextContent.Of("ok")],
+				Details = new JsonObject { ["patch"] = JsonValue.Create(patch) },
+			},
+		};
+
+		var details = ToolCallDetails.ForTrajectory(record, raw);
+		Assert.Equal("src/App.cs", Field(details, Strings.ToolFieldPath));
+		Assert.Equal("1 处", Field(details, Strings.ToolFieldEdits));
+		Assert.Null(details.Fallback);
+		Assert.Equal(patch, ToolCallDetails.PatchOf(record.Result.Details));
+	}
 
 	[Fact]
 	public void EditKeepsPathAndDiffInsteadOfRepeatingOldAndNewText()

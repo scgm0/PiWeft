@@ -330,7 +330,14 @@ public class TrajectoryTests
 				Assert.Equal(expectedRecord.Usage?.Input, actualRecord.Usage?.Input);
 				Assert.Equal(expectedRecord.Usage?.Output, actualRecord.Usage?.Output);
 				Assert.Equal(expectedRecord.Usage?.Reasoning, actualRecord.Usage?.Reasoning);
+				Assert.Equal(expectedRecord.RelatedId, actualRecord.RelatedId);
+				Assert.Equal(expectedRecord.FromHook, actualRecord.FromHook);
+				Assert.Equal(expectedRecord.Note, actualRecord.Note);
+				AssertPromptEqual(expectedRecord.Prompt, actualRecord.Prompt);
 			}
+
+			Assert.Equal(left.PromptState?.Emitted, right.PromptState?.Emitted);
+			Assert.Equal(left.PromptState?.Content, right.PromptState?.Content);
 		}
 
 		Assert.Equal(expected.Records.Count, actual.Records.Count);
@@ -342,6 +349,26 @@ public class TrajectoryTests
 
 		Assert.Equal(expected.DomainStart, actual.DomainStart);
 		Assert.Equal(expected.DomainEnd, actual.DomainEnd);
+	}
+
+	private static void AssertPromptEqual(TrajectoryPromptSnapshot? expected, TrajectoryPromptSnapshot? actual)
+	{
+		if (expected is null)
+		{
+			Assert.Null(actual);
+			return;
+		}
+
+		Assert.NotNull(actual);
+		Assert.Equal(expected.Kind, actual.Kind);
+		Assert.Equal(expected.Text, actual.Text);
+		Assert.Equal(expected.Truncated, actual.Truncated);
+		Assert.Equal(expected.Tools.ToArray(), actual.Tools.ToArray());
+		Assert.Equal(expected.ToolsAdded.ToArray(), actual.ToolsAdded.ToArray());
+		Assert.Equal(expected.ToolsRemoved.ToArray(), actual.ToolsRemoved.ToArray());
+		Assert.Equal(expected.SectionsAdded.ToArray(), actual.SectionsAdded.ToArray());
+		Assert.Equal(expected.SectionsUpdated.ToArray(), actual.SectionsUpdated.ToArray());
+		Assert.Equal(expected.SectionsRemoved.ToArray(), actual.SectionsRemoved.ToArray());
 	}
 
 	[Fact]
@@ -640,6 +667,375 @@ public class TrajectoryTests
 		Assert.Equal("265", TrajectoryFormat.CompactTokens(265));
 		Assert.Equal("2.0k", TrajectoryFormat.CompactTokens(2048));
 		Assert.Equal("12k", TrajectoryFormat.CompactTokens(12_345));
+	}
+
+	[Fact]
+	public void PromptSnapshotsReplaySectionsToolsAndCompaction()
+	{
+		var initial = new SystemMessage
+		{
+			Timestamp = Base - 2000,
+			Content = MessageContent.Empty,
+			Sections = new Dictionary<string, string?> { ["preamble"] = "preamble", ["rules"] = "rule-a" },
+			ToolsAdded = [new Tool { Name = "bash" }, new Tool { Name = "read" }],
+		};
+		var update = new SystemMessage
+		{
+			Timestamp = Base + 500,
+			Content = MessageContent.Empty,
+			Sections = new Dictionary<string, string?>
+			{
+				["preamble"] = null,
+				["rules"] = "rule-b",
+				["extra"] = "extra",
+			},
+			ToolsAdded = [new Tool { Name = "write" }],
+			ToolsRemoved = [new ToolReference { Name = "read" }],
+		};
+		var duplicate = new SystemMessage
+		{
+			Timestamp = Base + 600,
+			Content = MessageContent.Empty,
+			Sections = new Dictionary<string, string?> { ["extra"] = "extra" },
+			ToolsAdded = [new Tool { Name = "write" }],
+		};
+		var checkpoint = new SystemMessage
+		{
+			Timestamp = Base + 1500,
+			Content = MessageContent.FromText("full prompt"),
+			Sections = new Dictionary<string, string?> { ["preamble"] = "reset", ["rules"] = "rule-b" },
+			ToolsAdded = [new Tool { Name = "read" }],
+		};
+		var entries = new List<SessionEntry>
+		{
+			Entry("sys-initial", Base - 2000, initial),
+			Entry("user-1", Base, User("hi", Base)),
+			Entry("assistant-1", Base + 100, Assistant(Base + 100, [TextContent.Of("answer")], duration: 50)),
+			Entry("sys-update", Base + 500, update),
+			Entry("sys-duplicate", Base + 600, duplicate),
+			Entry("user-2", Base + 1000, User("again", Base + 1000)),
+			new CompactionEntry
+			{
+				Id = "compact",
+				Timestamp = Iso(Base + 1500),
+				Summary = "压缩摘要",
+				FirstKeptEntryId = "user-2",
+				TokensBefore = 1234,
+				Usage = new Usage { Input = 10, Output = 2 },
+				FromHook = true,
+				SystemMessage = checkpoint,
+			},
+			Entry("user-3", Base + 2000, User("after", Base + 2000)),
+		};
+
+		var model = TrajectoryBuilder.Build(entries, [], Base + 3000);
+		var prompts = model.Records.Where(static record => record.Kind == TrajectoryKind.SystemPrompt)
+			.OrderBy(static record => record.StartedAt).ToList();
+		Assert.Equal(3, prompts.Count);
+		Assert.DoesNotContain(model.Records, static record => record.Id == "process:sys-duplicate");
+
+		var first = prompts[0];
+		Assert.Equal("process:sys-initial", first.Id);
+		Assert.Equal("initial", first.Detail);
+		Assert.NotNull(first.Prompt);
+		Assert.Equal("initial", first.Prompt.Kind);
+		Assert.Equal("preamble\n\nrule-a", first.Prompt.Text);
+		Assert.Equal(new[] { "bash", "read" }, first.Prompt.Tools);
+		Assert.Empty(first.Prompt.SectionsAdded);
+		Assert.Equal(Strings.TrajectoryPromptMeta(first.Prompt.Text.Length, 2), first.Summary);
+
+		var changed = prompts[1];
+		Assert.Equal("process:sys-update", changed.Id);
+		Assert.Equal("update", changed.Detail);
+		Assert.NotNull(changed.Prompt);
+		Assert.Equal("update", changed.Prompt.Kind);
+		Assert.Equal("rule-b\n\nextra", changed.Prompt.Text);
+		Assert.Equal(new[] { "bash", "write" }, changed.Prompt.Tools);
+		Assert.Equal(new[] { "extra" }, changed.Prompt.SectionsAdded);
+		Assert.Equal(new[] { "rules" }, changed.Prompt.SectionsUpdated);
+		Assert.Equal(new[] { "preamble" }, changed.Prompt.SectionsRemoved);
+		Assert.Equal(new[] { "write" }, changed.Prompt.ToolsAdded);
+		Assert.Equal(new[] { "read" }, changed.Prompt.ToolsRemoved);
+		Assert.Contains("write", changed.Summary);
+		Assert.True(changed.Summary.Length <= TrajectoryText.SummaryLimit);
+
+		var compaction = Assert.Single(model.Records, static record => record.Kind == TrajectoryKind.Compaction);
+		Assert.Equal("压缩摘要", compaction.Detail);
+		Assert.Equal("user-2", compaction.RelatedId);
+		Assert.True(compaction.FromHook);
+		Assert.Equal(1234, compaction.TokensBefore);
+		Assert.Equal(10, compaction.Usage!.Input);
+
+		var snapshot = prompts[2];
+		Assert.Equal("process:compact:snapshot", snapshot.Id);
+		Assert.Equal("snapshot", snapshot.Detail);
+		Assert.NotNull(snapshot.Prompt);
+		Assert.Equal("snapshot", snapshot.Prompt.Kind);
+		Assert.Equal("full prompt\n\nreset\n\nrule-b", snapshot.Prompt.Text);
+		Assert.Equal(new[] { "read" }, snapshot.Prompt.Tools);
+		Assert.Equal(new[] { "preamble" }, snapshot.Prompt.SectionsAdded);
+		Assert.Empty(snapshot.Prompt.SectionsUpdated);
+		Assert.Equal(new[] { "extra" }, snapshot.Prompt.SectionsRemoved);
+		Assert.Equal(new[] { "read" }, snapshot.Prompt.ToolsAdded);
+		Assert.Equal(new[] { "bash", "write" }, snapshot.Prompt.ToolsRemoved);
+		Assert.Contains("preamble", snapshot.Summary);
+	}
+
+	[Fact]
+	public void IncrementalProjectionMatchesFullBuildAcrossPromptUpdatesAndCompaction()
+	{
+		var entries = new List<SessionEntry>
+		{
+			Entry("sys-initial", Base - 2000, new SystemMessage
+			{
+				Timestamp = Base - 2000,
+				Sections = new Dictionary<string, string?> { ["preamble"] = "preamble", ["rules"] = "rule-a" },
+				ToolsAdded = [new Tool { Name = "bash" }],
+			}),
+			Entry("user-1", Base, User("第一轮", Base)),
+			Entry("assistant-1", Base + 100, Assistant(Base + 100, [TextContent.Of("回答")], duration: 100)),
+		};
+		var projector = new TrajectoryProjector();
+		AssertSameModel(
+			TrajectoryBuilder.Build([.. entries], [], Base + 1000, busy: true),
+			projector.Project([.. entries], [], Base + 1000, busy: true));
+
+		entries.Add(Entry("sys-update", Base + 500, new SystemMessage
+		{
+			Timestamp = Base + 500,
+			Sections = new Dictionary<string, string?> { ["rules"] = "rule-b", ["extra"] = "extra" },
+			ToolsAdded = [new Tool { Name = "write" }],
+		}));
+		AssertSameModel(
+			TrajectoryBuilder.Build([.. entries], [], Base + 1100, busy: true),
+			projector.Project([.. entries], [], Base + 1100, busy: true));
+
+		entries.Add(Entry("user-2", Base + 1200, User("第二轮", Base + 1200)));
+		AssertSameModel(
+			TrajectoryBuilder.Build([.. entries], [], Base + 1500, busy: true),
+			projector.Project([.. entries], [], Base + 1500, busy: true));
+
+		entries.Add(new CompactionEntry
+		{
+			Id = "compact",
+			Timestamp = Iso(Base + 1600),
+			Summary = "压缩摘要",
+			FirstKeptEntryId = "user-2",
+			TokensBefore = 900,
+			Usage = new Usage { Input = 7, Output = 1 },
+			FromHook = false,
+			SystemMessage = new SystemMessage
+			{
+				Timestamp = Base + 1600,
+				Content = MessageContent.FromText("checkpoint prompt"),
+				Sections = new Dictionary<string, string?> { ["preamble"] = "reset" },
+				ToolsAdded = [new Tool { Name = "read" }],
+			},
+		});
+		AssertSameModel(
+			TrajectoryBuilder.Build([.. entries], [], Base + 1700, busy: true),
+			projector.Project([.. entries], [], Base + 1700, busy: true));
+
+		entries.Add(Entry("user-3", Base + 1800, User("第三轮", Base + 1800)));
+		AssertSameModel(
+			TrajectoryBuilder.Build([.. entries], [], Base + 2000, busy: false),
+			projector.Project([.. entries], [], Base + 2000, busy: false));
+	}
+
+	[Fact]
+	public void PromptTextTruncationKeepsSurrogatePairsAndByteBudget()
+	{
+		var text = "a😀b";
+		var (clippedChars, truncatedChars) = TrajectoryText.TruncatePrompt(text, 2, 100);
+		Assert.Equal("a", clippedChars);
+		Assert.True(truncatedChars);
+
+		var (fitsCharBoundary, truncatedBoundary) = TrajectoryText.TruncatePrompt(text, 3, 100);
+		Assert.Equal("a😀", fitsCharBoundary);
+		Assert.True(truncatedBoundary);
+
+		var (fitsBytes, truncatedBytes) = TrajectoryText.TruncatePrompt("ab😀", 100, 5);
+		Assert.Equal("ab", fitsBytes);
+		Assert.True(truncatedBytes);
+
+		var (whole, truncatedWhole) = TrajectoryText.TruncatePrompt(text, 10, 100);
+		Assert.Same(text, whole);
+		Assert.False(truncatedWhole);
+	}
+
+	[Fact]
+	public void SearchDocumentCoversBoundedPreviewsAndAllTerms()
+	{
+		var call = Call("c1", "bash", new JsonObject { ["command"] = "npm run build" });
+		var result = Result("c1", Base + 10, "ERROR UniqueMarker near the start");
+		var tool = new TrajectoryRecord
+		{
+			Id = "tool",
+			Kind = TrajectoryKind.Tool,
+			Lane = TrajectoryLane.Tools,
+			Summary = "bash · npm run build",
+			StartedAt = Base,
+			EndedAt = Base + 10,
+			ToolName = "bash",
+			Call = call,
+			Result = result,
+		};
+		var document = TrajectorySearch.Document(tool);
+		Assert.True(TrajectorySearch.Matches(document, TrajectorySearch.Terms("NPM uniqueMarker")));
+		Assert.True(TrajectorySearch.Matches(document, TrajectorySearch.Terms("build error")));
+		Assert.False(TrajectorySearch.Matches(document, TrajectorySearch.Terms("npm missing")));
+
+		var prompt = new TrajectoryRecord
+		{
+			Id = "prompt",
+			Kind = TrajectoryKind.SystemPrompt,
+			Lane = TrajectoryLane.Process,
+			Summary = "提示词",
+			StartedAt = Base,
+			Prompt = new TrajectoryPromptSnapshot("initial", "You are helpful", false, ["read", "write"]),
+		};
+		Assert.True(TrajectorySearch.Matches(TrajectorySearch.Document(prompt),
+			TrajectorySearch.Terms("HELPFUL read")));
+
+		var chinese = new TrajectoryRecord
+		{
+			Id = "chinese",
+			Kind = TrajectoryKind.Tool,
+			Lane = TrajectoryLane.Tools,
+			Summary = "todo",
+			StartedAt = Base,
+			Call = Call("c2", "todo", new JsonObject { ["text"] = "修复编码" }),
+		};
+		Assert.True(TrajectorySearch.Matches(TrajectorySearch.Document(chinese),
+			TrajectorySearch.Terms("修复编码")));
+	}
+
+	[Fact]
+	public void SearchDocumentIncludesLiveAssistantTextBeyondSummary()
+	{
+		var live = new ChatEntry
+		{
+			Role = ChatRole.Assistant,
+			Text = new string('a', 200) + " liveUnique",
+			Timestamp = Base,
+			IsStreaming = true,
+		};
+		var model = TrajectoryBuilder.Build([], [live], Base + 100, busy: true);
+		var assistant = Assert.Single(model.Records, static record => record.Kind == TrajectoryKind.Assistant);
+		Assert.True(TrajectorySearch.Matches(TrajectorySearch.Document(assistant),
+			TrajectorySearch.Terms("liveUnique")));
+	}
+
+	[Fact]
+	public void TimeRangeOverlapsPointSpanAndInFlightRecords()
+	{
+		var point = ToolRecord("point");
+		var span = new TrajectoryRecord
+		{
+			Id = "span",
+			Kind = TrajectoryKind.Tool,
+			Lane = TrajectoryLane.Tools,
+			Summary = "span",
+			StartedAt = Base + 100,
+			EndedAt = Base + 500,
+		};
+		var inFlight = new TrajectoryRecord
+		{
+			Id = "in-flight",
+			Kind = TrajectoryKind.Tool,
+			Lane = TrajectoryLane.Tools,
+			Summary = "in-flight",
+			StartedAt = Base + 150,
+		};
+
+		Assert.Equal(new TrajectoryTimeRange(Base, Base + 10),
+			TrajectoryTimeRange.Between(Base + 10, Base));
+		Assert.True(new TrajectoryTimeRange(Base, Base + 100).Overlaps(point));
+		Assert.False(new TrajectoryTimeRange(Base + 101, Base + 200).Overlaps(point));
+		Assert.True(new TrajectoryTimeRange(Base + 400, Base + 600).Overlaps(span));
+		Assert.False(new TrajectoryTimeRange(Base + 501, Base + 600).Overlaps(span));
+		Assert.True(new TrajectoryTimeRange(Base + 1000, Base + 1100).Overlaps(inFlight));
+		Assert.False(new TrajectoryTimeRange(Base, Base + 149).Overlaps(inFlight));
+	}
+
+	[Fact]
+	public void ProcessEntriesKeepTheirSpecificDetails()
+	{
+		var entries = new List<SessionEntry>
+		{
+			Entry("user", Base, User("q", Base)),
+			new UsageEntry
+			{
+				Id = "usage",
+				Timestamp = Iso(Base + 10),
+				Kind = "subagent",
+				Provider = "prov",
+				Model = "model",
+				Usage = new Usage { Input = 5, Output = 3 },
+				Note = "note",
+			},
+			new BranchSummaryEntry
+			{
+				Id = "branch",
+				Timestamp = Iso(Base + 20),
+				FromId = "source-entry",
+				Summary = "branch summary",
+				Usage = new Usage { Input = 4 },
+				FromHook = true,
+			},
+			new ContextEditEntry
+			{
+				Id = "edit",
+				Timestamp = Iso(Base + 30),
+				TargetId = "user",
+				Replacement = MessageContent.FromText("replacement text"),
+			},
+			new LabelEntry { Id = "label", Timestamp = Iso(Base + 40), TargetId = "user", Label = null },
+			new CustomEntry
+			{
+				Id = "custom",
+				Timestamp = Iso(Base + 50),
+				CustomType = "ext",
+				Data = new JsonObject { ["x"] = "中文" },
+			},
+			new SessionInfoEntry { Id = "info", Timestamp = Iso(Base + 60), Name = null },
+			new ModelChangeEntry { Id = "model", Timestamp = Iso(Base + 70), Provider = "prov", ModelId = "mod" },
+		};
+
+		var model = TrajectoryBuilder.Build(entries, [], Base + 100);
+		var usage = model.Records.Single(static record => record.Kind == TrajectoryKind.Usage);
+		Assert.Equal("prov", usage.Provider);
+		Assert.Equal("model", usage.ModelId);
+		Assert.Equal("note", usage.Note);
+		Assert.Equal(5, usage.Usage!.Input);
+
+		var branch = model.Records.Single(static record => record.Kind == TrajectoryKind.BranchSummary);
+		Assert.Equal("source-entry", branch.RelatedId);
+		Assert.True(branch.FromHook);
+		Assert.Equal(4, branch.Usage!.Input);
+		Assert.Equal("branch summary", branch.Detail);
+
+		var edit = model.Records.Single(static record => record.Kind == TrajectoryKind.ContextEdit);
+		Assert.Equal("user", edit.RelatedId);
+		Assert.Equal("replacement text", edit.Summary);
+		Assert.Equal("replacement text", edit.Detail);
+
+		var label = model.Records.Single(static record => record.Kind == TrajectoryKind.Label);
+		Assert.Equal("user", label.RelatedId);
+		Assert.Equal(Strings.TrajectoryLabelCleared, label.Summary);
+
+		var custom = model.Records.Single(static record => record.Kind == TrajectoryKind.Custom);
+		Assert.Equal("ext", custom.CustomType);
+		Assert.Contains("中文", custom.Detail);
+		Assert.DoesNotContain("\\u", custom.Detail);
+
+		var info = model.Records.Single(static record => record.Kind == TrajectoryKind.SessionInfo);
+		Assert.Equal(Strings.TrajectorySessionUnnamed, info.Summary);
+
+		var modelChange = model.Records.Single(static record => record.Kind == TrajectoryKind.ModelChange);
+		Assert.Equal("prov/mod", modelChange.Summary);
+		Assert.Equal("prov", modelChange.Provider);
+		Assert.Equal("mod", modelChange.ModelId);
 	}
 
 	private static TrajectoryRecord ToolRecord(string id) => new()

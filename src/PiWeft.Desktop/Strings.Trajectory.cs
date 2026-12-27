@@ -14,6 +14,11 @@ public static partial class Strings
 	public const string TrajectoryUnknownDuration = "—";
 	public const string TrajectoryCopy = "复制";
 	public const string TrajectoryTextTruncated = "…（已截断，复制可获取全文）";
+	public const string TrajectorySearchPlaceholder = "搜索轨迹…";
+	public const string TrajectoryClearSearch = "清除搜索";
+	public const string TrajectoryClearRange = "清除区间";
+	public const string TrajectoryNoMatchesTitle = "没有匹配的轨迹记录";
+	public const string TrajectoryNoMatchesHint = "换个关键词，或清除时间区间后再看。";
 
 	// 泳道
 	public const string TrajectoryLaneInput = "输入";
@@ -31,6 +36,7 @@ public static partial class Strings
 	public const string TrajectoryKindSystemPrompt = "系统提示词";
 	public const string TrajectoryKindSystemPromptInitial = "初始提示词";
 	public const string TrajectoryKindSystemPromptUpdate = "提示词更新";
+	public const string TrajectoryKindSystemPromptSnapshot = "提示词快照";
 	public const string TrajectoryKindModelChange = "模型切换";
 	public const string TrajectoryKindThinkingChange = "思考档位";
 	public const string TrajectoryKindCompaction = "压缩";
@@ -75,6 +81,25 @@ public static partial class Strings
 	public const string TrajectoryFieldResult = "结果";
 	public const string TrajectoryFieldPrompt = "提示词";
 	public const string TrajectoryFieldDetail = "详情";
+	public const string TrajectoryFieldSummary = "摘要";
+	public const string TrajectoryFieldReplacement = "替换内容";
+	public const string TrajectoryFieldUserContent = "输入";
+	public const string TrajectoryFieldEndTime = "结束时间";
+	public const string TrajectoryFieldThroughput = "输出速度";
+	public const string TrajectoryFieldRelatedCompaction = "保留起点";
+	public const string TrajectoryFieldRelatedBranch = "来源条目";
+	public const string TrajectoryFieldRelatedTarget = "目标条目";
+	public const string TrajectoryFieldHook = "来自钩子";
+	public const string TrajectoryFieldNote = "备注";
+	public const string TrajectoryFieldSections = "章节";
+	public const string TrajectoryFieldTools = "工具";
+	public const string TrajectoryFieldPromptChanges = "变更";
+	public const string TrajectoryFieldImages = "图片";
+	public const string TrajectoryPromptTruncated = "提示词超过快照上限，后续内容已截断。";
+	public const string TrajectorySessionUnnamed = "未命名会话";
+	public const string TrajectoryLabelCleared = "已清除书签";
+	public const string TrajectoryAnswerUnanswered = "未作答";
+	public const string TrajectoryLazyUnreadable = "无法读取这条扩展快照的正文。";
 	public static string TrajectoryImages(int count) => $"[{count} 张图片]";
 	public static string TrajectoryTurns(int count) => $"{count} 轮";
 	public static string TrajectoryRecords(int count) => $"{count} 条记录";
@@ -83,4 +108,19 @@ public static partial class Strings
 	public static string TrajectoryTokenPair(long input, long output) =>
 		$"{TrajectoryFormat.CompactTokens(input)}→{TrajectoryFormat.CompactTokens(output)}";
 	public static string TrajectoryGroup(int steps, int tools) => $"{steps} 个步骤 · {tools} 个工具调用，点击展开";
+	public static string TrajectoryFilteredRecords(int matched, int total) => $"{matched} / {total} 条记录";
+	public static string TrajectoryCustomLazy(string customType) =>
+		customType.Length > 0 ? $"{customType} · 按需读取" : "按需读取";
+	public static string TrajectoryPromptMeta(int chars, int tools) => $"{chars} 字符 · {tools} 工具";
+	public static string TrajectoryPromptChange(string label, string added, string updated, string removed)
+	{
+		var parts = new List<string>(3);
+		if (added.Length > 0) parts.Add($"+{added}");
+		if (updated.Length > 0) parts.Add($"~{updated}");
+		if (removed.Length > 0) parts.Add($"-{removed}");
+		return parts.Count == 0 ? string.Empty : $"{label} {string.Join(" ", parts)}";
+	}
+
+	public static string TrajectoryThroughput(double tokensPerSecond) =>
+		FormattableString.Invariant($"{tokensPerSecond:0.0} tok/s");
 }

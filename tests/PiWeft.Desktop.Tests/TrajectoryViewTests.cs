@@ -224,6 +224,270 @@ public sealed class TrajectoryViewTests
 		Assert.True(input.ScrollOffset.Y > 0, "the text section did not scroll");
 	}
 
+	private static SessionMessageEntry Msg(string id, long at, Message message) => new()
+	{
+		Id = id,
+		Timestamp = Iso(at),
+		Message = message,
+	};
+
+	private static SessionMessageEntry UserEntry(string id, long at, string text) =>
+		Msg(id, at, new UserMessage { Content = MessageContent.FromText(text), Timestamp = at });
+
+	private static SessionMessageEntry AssistantEntry(string id, long at, string text, double? duration = 50,
+		Usage? usage = null) => Msg(id, at, new AssistantMessage
+		{
+			Timestamp = at,
+			Content = [TextContent.Of(text)],
+			DurationMs = duration,
+			StopReason = StopReason.Stop,
+			Usage = usage ?? new Usage(),
+			Provider = "test",
+			Model = "model",
+		});
+
+	private static void PressKey(UIElement element, Key key, ModifierKeys modifiers = ModifierKeys.None) =>
+		typeof(UIElement).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(element, [new KeyEventArgs(key, 0, modifiers)]);
+
+	[Fact]
+	public void SearchFiltersAcrossAllTurnsAndEnterSelectsTheMatch()
+	{
+		var entries = new List<SessionEntry>();
+		for (var turn = 0; turn < 4; turn++)
+		{
+			var at = Base + turn * 1000;
+			entries.Add(UserEntry($"user-{turn}", at, $"question-{turn}"));
+			entries.Add(AssistantEntry($"assistant-{turn}", at + 100, $"answer-{turn} marker-{turn}"));
+		}
+
+		using var view = new TrajectoryView(() => new TrajectorySource(entries, [], false));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		var ledger = () => Find<ItemsControl>(view.View).First();
+		Assert.DoesNotContain(Find<TextBlock>(ledger()), text => text.Text.Contains("marker-0", StringComparison.Ordinal));
+
+		var search = Find<TextBox>(view.View).Single();
+		search.Text = "ANSWER-0 marker-0";
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFilteredRecords(1, 8));
+		Assert.Contains(Find<TextBlock>(ledger()), text => text.Text == Strings.TrajectoryTurn(1));
+		Assert.Contains(Find<TextBlock>(ledger()), text => text.Text.Contains("marker-0", StringComparison.Ordinal));
+
+		search.Text = "ANSWER-0 missing";
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryNoMatchesTitle);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFilteredRecords(0, 8));
+
+		// Esc 清除搜索：回到尾部窗口与原始计数，旧轮记录重新隐藏。
+		PressKey(search, Key.Escape);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryRecords(8));
+		Assert.DoesNotContain(Find<TextBlock>(ledger()), text => text.Text.Contains("marker-0", StringComparison.Ordinal));
+		Assert.Contains(Find<TextBlock>(ledger()), text => text.Text == Strings.TrajectoryTurn(4));
+
+		// 重新搜索并按 Enter：选中第一条命中，检查器显示正文。
+		search.Text = "ANSWER-0 marker-0";
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		PressKey(search, Key.Enter);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("answer-0 marker-0", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void TimeRangeDragFiltersRecordsAndWheelAndDoubleClickManageTheRange()
+	{
+		var entries = new List<SessionEntry>();
+		for (var turn = 0; turn < 4; turn++)
+		{
+			var at = Base + turn * 1000;
+			entries.Add(UserEntry($"user-{turn}", at, $"question {turn}"));
+			entries.Add(AssistantEntry($"assistant-{turn}", at + 100, $"answer {turn}"));
+		}
+
+		using var view = new TrajectoryView(() => new TrajectorySource(entries, [], false));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		var model = view.ModelForTests;
+		var overview = Assert.Single(Find<TrajectoryOverview>(view.View));
+		var width = overview.Bounds.Width;
+		Assert.True(width > 100, $"overview must have a laid-out width: {width:0}");
+		double X(long at) => 8 + Math.Clamp(
+			(at - model.DomainStart) / (double)Math.Max(1, model.DomainEnd - model.DomainStart), 0, 1) * Math.Max(1, width - 16);
+
+		// 拖选第一轮助手段：时间区间只落在它身上，旧轮从尾部窗口外被拉进账本。
+		overview.PointerDown(X(Base + 50), 5);
+		overview.PointerMove(X(Base + 400));
+		overview.PointerUp(X(Base + 400));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+
+		var selectedRange = view.RangeForTests;
+		Assert.NotNull(selectedRange);
+		Assert.InRange(selectedRange.Value.Start, Base + 20, Base + 100);
+		Assert.InRange(selectedRange.Value.End, Base + 340, Base + 450);
+		Assert.Equal(1, view.MatchedRecordCountForTests);
+		Assert.Equal(2, view.LedgerRowCountForTests);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFilteredRecords(1, 8));
+		var ledger = Find<ItemsControl>(view.View).First();
+		Assert.Contains(Find<TextBlock>(ledger), text => text.Text == Strings.TrajectoryTurn(1));
+		Assert.DoesNotContain(Find<TextBlock>(ledger), text => text.Text == Strings.TrajectoryTurn(2));
+
+		// 滚轮向上放大：区间变窄且仍落在原区间内。
+		overview = Assert.Single(Find<TrajectoryOverview>(view.View));
+		overview.WheelAt((X(selectedRange.Value.Start) + X(selectedRange.Value.End)) / 2, 1.0);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		var zoomed = view.RangeForTests;
+		Assert.NotNull(zoomed);
+		Assert.True(zoomed.Value.End - zoomed.Value.Start < selectedRange.Value.End - selectedRange.Value.Start,
+			"wheel up must zoom into a narrower range");
+		Assert.InRange(zoomed.Value.Start, selectedRange.Value.Start - 2, selectedRange.Value.End);
+		Assert.InRange(zoomed.Value.End, selectedRange.Value.Start, selectedRange.Value.End + 2);
+
+		// 双击清除区间：账本回到默认尾部三轮。
+		overview = Assert.Single(Find<TrajectoryOverview>(view.View));
+		overview.DoubleClick();
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Null(view.RangeForTests);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryRecords(8));
+		ledger = Find<ItemsControl>(view.View).First();
+		Assert.DoesNotContain(Find<TextBlock>(ledger), text => text.Text == Strings.TrajectoryTurn(1));
+		Assert.Contains(Find<TextBlock>(ledger), text => text.Text == Strings.TrajectoryTurn(2));
+
+		// 概览刻度点击仍按松开触发选中：展开对应轮并在检查器显示输入。
+		overview = Assert.Single(Find<TrajectoryOverview>(view.View));
+		var secondUser = view.ModelForTests.Turns[1].Records.First(static record => record.Kind == TrajectoryKind.User);
+		overview.PointerDown(X(secondUser.StartedAt), 5);
+		overview.PointerUp(X(secondUser.StartedAt));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("question 1", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void InspectorShowsStructuredToolArgumentsAndPatch()
+	{
+		var arguments = new JsonObject
+		{
+			["path"] = "src/App.cs",
+			["edits"] = new JsonArray(new JsonObject { ["oldText"] = "old", ["newText"] = "new" }),
+		};
+		var entries = new List<SessionEntry>
+		{
+			UserEntry("user", Base, "run"),
+			Msg("assistant", Base + 100, new AssistantMessage
+			{
+				Timestamp = Base + 100,
+				StopReason = StopReason.ToolUse,
+				DurationMs = 2000,
+				Usage = new Usage { Input = 100, Output = 50 },
+				Provider = "test",
+				Model = "model",
+				Content =
+				[
+					TextContent.Of("editing"),
+					new ToolCall { Id = "c1", Name = "edit", Arguments = arguments },
+				],
+			}),
+			Msg("result", Base + 500, new ToolResultMessage
+			{
+				ToolCallId = "c1",
+				ToolName = "edit",
+				Timestamp = Base + 500,
+				Content = [TextContent.Of("ok")],
+				Details = new JsonObject { ["patch"] = JsonValue.Create("--- a/src/App.cs\n+++ b/src/App.cs\n@@ -1 +1 @@\n-old\n+new\n") },
+			}),
+		};
+
+		using var view = new TrajectoryView(() => new TrajectorySource(entries, [], false));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		view.SelectForSmoke("tool:assistant:c1:0");
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.ToolFieldPath);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == "src/App.cs");
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.ToolFieldEdits);
+		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("+new", StringComparison.Ordinal));
+		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("ok", StringComparison.Ordinal));
+		Assert.DoesNotContain(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("\"edits\"", StringComparison.Ordinal));
+
+		view.SelectForSmoke("assistant:assistant");
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFieldThroughput);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == "25.0 tok/s");
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFieldEndTime);
+	}
+
+	[Fact]
+	public void InspectorShowsPromptSnapshotsAndCompactionDetails()
+	{
+		var entries = new List<SessionEntry>
+		{
+			Msg("sys-initial", Base - 2000, new SystemMessage
+			{
+				Timestamp = Base - 2000,
+				Sections = new Dictionary<string, string?> { ["preamble"] = "initial prompt body" },
+				ToolsAdded = [new Tool { Name = "bash" }, new Tool { Name = "read" }],
+			}),
+			UserEntry("user-1", Base, "first"),
+			AssistantEntry("assistant-1", Base + 100, "reply"),
+			Msg("sys-update", Base + 200, new SystemMessage
+			{
+				Timestamp = Base + 200,
+				Sections = new Dictionary<string, string?> { ["preamble"] = null, ["rules"] = "rule text", ["extra"] = "extra" },
+				ToolsAdded = [new Tool { Name = "write" }],
+			}),
+			UserEntry("user-2", Base + 300, "second"),
+			new CompactionEntry
+			{
+				Id = "compact",
+				Timestamp = Iso(Base + 400),
+				Summary = "压缩摘要正文",
+				FirstKeptEntryId = "user-2",
+				TokensBefore = 777,
+				FromHook = true,
+				SystemMessage = new SystemMessage
+				{
+					Timestamp = Base + 400,
+					Content = MessageContent.FromText("checkpoint prompt"),
+					Sections = new Dictionary<string, string?> { ["preamble"] = "reset" },
+					ToolsAdded = [new Tool { Name = "read" }],
+				},
+			},
+		};
+
+		using var view = new TrajectoryView(() => new TrajectorySource(entries, [], false));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		view.SelectForSmoke("process:sys-initial");
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryKindSystemPromptInitial);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFieldTools);
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("initial prompt body", StringComparison.Ordinal));
+		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("bash, read", StringComparison.Ordinal));
+
+		view.SelectForSmoke("process:sys-update");
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryKindSystemPromptUpdate);
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("章节 +rules, extra -preamble", StringComparison.Ordinal));
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("rule text", StringComparison.Ordinal));
+
+		view.SelectForSmoke("process:compact");
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFieldRelatedCompaction);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == "user-2");
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryFieldHook);
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("压缩摘要正文", StringComparison.Ordinal));
+
+		view.SelectForSmoke("process:compact:snapshot");
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<TextBlock>(view.View), text => text.Text == Strings.TrajectoryKindSystemPromptSnapshot);
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("checkpoint prompt", StringComparison.Ordinal));
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("reset", StringComparison.Ordinal));
+	}
+
 	private static void RaiseWheel(Element target, MouseWheelEventArgs args) =>
 		typeof(UIElement).GetMethod("OnMouseWheel", BindingFlags.Instance | BindingFlags.NonPublic)!
 			.Invoke(target, [args]);
