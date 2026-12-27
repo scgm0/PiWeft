@@ -2117,8 +2117,8 @@ public sealed partial class CodingAgentSession : IDisposable
 
 	/// <summary>
 	/// 与 pi 的 estimateProjectedContextTokens 一致：最后一次 usage 之后如果发生过
-	/// compaction / context_edit，那条 usage 的 input 已不能代表当前投影，退回全量估算。
-	/// 否则压缩完的大会话仍会显示/判断成 600K+，小窗口模型会反复触发压缩。
+	/// compaction / context_edit / context-fold 提交，那条 usage 的 input 已不能代表当前投影，
+	/// 退回全量估算。否则压缩完的大会话仍会显示/判断成 600K+，小窗口模型会反复触发压缩。
 	/// </summary>
 	private bool UsageAnchorValid(long revision)
 	{
@@ -2134,6 +2134,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		var lastRelevant = Session.FindFromLeaf(static entry => entry switch
 		{
 			CompactionEntry or ContextEditEntry => true,
+			CustomEntry { CustomType: FoldStore.EntryType } => true,
 			SessionMessageEntry { Message: AssistantMessage assistant } => HasUsableUsage(assistant),
 			_ => false,
 		});

@@ -199,6 +199,80 @@ public sealed class ContextFoldIntegrationTests : IDisposable
 	}
 
 	[Fact]
+	public async Task CompressCommit_InvalidatesStaleUsageAnchorUntilNextReply()
+	{
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		manager.AppendMessage(User("opening task " + new string('a', 3000)));
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "m",
+			Content = [new TextContent { Text = "first answer " + new string('b', 3000) }],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+			Usage = new Usage { Input = 500_000, Output = 1_000, TotalTokens = 501_000 },
+		});
+		manager.AppendMessage(User("small follow-up " + new string('c', 7000)));
+		manager.AppendMessage(Assistant("second reply " + new string('d', 7000)));
+		manager.AppendMessage(User("another question " + new string('e', 7000)));
+		manager.AppendMessage(Assistant("last reply " + new string('f', 7000)));
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = _script.Invoke,
+			Session = manager,
+			Skills = [],
+			Settings = new CodingAgentSettings
+			{
+				ExtensionRules = new ExtensionRules(["+builtin:context-fold"], []),
+				ContextFold = new ContextFoldSettings(),
+			},
+		});
+
+		var before = session.ContextTokens();
+		Assert.NotNull(before.LastUsageIndex);
+		Assert.True(before.Tokens >= 500_000, $"before={before.Tokens}");
+
+		var compress = session.Tools.Single(static tool => tool.Name == "compress");
+		var outcome = await compress.Execute(new AgentToolInvocation
+		{
+			ToolCallId = "call-compress",
+			ToolName = "compress",
+			Arguments = new JsonObject
+			{
+				["content"] = "m00001–m00002 Opening exchange\nSummary of the opening exchange: the user asked to open the task and the first answer explained the initial setup in enough detail to stand alone.",
+			},
+		});
+		Assert.False(outcome.IsError);
+
+		// 提交后到下一次请求前，旧 usage 测的是折叠前的投影，立即改用折叠视图估算。
+		var (tokens, index) = session.ContextTokens();
+		Assert.Null(index);
+		Assert.True(tokens < 100_000, $"after compress the stale usage anchor must be ignored, got {tokens}");
+		var fold = session.Fold!.Status();
+		Assert.NotNull(fold);
+		Assert.True(fold.ViewTokens < fold.RawTokens, $"raw={fold.RawTokens}, view={fold.ViewTokens}");
+		Assert.True(fold.EffectiveContextTokens(tokens, index is not null) < 100_000);
+
+		// 下一次请求的新 usage 落盘后才恢复锚定。
+		manager.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "m",
+			Content = [new TextContent { Text = "folded reply" }],
+			StopReason = StopReason.Stop,
+			Timestamp = 4,
+			Usage = new Usage { Input = 3_000, Output = 100, TotalTokens = 3_100 },
+		});
+		var after = session.ContextTokens();
+		Assert.NotNull(after.LastUsageIndex);
+		Assert.True(after.Tokens >= 3_100, $"after next reply={after.Tokens}");
+	}
+
+	[Fact]
 	public async Task Enabled_FoldsRequestBeforeSending()
 	{
 		using var session = CreateSession(["+builtin:context-fold"]);

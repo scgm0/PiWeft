@@ -148,7 +148,12 @@ public sealed partial class CliRunner
 
 		if (session.Model.ContextWindow > 0)
 		{
-			var (contextTokens, _) = session.ContextTokens();
+			var (contextTokens, usageIndex) = session.ContextTokens();
+			// 有 usage 锚点时换算不做任何事，别为它触发 FoldEngine 重算视图。
+			if (usageIndex is null && session.Fold?.Status() is { } fold)
+			{
+				contextTokens = fold.EffectiveContextTokens(contextTokens, hasUsageAnchor: false);
+			}
 			stats["contextUsage"] = new JsonObject
 			{
 				["tokens"] = contextTokens,

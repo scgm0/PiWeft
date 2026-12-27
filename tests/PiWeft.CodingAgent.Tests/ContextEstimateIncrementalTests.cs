@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.Compaction;
+using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Session;
 using Xunit;
 
@@ -144,6 +145,36 @@ public sealed class ContextEstimateIncrementalTests : IDisposable
 		Assert.Null(index);
 		Assert.True(tokens < 10_000, $"after compaction the stale usage anchor must be ignored, got {tokens}");
 		// 尾部复用不能把压缩前的估算错位到新投影上。
+		AssertSame(session, manager);
+	}
+
+	[Fact]
+	public void IgnoresUsageAnchorAfterContextFoldCommit()
+	{
+		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));
+		var session = Create(manager);
+		manager.AppendMessage(System());
+		manager.AppendMessage(User("问题", 1));
+		manager.AppendMessage(Assistant("回答", 2, new Usage { Input = 500_000, Output = 1000, TotalTokens = 501_000 }));
+		manager.AppendMessage(User("折叠提交后仍保留的问题", 3));
+
+		var before = session.ContextTokens();
+		Assert.NotNull(before.LastUsageIndex);
+		Assert.True(before.Tokens >= 500_000, $"before={before.Tokens}");
+
+		// 折叠快照不改变消息投影，但提交后的视图已不是那条 usage 测过的上下文。
+		manager.AppendCustom(FoldStore.EntryType, new JsonObject { ["kind"] = "state" });
+
+		var (tokens, index) = session.ContextTokens();
+		Assert.Null(index);
+		Assert.True(tokens < 10_000, $"after context-fold commit the stale usage anchor must be ignored, got {tokens}");
+		AssertSame(session, manager);
+
+		// 下一次请求的新 usage 落盘后恢复锚定。
+		manager.AppendMessage(Assistant("折叠后的回答", 4, new Usage { Input = 1200, Output = 50, TotalTokens = 1250 }));
+		var (anchored, anchoredIndex) = session.ContextTokens();
+		Assert.NotNull(anchoredIndex);
+		Assert.True(anchored >= 1250, $"anchored={anchored}");
 		AssertSame(session, manager);
 	}
 
@@ -298,6 +329,7 @@ public sealed class ContextEstimateIncrementalTests : IDisposable
 			switch (branch[index])
 			{
 				case CompactionEntry or ContextEditEntry:
+				case CustomEntry { CustomType: FoldStore.EntryType }:
 					lastInvalidating = index;
 					break;
 				case SessionMessageEntry { Message: AssistantMessage assistant }

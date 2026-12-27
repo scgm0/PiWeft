@@ -660,7 +660,17 @@ public sealed record FoldStatus(
 	IReadOnlyList<FoldBlock>? Blocks = null,
 	long PrefixRewriteTokens = 0,
 	long LastCacheReadTokens = 0,
-	long LastCacheWriteTokens = 0);
+	long LastCacheWriteTokens = 0)
+{
+	/// <summary>
+	/// 显示用上下文：原文估算包含已被折叠覆盖的历史，折叠视图才是实际请求的大小。
+	/// 有真实 usage 锚点时不能换算，否则会把最后一次 usage 再减一次。
+	/// </summary>
+	public long EffectiveContextTokens(long tokens, bool hasUsageAnchor) =>
+		!hasUsageAnchor && RawTokens > 0 && ViewTokens > 0
+			? Math.Max(0, tokens - Math.Max(0, RawTokens - ViewTokens))
+			: tokens;
+}
 
 /// <summary>一次 <c>compress</c> 的结果。</summary>
 public sealed record FoldCompressResult(

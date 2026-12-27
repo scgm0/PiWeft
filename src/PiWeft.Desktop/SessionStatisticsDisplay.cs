@@ -53,9 +53,7 @@ public sealed record SessionStatisticsDisplay(SessionStatistics Totals, long Con
 	/// 有真实用量锚点时不能换算，否则会把最后一次 usage 再减一次。
 	/// </summary>
 	public static long EffectiveContextTokens(long tokens, PiWeft.CodingAgent.ContextFold.FoldStatus? fold, bool hasUsageAnchor) =>
-		!hasUsageAnchor && fold is { RawTokens: > 0, ViewTokens: > 0 }
-			? Math.Max(0, tokens - Math.Max(0, fold.RawTokens - fold.ViewTokens))
-			: tokens;
+		fold is null ? tokens : fold.EffectiveContextTokens(tokens, hasUsageAnchor);
 
 	public static SessionStatisticsDisplay Create(CodingAgentSession session)
 	{

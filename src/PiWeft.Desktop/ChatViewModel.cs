@@ -646,7 +646,9 @@ public sealed class ChatViewModel : IDisposable
 			var cost = stats.Cost;
 			var (contextTokens, usageIndex) = session.ContextTokens();
 			var window = session.Model.ContextWindow;
-			var effective = SessionStatisticsDisplay.EffectiveContextTokens(contextTokens, session.Fold?.Status(), usageIndex is not null);
+			// 有 usage 锚点时不需要折叠视图，跳过 Status() 的视图重算。
+			var fold = usageIndex is null ? session.Fold?.Status() : null;
+			var effective = SessionStatisticsDisplay.EffectiveContextTokens(contextTokens, fold, usageIndex is not null);
 			var percent = window > 0 ? 100.0 * effective / window : 0;
 			var cacheHit = stats.LatestCacheHitPercent ?? 0;
 
