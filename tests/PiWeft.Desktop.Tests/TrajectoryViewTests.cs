@@ -117,6 +117,50 @@ public sealed class TrajectoryViewTests
 	};
 
 	[Fact]
+	public void RefreshRebindsRealizedRowsInPlaceSoAPressSurvivesTheUpdate()
+	{
+		// 流式每秒重建账本时不能换 ItemsSource：RecycleAll 会在按下到松开之间摘掉行容器，
+		// 鼠标捕获随之丢失，点击被吞，检查器永远选不中记录。
+		var body = new StreamingBuffer();
+		body.Append("first");
+		var timestamp = Base + 100;
+		var entries = new List<SessionEntry>
+		{
+			new SessionMessageEntry
+			{
+				Id = "user",
+				Timestamp = Iso(Base),
+				Message = new UserMessage { Content = MessageContent.FromText("run"), Timestamp = Base },
+			},
+		};
+		var source = new TrajectorySource(entries, [Live(body, timestamp)], true);
+		using var view = new TrajectoryView(() => source);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+
+		var ledger = Find<ItemsControl>(view.View).First();
+		var rowsBefore = Find<Button>(ledger).ToList();
+		Assert.NotEmpty(rowsBefore);
+		Assert.Contains(rowsBefore, row => Find<TextBlock>(row).Any(text => text.Text.Contains("first", StringComparison.Ordinal)));
+
+		// 跨过摘要签名的 64 字符分桶，触发一次完整重建。
+		body.Append(new string('x', 70));
+		source = new TrajectorySource(entries, [Live(body, timestamp)], true);
+		view.Refresh();
+		// 重建发生在布局前：已显示的行必须还在账本的树里，被回收摘掉就会丢掉鼠标捕获。
+		var attached = Find<Button>(ledger).ToList();
+		Assert.Contains(rowsBefore[0], attached);
+		Assert.All(rowsBefore, row => Assert.Contains(row, attached));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+
+		var rowsAfter = Find<Button>(ledger).ToList();
+		Assert.All(rowsBefore, row => Assert.Contains(row, rowsAfter));
+		var liveRow = rowsAfter.First(row => Find<TextBlock>(row).Any(text => text.Text.Contains("first", StringComparison.Ordinal)));
+		typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(liveRow, null);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("first", StringComparison.Ordinal));
+	}
+
+	[Fact]
 	public void EmptySourceShowsACenteredHintInsteadOfEmptyLanes()
 	{
 		using var view = new TrajectoryView(() => new TrajectorySource([], [], false));

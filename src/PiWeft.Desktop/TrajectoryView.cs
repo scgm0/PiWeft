@@ -36,6 +36,7 @@ internal sealed class TrajectoryView : IDisposable
 
 	private readonly Func<TrajectorySource> _source;
 	private readonly ItemsControl _ledger;
+	private readonly ItemsView<LedgerRow> _ledgerItems;
 	private readonly ScrollViewer _ledgerScroll;
 	private readonly PanelEmptyState _empty = new("activity", centered: true);
 	private readonly StackPanel _inspectorBody = new();
@@ -135,6 +136,13 @@ internal sealed class TrajectoryView : IDisposable
 		_ledger.ItemTemplate = new DelegateTemplate<LedgerRow>(
 			_ => CreateRowView(),
 			(view, row, _, _) => BindRow((LedgerRowView)view, row));
+		// 数据源只建一次，刷新时 Invalidate 就地重绑可见行：换 ItemsSource 会 RecycleAll 掉所有
+		// 行容器，进行中的按下被回收，松开时捕获已失、点击被吞（流式每秒重建时几乎点不中记录）。
+		_ledgerItems = ItemsView.Create(
+			_ledgerRows,
+			static _ => string.Empty,
+			static row => row.Key);
+		_ledger.ItemsSource = _ledgerItems;
 		ScrollViewer? ledgerScroll = null;
 		((IVisualTreeHost)_ledger).VisitChildren(child =>
 		{
@@ -403,10 +411,7 @@ internal sealed class TrajectoryView : IDisposable
 		_foldAll.IsVisible(!empty);
 		// 重建会换掉所有行视图：先丢掉旧的进行中标签，等新行绑定时再登记。
 		_liveDurations.Clear();
-		_ledger.ItemsSource = ItemsView.Create(
-			_ledgerRows,
-			static _ => string.Empty,
-			static row => row.Key);
+		_ledgerItems.Invalidate();
 
 		var selected = _selectedId is { } id && _byId.TryGetValue(id, out var found) ? found : null;
 		// 进行中的一轮每秒会重渲染账本；检查器只有内容真的变了才重建，

@@ -29,10 +29,17 @@ public static class AppFonts
 
 	internal const double ScrollWheelStepDip = 100;
 
+	private static readonly List<FontResource> KeptFonts = [];
+	private static readonly List<CachedFont> CachedFonts = [];
+	private static readonly HashSet<string> RestoreFailureLogged = new(StringComparer.Ordinal);
+	private static readonly object FontCacheGate = new();
 	private static bool _registered;
 	private static bool _uiLoaded;
 	private static bool _regularLoaded;
 	private static bool _monoLoaded;
+	private static bool _fontCacheWatchStarted;
+	private static FileSystemWatcher? _fontCacheWatcher;
+	private static Timer? _fontCacheTimer;
 
 	public static string Mono => _monoLoaded ? MonoFamily : "monospace";
 
@@ -58,11 +65,16 @@ public static class AppFonts
 		// MewUI 源码 的字族注册表只保存最后一个文件，Regular 必须最后注册。
 		// 否则 Linux 的 Normal 也会拿到 Bold；粗体由后端按请求字重处理。
 		// 同时把 Regular 注册到显式别名，供 ThemeMetrics 的默认字体使用。
+		RemoveEmptyFontCacheFiles();
 		var boldLoaded = RegisterFont("HarmonyOS_Sans_SC_Bold.ttf");
 		_regularLoaded = RegisterFont("HarmonyOS_Sans_SC_Regular.ttf", DefaultUiFamily);
 		_uiLoaded = boldLoaded || _regularLoaded;
 
 		_monoLoaded = RegisterFont("MapleMono-NF-CN-Regular.ttf");
+		if (CachedFonts.Count > 0)
+		{
+			StartFontCacheProtection();
+		}
 
 		// 正文是全局默认字体：由 ThemeMetrics 下发到每个控件，MewUI 自己画的对话框也跟着变。
 		// 用 Regular 的显式别名，确保默认字重拿到官方 Regular 文件。
@@ -83,17 +95,27 @@ public static class AppFonts
 
 	private static bool RegisterFont(string fileName, string? nameHint = null)
 	{
-		var assembly = Assembly.GetExecutingAssembly();
-		using var stream = assembly.GetManifestResourceStream(ResourcePrefix + fileName);
-		if (stream is null)
-		{
-			AppLog.For<MainWindow>().ZLogWarning($"Embedded font missing: file={fileName}");
-			return false;
-		}
-
+		var resourceName = ResourcePrefix + fileName;
 		try
 		{
-			FontResources.Register(stream, Path.GetExtension(fileName), nameHint);
+			using var stream = OpenEmbeddedFont(resourceName);
+			if (stream is null)
+			{
+				AppLog.For<MainWindow>().ZLogWarning($"Embedded font missing: file={fileName}");
+				return false;
+			}
+
+			var expectedLength = stream.CanSeek ? stream.Length : 0;
+			// 留住句柄：MewUI 的缓存寿命与 FontResource 引用计数绑定；路径留给运行期自愈。
+			var resource = FontResources.Register(stream, Path.GetExtension(fileName), nameHint);
+			KeptFonts.Add(resource);
+			if (expectedLength == 0)
+			{
+				expectedLength = new FileInfo(resource.FilePath).Length;
+			}
+
+			var fullPath = Path.GetFullPath(resource.FilePath);
+			CachedFonts.Add(new CachedFont(resource.FilePath, fullPath, resourceName, expectedLength));
 			return true;
 		}
 		catch (Exception ex)
@@ -102,4 +124,203 @@ public static class AppFonts
 			return false;
 		}
 	}
+
+	/// MewUI 按文件名复用已有缓存，零字节文件会让之后的 FreeType 永远打不开；注册前清掉。
+	private static void RemoveEmptyFontCacheFiles()
+	{
+		try
+		{
+			var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+			var directory = Path.Combine(root, "Aprillz", "MewUI", "FontCache");
+			if (!Directory.Exists(directory))
+			{
+				return;
+			}
+
+			foreach (var file in Directory.EnumerateFiles(directory))
+			{
+				var extension = Path.GetExtension(file);
+				if (!extension.Equals(".ttf", StringComparison.OrdinalIgnoreCase) &&
+					!extension.Equals(".otf", StringComparison.OrdinalIgnoreCase) &&
+					!extension.Equals(".ttc", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				try
+				{
+					if (new FileInfo(file).Length == 0)
+					{
+						File.Delete(file);
+					}
+				}
+				catch
+				{
+					// 删不掉就交给 Register/自愈流程继续处理。
+				}
+			}
+		}
+		catch
+		{
+			// 扫描失败不阻塞字体注册。
+		}
+	}
+
+	private static Stream? OpenEmbeddedFont(string resourceName)
+		=> Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName);
+
+	/// 缓存文件缺失、为空或长度不对时从内嵌字体原子重建；已完好返回 false。
+	internal static bool EnsureCacheFileMatches(string path, long expectedLength, Func<Stream?> openExpected)
+	{
+		var info = new FileInfo(path);
+		if (info.Exists && info.Length == expectedLength)
+		{
+			return false;
+		}
+
+		using var source = openExpected()
+			?? throw new InvalidOperationException($"Embedded font missing: file={Path.GetFileName(path)}");
+		var directory = Path.GetDirectoryName(path);
+		if (string.IsNullOrEmpty(directory))
+		{
+			throw new InvalidOperationException($"Font cache path has no directory: path={path}");
+		}
+
+		Directory.CreateDirectory(directory);
+		var tempPath = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+		try
+		{
+			using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+			{
+				source.CopyTo(output);
+			}
+
+			File.Move(tempPath, path, overwrite: true);
+		}
+		finally
+		{
+			if (File.Exists(tempPath))
+			{
+				try
+				{
+					File.Delete(tempPath);
+				}
+				catch
+				{
+					// 清理失败留着也无妨。
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private static void StartFontCacheProtection()
+	{
+		if (_fontCacheWatchStarted)
+		{
+			return;
+		}
+
+		_fontCacheWatchStarted = true;
+		StartFontCacheWatcher();
+		// inotify 不可用或目录整体被删时靠定时检查兜底；正常由 Watcher 立刻补回。
+		_fontCacheTimer = new Timer(_ => RestoreMissingFonts(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+	}
+
+	private static void StartFontCacheWatcher()
+	{
+		lock (FontCacheGate)
+		{
+			try
+			{
+				_fontCacheWatcher?.Dispose();
+			}
+			catch
+			{
+				// 旧监听已失效，继续建新的。
+			}
+
+			_fontCacheWatcher = null;
+			try
+			{
+				var directory = Path.GetDirectoryName(CachedFonts[0].FullPath);
+				if (string.IsNullOrEmpty(directory))
+				{
+					return;
+				}
+
+				Directory.CreateDirectory(directory);
+				var watcher = new FileSystemWatcher(directory)
+				{
+					IncludeSubdirectories = false,
+					NotifyFilter = NotifyFilters.FileName,
+				};
+				watcher.Deleted += (_, e) => RestoreCachedFontByPath(e.FullPath);
+				watcher.Renamed += (_, e) => RestoreCachedFontByPath(e.OldFullPath);
+				watcher.Error += (_, _) => ThreadPool.QueueUserWorkItem(_ =>
+				{
+					// inotify 溢出或目录被删后旧监听不会再报事件：重建监听再全量补一次。
+					// 不在事件回调线程里 Dispose 自己。
+					StartFontCacheWatcher();
+					RestoreMissingFonts();
+				});
+				watcher.EnableRaisingEvents = true;
+				_fontCacheWatcher = watcher;
+			}
+			catch (Exception error)
+			{
+				AppLog.Failure(AppLog.For<MainWindow>(), "Watch embedded font cache", error);
+			}
+		}
+	}
+
+	private static void RestoreCachedFontByPath(string path)
+	{
+		var fullPath = Path.GetFullPath(path);
+		var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+			? StringComparison.OrdinalIgnoreCase
+			: StringComparison.Ordinal;
+		foreach (var font in CachedFonts)
+		{
+			if (string.Equals(font.FullPath, fullPath, comparison))
+			{
+				RestoreCachedFont(font);
+				return;
+			}
+		}
+	}
+
+	private static void RestoreMissingFonts()
+	{
+		foreach (var font in CachedFonts)
+		{
+			RestoreCachedFont(font);
+		}
+	}
+
+	private static void RestoreCachedFont(CachedFont font)
+	{
+		lock (FontCacheGate)
+		{
+			try
+			{
+				var restored = EnsureCacheFileMatches(font.Path, font.Length, () => OpenEmbeddedFont(font.ResourceName));
+				if (restored)
+				{
+					RestoreFailureLogged.Remove(font.Path);
+					AppLog.For<MainWindow>().ZLogWarning($"Embedded font cache restored: file={font.Path}");
+				}
+			}
+			catch (Exception error)
+			{
+				if (RestoreFailureLogged.Add(font.Path))
+				{
+					AppLog.Failure(AppLog.For<MainWindow>(), "Restore embedded font cache", error);
+				}
+			}
+		}
+	}
+
+	private sealed record CachedFont(string Path, string FullPath, string ResourceName, long Length);
 }
