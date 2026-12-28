@@ -18,6 +18,12 @@ public static class AcpTags
 	private static readonly SearchValues<string> TagMarkers =
 		SearchValues.Create([Open, Close, CloseHead], StringComparison.OrdinalIgnoreCase);
 
+	/// 字符串里是否可能出现标签：只做一次标记扫描，调用方据此跳过整段清理。
+	internal static bool HasMarker(string text) => text.AsSpan().ContainsAny(TagMarkers);
+
+	/// 延迟 UTF-8 正文的标记扫描；没有标记时不物化整段正文。
+	internal static bool HasMarker(ReadOnlySpan<byte> utf8) => ContentSearch.HasAcpTagMarker(utf8);
+
 	/// 去掉正文里的标签；成对标签包着引用时整段删除，包着正文时保留正文。
 	public static string Strip(string text)
 	{
@@ -166,20 +172,32 @@ public static class AcpTags
 			{
 				case TextContent text:
 				{
-					var cleaned = Strip(text.Text);
-					if (!string.Equals(text.Text, cleaned, StringComparison.Ordinal))
+					if (!text.HasAcpTagMarker())
 					{
-						cleanedBlocks ??= [.. blocks];
+						break;
+					}
+
+					var original = text.Text;
+					var cleaned = Strip(original);
+					if (!string.Equals(original, cleaned, StringComparison.Ordinal))
+					{
+						cleanedBlocks ??= [with(capacity: blocks.Count), .. blocks];
 						cleanedBlocks[index] = text with { Text = cleaned };
 					}
 					break;
 				}
 				case ThinkingContent thinking:
 				{
-					var cleaned = Strip(thinking.Thinking);
-					if (!string.Equals(thinking.Thinking, cleaned, StringComparison.Ordinal))
+					if (!thinking.HasAcpTagMarker())
 					{
-						cleanedBlocks ??= [.. blocks];
+						break;
+					}
+
+					var original = thinking.Thinking;
+					var cleaned = Strip(original);
+					if (!string.Equals(original, cleaned, StringComparison.Ordinal))
+					{
+						cleanedBlocks ??= [with(capacity: blocks.Count), .. blocks];
 						cleanedBlocks[index] = thinking with { Thinking = cleaned };
 					}
 					break;
@@ -200,20 +218,32 @@ public static class AcpTags
 			{
 				case TextContent text:
 				{
-					var value = Strip(text.Text);
-					if (!string.Equals(text.Text, value, StringComparison.Ordinal))
+					if (!text.HasAcpTagMarker())
 					{
-						cleaned ??= [.. source];
+						break;
+					}
+
+					var original = text.Text;
+					var value = Strip(original);
+					if (!string.Equals(original, value, StringComparison.Ordinal))
+					{
+						cleaned ??= [with(capacity: source.Count), .. source];
 						cleaned[index] = text with { Text = value };
 					}
 					break;
 				}
 				case ThinkingContent thinking:
 				{
-					var value = Strip(thinking.Thinking);
-					if (!string.Equals(thinking.Thinking, value, StringComparison.Ordinal))
+					if (!thinking.HasAcpTagMarker())
 					{
-						cleaned ??= [.. source];
+						break;
+					}
+
+					var original = thinking.Thinking;
+					var value = Strip(original);
+					if (!string.Equals(original, value, StringComparison.Ordinal))
+					{
+						cleaned ??= [with(capacity: source.Count), .. source];
 						cleaned[index] = thinking with { Thinking = value };
 					}
 					break;
@@ -314,12 +344,14 @@ public sealed class AcpTagStreamFilter
 		if (open > close)
 		{
 			var openEnd = text.IndexOf('>', open + 4);
+			var afterName = open + 4;
 			if (openEnd < 0)
 			{
-				return open;
+				// 标签名后面只能接空格或 '>'，或者文本刚好结束（前缀没传完）；
+				// 像 <acpfoo 这样的普通文本不扣住，否则流式会一直卡到 Flush。
+				return afterName < text.Length && text[afterName] is not (' ' or '>') ? -1 : open;
 			}
 
-			var afterName = open + 4;
 			if (afterName >= text.Length || text[afterName] is ' ' or '>')
 			{
 				return open;

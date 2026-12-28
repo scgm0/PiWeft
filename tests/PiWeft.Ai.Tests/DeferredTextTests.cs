@@ -155,6 +155,103 @@ public class DeferredTextTests
 		Assert.Equal(json, PiJson.SerializeMessage(back));
 	}
 
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(Threshold - 1)]
+	[InlineData(Threshold)]
+	[InlineData(Threshold + 1)]
+	[InlineData(Threshold * 3)]
+	public void ThinkingBlock_Defers_OnlyAboveThreshold(int length)
+	{
+		var text = new string('思', length);
+		var line = new JsonObject { ["type"] = "thinking", ["thinking"] = text }.ToJsonString();
+		var block = Assert.IsType<ThinkingContent>(PiJsonValue.ReadBlock(ParseBlock(line)));
+
+		Assert.Equal(length, block.ThinkingLength);
+		Assert.Equal(text, block.Thinking);
+		Assert.Equal(length > Threshold, block.IsThinkingDeferred);
+	}
+
+	[Fact]
+	public void DeferredThinking_ReadsPrefixSliceSuffixAndCharactersLikeInline()
+	{
+		var text = string.Concat(Enumerable.Repeat("中文 mixed\n", 600));
+		var deferred = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		var inline = new ThinkingContent { Thinking = text };
+
+		Assert.True(deferred.IsThinkingDeferred);
+		Assert.Equal(inline.ThinkingLength, deferred.ThinkingLength);
+		foreach (var limit in new[] { 0, 1, 2, 3, 7, 1024, 4096, text.Length - 1, text.Length, text.Length + 10 })
+		{
+			Assert.Equal(inline.Prefix(limit), deferred.Prefix(limit));
+			Assert.Equal(inline.Suffix(limit), deferred.Suffix(limit));
+			var start = Math.Min(limit / 2, text.Length);
+			var count = Math.Min(limit, text.Length - start);
+			Assert.Equal(inline.Slice(start, count), deferred.Slice(start, count));
+		}
+
+		Assert.True(deferred.Contains("mixed", StringComparison.OrdinalIgnoreCase));
+		Assert.True(deferred.Contains("中文", StringComparison.OrdinalIgnoreCase));
+		Assert.True(deferred.Contains("中", StringComparison.Ordinal));
+		Assert.False(deferred.Contains("missing", StringComparison.OrdinalIgnoreCase));
+		Assert.False(deferred.HasAcpTagMarker());
+		Assert.True(deferred.HasNonWhitespace());
+
+		var emojiText = new string('a', Threshold) + "🚀z";
+		var emoji = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(emojiText), emojiText.Length);
+		Assert.Equal(emojiText[Threshold], emoji.At(Threshold));
+		Assert.Equal(emojiText[Threshold + 1], emoji.At(Threshold + 1));
+		Assert.Equal(emojiText[Threshold + 2], emoji.At(Threshold + 2));
+		Assert.True(emoji.Contains("🚀", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void ThinkingRoundTrip_PreservesSignatureRedactedAndBytes()
+	{
+		var text = string.Concat(Enumerable.Repeat("思考 with 🚀 and newline\n", 500));
+		var message = new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "m",
+			Content =
+			[
+				new ThinkingContent { Thinking = text, ThinkingSignature = "sig", Redacted = false },
+				new ThinkingContent { Thinking = new string('b', Threshold + 10), Redacted = true },
+			],
+			StopReason = StopReason.Stop,
+			Timestamp = 5,
+		};
+
+		var json = PiJson.SerializeMessage(message);
+		var back = Assert.IsType<AssistantMessage>(PiJson.DeserializeMessage(json));
+		var first = Assert.IsType<ThinkingContent>(back.Content[0]);
+		var second = Assert.IsType<ThinkingContent>(back.Content[1]);
+
+		Assert.True(first.IsThinkingDeferred);
+		Assert.Equal(text, first.Thinking);
+		Assert.Equal("sig", first.ThinkingSignature);
+		Assert.False(first.Redacted);
+		Assert.Equal(new string('b', Threshold + 10), second.Thinking);
+		Assert.True(second.Redacted);
+		Assert.Equal(json, PiJson.SerializeMessage(back));
+	}
+
+	[Fact]
+	public void DeferredThinking_TagMarkerIsDetectedWithoutDecoding()
+	{
+		var text = new string('x', Threshold + 10) + "<acp tokens=\"1\" type=\"text\">m1</acp>";
+		var block = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+
+		Assert.True(block.IsThinkingDeferred);
+		Assert.True(block.HasAcpTagMarker());
+		Assert.Equal(text, block.Thinking);
+
+		var plain = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(new string('y', Threshold + 10)), Threshold + 10);
+		Assert.False(plain.HasAcpTagMarker());
+	}
+
 	private static string BlockLine(string text, string? signature = null)
 	{
 		var block = new JsonObject { ["type"] = "text", ["text"] = text };
@@ -221,6 +318,139 @@ public class DeferredTextTests
 		Assert.Equal(streaming.Prefix(1024), new string(streamingBuffer, 0, streamingWritten));
 	}
 
+	[Fact]
+	public void DeferredText_SliceMatchesInlineAndDecodesOnlyWindow()
+	{
+		var body = string.Concat(Enumerable.Repeat("中文 mixed 🚀\n", 800));
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(body), body.Length);
+		Assert.True(block.IsTextDeferred);
+		Assert.Equal(body, block.Slice(0, body.Length));
+		foreach (var (start, count) in new[] { (0, 0), (0, 1), (1, 5), (17, 64), (body.Length - 10, 10), (body.Length - 3, 99) })
+		{
+			Assert.Equal(body.Substring(start, Math.Min(count, body.Length - start)), block.Slice(start, count));
+		}
+
+		foreach (var index in new[] { 0, 1, 5, 100, body.Length - 1 })
+		{
+			Assert.Equal(body[index], block.At(index));
+		}
+	}
+
+	[Fact]
+	public void ChunkedSearchMatchesInlineForMixedQueries()
+	{
+		var builder = new StringBuilder();
+		var random = new Random(20261228);
+		while (builder.Length < 18000)
+		{
+			switch (random.Next(5))
+			{
+				case 0: builder.Append("中文段落 mixed ASCII 测试\n"); break;
+				case 1: builder.Append("emoji 🚀 与代理对 👩‍👩‍👧‍👦\n"); break;
+				case 2: builder.Append("needle "); break;
+				case 3: builder.Append("NEEDLE Value "); break;
+				default: builder.Append('x', 17); builder.Append('\n'); break;
+			}
+		}
+		builder.Append("tail needle end");
+		builder.Append('中', 6000);
+		var text = builder.ToString();
+		Assert.True(Encoding.UTF8.GetByteCount(text) > 32768);
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		Assert.True(block.IsTextDeferred);
+
+		foreach (var term in new[]
+		{
+			"needle", "NEEDLE", "NeEdLe", "中文", "🚀", "\n", "ab", "a", "zzzz", "eT", "tail needle",
+		})
+		{
+			Assert.Equal(
+				text.Contains(term, StringComparison.OrdinalIgnoreCase),
+				block.Contains(term, StringComparison.OrdinalIgnoreCase));
+			Assert.Equal(
+				text.Contains(term, StringComparison.Ordinal),
+				block.Contains(term, StringComparison.Ordinal));
+		}
+	}
+
+	[Fact]
+	public void SurrogateAndStreamingBoundariesMatchInlineText()
+	{
+		foreach (var text in new[] { "a🚀b", "🚀x", "x🚀" })
+		{
+			var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+			var thinking = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+			Assert.True(block.IsTextDeferred);
+			Assert.True(thinking.IsThinkingDeferred);
+
+			for (var limit = 0; limit <= text.Length + 1; limit++)
+			{
+				var expectedPrefix = text[..Math.Min(limit, text.Length)];
+				Assert.Equal(expectedPrefix, block.Prefix(limit));
+				Assert.Equal(expectedPrefix, thinking.Prefix(limit));
+
+				var buffer = new char[Math.Max(1, limit)];
+				var written = block.CopyPrefix(limit, buffer);
+				Assert.Equal(expectedPrefix, new string(buffer, 0, written));
+				written = thinking.CopyPrefix(limit, buffer);
+				Assert.Equal(expectedPrefix, new string(buffer, 0, written));
+
+				var suffixLength = Math.Min(limit, text.Length);
+				var expectedSuffix = suffixLength == 0 ? string.Empty : text[^suffixLength..];
+				Assert.Equal(expectedSuffix, block.Suffix(limit));
+				Assert.Equal(expectedSuffix, thinking.Suffix(limit));
+			}
+
+			for (var start = 0; start <= text.Length; start++)
+			{
+				for (var count = 0; start + count <= text.Length; count++)
+				{
+					var expected = text.Substring(start, count);
+					Assert.Equal(expected, block.Slice(start, count));
+					Assert.Equal(expected, thinking.Slice(start, count));
+				}
+			}
+
+			for (var index = 0; index < text.Length; index++)
+			{
+				Assert.Equal(text[index], block.At(index));
+				Assert.Equal(text[index], thinking.At(index));
+			}
+		}
+
+		var stream = new StringBuilder(" \t");
+		var streaming = ThinkingContent.FromStreaming(stream);
+		Assert.False(streaming.HasNonWhitespace());
+		Assert.False(streaming.Contains("x", StringComparison.OrdinalIgnoreCase));
+		Assert.False(streaming.HasAcpTagMarker());
+		stream.Append("<acp tokens=\"1\">x</acp>");
+		Assert.True(streaming.HasNonWhitespace());
+		Assert.True(streaming.Contains("x", StringComparison.Ordinal));
+		Assert.True(streaming.HasAcpTagMarker());
+		Assert.Equal(" \t<acp tokens=\"1\">x</acp>", streaming.Thinking);
+	}
+
+	[Fact]
+	public void DeferredThinking_CopyPrefixMatchesPrefixAcrossBoundaries()
+	{
+		var text = string.Concat(Enumerable.Repeat("思考 🚀 mixed\n", 700));
+		var block = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		Assert.True(block.IsThinkingDeferred);
+
+		foreach (var limit in new[] { 0, 1, 2, 3, 6, 7, 16, 1024, 4096, text.Length - 1, text.Length, text.Length + 10 })
+		{
+			var expected = block.Prefix(limit);
+			var buffer = new char[limit];
+			var written = block.CopyPrefix(limit, buffer);
+			Assert.Equal(expected, new string(buffer, 0, written));
+		}
+
+		var streaming = ThinkingContent.FromStreaming(new StringBuilder(text));
+		var streamingBuffer = new char[1024];
+		var streamingWritten = streaming.CopyPrefix(1024, streamingBuffer);
+		Assert.Equal(streaming.Prefix(1024), new string(streamingBuffer, 0, streamingWritten));
+	}
+
 	private static byte[] SerializeTextProperty(TextContent text)
 	{
 		var buffer = new ArrayBufferWriter<byte>();
@@ -274,5 +504,48 @@ public class DeferredTextTests
 		var same = new ThinkingContent { Thinking = "thinking", ThinkingSignature = "sig" };
 		Assert.Equal(same, block);
 		Assert.Equal(same.GetHashCode(), block.GetHashCode());
+	}
+	[Fact]
+	public void DeferredText_ChunkedAsciiSearchMatchesInlineSemantics()
+	{
+		// 首块正好解出 8197 个中文字符，让 needle 跨过首块末尾，验证 carry 重叠。
+		var text = new string('中', 8195) + "needle crossing boundary" + new string('文', 8200) + "needle tail";
+		Assert.True(Encoding.UTF8.GetByteCount(text) > 32768);
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		Assert.True(block.IsTextDeferred);
+
+		foreach (var term in new[] { "needle", "NEEDLE", "NeEdLe", "needle crossing", "中文", "文n", "e tail", "zzzz", "中" })
+		{
+			Assert.Equal(
+				text.Contains(term, StringComparison.OrdinalIgnoreCase),
+				block.Contains(term, StringComparison.OrdinalIgnoreCase));
+		}
+
+		// 搜索不应把延迟块改回常驻字符串。
+		Assert.True(block.IsTextDeferred);
+		Assert.False(block.Contains("needle across none", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void DeferredText_MarkerPrechecksStayOnUtf8()
+	{
+		var prose = new string('x', Threshold * 2);
+		var clean = TextContent.FromUtf8(Encoding.UTF8.GetBytes(prose), prose.Length);
+		Assert.True(clean.IsTextDeferred);
+		Assert.False(clean.MightContainDsml());
+		Assert.True(clean.IsTextDeferred);
+
+		var marker = "x\n<INVOKE name=\"t\">broken";
+		var tagged = TextContent.FromUtf8(Encoding.UTF8.GetBytes(marker), marker.Length);
+		Assert.True(tagged.MightContainDsml());
+		var inline = new TextContent { Text = marker };
+		Assert.False(inline.IsTextDeferred);
+		Assert.True(inline.MightContainDsml());
+
+		var largeTagged = prose + "\n<invoke name=\"t\">";
+		var deferredTagged = TextContent.FromUtf8(Encoding.UTF8.GetBytes(largeTagged), largeTagged.Length);
+		Assert.True(deferredTagged.IsTextDeferred);
+		Assert.True(deferredTagged.MightContainDsml());
+		Assert.True(deferredTagged.IsTextDeferred);
 	}
 }

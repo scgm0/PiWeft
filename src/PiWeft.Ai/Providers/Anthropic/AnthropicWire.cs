@@ -597,7 +597,7 @@ internal static class AnthropicWire
 				case ThinkingContent thinking:
 				{
 					var hasSignature = !string.IsNullOrWhiteSpace(thinking.ThinkingSignature);
-					if (string.IsNullOrWhiteSpace(thinking.Thinking) && !hasSignature)
+					if (!thinking.HasNonWhitespace() && !hasSignature)
 					{
 						break;
 					}

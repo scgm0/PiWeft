@@ -1342,6 +1342,15 @@ public sealed partial class MainWindow : Window
 				tab.RefreshTitle();
 			}
 
+			foreach (var dormant in _tabEntries.OfType<DormantTab>().Where(tab => tab.Path == path))
+			{
+				// 清空名字后标题要从会话首条消息重算；休眠壳拿不到内容，等冷恢复时再校正。
+				if (!string.IsNullOrWhiteSpace(name))
+				{
+					dormant.Title = name;
+				}
+			}
+
 			_nameBox.IsVisible(false);
 			UpdateTabHeaders();
 		}
@@ -1387,6 +1396,11 @@ public sealed partial class MainWindow : Window
 				}
 
 				_subagentStatus.RemoveSession(id);
+			}
+
+			foreach (var dormant in _tabEntries.OfType<DormantTab>().Where(tab => tab.Path == selected.Path).ToArray())
+			{
+				CloseDormantTab(dormant);
 			}
 
 			var moved = _catalog.Delete(selected.Path);
@@ -1483,6 +1497,7 @@ public sealed partial class MainWindow : Window
 
 		await tab.CloseAsync();
 		SoundAlerts.Shared.Forget(sessionId);
+		Diagnostics.ScheduleReclaim();
 		UpdateStatus();
 		return true;
 	}
@@ -1818,13 +1833,31 @@ public sealed partial class MainWindow : Window
 
 	/// 打开会话。长会话（几十 MB、数万行）解析要近一秒，聊天记录投影再要 200+ 毫秒，
 	/// 这些都放到后台线程，期间用 BusyIndicator 显示读取进度；UI 线程只建标签页。
-	private async Task OpenSessionPathAsync(string path)
+	private async Task OpenSessionPathAsync(string path, DormantTab? resume = null)
 	{
-		var resolved = Path.GetFullPath(path);
-		if (SelectOpenTab(resolved) is { } existing)
+		var resolved = resume?.Path ?? Path.GetFullPath(path);
+		if (resume is not null)
 		{
-			RevealPendingSearchHit(existing);
-			return;
+			if (!_tabEntries.Contains(resume))
+			{
+				return;
+			}
+
+			resume.Restoring = true;
+		}
+		else
+		{
+			if (SelectOpenTab(resolved) is { } existing)
+			{
+				RevealPendingSearchHit(existing);
+				return;
+			}
+
+			if (FindDormantTabByPath(resolved) is { } dormant)
+			{
+				SelectDormantTab(dormant);
+				return;
+			}
 		}
 
 		// 解析期间重复点击同一份文件：忽略，不排队再读一遍。
@@ -1860,7 +1893,8 @@ public sealed partial class MainWindow : Window
 			var read = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 			// 启动预解析命中同一个文件时直接接手，不再重读几十 MB。
 			SessionManager? manager = null;
-			if (_prefetchedOpen is { } prefetched && string.Equals(prefetched.Path, resolved, StringComparison.Ordinal))
+			if (resume is null && _prefetchedOpen is { } prefetched &&
+				string.Equals(prefetched.Path, resolved, StringComparison.Ordinal))
 			{
 				_prefetchedOpen = null;
 				manager = prefetched.Manager;
@@ -1916,7 +1950,7 @@ public sealed partial class MainWindow : Window
 				},
 				token).ConfigureAwait(true);
 
-			OpenPreparedSession(prepared.Value.Session, uiHost, prepared.Value.Chat, prepared.Value.Statistics);
+			OpenPreparedSession(prepared.Value.Session, uiHost, prepared.Value.Chat, prepared.Value.Statistics, resume);
 			prepared = null;
 		}
 		catch (OperationCanceledException)
@@ -1927,9 +1961,21 @@ public sealed partial class MainWindow : Window
 		catch (Exception ex)
 		{
 			AppLog.Failure(AppLog.For<MainWindow>(), "Open session", ex);
-			// 错误就地显示在准备阶段的会话面板上，不再挤到横幅里。
-			_sessionLoading.Fail(Strings.OpenSessionFailedTitle, ex.Message);
-			shown = true;
+			if (resume is not null && !_tabEntries.Contains(resume))
+			{
+				// 恢复途中标签已被用户关掉：错误不再挂到别的标签上。
+			}
+			else
+			{
+				if (resume is not null)
+				{
+					RemoveDormantEntry(resume);
+				}
+
+				// 错误就地显示在准备阶段的会话面板上，不再挤到横幅里。
+				_sessionLoading.Fail(Strings.OpenSessionFailedTitle, ex.Message);
+				shown = true;
+			}
 		}
 		finally
 		{
@@ -2053,11 +2099,20 @@ public sealed partial class MainWindow : Window
 			return;
 		}
 
-		// 同一个会话文件只开一个标签。
+		// 同一个会话文件只开一个标签（休眠标签也算已打开，切过去冷恢复即可）。
 		var path = manager.SessionFile;
-		if (path is not null && SelectOpenTab(path) is not null)
+		if (path is not null)
 		{
-			return;
+			if (SelectOpenTab(path) is not null)
+			{
+				return;
+			}
+
+			if (FindDormantTabByPath(path) is { } dormant)
+			{
+				SelectDormantTab(dormant);
+				return;
+			}
 		}
 
 		// 会话可能属于别的项目：为该工作目录准备（并缓存）一套环境，工具与会话一样以它的 cwd 为基准。
@@ -2073,7 +2128,7 @@ public sealed partial class MainWindow : Window
 
 	private void OpenPreparedSession(
 		CodingAgentSession session, DesktopUiHost uiHost, ChatViewModel? chat = null,
-		SessionStatisticsDisplay? statistics = null)
+		SessionStatisticsDisplay? statistics = null, DormantTab? resume = null)
 	{
 		var tabWatch = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 		// 取消令牌可能在投影跑完后才落地：窗口已经关了，直接释放，不建标签页。
@@ -2084,7 +2139,18 @@ public sealed partial class MainWindow : Window
 			return;
 		}
 
-		var tab = AttachTab(session, chat, statistics);
+		var resumeIndex = resume is null ? -1 : _tabEntries.IndexOf(resume);
+		if (resume is not null && resumeIndex < 0)
+		{
+			// 恢复途中标签被关掉：已建好的会话与会话视图不再挂回任何位置。
+			chat?.Dispose();
+			session.Dispose();
+			return;
+		}
+
+		var tab = AttachTab(
+			session, chat, statistics, addToStrip: resume is null,
+			panelSection: resume?.PanelSection ?? RightPanelSection.Files);
 		uiHost.Attach(tab);
 		tab.UiHost = uiHost;
 		if (tabWatch is not null)
@@ -2102,6 +2168,44 @@ public sealed partial class MainWindow : Window
 		if (ExtensionDiagnostics.Absorb(session) is > 0)
 		{
 			Toasts.Show(this, Strings.ExtensionDiagnosticsReported(ExtensionDiagnostics.Count));
+		}
+
+		if (resume is not null)
+		{
+			// 原位替换休眠壳：位置、页签顺序与其余标签不动，标题栏条目引用变了要整条重建。
+			var wasSelected = resumeIndex < _tabControl.Tabs.Count && _tabControl.SelectedIndex == resumeIndex;
+			_tabEntries[resumeIndex] = tab;
+			if (resumeIndex < _tabControl.Tabs.Count)
+			{
+				_tabControl.Tabs[resumeIndex].Content = tab.View;
+			}
+
+			UiLifetime.Release(resume.Placeholder);
+			QueueSubagentStatusRefresh();
+			if (wasSelected)
+			{
+				_tabControl.SelectedIndex = resumeIndex;
+			}
+
+			UpdateTabHeaders();
+			if (wasSelected)
+			{
+				UpdateStatus();
+			}
+
+			tab.RestoreHibernationState(resume.State);
+			if (resume.PanelOpen && _sessionPanels.TryGetValue(tab, out var restoredPanel))
+			{
+				restoredPanel.Show(resume.PanelSection);
+			}
+
+			if (wasSelected)
+			{
+				tab.FocusComposer();
+				RevealPendingSearchHit(tab);
+			}
+
+			return;
 		}
 
 		_tabControl.SelectedIndex = _tabEntries.Count - 1;
@@ -2130,7 +2234,8 @@ public sealed partial class MainWindow : Window
 	}
 
 	private SessionTab AttachTab(
-		CodingAgentSession session, ChatViewModel? chat = null, SessionStatisticsDisplay? statistics = null)
+		CodingAgentSession session, ChatViewModel? chat = null, SessionStatisticsDisplay? statistics = null,
+		bool addToStrip = true, RightPanelSection panelSection = RightPanelSection.Files)
 	{
 		// 选择器与会话沿用同一启动环境，避免热重载后列出当前会话尚不能调用的新端点。
 		// 源按 cwd 现查 EnvironmentFor：保存 models.json / auth.json 会清空 _environments，
@@ -2228,10 +2333,13 @@ public sealed partial class MainWindow : Window
 		};
 
 		if (!_tabsWindowVisible || WindowState == WindowState.Minimized) tab.SetWindowVisible(false);
-		_tabEntries.Add(tab);
-		AddTab(header: null!, content: tab.View, entry: tab);
-		// 重启后已结束的子代理也要进索引：侧栏后缀与命令面板不等到下一次工具事件。
-		QueueSubagentStatusRefresh();
+		if (addToStrip)
+		{
+			_tabEntries.Add(tab);
+			AddTab(header: null!, content: tab.View, entry: tab);
+			// 重启后已结束的子代理也要进索引：侧栏后缀与命令面板不等到下一次工具事件。
+			QueueSubagentStatusRefresh();
+		}
 
 		// 这个会话自己的右侧面板：文件 / Git / 轨迹 / 检查点都以它的工作目录为基准，默认收起。
 		// 面板视图挂在共享宿主里，切换会话只切可见性，终端等状态不会丢。
@@ -2239,6 +2347,7 @@ public sealed partial class MainWindow : Window
 			() => session.WorkingDirectory,
 			CreateGitAssistant(session, environment),
 			OpenGitAssistantSettings,
+			panelSection,
 			openSessionIn: NewSessionIn,
 			quoteToComposer: tab.AppendToComposer,
 			worktreeInUse: IsWorktreeInUse,
@@ -2271,6 +2380,7 @@ public sealed partial class MainWindow : Window
 				SetRightPanel(open: true, section);
 			}
 		};
+		EnsureHibernateSweep();
 
 		return tab;
 	}
@@ -2365,18 +2475,31 @@ public sealed partial class MainWindow : Window
 	{
 		var tab = _tabEntries.OfType<SessionTab>()
 			.FirstOrDefault(candidate => string.Equals(SessionIdOf(candidate), sessionId, StringComparison.Ordinal));
-		if (tab is null)
+		var dormant = tab is null
+			? _tabEntries.OfType<DormantTab>().FirstOrDefault(candidate =>
+				string.Equals(candidate.SessionId, sessionId, StringComparison.Ordinal))
+			: null;
+		var entry = (object?)tab ?? dormant;
+		if (entry is null)
 		{
 			return false;
 		}
 
-		var index = _tabEntries.IndexOf(tab);
+		var index = _tabEntries.IndexOf(entry);
 		if (index < 0 || index >= _tabControl.Tabs.Count)
 		{
 			return false;
 		}
 
-		_tabControl.SelectedIndex = index;
+		if (_tabControl.SelectedIndex != index)
+		{
+			_tabControl.SelectedIndex = index;
+		}
+		else if (dormant is not null && !dormant.Restoring)
+		{
+			UpdateStatus();
+		}
+
 		return true;
 	}
 
@@ -2445,6 +2568,10 @@ public sealed partial class MainWindow : Window
 		{
 			previous.HideTransientPanels();
 			previous.SetActive(false);
+			if (_sessionPanels.TryGetValue(previous, out var previousPanel))
+			{
+				previousPanel.ReleaseInactiveViews(includeCurrent: true);
+			}
 		}
 
 		// 加载中（或停在错误态）时准备阶段面板要可见，加载段落才有地方显示；
@@ -2473,10 +2600,30 @@ public sealed partial class MainWindow : Window
 			case SessionTab active:
 				_lastSessionTab = active;
 				active.SetActive(true);
+				// 停用时释放了右侧面板视图；面板仍记着开合与分段，切回来重建。
+				if (_sessionPanels.TryGetValue(active, out var activePanel))
+				{
+					activePanel.RestoreOpenView();
+				}
+
 				// 会话在侧栏列表到位之前就打开了：这时补一次展开，活动会话不会折在看不见的项目里。
 				ExpandCurrentSessionPath();
 				RestoreSelection(active.Session.Session.SessionId);
 				UpdateProjectCaption();
+				return;
+
+			case DormantTab dormant:
+				// 冷恢复期间没有活会话：先按会话 id 保住侧栏选中与项目标题，加载面板占住主区。
+				_lastSessionTab = null;
+				ExpandSessionPath(dormant.Path);
+				RestoreSelection(dormant.SessionId);
+				UpdateProjectCaption();
+				if (!dormant.Restoring)
+				{
+					dormant.Restoring = true;
+					_ = ResumeDormantAsync(dormant);
+				}
+
 				return;
 		}
 	}
@@ -2506,9 +2653,9 @@ public sealed partial class MainWindow : Window
 		// 首个会话在后台解析：先等它建好标签页再演练。
 		// 侧栏摘要按需加载，演练不主动等它（需要它的演练目标自己展开侧栏）。
 		await WaitForSessionOpensAsync().ConfigureAwait(false);
-		if (view is "loading" or "sidebar-refresh")
+		if (view is "loading" or "sidebar-refresh" or "hibernate")
 		{
-			// 这两项演练都看侧栏数据：一个要挑目标会话，一个要数行数。
+			// 这几项演练都看侧栏数据：挑选目标会话或数行数。
 			await EnsureSessionsLoadedAsync().ConfigureAwait(false);
 		}
 
@@ -2517,6 +2664,12 @@ public sealed partial class MainWindow : Window
 		if (view is "tray" or "tray-idle")
 		{
 			_ = RunTraySmokeAsync(idle: view == "tray-idle");
+			return;
+		}
+
+		if (view == "hibernate")
+		{
+			await RunHibernateSmokeAsync().ConfigureAwait(false);
 			return;
 		}
 
@@ -3052,6 +3205,98 @@ public sealed partial class MainWindow : Window
 		});
 	}
 
+	/// 标签冷休眠演练：两个会话标签，休眠第一个后再切回，核对草稿与右侧面板都恢复。
+	private async Task RunHibernateSmokeAsync()
+	{
+		try
+		{
+			var firstPath = CurrentTab()?.Session.Session.SessionFile;
+			var target = _sessions.FirstOrDefault(item => item.Path != firstPath);
+			if (firstPath is null || target is null)
+			{
+				Console.Error.WriteLine("PiWeft: hibernate smoke 缺少第二个会话");
+				Environment.ExitCode = 1;
+				Application.Shutdown();
+				return;
+			}
+
+			var prepared = await DispatchAsync(
+				() =>
+				{
+					var first = CurrentTab();
+					if (first is null)
+					{
+						return false;
+					}
+
+					first.SetComposerTextForTests("休眠草稿");
+					if (_sessionPanels.TryGetValue(first, out var panel))
+					{
+						panel.Show(RightPanelSection.Trajectory);
+						panel.Close();
+					}
+
+					_ = OpenSessionPathAsync(target.Path);
+					return true;
+				}, CancellationToken.None).ConfigureAwait(false);
+			if (!prepared)
+			{
+				Console.Error.WriteLine("PiWeft: hibernate smoke 没有首个会话");
+				Environment.ExitCode = 1;
+				Application.Shutdown();
+				return;
+			}
+
+			await WaitForSessionOpensAsync().ConfigureAwait(false);
+			var evicted = await DispatchAsync(
+				() =>
+				{
+					var count = HibernateIdleTabs(Environment.TickCount64, TimeSpan.Zero, TimeSpan.Zero);
+					Console.WriteLine(
+						$"PiWeft: hibernate dormant={_tabEntries.OfType<DormantTab>().Count()} " +
+						$"live={_tabEntries.OfType<SessionTab>().Count()} evicted={count}");
+					_tabControl.SelectedIndex = 0;
+					UpdateStatus();
+					return count;
+				}, CancellationToken.None).ConfigureAwait(false);
+			await WaitForSessionOpensAsync().ConfigureAwait(false);
+			await Task.Delay(250).ConfigureAwait(false);
+			await DispatchAsync(
+				() =>
+				{
+					var tab = CurrentTab();
+					var draftKept = string.Equals(tab?.ComposerText, "休眠草稿", StringComparison.Ordinal);
+					RightPanel? panel = null;
+					var panelExists = tab is not null && _sessionPanels.TryGetValue(tab, out panel);
+					var closedSectionKept = panel is { IsOpen: false, Section: RightPanelSection.Trajectory };
+					if (panelExists)
+					{
+						panel!.Show(panel.Section);
+					}
+
+					var panelKept = closedSectionKept && panel is { IsOpen: true, Section: RightPanelSection.Trajectory };
+					Console.WriteLine(
+						$"PiWeft: hibernate restored live={_tabEntries.OfType<SessionTab>().Count()} " +
+						$"dormant={_tabEntries.OfType<DormantTab>().Count()} evicted={evicted} " +
+						$"draft={draftKept} panel={panelKept}");
+					if (evicted != 1 || !draftKept || !panelKept)
+					{
+						Environment.ExitCode = 1;
+					}
+
+					Console.WriteLine("PiWeft: ui smoke ok");
+					Application.Shutdown();
+					return true;
+				}, CancellationToken.None).ConfigureAwait(false);
+		}
+		catch (Exception ex)
+		{
+			Console.Error.WriteLine($"PiWeft: hibernate smoke failed: {ex}");
+			Environment.ExitCode = 1;
+			Application.Shutdown();
+		}
+	}
+
 	/// 无人值守的主题演练：等界面稳定后换肤，验证选择颜色与草稿状态，再退出。
 	private async Task RunThemeSmokeAsync()
 	{
@@ -3375,7 +3620,7 @@ public sealed partial class MainWindow : Window
 	{
 		var entry = _tabControl.SelectedIndex >= 0 && _tabControl.SelectedIndex < _tabEntries.Count
 			? _tabEntries[_tabControl.SelectedIndex] : null;
-		var sidebarAllowed = entry is null or SessionTab;
+		var sidebarAllowed = entry is null or SessionTab or DormantTab;
 		_sidebarColumn.IsVisible(_sidebarPreferred && sidebarAllowed);
 		UpdateSidebarChrome();
 		EnsureRightPanelFits();
@@ -3871,18 +4116,26 @@ public sealed partial class MainWindow : Window
 		// 会话标签跳转。
 		for (var index = 0; index < _tabEntries.Count; index++)
 		{
-			if (_tabEntries[index] is SessionTab tab)
+			var title = _tabEntries[index] switch
 			{
-				var target = index;
-				commands.Add(new PaletteCommand(
-					tab.Title,
-					Strings.ShortcutSwitchTo(target + 1),
-					() =>
-					{
-						_tabControl.SelectedIndex = target;
-						UpdateStatus();
-					}));
+				SessionTab tab => tab.Title,
+				DormantTab dormant => dormant.Title,
+				_ => null,
+			};
+			if (title is null)
+			{
+				continue;
 			}
+
+			var target = index;
+			commands.Add(new PaletteCommand(
+				title,
+				Strings.ShortcutSwitchTo(target + 1),
+				() =>
+				{
+					_tabControl.SelectedIndex = target;
+					UpdateStatus();
+				}));
 		}
 
 		// 当前会话可以运行的斜杠命令。
@@ -3948,7 +4201,7 @@ public sealed partial class MainWindow : Window
 
 	private void UpdateProjectCaption()
 	{
-		var cwd = CurrentTab()?.Session.Cwd ?? _cwd;
+		var cwd = CurrentTab()?.Session.Cwd ?? CurrentDormantTab()?.Cwd ?? _cwd;
 		SetProjectCaption(ShortCwd(cwd), cwd);
 	}
 
@@ -3961,9 +4214,11 @@ public sealed partial class MainWindow : Window
 	/// 该项目节点里是否有当前会话。按路径比对，不按会话 id：外部工具生成的会话
 	/// 头部 id 可能与文件名里的 uuid 不一致，用 id 会漏判，把选中项折在看不见的地方。
 	/// 当前标签是嵌套的子会话时，把父会话行一起展开，选中的行才看得见。
-	private void ExpandCurrentSessionPath()
+	private void ExpandCurrentSessionPath() => ExpandSessionPath(CurrentTab()?.Session.Session.SessionFile ?? CurrentDormantTab()?.Path);
+
+	private void ExpandSessionPath(string? path)
 	{
-		if (CurrentTab()?.Session.Session.SessionFile is not { Length: > 0 } path)
+		if (path is not { Length: > 0 })
 		{
 			return;
 		}
@@ -4138,28 +4393,38 @@ public sealed partial class MainWindow : Window
 	{
 		_tabControl.ClearTabs();
 
-		foreach (var tab in _tabEntries.OfType<SessionTab>())
+		foreach (var entry in _tabEntries)
 		{
-			AddTab(header: null!, tab.View, tab);
+			var content = entry switch
+			{
+				SessionTab tab => tab.View,
+				DormantTab dormant => dormant.Placeholder,
+				_ => null,
+			};
+			if (content is not null)
+			{
+				AddTab(header: null!, content, entry);
+			}
 		}
 	}
 
 	private void CloseOtherTabs()
 	{
-		var keep = CurrentTab();
-		CloseTabs([.. _tabEntries.OfType<SessionTab>().Where(tab => !ReferenceEquals(tab, keep))]);
+		var index = _tabControl.SelectedIndex;
+		var keep = index >= 0 && index < _tabEntries.Count ? _tabEntries[index] : null;
+		CloseTabs([.. _tabEntries.Where(entry => !ReferenceEquals(entry, keep))]);
 	}
 
 	private void CloseAllTabs() =>
-		CloseTabs([.. _tabEntries.OfType<SessionTab>()]);
+		CloseTabs([.. _tabEntries]);
 
 	/// 批量关闭：有子代理在跑时只问一次，不逐个标签弹窗。
-	private void CloseTabs(IReadOnlyList<SessionTab> targets)
+	private void CloseTabs(IReadOnlyList<object> targets)
 	{
 		var running = 0;
-		foreach (var tab in targets)
+		foreach (var target in targets)
 		{
-			if (!tab.DetachedSession && tab.Session.Subagents is { } hub)
+			if (target is SessionTab tab && !tab.DetachedSession && tab.Session.Subagents is { } hub)
 			{
 				running += hub.ActiveRunCount();
 			}
@@ -4167,9 +4432,16 @@ public sealed partial class MainWindow : Window
 
 		if (running == 0)
 		{
-			foreach (var tab in targets)
+			foreach (var target in targets)
 			{
-				_ = CloseTabAsync(tab, confirmRunningSubagents: false);
+				if (target is SessionTab tab)
+				{
+					_ = CloseTabAsync(tab, confirmRunningSubagents: false);
+				}
+				else if (target is DormantTab dormant)
+				{
+					CloseDormantTab(dormant);
+				}
 			}
 
 			return;
@@ -4178,16 +4450,23 @@ public sealed partial class MainWindow : Window
 		_ = ConfirmCloseTabsAsync(targets, running);
 	}
 
-	private async Task ConfirmCloseTabsAsync(IReadOnlyList<SessionTab> targets, int running)
+	private async Task ConfirmCloseTabsAsync(IReadOnlyList<object> targets, int running)
 	{
 		if (!await MessageBox.ConfirmAsync(Strings.SubagentCloseConfirm(running)).ConfigureAwait(true))
 		{
 			return;
 		}
 
-		foreach (var tab in targets)
+		foreach (var target in targets)
 		{
-			await CloseTabAsync(tab, confirmRunningSubagents: false).ConfigureAwait(true);
+			if (target is SessionTab tab)
+			{
+				await CloseTabAsync(tab, confirmRunningSubagents: false).ConfigureAwait(true);
+			}
+			else
+			{
+				CloseEntry(target);
+			}
 		}
 	}
 

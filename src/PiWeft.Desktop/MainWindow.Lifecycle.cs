@@ -52,11 +52,24 @@ public sealed partial class MainWindow
 			_themeApplyCancellation?.Dispose();
 			_themeApplyCancellation = null;
 			// 每个会话面板里的伪终端都要显式收掉，否则窗口关闭后 shell 子进程可能继续挂着。
-			foreach (var panel in _sessionPanels.Values) panel.Dispose();
+			// 先摘离共享宿主再释放，避免窗口树随后再遍历这些面板一遍。
+			foreach (var panel in _sessionPanels.Values)
+			{
+				_panelHost.Remove(panel.View);
+				panel.Dispose();
+			}
+
+			_sessionPanels.Clear();
 			// 没有标签的子代理：父会话还活着时先收，让 hub 记下 stopped 条目。
 			_detachedSweep?.Stop();
 			_detachedSweep?.Dispose();
 			_detachedSweep = null;
+			DisposeHibernateSweep();
+			foreach (var dormant in _tabEntries.OfType<DormantTab>())
+			{
+				UiLifetime.Release(dormant.Placeholder);
+			}
+
 			_sidebarClock?.Stop();
 			_sidebarClock?.Dispose();
 			_sidebarClock = null;

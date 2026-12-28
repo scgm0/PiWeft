@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
+using System.Text;
 using PiWeft.Ai;
 using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Session;
@@ -191,6 +192,30 @@ public sealed class ContextFoldTests : IDisposable
 		Assert.Equal(1, ((AssistantMessage)again).Content[0] is TextContent { Text: var body }
 			? body.Split("<acp ", StringSplitOptions.None).Length - 1
 			: 0);
+	}
+
+	[Fact]
+	public void WithTagKeepsLargeDeferredTextDeferredAndReplacesOwnTag()
+	{
+		var body = string.Concat(Enumerable.Repeat("长正文 mixed 内容\n", 400));
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(body), body.Length) with { TextSignature = "sig" };
+		var assistant = new AssistantMessage
+		{
+			Api = "test", Provider = "test", Model = "m",
+			Content = [block],
+		};
+
+		var tagged = Assert.IsType<AssistantMessage>(FoldText.WithTag(assistant, "m00002", 1234, "text"));
+		var text1 = Assert.IsType<TextContent>(Assert.Single(tagged.Content));
+		Assert.True(text1.IsTextDeferred);
+		Assert.Equal("sig", text1.TextSignature);
+		var expected = FoldText.Tag("m00002", 1234, "text") + body;
+		Assert.Equal(expected, text1.Text);
+
+		var again = Assert.IsType<AssistantMessage>(FoldText.WithTag(tagged, "m00002", 1234, "text"));
+		var text2 = Assert.IsType<TextContent>(Assert.Single(again.Content));
+		Assert.Equal(expected, text2.Text);
+		Assert.Equal(1, text2.Text.Split("<acp ", StringSplitOptions.None).Length - 1);
 	}
 
 	[Fact]

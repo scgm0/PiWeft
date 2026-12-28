@@ -943,7 +943,8 @@ internal static class TrajectoryBuilder
 
 		private void AddUser(UserMessage user, string entryId, long at)
 		{
-			var text = TrajectoryText.ContentText(user.Content);
+			// 行摘要只展示前 96 字，最多为空白异常输入扫 64K；不要为一轮摘要解码整篇用户正文。
+			var text = TrajectoryText.ContentText(user.Content, 64 * 1024);
 			var images = TrajectoryText.ImageCount(user.Content);
 			if (!user.Display)
 			{
@@ -1970,7 +1971,7 @@ internal static class TrajectoryText
 		StringBuilder? builder = null;
 		foreach (var block in blocks)
 		{
-			if (block is not ThinkingContent thinking || thinking.Thinking.Length == 0)
+			if (block is not ThinkingContent thinking || thinking.ThinkingLength == 0)
 			{
 				continue;
 			}
@@ -1982,7 +1983,7 @@ internal static class TrajectoryText
 				break;
 			}
 
-			var summary = Summarize(thinking.Thinking, remaining);
+			var summary = SummarizeThinking(thinking, remaining);
 			if (builder is null)
 			{
 				if (summary.Length >= limit)
@@ -2061,6 +2062,49 @@ internal static class TrajectoryText
 		return builder.ToString();
 	}
 
+	private static string SummarizeThinking(ThinkingContent thinking, int limit)
+	{
+		const int WindowCharacters = 4096;
+		const int MaxScanCharacters = 64 * 1024;
+		var builder = new StringBuilder(limit + 1);
+		var whitespace = false;
+		var scanned = 0;
+		var max = Math.Min(thinking.ThinkingLength, MaxScanCharacters);
+		while (scanned < max)
+		{
+			var chunk = thinking.Slice(scanned, Math.Min(WindowCharacters, max - scanned));
+			if (chunk.Length == 0)
+			{
+				break;
+			}
+
+			foreach (var character in chunk)
+			{
+				if (char.IsWhiteSpace(character))
+				{
+					whitespace = builder.Length > 0;
+					continue;
+				}
+
+				if (whitespace && builder.Length > 0)
+				{
+					builder.Append(' ');
+				}
+
+				whitespace = false;
+				builder.Append(character);
+				if (builder.Length >= limit)
+				{
+					return FinishSummary(builder, limit);
+				}
+			}
+
+			scanned += chunk.Length;
+		}
+
+		return builder.ToString();
+	}
+
 	private static string FinishSummary(StringBuilder builder, int limit)
 	{
 		builder.Length = Math.Max(0, limit - 1);
@@ -2095,24 +2139,26 @@ internal static class TrajectoryText
 			return string.Empty;
 		}
 
-		// 单块思考是常态：不必为整段再复制一份。
+		// 单块思考是常态：不必为整段再复制一份，有界读取只取前缀。
 		if (blocks.Count == 1 && blocks[0] is ThinkingContent single)
 		{
-			return single.Thinking.Length <= maxCharacters ? single.Thinking : single.Thinking[..maxCharacters];
+			return single.ThinkingLength <= maxCharacters
+				? single.Thinking
+				: single.Prefix(maxCharacters);
 		}
 
 		StringBuilder? builder = null;
 		var remaining = maxCharacters;
 		foreach (var block in blocks)
 		{
-			if (block is not ThinkingContent thinking || thinking.Thinking.Length == 0 || remaining <= 0)
+			if (block is not ThinkingContent thinking || thinking.ThinkingLength == 0 || remaining <= 0)
 			{
 				continue;
 			}
 
-			var take = Math.Min(thinking.Thinking.Length, remaining);
+			var take = Math.Min(thinking.ThinkingLength, remaining);
 			builder ??= new StringBuilder(Math.Min(maxCharacters, 4096));
-			builder.Append(thinking.Thinking.AsSpan(0, take));
+			builder.Append(thinking.Prefix(take));
 			remaining -= take;
 		}
 
@@ -2717,15 +2763,14 @@ internal static class TrajectoryText
 		var written = 0;
 		for (var index = 0; index < blocks.Count && written < limit; index++)
 		{
-			if (blocks[index] is not ThinkingContent thinking || thinking.Thinking.Length == 0)
+			if (blocks[index] is not ThinkingContent thinking || thinking.ThinkingLength == 0)
 			{
 				continue;
 			}
 
 			var remaining = limit - written;
-			var take = Math.Min(thinking.Thinking.Length, remaining);
-			thinking.Thinking.AsSpan(0, take).CopyTo(destination[written..]);
-			written += take;
+			var take = Math.Min(thinking.ThinkingLength, remaining);
+			written += thinking.CopyPrefix(take, destination[written..]);
 		}
 
 		return written;

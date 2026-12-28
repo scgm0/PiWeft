@@ -120,13 +120,112 @@ public sealed class SessionDeferredTextTests : IDisposable
 		Assert.Contains("被替换的正文 0", File.ReadAllText(path));
 	}
 
+	[Fact]
+	public void LargeThinkingSurvivesOpenAndSerializesByteForByte()
+	{
+		var text = LargeText("思考原文", 300);
+		var manager = SessionManager.Create(_root, _sessions);
+		var entryId = manager.AppendMessage(new AssistantMessage
+		{
+			Api = "openai-responses",
+			Provider = "test",
+			Model = "m",
+			Content = [new ThinkingContent { Thinking = text, ThinkingSignature = "sig", Redacted = false }],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+		});
+
+		var path = manager.SessionFile!;
+		var expected = File.ReadAllLines(path);
+		var opened = SessionManager.Open(path);
+		var actual = new List<string>();
+		if (opened.Header is { } header)
+		{
+			actual.Add(SessionJson.Serialize(header));
+		}
+
+		foreach (var entry in opened.Entries)
+		{
+			actual.Add(SessionJson.Serialize(entry));
+		}
+
+		Assert.Equal(expected, actual);
+		var message = Assert.IsType<AssistantMessage>(
+			Assert.IsType<SessionMessageEntry>(opened.Entries.Single(entry => entry.Id == entryId)).Message);
+		var thinking = Assert.IsType<ThinkingContent>(Assert.Single(message.Content));
+		Assert.True(thinking.IsThinkingDeferred);
+		Assert.Equal(text, thinking.Thinking);
+		Assert.Equal("sig", thinking.ThinkingSignature);
+		Assert.False(thinking.Redacted);
+	}
+
+	[Fact]
+	public void EscapedLargeThinkingCountsUtf16UnitsAndRoundTrips()
+	{
+		var body = string.Join('\n', Enumerable.Repeat("行 with emoji 😀 and thought", 100));
+		var line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"thinking","thinking":"__THINKING__","thinkingSignature":"sig"}],"api":"test","provider":"test","model":"m","stopReason":"stop","timestamp":1}}"""
+			.Replace("\"__THINKING__\"", "\"" + System.Text.Json.JsonEncodedText.Encode(body) + "\"");
+		var parsed = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(line));
+		var entry = Assert.IsType<SessionMessageEntry>(parsed!.Value.Entry);
+		var message = Assert.IsType<AssistantMessage>(entry.Message);
+		var thinking = Assert.IsType<ThinkingContent>(Assert.Single(message.Content));
+
+		Assert.True(thinking.IsThinkingDeferred);
+		Assert.Equal(body.Length, thinking.ThinkingLength);
+		Assert.Equal(body, thinking.Thinking);
+		Assert.Equal("sig", thinking.ThinkingSignature);
+	}
+
+	[Fact]
+	public void DuplicateTextFieldUsesLastValueAndClearsDeferredBytes()
+	{
+		var large = LargeText("重复字段", 80);
+		var firstDeferred = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"__LARGE__","text":"short"}],"api":"test","provider":"test","model":"m","stopReason":"stop","timestamp":1}}"""
+			.Replace("\"__LARGE__\"", "\"" + System.Text.Json.JsonEncodedText.Encode(large) + "\"");
+		var parsedDeferredThenShort = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(firstDeferred));
+		var assistant1 = Assert.IsType<AssistantMessage>(
+			Assert.IsType<SessionMessageEntry>(parsedDeferredThenShort!.Value.Entry).Message);
+		var block1 = Assert.IsType<TextContent>(Assert.Single(assistant1.Content));
+		Assert.False(block1.IsTextDeferred);
+		Assert.Equal("short", block1.Text);
+
+		var secondLine = """{"type":"message","id":"e2","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"short","text":"__LARGE__"}],"api":"test","provider":"test","model":"m","stopReason":"stop","timestamp":1}}"""
+			.Replace("\"__LARGE__\"", "\"" + System.Text.Json.JsonEncodedText.Encode(large) + "\"");
+		var parsedShortThenDeferred = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(secondLine));
+		var assistant2 = Assert.IsType<AssistantMessage>(
+			Assert.IsType<SessionMessageEntry>(parsedShortThenDeferred!.Value.Entry).Message);
+		var block2 = Assert.IsType<TextContent>(Assert.Single(assistant2.Content));
+		Assert.True(block2.IsTextDeferred);
+		Assert.Equal(large, block2.Text);
+
+		var thinkingLine = """{"type":"message","id":"e3","parentId":null,"timestamp":"t","message":{"role":"assistant","content":[{"type":"thinking","thinking":"__LARGE__","thinking":"final"}],"api":"test","provider":"test","model":"m","stopReason":"stop","timestamp":1}}"""
+			.Replace("\"__LARGE__\"", "\"" + System.Text.Json.JsonEncodedText.Encode(large) + "\"");
+		var parsedThinking = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(thinkingLine));
+		var assistant3 = Assert.IsType<AssistantMessage>(
+			Assert.IsType<SessionMessageEntry>(parsedThinking!.Value.Entry).Message);
+		var thinking = Assert.IsType<ThinkingContent>(Assert.Single(assistant3.Content));
+		Assert.False(thinking.IsThinkingDeferred);
+		Assert.Equal("final", thinking.Thinking);
+	}
+
+	[Fact]
+	public void DuplicateImageDataUsesLastValue()
+	{
+		const string line = """{"type":"message","id":"e1","parentId":null,"timestamp":"t","message":{"role":"user","content":[{"type":"image","data":"AAAA","mimeType":"image/png","data":"not-base64!"}],"timestamp":1}}""";
+		var parsed = SessionJsonReader.Parse(Encoding.UTF8.GetBytes(line));
+		var entry = Assert.IsType<SessionMessageEntry>(parsed!.Value.Entry);
+		var message = Assert.IsType<UserMessage>(entry.Message);
+		var image = Assert.IsType<ImageContent>(Assert.Single(message.Content.Blocks!));
+		Assert.Equal("not-base64!", image.Data);
+	}
+
 	private static string LargeText(string label, int lines)
 	{
 		var builder = new StringBuilder();
 		for (var index = 0; index < lines; index++)
 		{
 			builder.Append(label).Append(' ').Append(index)
-				.Append(" 中文与 emoji 😀 混排，用来跨过 8 KiB 阈值并带上代理对。\n");
+				.Append(" 中文与 emoji 😀 混排，用来跨过延迟阈值并带上代理对。\n");
 		}
 
 		return builder.ToString();

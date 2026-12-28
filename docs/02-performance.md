@@ -93,7 +93,10 @@
 ## 已落地的热路径
 
 - 图像块按原始字节常驻：`ImageContent` 的 `Data` 每次访问重新生成 base64，会话读写与请求体都直接吃字节。读会话时规范 base64 走 `Utf8JsonReader.GetBytesFromBase64`，非规范写法（空白、缺填充）保留原字符串，写回逐字节不变；写会话用 `WriteBase64String`，Anthropic/Google/Bedrock 同一个调用，OpenAI 的 data URI 拼进池化 UTF-8 缓冲。请求体逐字段写入，不再为每张图造一份 UTF-16 base64。桌面 `ChatImage` 同样持字节，缩略图解码、预览复制与编辑回填都不经过 base64 中转；解码缓存以会话块为键，跨投影复用。12 张 1 MiB 原图 / 16.0 MiB 会话：稳态堆 32.0 → 12.0 MiB、打开分配 42.6 → 22.6 MiB、写回 12.3 → 3.6–7.6 ms；每轮请求的图像字段 32 MiB 分配 → 0。`dotnet run --project tools/PiWeft.SessionBench -c Release -- images` 复现。
-- 大段工具结果正文延迟物化：`TextContent` 超过 8 KiB 只留 UTF-8，`Text` 按需解码；桌面 `DeferredText` 在摘要与行高估算时只取前缀，展开才解全文。30.2 MiB / 600 条 50 KiB 工具结果的 v3 会话，打开后稳态堆 33.5 MiB（1.11× 文件，同形状此前 2.10×），打开中位 78 ms。`dotnet run --project tools/PiWeft.SessionBench -c Release -- memory` 复现。
+- 大段工具结果正文延迟物化：`TextContent` 超过 2 KiB 只留 UTF-8，`Text` 按需解码；桌面 `DeferredText` 在摘要、行高估算与多块搜索时只读前缀和相邻边界，展开才解全文。30.2 MiB / 600 条 50 KiB 工具结果的 v3 会话，打开后稳态堆 30.4 MiB（1.01× 文件，同形状此前 2.10×，8 KiB 阈值时为 33.5 MiB），打开中位 91 ms。`dotnet run --project tools/PiWeft.SessionBench -c Release -- memory` 复现。
+- 长会话正文与思考延迟物化：`ChatViewModel` 投影对短消息即时拼字符串；用户与助手正文、助手思考超过 2 KiB 改持 `DeferredText`，阅读、搜索、预览按需物化。`ThinkingContent` 超过 2 KiB 同样只留 UTF-8，解析、写回、上下文 token 估算与 ACP 标签检查直接走字节或长度，不物化整段。折叠标签、终态标记与 DSML 残片只在出现标记提示时扫描，物化时再剥离；思考块按原双换行口径拼接，含纯空白块或引用标签时退回旧路径。95–100 MiB 真实会话探针：SessionManager 68.4 MiB，CodingAgentSession 增量 1.0 MiB，ChatViewModel 投影增量 24.7 MiB（思考延迟前 37 MiB），总稳态托管堆 94.1 MiB；2–8 KiB 正文与思考从 UTF-16 改存 UTF-8 后，SessionManager 比 8 KiB 阈值时再少 10.9 MiB。全文搜索改走 UTF-8 字节匹配，单轮全行搜索分配从 37 MiB 降到约 0.2–0.5 MiB，`error`、`TODO`、`中文` 等词实测。
+- 非活动标签冷休眠：`MainWindow.Hibernation` 每 30 秒扫描一次，热标签超过 4 个时 2 分钟未活动、其余 15 分钟未活动的标签卸载为 `DormantTab`。休眠保留标题、草稿与光标、附件、模型与思考档位、滚动锚点、分支视图、右侧面板开合与分段，释放标签视图、`ChatViewModel`、`CodingAgentSession`、`SessionManager`、终端与右侧面板。正在运行、流式、压缩、队列或待确认、子代理活动、待处理编辑或分支、搜索打开、开过终端、面板有文件编辑或 Git 草稿、带无标签子代理或关联会话的标签不参与；选中的标签与刚停用的标签不参与。切回走原会话打开路径，重载后还原状态与阅读点；`--ui-smoke hibernate` 覆盖休眠、恢复与草稿、面板还原。
+- 右侧面板视图释放：切走分段或停用标签时释放不可见分段视图，切回按原分段重建；文件浏览器正在编辑文件、Git 有草稿或在途操作时保留视图，也不参与冷休眠。休眠与关标签后后台请求一次 LOH 压缩（30 秒限流，`Forced` 非阻塞整堆回收）并清文本渲染缓存；工作集超过 900 MiB 时清理文本渲染缓存，诊断面板的手动压堆同样请求一次 LOH 压缩。
 - `piweft-context-fold` 快照同理：每条 `custom` 条目带一份完整状态，会话里能积累上百份。`SessionJsonReader` 读到 `customType` 后不再解析 `data`，只留与图片同一种行偏移标记；`FoldStore.LoadWithMarker` 第一次要状态时读最后一行，旧快照始终不解析。`ReadCustomData` 关掉这条捷径，写回/分叉前仍能拿回全文。269 MB / 174 份快照 / 177 次 `edit` 的实时会话：`SessionBench -- memory` 稳态堆 138.3 → 34.3 MiB，每次打开分配 159.7 → 55.8 MiB；桌面 JIT 冷开后的托管堆 390 → 100 MB、RSS 697 → 407 MB。`--ui-smoke stream` 45 s 后 RSS 427 MB、gen2 碎片 4.6 MB。
 - 工具参数从延迟节点改成读入即去重。模型偶尔写出重复键（实测 deepseek 给出 `"timeout":10,"timeout":10`），延迟建字典的 `JsonObject` 在校验或取属性时会抛 `ArgumentException`，而 `JSON.parse` 只留最后一个。`JsonRepair.ParseObject`、`SessionJsonReader` 与 `PiJsonValue.ReadBlock` 统一按这个语义收敛；`JsonSchemaValidator` 再兜一层，把重复键变成模型看得到的校验错误。同一会话参数总量 2.9 MB，稳态堆多 3.4 MiB（上面 34.3 → 37.7）。
 - `Truncate.Head`/`Tail` 改成按 span 扫行：不再 `Split` 出整份行列表，`Tail` 也从 `List.Insert(0)` 改为反向切片。3.79 MiB / 12 万行的 shell 尾部截断从 23–32 ms、12.3 MiB 分配降到 1.3–2.5 ms、100 KiB（同一进程 20 次均值，Release）。
@@ -368,6 +371,8 @@
 
 - 计划/目标解析按行切片：`MarkdownScan.Lines` 用 `ref struct` 枚举 `ReadOnlySpan<char>`，长回复不再 `Split('\n')` 为每行分配字符串；编号行、`[DONE:n]` 与终态标记手工扫描，只有真正成为步骤的文本转成 string。
 - 工具守卫与 codemode 嵌套调用按 `FrozenDictionary` 查工具名，不再每次线性扫工具表；计划步骤统计一次循环，widget 行用固定数组，不再每次 Linq 委托与 List 扩容。
+- 延迟正文的搜索、标记预检与思考读取都留在 UTF-8 上：`ContentSearch` 的 ASCII 忽略大小写查询按不超过 32 KiB 的块解码并复用缓冲（更大的块切 8K 字符窗口加尾部重叠，不把整块租成 LOH 数组），无大小写查询与单字符直接走字节；`ChatViewModel` 的终态/DSML 预检、`AcpTags` 清理、`ContextTokens` 估算与 `DeferredText` 多块搜索不再为判定整段解码。`TextContent` 补 `Slice`/`At`，思考补 `CopyPrefix`，`DeferredText.Slice` 按逻辑剥离长度切片并只在标记确实存在时物化。109 MiB 真实会话的全行搜索在预热后 `error` 25/8 ms、`TODO` 9/6 ms、`中文` 43/14 ms（正文/思考），每词分配 0–0.5 MiB；`error` 在分块前实测 36 ms。查询含引号、反斜杠或控制符时改按 JSONL 字符串值解码搜索，避免 JSON 键与转义序列造成假命中。
+- 轨迹页的有界读取与跨模型转换：`TrajectoryText.ThinkingSummary`/`ThinkingText`/`CopyThinkingBlocks` 用长度、前缀与切片，给 96 字摘要不再解整段思考；用户消息摘要最多取 64K 前缀。`MessageTransform` 跨模型只清 `TextSignature`，保留延迟 UTF-8；`FoldText.WithTag` 对没有前导 ACP 标签的延迟大正文直接拼 UTF-8 前缀，不解码成新 UTF-16；`ContextTokens` 对仍在增长的流式思考只按长度估算，避免把前缀缓存后漏掉后续增量。
 ## 复现
 
 ```sh

@@ -107,14 +107,14 @@ public sealed partial class MainWindow
 		Add(Strings.KeepCurrentTab, () =>
 		{
 			// 批量关：有子代理在跑时只问一次，不逐标签弹窗。
-			CloseTabs([.. _tabEntries.OfType<SessionTab>().Where(other => !ReferenceEquals(entry, other))]);
+			CloseTabs([.. _tabEntries.Where(other => !ReferenceEquals(entry, other))]);
 		});
 		Add(Strings.CloseTabsToRight, () =>
 		{
 			var index = _tabEntries.IndexOf(entry);
 			if (index >= 0)
 			{
-				CloseTabs([.. _tabEntries.Skip(index + 1).OfType<SessionTab>()]);
+				CloseTabs([.. _tabEntries.Skip(index + 1)]);
 			}
 		}, () => _tabEntries.IndexOf(entry) is var index && index >= 0 && index < _tabEntries.Count - 1);
 		menu.AddSeparator();
@@ -126,6 +126,11 @@ public sealed partial class MainWindow
 			Add(Strings.HandoffBrief, () => _ = tab.CopyHandoffBriefAsync());
 			Add(Strings.OpenProjectDirectory, () => Shell.Open(tab.Session.Cwd));
 		}
+		else if (entry is DormantTab dormant)
+		{
+			menu.AddSeparator();
+			Add(Strings.OpenProjectDirectory, () => Shell.Open(dormant.Cwd));
+		}
 
 		return menu;
 	}
@@ -135,6 +140,10 @@ public sealed partial class MainWindow
 		if (entry is SessionTab tab)
 		{
 			CloseTab(tab);
+		}
+		else if (entry is DormantTab dormant)
+		{
+			CloseDormantTab(dormant);
 		}
 	}
 

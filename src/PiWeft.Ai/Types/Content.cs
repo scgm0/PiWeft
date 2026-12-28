@@ -20,8 +20,9 @@ public closed record ContentBlock
 /// 工具输出常在几十 KB 量级，常驻 UTF-16 是大会话托管堆占用的主要来源（约为文件的 2×）。
 public sealed record TextContent : ContentBlock
 {
-	/// 正文超过这个字符数就改存 UTF-8。8 KiB 以下的正文解码开销和字符串本身都不值得延迟。
-	public const int DeferredTextThreshold = 8192;
+	/// 正文超过这个字符数就改存 UTF-8。2 KiB 以下解码开销和字符串本身都不值得延迟；
+	/// 会话里 2–8 KiB 的正文块数量多，常驻 UTF-16 仍能省出可观的堆。
+	public const int DeferredTextThreshold = 2048;
 
 	private byte[]? _utf8;
 	private int _length;
@@ -106,7 +107,221 @@ public sealed record TextContent : ContentBlock
 		try
 		{
 			var copied = CopyPrefix(limit, rented.AsSpan(0, limit));
+			if (copied < limit)
+			{
+				// 截断落在代理对中间：必要时整段解码，保持与内联字符串切片相同的结果。
+				return Text[..limit];
+			}
+
 			return new string(rented, 0, copied);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// 取 <paramref name="start"/> 起 <paramref name="count"/> 个 UTF-16 字符；延迟正文从起点附近开始解码，不整块物化。
+	internal string Slice(int start, int count)
+	{
+		start = Math.Clamp(start, 0, TextLength);
+		count = Math.Clamp(count, 0, TextLength - start);
+		if (count == 0)
+		{
+			return string.Empty;
+		}
+
+		if (start == 0)
+		{
+			return Prefix(count);
+		}
+
+		if (_streaming is { } streaming)
+		{
+			return streaming.ToString(start, count);
+		}
+
+		if (_text is not null)
+		{
+			return _text.Substring(start, count);
+		}
+
+		if (_utf8 is not { } utf8)
+		{
+			return string.Empty;
+		}
+
+		var remaining = start;
+		var byteOffset = 0;
+		while (remaining > 0)
+		{
+			if (byteOffset >= utf8.Length)
+			{
+				return string.Empty;
+			}
+
+			var status = Rune.DecodeFromUtf8(utf8.AsSpan(byteOffset), out var rune, out var consumed);
+			if (status != OperationStatus.Done)
+			{
+				break;
+			}
+
+			var length = rune.Utf16SequenceLength;
+			if (remaining < length)
+			{
+				// 切片起点落在代理对中间：退回字符串路径保持与内联 Substring 一致。
+				return Text.Substring(start, count);
+			}
+
+			remaining -= length;
+			byteOffset += consumed;
+		}
+
+		if (remaining != 0)
+		{
+			return Text.Substring(start, count);
+		}
+
+		var take = count;
+		var rented = ArrayPool<char>.Shared.Rent(take);
+		try
+		{
+			var byteCount = (int)Math.Min(utf8.Length - byteOffset, ((long)take * 4) + 4);
+			_ = System.Text.Unicode.Utf8.ToUtf16(utf8.AsSpan(byteOffset, byteCount), rented.AsSpan(0, take), out _, out var written);
+			if (written < take)
+			{
+				// 切在代理对中间等边界：退回完整字符串路径，保持 UTF-16 切片语义。
+				var full = Text;
+				var from = Math.Min(start, full.Length);
+				return full.Substring(from, Math.Min(take, full.Length - from));
+			}
+
+			return new string(rented, 0, written);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// 第 <paramref name="index"/> 个 UTF-16 字符；延迟正文按字节扫描定位，不整块解码。
+	internal char At(int index)
+	{
+		if ((uint)index >= (uint)TextLength)
+		{
+			return '\0';
+		}
+
+		if (_streaming is { } streaming)
+		{
+			return streaming[index];
+		}
+
+		if (_text is not null)
+		{
+			return _text[index];
+		}
+
+		if (_utf8 is not { } utf8)
+		{
+			return '\0';
+		}
+
+		var remaining = index;
+		var span = utf8.AsSpan();
+		Span<char> pair = stackalloc char[2];
+		while (!span.IsEmpty)
+		{
+			var status = Rune.DecodeFromUtf8(span, out var rune, out var consumed);
+			if (status != OperationStatus.Done)
+			{
+				return '\uFFFD';
+			}
+
+			span = span[consumed..];
+			var length = rune.Utf16SequenceLength;
+			if (remaining < length)
+			{
+				_ = rune.EncodeToUtf16(pair);
+				return pair[remaining];
+			}
+
+			remaining -= length;
+		}
+
+		return '\0';
+	}
+
+	/// 末尾 <paramref name="maxCharacters"/> 个 UTF-16 字符；延迟正文只解码尾部字节。
+	internal string Suffix(int maxCharacters)
+	{
+		if (maxCharacters <= 0 || TextLength == 0)
+		{
+			return string.Empty;
+		}
+
+		if (_streaming is not null)
+		{
+			var streamed = Text;
+			return streamed.Length <= maxCharacters ? streamed : streamed[^maxCharacters..];
+		}
+
+		if (_text is not null)
+		{
+			return _text.Length <= maxCharacters ? _text : _text[^maxCharacters..];
+		}
+
+		if (_utf8 is null)
+		{
+			return string.Empty;
+		}
+
+		var take = Math.Min(maxCharacters, _length);
+		if (take >= _length)
+		{
+			return Text;
+		}
+
+		var rented = ArrayPool<char>.Shared.Rent(take);
+		try
+		{
+			var remaining = take;
+			var bytesEnd = _utf8.Length;
+			var filled = 0;
+			Span<char> pair = stackalloc char[2];
+			while (bytesEnd > 0 && filled < remaining)
+			{
+				var status = Rune.DecodeLastFromUtf8(_utf8.AsSpan(0, bytesEnd), out var rune, out var consumed);
+				if (status != OperationStatus.Done)
+				{
+					break;
+				}
+
+				var length = rune.Utf16SequenceLength;
+				if (filled + length > remaining)
+				{
+					break;
+				}
+
+				bytesEnd -= consumed;
+				_ = rune.EncodeToUtf16(pair);
+				for (var index = 0; index < length; index++)
+				{
+					rented[remaining - filled - length + index] = pair[index];
+				}
+
+				filled += length;
+			}
+
+			if (filled < take)
+			{
+				var full = Text;
+				return full[^take..];
+			}
+
+			return filled == 0
+				? string.Empty
+				: new string(rented, remaining - filled, filled);
 		}
 		finally
 		{
@@ -144,6 +359,13 @@ public sealed record TextContent : ContentBlock
 		// DestinationTooSmall 时已写满目标容量，不会写半个字符。
 		var byteCount = (int)Math.Min(utf8.Length, ((long)limit * 4) + 4);
 		_ = System.Text.Unicode.Utf8.ToUtf16(utf8.AsSpan(0, byteCount), destination[..limit], out _, out var charsWritten);
+		if (charsWritten < limit)
+		{
+			// 目标窗口切在代理对中间：内联字符串语义允许半个代理项，回退到字符串拷贝。
+			Text.AsSpan(0, limit).CopyTo(destination);
+			return limit;
+		}
+
 		return charsWritten;
 	}
 
@@ -168,13 +390,13 @@ public sealed record TextContent : ContentBlock
 
 		if (_utf8 is { } utf8)
 		{
-			return Utf8HasNonWhitespace(utf8);
+			return ContentSearch.HasNonWhitespace(utf8);
 		}
 
 		return !string.IsNullOrWhiteSpace(_text);
 	}
 
-	private static bool IsWhiteSpaceOnly(ReadOnlySpan<char> chars)
+	internal static bool IsWhiteSpaceOnly(ReadOnlySpan<char> chars)
 	{
 		foreach (var ch in chars)
 		{
@@ -187,38 +409,78 @@ public sealed record TextContent : ContentBlock
 		return true;
 	}
 
-	private static bool Utf8HasNonWhitespace(ReadOnlySpan<byte> utf8)
+	/// 搜索用子串判定：延迟正文直接在 UTF-8 上找，避免每按一个键把大段正文解码成字符串。
+	internal bool Contains(string value, StringComparison comparison)
 	{
-		var index = 0;
-		while (index < utf8.Length)
+		if (value.Length == 0)
 		{
-			var value = utf8[index];
-			if (value < 0x80)
-			{
-				if (!char.IsWhiteSpace((char)value))
-				{
-					return true;
-				}
-
-				index++;
-				continue;
-			}
-
-			var status = Rune.DecodeFromUtf8(utf8[index..], out var rune, out var consumed);
-			if (status != OperationStatus.Done)
-			{
-				return true;
-			}
-
-			if (!Rune.IsWhiteSpace(rune))
-			{
-				return true;
-			}
-
-			index += consumed;
+			return true;
 		}
 
-		return false;
+		if (value.Length > TextLength)
+		{
+			return false;
+		}
+
+		if (_streaming is not null)
+		{
+			return Text.Contains(value, comparison);
+		}
+
+		if (_text is not null)
+		{
+			return _text.Contains(value, comparison);
+		}
+
+		return _utf8 is not null && ContentSearch.Contains(_utf8, value, comparison);
+	}
+
+	/// 单字符搜索判定：延迟正文只扫字节。
+	internal bool Contains(char value, StringComparison comparison)
+	{
+		if (_streaming is not null)
+		{
+			return Text.Contains(value, comparison);
+		}
+
+		if (_text is not null)
+		{
+			return _text.Contains(value, comparison);
+		}
+
+		return _utf8 is not null && ContentSearch.Contains(_utf8, value, comparison);
+	}
+
+	/// 是否可能含有 ACP 引用标签；延迟正文只扫 UTF-8 字节，不物化整段文本。
+	internal bool HasAcpTagMarker()
+	{
+		if (_streaming is not null)
+		{
+			return AcpTags.HasMarker(Text);
+		}
+
+		if (_text is not null)
+		{
+			return AcpTags.HasMarker(_text);
+		}
+
+		return _utf8 is not null && AcpTags.HasMarker(_utf8);
+	}
+
+	/// 是否可能含有 DSML/XML 工具调用标记；延迟正文只做字节预检，不预先整段解码。
+	internal bool MightContainDsml()
+	{
+		if (_streaming is not null)
+		{
+			return DsmlMarkup.MightStrip(Text);
+		}
+
+		if (_text is not null)
+		{
+			return DsmlMarkup.MightStrip(_text);
+		}
+
+		return _utf8 is not null && DsmlMarkup.MightStrip(_utf8);
 	}
 
 	/// 延迟存储的 UTF-8 正文。写回会话时直接写这份字节，不再解码成 UTF-16。
@@ -262,27 +524,36 @@ public sealed record TextContent : ContentBlock
 
 public sealed record ThinkingContent : ContentBlock
 {
-	private string _thinking = string.Empty;
+	private string? _thinking = string.Empty;
+	private byte[]? _utf8;
+	private int _length;
 	// 流式来源：provider 每个 delta 只 append 进 StringBuilder，快照共享同一个实例。
 	private StringBuilder? _streaming;
 	private string? _streamingText;
 
 	public override string Type => "thinking";
 
-	/// 思考正文。流式块在第一次读取时物化并缓存；中间快照没人读它，所以流式期间不分配。
+	/// 思考正文。流式块在第一次读取时物化并缓存；延迟块每次读取都从 UTF-8 解码，不常驻字符串。
 	public string Thinking
 	{
-		get => _streaming is { } streaming ? _streamingText ??= streaming.ToString() : _thinking;
+		get => _streaming is { } streaming
+			? _streamingText ??= streaming.ToString()
+			: _thinking ?? (_utf8 is null ? string.Empty : Encoding.UTF8.GetString(_utf8));
 		init
 		{
 			_thinking = value ?? string.Empty;
+			_utf8 = null;
+			_length = _thinking.Length;
 			_streaming = null;
 			_streamingText = null;
 		}
 	}
 
-	/// 思考正文字符数。流式来源不需要物化。
-	public int ThinkingLength => _streaming?.Length ?? _thinking.Length;
+	/// 思考正文字符数。流式与延迟来源都不需要物化。
+	public int ThinkingLength => _streaming?.Length ?? _length;
+
+	/// 正文是否只存在 UTF-8 里（调试、测试与诊断用）。
+	public bool IsThinkingDeferred => _utf8 is not null;
 
 	/// 流式思考：delta 追加进 <paramref name="buffer"/>，本实例共享它。
 	internal static ThinkingContent FromStreaming(StringBuilder buffer, string? signature = null) =>
@@ -293,6 +564,378 @@ public sealed record ThinkingContent : ContentBlock
 
 	/// 落成普通块：物化正文并松开 StringBuilder。
 	internal ThinkingContent Materialize() => _streaming is null ? this : this with { Thinking = Thinking };
+
+	/// 直接用 UTF-8 正文建块。<paramref name="characterLength"/> 是解码后的 UTF-16 字符数。
+	public static ThinkingContent FromUtf8(ReadOnlySpan<byte> utf8, int characterLength) =>
+		System.Text.Unicode.Utf8.IsValid(utf8)
+			? FromOwnedUtf8(utf8.ToArray(), characterLength)
+			: new ThinkingContent { Thinking = Encoding.UTF8.GetString(utf8) };
+
+	internal static ThinkingContent FromOwnedUtf8(byte[] utf8, int characterLength) => new()
+	{
+		_thinking = null,
+		_utf8 = utf8,
+		_length = characterLength,
+	};
+
+	/// 延迟存储的 UTF-8 思考正文，写回会话时直接写这份字节。
+	internal bool TryGetUtf8(out ReadOnlySpan<byte> utf8)
+	{
+		utf8 = _utf8;
+		return _utf8 is not null;
+	}
+
+	/// 思考是否含非空白字符；延迟块只扫字节，不物化整段文本。
+	internal bool HasNonWhitespace()
+	{
+		if (_streaming is { } streaming)
+		{
+			foreach (var chunk in streaming.GetChunks())
+			{
+				if (!TextContent.IsWhiteSpaceOnly(chunk.Span))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		if (_thinking is not null)
+		{
+			return !string.IsNullOrWhiteSpace(_thinking);
+		}
+
+		return _utf8 is not null && ContentSearch.HasNonWhitespace(_utf8);
+	}
+
+	/// 是否可能含有 ACP 引用标签；延迟块只扫字节。
+	internal bool HasAcpTagMarker()
+	{
+		if (_streaming is { } streaming)
+		{
+			return AcpTags.HasMarker(streaming.ToString());
+		}
+
+		if (_thinking is not null)
+		{
+			return AcpTags.HasMarker(_thinking);
+		}
+
+		return _utf8 is not null && AcpTags.HasMarker(_utf8);
+	}
+
+	/// 搜索用子串判定：延迟正文直接在 UTF-8 上找。
+	internal bool Contains(string value, StringComparison comparison)
+	{
+		if (value.Length == 0)
+		{
+			return true;
+		}
+
+		if (value.Length > ThinkingLength)
+		{
+			return false;
+		}
+
+		if (_streaming is { } streaming)
+		{
+			return streaming.ToString().Contains(value, comparison);
+		}
+
+		if (_thinking is not null)
+		{
+			return _thinking.Contains(value, comparison);
+		}
+
+		return _utf8 is not null && ContentSearch.Contains(_utf8, value, comparison);
+	}
+
+	/// 单字符搜索判定：延迟正文只扫字节。
+	internal bool Contains(char value, StringComparison comparison)
+	{
+		if (_streaming is { } streaming)
+		{
+			return streaming.ToString().Contains(value, comparison);
+		}
+
+		if (_thinking is not null)
+		{
+			return _thinking.Contains(value, comparison);
+		}
+
+		return _utf8 is not null && ContentSearch.Contains(_utf8, value, comparison);
+	}
+
+	/// 前 <paramref name="maxCharacters"/> 个字符；延迟块只解码前缀字节。
+	internal string Prefix(int maxCharacters)
+	{
+		if (maxCharacters <= 0 || ThinkingLength == 0)
+		{
+			return string.Empty;
+		}
+
+		if (_streaming is { } streaming)
+		{
+			return streaming.Length <= maxCharacters ? streaming.ToString() : streaming.ToString(0, maxCharacters);
+		}
+
+		if (_thinking is not null)
+		{
+			return _thinking.Length <= maxCharacters ? _thinking : _thinking[..maxCharacters];
+		}
+
+		if (_utf8 is null)
+		{
+			return string.Empty;
+		}
+
+		if (maxCharacters >= _length)
+		{
+			return Thinking;
+		}
+
+		var limit = Math.Min(maxCharacters, _length);
+		var rented = ArrayPool<char>.Shared.Rent(limit);
+		try
+		{
+			var byteCount = (int)Math.Min(_utf8.Length, ((long)limit * 4) + 4);
+			_ = System.Text.Unicode.Utf8.ToUtf16(_utf8.AsSpan(0, byteCount), rented.AsSpan(0, limit), out _, out var written);
+			if (written < limit)
+			{
+				var full = Thinking;
+				return full[..Math.Min(limit, full.Length)];
+			}
+
+			return new string(rented, 0, written);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// <summary>把思考前 <paramref name="maxCharacters"/> 个字符复制到 <paramref name="destination"/>，返回写入字符数。</summary>
+	public int CopyPrefix(int maxCharacters, Span<char> destination)
+	{
+		var limit = Math.Min(Math.Min(Math.Max(0, maxCharacters), destination.Length), ThinkingLength);
+		if (limit <= 0)
+		{
+			return 0;
+		}
+
+		if (_streaming is { } streaming)
+		{
+			streaming.CopyTo(0, destination[..limit], limit);
+			return limit;
+		}
+
+		if (_thinking is not null)
+		{
+			_thinking.AsSpan(0, limit).CopyTo(destination);
+			return limit;
+		}
+
+		if (_utf8 is not { } utf8)
+		{
+			return 0;
+		}
+
+		if (limit >= ThinkingLength)
+		{
+			var all = Thinking;
+			all.AsSpan(0, Math.Min(all.Length, destination.Length)).CopyTo(destination);
+			return Math.Min(all.Length, destination.Length);
+		}
+
+		var byteCount = (int)Math.Min(utf8.Length, ((long)limit * 4) + 4);
+		_ = System.Text.Unicode.Utf8.ToUtf16(utf8.AsSpan(0, byteCount), destination[..limit], out _, out var written);
+		if (written < limit)
+		{
+			var full = Thinking;
+			var copy = Math.Min(limit, Math.Min(full.Length, destination.Length));
+			full.AsSpan(0, copy).CopyTo(destination);
+			return copy;
+		}
+
+		return written;
+	}
+
+	/// 末尾 <paramref name="maxCharacters"/> 个 UTF-16 字符；延迟块只解码尾部字节。
+	internal string Suffix(int maxCharacters)
+	{
+		if (maxCharacters <= 0 || ThinkingLength == 0)
+		{
+			return string.Empty;
+		}
+
+		if (_streaming is not null)
+		{
+			var streamed = Thinking;
+			return streamed.Length <= maxCharacters ? streamed : streamed[^maxCharacters..];
+		}
+
+		if (_thinking is not null)
+		{
+			return _thinking.Length <= maxCharacters ? _thinking : _thinking[^maxCharacters..];
+		}
+
+		if (_utf8 is null)
+		{
+			return string.Empty;
+		}
+
+		var take = Math.Min(maxCharacters, _length);
+		if (take >= _length)
+		{
+			return Thinking;
+		}
+
+		var rented = ArrayPool<char>.Shared.Rent(take);
+		try
+		{
+			var remaining = take;
+			var bytesEnd = _utf8.Length;
+			var filled = 0;
+			Span<char> pair = stackalloc char[2];
+			while (bytesEnd > 0 && filled < remaining)
+			{
+				var status = Rune.DecodeLastFromUtf8(_utf8.AsSpan(0, bytesEnd), out var rune, out var consumed);
+				if (status != OperationStatus.Done)
+				{
+					break;
+				}
+
+				var length = rune.Utf16SequenceLength;
+				if (filled + length > remaining)
+				{
+					break;
+				}
+
+				bytesEnd -= consumed;
+				_ = rune.EncodeToUtf16(pair);
+				for (var index = 0; index < length; index++)
+				{
+					rented[remaining - filled - length + index] = pair[index];
+				}
+
+				filled += length;
+			}
+
+			if (filled < take)
+			{
+				var full = Thinking;
+				return full[^take..];
+			}
+
+			return filled == 0
+				? string.Empty
+				: new string(rented, remaining - filled, filled);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// 取 <paramref name="start"/> 起 <paramref name="count"/> 个 UTF-16 字符；延迟块只解码到区间末端。
+	internal string Slice(int start, int count)
+	{
+		start = Math.Clamp(start, 0, ThinkingLength);
+		count = Math.Clamp(count, 0, ThinkingLength - start);
+		if (count == 0)
+		{
+			return string.Empty;
+		}
+
+		if (start == 0)
+		{
+			return Prefix(count);
+		}
+
+		if (_streaming is { } streaming)
+		{
+			return streaming.ToString(start, count);
+		}
+
+		if (_thinking is not null)
+		{
+			return _thinking.Substring(start, count);
+		}
+
+		if (_utf8 is null)
+		{
+			return string.Empty;
+		}
+
+		var limit = start + count;
+		var rented = ArrayPool<char>.Shared.Rent(limit);
+		try
+		{
+			var byteCount = (int)Math.Min(_utf8.Length, ((long)limit * 4) + 4);
+			_ = System.Text.Unicode.Utf8.ToUtf16(_utf8.AsSpan(0, byteCount), rented.AsSpan(0, limit), out _, out var written);
+			var from = Math.Min(start, written);
+			var available = Math.Min(count, written - from);
+			if (available != count)
+			{
+				return Thinking.Substring(start, count);
+			}
+
+			return new string(rented, from, available);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// 第 <paramref name="index"/> 个 UTF-16 字符；延迟块按 UTF-8 扫描定位，不物化整段。
+	internal char At(int index)
+	{
+		if ((uint)index >= (uint)ThinkingLength)
+		{
+			return '\0';
+		}
+
+		if (_streaming is { } streaming)
+		{
+			return streaming[index];
+		}
+
+		if (_thinking is not null)
+		{
+			return _thinking[index];
+		}
+
+		if (_utf8 is null)
+		{
+			return '\0';
+		}
+
+		var remaining = index;
+		var utf8 = _utf8.AsSpan();
+		Span<char> pair = stackalloc char[2];
+		while (!utf8.IsEmpty)
+		{
+			var status = Rune.DecodeFromUtf8(utf8, out var rune, out var consumed);
+			if (status != OperationStatus.Done)
+			{
+				return '\uFFFD';
+			}
+
+			utf8 = utf8[consumed..];
+			var length = rune.Utf16SequenceLength;
+			if (remaining < length)
+			{
+				_ = rune.EncodeToUtf16(pair);
+				return pair[remaining];
+			}
+
+			remaining -= length;
+		}
+
+		return '\0';
+	}
 
 	public string? ThinkingSignature { get; init; }
 
@@ -306,6 +949,365 @@ public sealed record ThinkingContent : ContentBlock
 		Redacted == other.Redacted;
 
 	public override int GetHashCode() => HashCode.Combine(Thinking, ThinkingSignature, Redacted);
+}
+
+/// 延迟 UTF-8 正文与思考共用的字节级搜索：多数检索词是 ASCII，直接在 UTF-8 上找，
+/// 不为了判断命中把整段正文解码成 UTF-16 字符串。
+internal static class ContentSearch
+{
+	internal static bool Contains(ReadOnlySpan<byte> utf8, ReadOnlySpan<char> value, StringComparison comparison)
+	{
+		if (comparison == StringComparison.Ordinal ||
+			(comparison == StringComparison.OrdinalIgnoreCase && IsUncased(value)))
+		{
+			return Utf8ContainsExact(utf8, value);
+		}
+
+		if (comparison == StringComparison.OrdinalIgnoreCase && IsAscii(value))
+		{
+			return AsciiIgnoreCaseContains(utf8, value);
+		}
+
+		return Encoding.UTF8.GetString(utf8).Contains(value, comparison);
+	}
+
+	private static bool Utf8ContainsExact(ReadOnlySpan<byte> utf8, ReadOnlySpan<char> value)
+	{
+		Span<byte> stack = stackalloc byte[256];
+		byte[]? rented = null;
+		var max = Encoding.UTF8.GetMaxByteCount(value.Length);
+		var buffer = max <= stack.Length ? stack : (rented = ArrayPool<byte>.Shared.Rent(max));
+		try
+		{
+			var written = Encoding.UTF8.GetBytes(value, buffer);
+			return utf8.IndexOf(buffer[..written]) >= 0;
+		}
+		finally
+		{
+			if (rented is not null)
+			{
+				ArrayPool<byte>.Shared.Return(rented);
+			}
+		}
+	}
+
+	internal static bool Contains(ReadOnlySpan<byte> utf8, char value, StringComparison comparison)
+	{
+		if (comparison == StringComparison.OrdinalIgnoreCase && value < 0x80)
+		{
+			var lower = FoldAscii((byte)value);
+			var upper = ToUpperAscii(lower);
+			return utf8.IndexOf(lower) >= 0 || (upper != lower && utf8.IndexOf(upper) >= 0);
+		}
+
+		if (comparison is not (StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase) ||
+			(comparison == StringComparison.OrdinalIgnoreCase && !IsUncasedChar(value)))
+		{
+			return Encoding.UTF8.GetString(utf8).Contains(value, comparison);
+		}
+
+		Span<char> chars = stackalloc char[1];
+		chars[0] = value;
+		Span<byte> bytes = stackalloc byte[4];
+		var length = Encoding.UTF8.GetBytes(chars, bytes);
+		return utf8.IndexOf(bytes[..length]) >= 0;
+	}
+
+	internal static bool HasNonWhitespace(ReadOnlySpan<byte> utf8)
+	{
+		var index = 0;
+		while (index < utf8.Length)
+		{
+			var value = utf8[index];
+			if (value < 0x80)
+			{
+				if (!char.IsWhiteSpace((char)value))
+				{
+					return true;
+				}
+
+				index++;
+				continue;
+			}
+
+			var status = Rune.DecodeFromUtf8(utf8[index..], out var rune, out var consumed);
+			if (status != OperationStatus.Done)
+			{
+				return true;
+			}
+
+			if (!Rune.IsWhiteSpace(rune))
+			{
+				return true;
+			}
+
+			index += consumed;
+		}
+
+		return false;
+	}
+
+	internal static bool HasAcpTagMarker(ReadOnlySpan<byte> utf8)
+	{
+		var position = 0;
+		while (position < utf8.Length)
+		{
+			var relative = utf8[position..].IndexOf((byte)'<');
+			if (relative < 0)
+			{
+				return false;
+			}
+
+			var index = position + relative;
+			var remaining = utf8[index..];
+			if (MatchesAscii(remaining, "<acp "u8) || MatchesAscii(remaining, "</acp"u8))
+			{
+				return true;
+			}
+
+			position = index + 1;
+		}
+
+		return false;
+	}
+
+	private static bool IsAscii(ReadOnlySpan<char> value)
+	{
+		foreach (var ch in value)
+		{
+			if (ch >= 0x80)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool IsUncased(ReadOnlySpan<char> value)
+	{
+		var remaining = value;
+		while (!remaining.IsEmpty)
+		{
+			var status = Rune.DecodeFromUtf16(remaining, out var rune, out var consumed);
+			if (status != OperationStatus.Done)
+			{
+				return false;
+			}
+
+			if (Rune.ToLowerInvariant(rune) != Rune.ToUpperInvariant(rune))
+			{
+				return false;
+			}
+
+			remaining = remaining[consumed..];
+		}
+
+		return true;
+	}
+
+	private static bool IsUncasedChar(char value)
+	{
+		if (char.IsSurrogate(value))
+		{
+			return false;
+		}
+
+		var rune = new Rune(value);
+		return Rune.ToLowerInvariant(rune) == Rune.ToUpperInvariant(rune);
+	}
+
+	private const int AsciiSearchChunkChars = 8192;
+
+	private const int AsciiSearchFullDecodeBytes = 32768;
+
+	private static bool AsciiIgnoreCaseContains(ReadOnlySpan<byte> utf8, ReadOnlySpan<char> value)
+	{
+		if (value.Length > utf8.Length)
+		{
+			return false;
+		}
+
+		if (utf8.Length <= AsciiSearchFullDecodeBytes)
+		{
+			return CharsContain(utf8, value, stackalloc char[Math.Min(AsciiSearchFullDecodeBytes, 1024)]);
+		}
+
+		return ChunkedCharsContain(utf8, value);
+	}
+
+	private static bool CharsContain(ReadOnlySpan<byte> utf8, ReadOnlySpan<char> value, Span<char> stack)
+	{
+		char[]? rented = null;
+		var chars = utf8.Length <= stack.Length
+			? stack[..utf8.Length]
+			: (rented = ArrayPool<char>.Shared.Rent(utf8.Length));
+		try
+		{
+			var status = System.Text.Unicode.Utf8.ToUtf16(utf8, chars, out _, out var written);
+			if (status != OperationStatus.Done)
+			{
+				return Encoding.UTF8.GetString(utf8).Contains(value, StringComparison.OrdinalIgnoreCase);
+			}
+
+			return chars[..written].Contains(value, StringComparison.OrdinalIgnoreCase);
+		}
+		finally
+		{
+			if (rented is not null)
+			{
+				ArrayPool<char>.Shared.Return(rented);
+			}
+		}
+	}
+
+	// 大块正文按固定字符窗口解码：整块租 char 缓冲会超过 LOH 门槛并被 ArrayPool 长期留在池里；
+	// 分块解码只租不超 8K+overlap 的缓冲，每块用向量化的 char Contains，边界靠尾部重叠衔接。
+	private static bool ChunkedCharsContain(ReadOnlySpan<byte> utf8, ReadOnlySpan<char> value)
+	{
+		if (value.Length > AsciiSearchChunkChars)
+		{
+			return Encoding.UTF8.GetString(utf8).Contains(value, StringComparison.OrdinalIgnoreCase);
+		}
+
+		var overlap = value.Length - 1;
+		var bufferLength = AsciiSearchChunkChars + overlap;
+		var rented = ArrayPool<char>.Shared.Rent(bufferLength);
+		try
+		{
+			var buffer = rented.AsSpan(0, bufferLength);
+			var carry = 0;
+			var position = 0;
+			while (position < utf8.Length)
+			{
+				var room = bufferLength - carry;
+				var bytesBudget = (long)room * 3;
+				var end = (int)Math.Min(utf8.Length, position + bytesBudget);
+				if (end < utf8.Length)
+				{
+					while (end > position && (utf8[end] & 0xC0) == 0x80)
+					{
+						end--;
+					}
+				}
+
+				var slice = utf8[position..end];
+				if (slice.IsEmpty)
+				{
+					return Encoding.UTF8.GetString(utf8).Contains(value, StringComparison.OrdinalIgnoreCase);
+				}
+
+				var status = System.Text.Unicode.Utf8.ToUtf16(slice, buffer[carry..], out var bytesRead, out var charsWritten);
+				if (status is not (OperationStatus.Done or OperationStatus.DestinationTooSmall))
+				{
+					return Encoding.UTF8.GetString(utf8).Contains(value, StringComparison.OrdinalIgnoreCase);
+				}
+
+				position += bytesRead;
+				var total = carry + charsWritten;
+				if (buffer[..total].Contains(value, StringComparison.OrdinalIgnoreCase))
+				{
+					return true;
+				}
+
+				carry = Math.Min(overlap, total);
+				if (carry > 0)
+				{
+					Array.Copy(rented, total - carry, rented, 0, carry);
+				}
+
+				if (bytesRead == 0)
+				{
+					return false;
+				}
+			}
+
+			return false;
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// <summary>在 UTF-8 字节上按 ASCII 大小写折叠匹配；<paramref name="folded"/> 须为全小写 ASCII。</summary>
+	internal static bool ContainsAsciiIgnoreCase(ReadOnlySpan<byte> utf8, ReadOnlySpan<byte> folded)
+	{
+		if (folded.Length == 0)
+		{
+			return true;
+		}
+
+		if (folded.Length > utf8.Length)
+		{
+			return false;
+		}
+
+		var first = folded[0];
+		var maxStart = utf8.Length - folded.Length;
+		var position = 0;
+		while (position <= maxStart)
+		{
+			var remaining = utf8[position..];
+			var offset = first is >= (byte)'a' and <= (byte)'z'
+				? remaining.IndexOfAny(first, ToUpperAscii(first))
+				: remaining.IndexOf(first);
+			if (offset < 0)
+			{
+				return false;
+			}
+
+			var start = position + offset;
+			if (start > maxStart)
+			{
+				return false;
+			}
+
+			var candidate = utf8.Slice(start, folded.Length);
+			var matched = true;
+			for (var index = 0; index < folded.Length; index++)
+			{
+				if (FoldAscii(candidate[index]) != folded[index])
+				{
+					matched = false;
+					break;
+				}
+			}
+
+			if (matched)
+			{
+				return true;
+			}
+
+			position = start + 1;
+		}
+
+		return false;
+	}
+
+	private static bool MatchesAscii(ReadOnlySpan<byte> source, ReadOnlySpan<byte> ascii)
+	{
+		if (source.Length < ascii.Length)
+		{
+			return false;
+		}
+
+		for (var index = 0; index < ascii.Length; index++)
+		{
+			if (FoldAscii(source[index]) != FoldAscii(ascii[index]))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static byte FoldAscii(byte value) =>
+		value is >= (byte)'A' and <= (byte)'Z' ? (byte)(value + ('a' - 'A')) : value;
+
+	private static byte ToUpperAscii(byte value) =>
+		value is >= (byte)'a' and <= (byte)'z' ? (byte)(value - ('a' - 'A')) : value;
 }
 
 /// 把流式块落成普通块：最终消息只留正文，不再同时持有 StringBuilder 与物化后的字符串。

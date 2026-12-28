@@ -37,9 +37,14 @@ public static partial class DsmlMarkup
 	private static readonly string[] TagNames =
 		["tool_calls", "tool_call", "function_calls", "function_call", "invoke", "parameter", "calls", "codemode"];
 
-	private static readonly SearchValues<string> TagHints = SearchValues.Create(
-		["DSML", "invoke", "parameter", "function_call", "tool_call", "calls", "codemode"],
-		StringComparison.OrdinalIgnoreCase);
+	private static readonly string[] TagHintStrings =
+		["DSML", "invoke", "parameter", "function_call", "tool_call", "calls", "codemode"];
+
+	private static readonly SearchValues<string> TagHints =
+		SearchValues.Create(TagHintStrings, StringComparison.OrdinalIgnoreCase);
+
+	private static readonly byte[][] TagHintUtf8 = Array.ConvertAll(
+		TagHintStrings, static hint => Encoding.ASCII.GetBytes(hint.ToLowerInvariant()));
 
 	private static readonly SearchValues<char> QuoteMarkers = SearchValues.Create("`~");
 
@@ -236,6 +241,28 @@ public static partial class DsmlMarkup
 	internal static bool IsTagNameWord(char value) => char.IsLetterOrDigit(value) || value == '_';
 
 	internal static bool HasTagHint(ReadOnlySpan<char> text) => text.ContainsAny(TagHints);
+
+	/// 文本可能含可剥离的 DSML/XML 工具调用标记：只做 `&lt;` 与标签提示的快速判断。
+	public static bool MightStrip(string text) => text.IndexOf('<') >= 0 && HasTagHint(text.AsSpan());
+
+	/// 延迟 UTF-8 正文的标记预检：不把整段正文解成 UTF-16，命中时再由调用方物化清理。
+	internal static bool MightStrip(ReadOnlySpan<byte> utf8)
+	{
+		if (utf8.IndexOf((byte)'<') < 0)
+		{
+			return false;
+		}
+
+		foreach (var hint in TagHintUtf8)
+		{
+			if (ContentSearch.ContainsAsciiIgnoreCase(utf8, hint))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	internal static string[] Names => TagNames;
 

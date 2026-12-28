@@ -42,6 +42,31 @@ public sealed class MessageTransformTests
 	}
 
 	[Fact]
+	public void CrossModelTextKeepsDeferredStorage()
+	{
+		var body = new string('延', TextContent.DeferredTextThreshold + 10);
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(body), body.Length) with { TextSignature = "sig" };
+		var messages = new List<Message>
+		{
+			new AssistantMessage
+			{
+				Provider = "old",
+				Api = "old-api",
+				Model = "old-model",
+				Content = [block],
+			},
+		};
+
+		var transformed = MessageTransform.Transform(messages, TextModel());
+
+		var assistant = Assert.IsType<AssistantMessage>(Assert.Single(transformed));
+		var text = Assert.IsType<TextContent>(Assert.Single(assistant.Content));
+		Assert.True(text.IsTextDeferred);
+		Assert.Null(text.TextSignature);
+		Assert.Equal(body, text.Text);
+	}
+
+	[Fact]
 	public void FailedAssistantMessagesAreNotReplayed()
 	{
 		var messages = new List<Message>

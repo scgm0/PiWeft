@@ -141,6 +141,26 @@ public static class ContextTokens
 			}
 		}
 
+		public void Add(ThinkingContent thinking)
+		{
+			// 与正文同理：流式思考一读就缓存当前前缀，之后追加的增量数不到；这拍按长度粗估。
+			if (thinking.IsStreaming)
+			{
+				Chars += thinking.ThinkingLength;
+				return;
+			}
+
+			if (thinking.IsThinkingDeferred && thinking.TryGetUtf8(out var utf8))
+			{
+				Chars += thinking.ThinkingLength;
+				Cjk += CountCjkUtf8(utf8);
+			}
+			else
+			{
+				Add(thinking.Thinking);
+			}
+		}
+
 		public void AddImage() => Chars += EstimatedImageChars;
 	}
 
@@ -256,7 +276,7 @@ public static class ContextTokens
 					meter.Add(text);
 					break;
 				case ThinkingContent thinking:
-					meter.Add(thinking.Thinking);
+					meter.Add(thinking);
 					break;
 				case ToolCall call:
 					meter.Add(call.Name);
@@ -290,7 +310,7 @@ public static class ContextTokens
 					meter.AddImage();
 					break;
 				case ThinkingContent thinking:
-					meter.Add(thinking.Thinking);
+					meter.Add(thinking);
 					break;
 			}
 		}

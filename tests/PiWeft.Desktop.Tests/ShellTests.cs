@@ -488,6 +488,51 @@ public class SessionContentSearchTests : IDisposable
 	}
 
 	[Fact]
+	public void ContentSearchDecodesQuotesBackslashesAndControlChars()
+	{
+		var plain = Path.Combine(_root, "plain-quotes.jsonl");
+		File.WriteAllText(plain, """{"type":"message","message":{"role":"user","content":"plain body"}}""");
+		var plainRows = new[] { new SessionListItem { Id = "plain", Path = plain } };
+		Assert.Empty(SessionCatalog.SearchContent(plainRows, "\""));
+
+		var quoted = Path.Combine(_root, "quoted.jsonl");
+		File.WriteAllText(quoted, """{"type":"message","message":{"role":"user","content":"say \"hello\" and C:\\tmp\nsecond line"}}""");
+		var quotedRows = new[] { new SessionListItem { Id = "quoted", Path = quoted } };
+		Assert.Single(SessionCatalog.SearchContent(quotedRows, "\"hello\""));
+		Assert.Single(SessionCatalog.SearchContent(quotedRows, "C:\\tmp"));
+		Assert.Single(SessionCatalog.SearchContent(quotedRows, "tmp\nsecond"));
+		// 真正的反斜杠加 n 不存在：JSON 里 \n 代表换行，不是字面量两字符。
+		Assert.Empty(SessionCatalog.SearchContent(quotedRows, "\\nsecond"));
+
+		var plainText = Path.Combine(_root, "plain-quote.txt");
+		File.WriteAllText(plainText, "before \"quoted\" after");
+		Assert.Single(SessionCatalog.SearchContent([new SessionListItem { Id = "t", Path = plainText }], "\"quoted\""));
+	}
+
+	[Fact]
+	public void ContentSearchDecodedTailKeepsLineAtWindowBoundary()
+	{
+		var first = """{"type":"message","message":{"role":"user","content":"first line with \"quote\""}}""";
+		var second = """{"type":"message","message":{"role":"user","content":"boundary \"match\""}}""";
+		var path = Path.Combine(_root, "decoded-tail.jsonl");
+		File.WriteAllText(path, first + "\n" + second);
+		var rows = new[] { new SessionListItem { Id = "tail", Path = path } };
+		var budget = System.Text.Encoding.UTF8.GetByteCount(second);
+
+		Assert.Single(SessionCatalog.SearchContent(rows, "\"match\"", maxBytesPerFile: budget));
+	}
+
+	[Fact]
+	public void ContentSearchEscapedSurrogateDecodesForEmojiQuery()
+	{
+		var line = """{"type":"message","message":{"role":"user","content":"emoji \uD83D\uDE00 body"}}""";
+		var path = Path.Combine(_root, "emoji.jsonl");
+		File.WriteAllText(path, line);
+		var rows = new[] { new SessionListItem { Id = "emoji", Path = path } };
+		Assert.Single(SessionCatalog.SearchContent(rows, "😀"));
+	}
+
+	[Fact]
 	public void ContentSearchBudgetCoversSessionsInListOrder()
 	{
 		// 预算按列表顺序摊：前面的会话先读满，轮到谁额度不够就只读它的尾部，再后面的整份跳过。

@@ -191,6 +191,15 @@ public static partial class GoalMode
 		return true;
 	}
 
+	/// 文本可能含终态标记：只做字面量快扫，按行裁决仍由 <see cref="StripTerminal"/> 负责。
+	public static bool MightStripTerminal(string text) =>
+		text.IndexOf("GOAL_COMPLETE", StringComparison.Ordinal) >= 0 ||
+		text.IndexOf("GOAL_BLOCKED", StringComparison.Ordinal) >= 0;
+
+	/// 延迟 UTF-8 正文的终态标记快扫：不解码成 UTF-16。
+	public static bool MightStripTerminal(ReadOnlySpan<byte> utf8) =>
+		utf8.IndexOf("GOAL_COMPLETE"u8) >= 0 || utf8.IndexOf("GOAL_BLOCKED"u8) >= 0;
+
 	/// 展示用：去掉回复里的终态标记行。标记仍参与状态判定，只是不该出现在正文里；
 	/// 模型常把标记写在正文中间，所以按行扫全部匹配行，代码块里的行保留。
 	public static string StripTerminal(string text)

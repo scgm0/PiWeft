@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime;
 using System.Text;
 using System.Text.Json;
 using Aprillz.MewUI;
@@ -206,6 +207,8 @@ internal sealed partial class Diagnostics
 	private static long _gpuMapBytes;
 	private static long _lastSmapsTicks;
 	private static long _lastMemoryTrimTicks;
+	// 会话卸载后的整堆/LOH 回收节流时间戳。
+	private static long _lastReclaimTicks;
 
 	// ── 帧档：定长环形缓冲 + Interlocked，热路径不分配、不加锁、不碰字符串 ──
 	private static readonly long[] FrameDurations = new long[FrameSlots];
@@ -607,12 +610,64 @@ internal sealed partial class Diagnostics
 	public static Scope Track(string name) => new(name);
 
 	/// 主动压一次堆：返回回收前后托管堆的字节数。会阻塞当前线程，所以只挂在面板按钮上。
+	/// 同时请求压缩一次大对象堆，回收掉已释放会话留下的大块空洞与碎片。
 	public static (long BeforeBytes, long AfterBytes, double PauseMs) Compact()
 	{
 		var started = Stopwatch.GetTimestamp();
 		var before = GC.GetTotalMemory(forceFullCollection: false);
+		try
+		{
+			GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+		}
+		catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException)
+		{
+			// 运行环境不支持显式 LOH 压缩模式时退回普通整堆回收。
+		}
+
 		var after = GC.GetTotalMemory(forceFullCollection: true);
 		return (before, after, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+	}
+
+	/// 会话卸载后的后台回收：释放出来的大段字符串/字节数组多在 LOH，
+	/// 普通后台 GC 不压缩 LOH，需要显式请求一次并错开 UI 线条。
+	/// 限流 30 秒，连续休眠多个标签只做一次。
+	public static void ScheduleReclaim()
+	{
+		var now = Stopwatch.GetTimestamp();
+		var previous = Interlocked.Read(ref _lastReclaimTicks);
+		if (previous != 0 && now - previous < Stopwatch.Frequency * 30)
+		{
+			return;
+		}
+
+		if (Interlocked.CompareExchange(ref _lastReclaimTicks, now, previous) != previous)
+		{
+			return;
+		}
+
+		_ = Task.Run(async () =>
+		{
+			try
+			{
+				// 让 UI 先完成这一轮页面收尾与渲染，再压掉刚释放的大对象。
+				await Task.Delay(1200).ConfigureAwait(false);
+				try
+				{
+					GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+				}
+				catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException)
+				{
+					// 不支持显式模式时只做普通回收。
+				}
+
+				// CompactOnce 只在下一次完整阻塞 GC 时落实；后台回收不保证执行 LOH 压缩。
+				GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+			}
+			catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException or ArgumentException)
+			{
+				AppLog.Warning(AppLog.For<Diagnostics>(), "Session reclaim skipped", exception);
+			}
+		});
 	}
 
 	public static Snapshot TakeSnapshot()
@@ -1075,11 +1130,11 @@ internal sealed partial class Diagnostics
 			end > start ? end - start : 0;
 	}
 
-	/// 工作集异常增大时释放可清理的渲染缓存。只处理 >2 GiB 的异常态，
-	/// 正常窗口不会触发；限流 30 秒，避免与长流/大图叠加时反复抖动。
+	/// 工作集偏高时释放可清理的渲染缓存。超过 900 MiB 才触发，
+	/// 只清文本渲染缓存、不做整堆 GC；限流 30 秒，避免与长流/大图叠加时反复抖动。
 	private static void TrimIfMemoryPressure()
 	{
-		if (Interlocked.Read(ref _workingSetBytes) < 2L * 1024 * 1024 * 1024) return;
+		if (Interlocked.Read(ref _workingSetBytes) < 900L * 1024 * 1024) return;
 		if (!Application.IsRunning || Application.Current?.Dispatcher is not { } dispatcher) return;
 
 		var now = Stopwatch.GetTimestamp();

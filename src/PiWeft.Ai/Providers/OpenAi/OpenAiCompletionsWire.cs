@@ -438,9 +438,10 @@ internal static class OpenAiCompletionsWire
 			.OfType<ThinkingContent>()
 			.Where(static block => block.Redacted != true)
 			.ToList();
-		var thinking = allThinking.Where(static block => !string.IsNullOrWhiteSpace(block.Thinking)).ToList();
 		var replay = CompletionsReasoningReplay.Resolve(allThinking);
 		var wroteReasoningField = false;
+		string JoinedThinking() =>
+			string.Join("\n", allThinking.Where(static block => block.HasNonWhitespace()).Select(static block => block.Thinking));
 		if (replay is { Kind: CompletionsReasoningKind.Details, Details: { } details })
 		{
 			writer.WritePropertyName("reasoning_details");
@@ -450,9 +451,7 @@ internal static class OpenAiCompletionsWire
 		{
 			if (replay.Field is { Length: > 0 } field)
 			{
-				writer.WriteString(
-					field,
-					TextSanitizer.SanitizeSurrogates(string.Join("\n", thinking.Select(static block => block.Thinking))));
+				writer.WriteString(field, TextSanitizer.SanitizeSurrogates(JoinedThinking()));
 				wroteReasoningField = true;
 			}
 
@@ -460,9 +459,7 @@ internal static class OpenAiCompletionsWire
 		}
 		else if (replay is { Kind: CompletionsReasoningKind.Field, Field: { Length: > 0 } plainField })
 		{
-			writer.WriteString(
-				plainField,
-				TextSanitizer.SanitizeSurrogates(string.Join("\n", thinking.Select(static block => block.Thinking))));
+			writer.WriteString(plainField, TextSanitizer.SanitizeSurrogates(JoinedThinking()));
 			wroteReasoningField = true;
 		}
 

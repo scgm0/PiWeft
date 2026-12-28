@@ -135,7 +135,7 @@ public static class FoldText
 
 				var blocks = assistant.Content.ToArray();
 				var text = (TextContent)blocks[index];
-				blocks[index] = text with { Text = prefix + AcpTags.StripLeading(text.Text, reference) };
+				blocks[index] = TaggedText(text, prefix, reference);
 				return assistant with { Content = blocks };
 			}
 
@@ -163,8 +163,51 @@ public static class FoldText
 		}
 
 		var text = (TextContent)blocks[index];
-		blocks[index] = text with { Text = prefix + AcpTags.StripLeading(text.Text, reference) };
+		blocks[index] = TaggedText(text, prefix, reference);
 		return MessageContent.FromBlocks(blocks);
+	}
+
+	/// 延迟大正文贴标签：前面的旧标签通常不存在，直接在 UTF-8 上拼前缀，不把整段解码成 UTF-16。
+	private static TextContent TaggedText(TextContent text, string prefix, string reference)
+	{
+		if (text.IsTextDeferred && text.TryGetUtf8(out var utf8) && !StartsWithOpenTag(utf8))
+		{
+			var prefixBytes = Encoding.UTF8.GetBytes(prefix);
+			var combined = GC.AllocateUninitializedArray<byte>(prefixBytes.Length + utf8.Length);
+			prefixBytes.CopyTo(combined, 0);
+			utf8.CopyTo(combined.AsSpan(prefixBytes.Length));
+			return TextContent.FromOwnedUtf8(combined, prefix.Length + text.TextLength) with
+			{
+				TextSignature = text.TextSignature,
+			};
+		}
+
+		return text with { Text = prefix + AcpTags.StripLeading(text.Text, reference) };
+	}
+
+	private static bool StartsWithOpenTag(ReadOnlySpan<byte> utf8)
+	{
+		ReadOnlySpan<byte> open = "<acp "u8;
+		if (utf8.Length < open.Length)
+		{
+			return false;
+		}
+
+		for (var index = 0; index < open.Length; index++)
+		{
+			var value = utf8[index];
+			if (value is >= (byte)'A' and <= (byte)'Z')
+			{
+				value = (byte)(value + ('a' - 'A'));
+			}
+
+			if (value != open[index])
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private static int FirstTextIndex(IReadOnlyList<ContentBlock> blocks)
@@ -421,8 +464,8 @@ public static class FoldText
 					length += text.TextLength;
 					count++;
 					break;
-				case ThinkingContent { Thinking.Length: > 0 } thinking:
-					length += thinking.Thinking.Length;
+				case ThinkingContent { ThinkingLength: > 0 } thinking:
+					length += thinking.ThinkingLength;
 					count++;
 					break;
 			}

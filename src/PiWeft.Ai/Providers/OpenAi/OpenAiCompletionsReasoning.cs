@@ -95,7 +95,7 @@ internal sealed record CompletionsReasoningReplay(
 				// 分块流式时最后一段携带最新的 opaque（与 Copilot 的 VS Code 客户端一致）。
 				opaque = replay;
 			}
-			else if (firstWithText is null && !string.IsNullOrWhiteSpace(thinking[i].Thinking))
+			else if (firstWithText is null && thinking[i].HasNonWhitespace())
 			{
 				firstWithText = replay;
 			}

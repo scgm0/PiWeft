@@ -79,7 +79,7 @@ public static class MessageTransform
 
 					if (!thinking.Redacted.GetValueOrDefault() &&
 						string.IsNullOrEmpty(thinking.ThinkingSignature) &&
-						string.IsNullOrWhiteSpace(thinking.Thinking))
+						!thinking.HasNonWhitespace())
 					{
 						continue;
 					}
@@ -88,7 +88,8 @@ public static class MessageTransform
 					break;
 
 				case TextContent text:
-					content.Add(sameModel ? text : new TextContent { Text = text.Text });
+					// 只清签名，保留延迟 UTF-8 存储；直接解码成新字符串会让每条历史大正文每轮都多一份 UTF-16。
+					content.Add(sameModel ? text : text with { TextSignature = null });
 					break;
 
 				case ToolCall call:
@@ -129,7 +130,7 @@ public static class MessageTransform
 			if (content[index] is ThinkingContent thinking &&
 				!thinking.Redacted.GetValueOrDefault() &&
 				string.IsNullOrEmpty(thinking.ThinkingSignature) &&
-				string.IsNullOrWhiteSpace(thinking.Thinking))
+				!thinking.HasNonWhitespace())
 			{
 				return true;
 			}
@@ -229,7 +230,7 @@ public static class MessageTransform
 				case ThinkingContent thinking:
 					if (!thinking.Redacted.GetValueOrDefault() &&
 						string.IsNullOrEmpty(thinking.ThinkingSignature) &&
-						string.IsNullOrWhiteSpace(thinking.Thinking))
+						!thinking.HasNonWhitespace())
 					{
 						break;
 					}

@@ -696,6 +696,7 @@ public sealed partial class MainWindow
 	{
 		// 状态不再拼进标题：页签用状态点 + 状态字，标题保持可搜索、可读。
 		SessionTab tab => tab.Title,
+		DormantTab dormant => dormant.Title,
 		_ => string.Empty,
 	};
 

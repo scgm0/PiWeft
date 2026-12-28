@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Agent;
 using PiWeft.Ai;
@@ -233,6 +234,15 @@ public sealed class GoalModeTests
 		var terminal = GoalMode.DetectTerminal("done\nGOAL_COMPLETE");
 		Assert.NotNull(terminal);
 		Assert.Equal(GoalState.Complete, terminal.Value.Phase);
+	}
+
+	[Fact]
+	public void MightStripTerminal_ByteOverload_MatchesStringPrecheck()
+	{
+		Assert.False(GoalMode.MightStripTerminal(Encoding.UTF8.GetBytes("plain text")));
+		Assert.True(GoalMode.MightStripTerminal(Encoding.UTF8.GetBytes("x\nGOAL_COMPLETE")));
+		Assert.True(GoalMode.MightStripTerminal(Encoding.UTF8.GetBytes("x\nGOAL_BLOCKED: reason")));
+		Assert.False(GoalMode.MightStripTerminal("plain text"u8));
 	}
 
 	[Fact]

@@ -141,6 +141,22 @@ public class CompactionTests : IDisposable
 	}
 
 	[Fact]
+	public void EstimateTokens_DoesNotFreezeStreamingThinking()
+	{
+		var buffer = new StringBuilder(new string('界', 100));
+		var block = ThinkingContent.FromStreaming(buffer);
+		var message = new UserMessage { Content = MessageContent.FromBlocks([block]) };
+
+		Assert.True(block.IsStreaming);
+		Assert.Equal(25, ContextTokens.EstimateTokens(message));
+
+		buffer.Append(new string('界', 100));
+		Assert.True(block.IsStreaming);
+		Assert.Equal(50, ContextTokens.EstimateTokens(message));
+		Assert.Equal(200, block.Thinking.Length);
+	}
+
+	[Fact]
 	public void EstimateTokens_CountsBashExecutionOutput()
 	{
 		var message = CodingMessages.BashExecution(

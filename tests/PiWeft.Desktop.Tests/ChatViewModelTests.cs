@@ -1337,4 +1337,104 @@ public class ChatViewModelTests : IDisposable
 
 		return null;
 	}
+	[Fact]
+	public void LongBodyProjectionDefersTheStringAndStripsMarkersOnRead()
+	{
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = FakeStreams.Model("deepseek-v4.1-flash-1214"),
+			StreamFn = _streams.Invoke,
+			ThinkingLevel = "off",
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+		});
+		var body = new string('a', 9000) + "\nGOAL_COMPLETE\n<acp tokens=\"1\" type=\"text\">m00001</acp>可见</｜｜DSML｜｜ calls>";
+		session.Session.AppendMessage(new UserMessage
+		{
+			Content = MessageContent.FromBlocks([new TextContent { Text = new string('u', 9000) + "<acp tokens=\"1\" type=\"text\">m00002</acp>问" }]),
+			Timestamp = 1,
+		});
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content = [new TextContent { Text = body }],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+		});
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+
+		var entries = viewModel.Entries();
+		var user = Assert.Single(entries, static entry => entry.Role == ChatRole.User);
+		var assistant = Assert.Single(entries, static entry => entry.Role == ChatRole.Assistant);
+		Assert.NotNull(user.Deferred);
+		Assert.NotNull(assistant.Deferred);
+		Assert.Equal(new string('u', 9000) + "问", user.Text);
+		Assert.Equal(new string('a', 9000) + "\n可见", assistant.Text);
+		Assert.DoesNotContain("GOAL_COMPLETE", assistant.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("DSML", assistant.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("<acp", assistant.Text, StringComparison.Ordinal);
+		// 再次投影走同一批内容块，延迟来源按引用复用，不因每次 Entries 重解码。
+		Assert.Same(assistant.Deferred, viewModel.Entries().Single(static entry => entry.Role == ChatRole.Assistant).Deferred);
+	}
+
+	[Fact]
+	public void LongThinkingProjectionDefersTheStringAndFallsBackWhenMarkersExist()
+	{
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = FakeStreams.Model("deepseek-v4.1-flash-1214"),
+			StreamFn = _streams.Invoke,
+			ThinkingLevel = "off",
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+		});
+		var thinking = new string('t', 9000);
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content = [new ThinkingContent { Thinking = thinking }],
+			StopReason = StopReason.Stop,
+			Timestamp = 3,
+		});
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content =
+			[
+				new ThinkingContent { Thinking = "  " },
+				new ThinkingContent { Thinking = "<acp tokens=\"1\" type=\"text\">m00003</acp>思考" },
+			],
+			StopReason = StopReason.Stop,
+			Timestamp = 4,
+		});
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+
+		var assistants = viewModel.Entries().Where(static entry => entry.Role == ChatRole.Assistant).ToArray();
+		Assert.Equal(2, assistants.Length);
+		var deferred = assistants[0];
+		Assert.NotNull(deferred.DeferredThinking);
+		Assert.Equal(9000, deferred.ThinkingLength);
+		Assert.Equal(thinking, deferred.Thinking);
+		Assert.Equal(thinking[..10], deferred.ThinkingSource.Slice(0, 10));
+		Assert.True(deferred.ContainsThinking("tttt", StringComparison.Ordinal));
+		Assert.Same(deferred.DeferredThinking, viewModel.Entries().Single(static entry => entry.Role == ChatRole.Assistant && entry.DeferredThinking is not null).DeferredThinking);
+
+		var fallback = assistants[1];
+		Assert.Null(fallback.DeferredThinking);
+		Assert.Equal("思考", fallback.Thinking);
+		Assert.True(fallback.ContainsThinking("思考", StringComparison.Ordinal));
+	}
+
 }

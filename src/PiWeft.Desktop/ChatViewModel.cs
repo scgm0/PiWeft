@@ -160,12 +160,13 @@ public sealed record ChatEntry
 		return Deferred?.Contains(value, comparison) ?? false;
 	}
 
-	/// <summary>搜索用的思考文本判定：流式思考不物化整篇。</summary>
+	/// <summary>搜索用的思考文本判定：流式/延迟思考不物化整篇。</summary>
 	internal bool ContainsThinking(string value, StringComparison comparison)
 	{
 		if (value.Length == 0) return true;
 		if (value.Length > ThinkingLength) return false;
 		if (_thinking is { } text) return text.Contains(value, comparison);
+		if (DeferredThinking is { } deferred) return deferred.Contains(value, comparison);
 		return StreamedThinking?.Contains(value, comparison) ?? false;
 	}
 
@@ -193,21 +194,26 @@ public sealed record ChatEntry
 
 	public string Thinking
 	{
-		get => _thinking ?? StreamedThinking?.Materialize() ?? string.Empty;
+		get => _thinking ?? StreamedThinking?.Materialize() ?? DeferredThinking?.Materialize() ?? string.Empty;
 		init
 		{
 			_thinking = string.IsNullOrEmpty(value) ? null : value;
 			StreamedThinking = null;
+			DeferredThinking = null;
 		}
 	}
 
+	/// 已落盘思考正文的来源。初始化顺序必须在 <see cref="Thinking"/> 之后：那个 init 会把它清空。
+	internal DeferredText? DeferredThinking { get; init; }
+
 	public StreamedText? StreamedThinking { get; init; }
 
-	public int ThinkingLength => _thinking is not null ? _thinking.Length : StreamedThinking?.Length ?? 0;
+	public int ThinkingLength => _thinking is not null ? _thinking.Length : StreamedThinking?.Length ?? DeferredThinking?.Length ?? 0;
 
 	internal StreamText ThinkingSource => _thinking is not null
 		? new StreamText(_thinking)
-		: StreamedThinking is { } live ? new StreamText(live) : StreamText.Empty;
+		: StreamedThinking is { } live ? new StreamText(live)
+		: DeferredThinking is { } deferred ? new StreamText(deferred) : StreamText.Empty;
 
 	public bool IsThinking { get; init; }
 
@@ -277,7 +283,9 @@ public sealed record ChatEntry
 	{
 		if (ReferenceEquals(this, other)) return true;
 		if (_thinking is not null || other._thinking is not null) return string.Equals(_thinking, other._thinking, StringComparison.Ordinal);
-		return StreamedThinking is { } mine ? mine.SameSnapshot(other.StreamedThinking) : other.StreamedThinking is null;
+		if (StreamedThinking is not null || other.StreamedThinking is not null)
+			return StreamedThinking is { } mine ? mine.SameSnapshot(other.StreamedThinking) : false;
+		return DeferredThinking is { } deferred ? deferred.SameAs(other.DeferredThinking) : other.DeferredThinking is null;
 	}
 }
 
@@ -1329,10 +1337,14 @@ public sealed class ChatViewModel : IDisposable
 				if (!user.Display) return;
 
 				// 子代理回报、关联会话消息：模型看到的是 user 消息，但用户没写它。
-				var injectedText = TextOf(user.Content);
-				if (InjectedContext.Label(user.CustomType, injectedText) is { } label)
+				// 只有注入行与旧会话的回报前缀需要全文；普通用户消息用延迟正文，不把大段 UTF-16 常驻进投影。
+				var blocks = user.Content.Blocks;
+				var deferred = blocks is { Count: > 0 } ? DeferredText.Of(blocks, stripTags: true) : null;
+				var probeLength = deferred is { Length: > 0 } ? Math.Min(40, deferred.Length) : 0;
+				var injectedProbe = deferred is not null ? deferred.Prefix(probeLength) : TextOf(user.Content);
+				if (InjectedContext.Label(user.CustomType, injectedProbe) is { } label)
 				{
-					var injected = injectedText;
+					var injected = deferred?.Materialize() ?? injectedProbe;
 					_entries.Add(new ChatEntry
 					{
 						// 计划/目标状态是独立系统行，不能借 Report 折进「收到子代理回报」过程组。
@@ -1347,27 +1359,44 @@ public sealed class ChatViewModel : IDisposable
 					return;
 				}
 
-				_entries.Add(new ChatEntry
+				var deferredBody = deferred is { Length: > TextContent.DeferredTextThreshold } ? deferred : null;
+				var userRow = new ChatEntry
 				{
 					Role = ChatRole.User,
-					Text = FoldText.StripTags(TextOf(user.Content)),
+					Text = deferredBody is null ? FoldText.StripTags(deferred?.Materialize() ?? TextOf(user.Content)) : string.Empty,
 					Images = ImagesOf(user.Content),
 					Timestamp = user.Timestamp,
 					EntryId = entryIds.GetValueOrDefault(message),
-				});
+				};
+				_entries.Add(deferredBody is null ? userRow : userRow with { Deferred = deferredBody });
 				return;
 
 			case AssistantMessage assistant:
 			{
-				// 终态标记只用于驱动目标状态，不当作正文展示。
-				var text = FoldText.StripTags(GoalMode.StripTerminal(TextOfBlocks(assistant.Content)));
-				if (DsmlMarkup.IsTarget(assistant.Model, assistant.Provider))
+				// 终态标记与 DSML 残片只影响展示。大段正文延迟物化：普通回复不再把整篇 UTF-16 常驻进投影，
+				// 只有真的含这些标记时才在物化阶段剥离；短消息仍走原来的即时字符串，热路径照旧。
+				var bodyDeferred = DeferredText.Of(
+					assistant.Content,
+					stripTags: true,
+					stripTerminal: BlocksNeedTerminalStrip(assistant.Content),
+					stripDsml: DsmlMarkup.IsTarget(assistant.Model, assistant.Provider) && BlocksNeedDsmlStrip(assistant.Content));
+				var text = string.Empty;
+				if (bodyDeferred is not { Length: > TextContent.DeferredTextThreshold })
 				{
-					// 旧会话里落过 DSML 残片；重新打开或继续时不再把残片铺在界面上。
-					text = DsmlMarkup.Strip(text);
+					bodyDeferred = null;
+					// 终态标记只用于驱动目标状态，不当作正文展示。
+					text = FoldText.StripTags(GoalMode.StripTerminal(TextOfBlocks(assistant.Content)));
+					if (DsmlMarkup.IsTarget(assistant.Model, assistant.Provider))
+					{
+						// 旧会话里落过 DSML 残片；重新打开或继续时不再把残片铺在界面上。
+						text = DsmlMarkup.Strip(text);
+					}
 				}
 
-				var thinking = ThinkingOf(assistant.Content);
+				var deferredThinking = CanDeferThinking(assistant.Content)
+					? DeferredText.OfThinking(assistant.Content)
+					: null;
+				var thinking = deferredThinking is null ? ThinkingOf(assistant.Content) : string.Empty;
 				var calls = CallsOf(assistant.Content);
 				var images = ImagesOfBlocks(assistant.Content);
 
@@ -1394,8 +1423,10 @@ public sealed class ChatViewModel : IDisposable
 				var diagnosticNotice = _session?.Settings.Notices.ReasoningDrops == true
 					? AssistantDiagnostics.DroppedReasoningOf(assistant.Diagnostics)?.Notice
 					: null;
+				var bodyLength = bodyDeferred?.Length ?? text.Length;
+				var thinkingLength = deferredThinking?.Length ?? thinking.Length;
 				// 只有工具调用的助手轮没有正文行；带诊断时仍要建一行，否则提示无处可挂。
-				if (text.Length > 0 || thinking.Length > 0 || images.Count > 0 || diagnosticNotice is not null)
+				if (bodyLength > 0 || thinkingLength > 0 || images.Count > 0 || diagnosticNotice is not null)
 				{
 					ChatFileChange[] changedFiles = turnChanges.Count > 0 ? turnChanges.Snapshot() : [];
 					if (changedFiles.Length > 0 && _turnChangeOwner >= 0 && _turnChangeOwner < _entries.Count &&
@@ -1405,11 +1436,11 @@ public sealed class ChatViewModel : IDisposable
 					}
 
 					var hasThinkingTiming = _thinkingTimings.TryGetValue(assistant.Timestamp, out var thinkingTiming);
-					_entries.Add(new ChatEntry
+					var assistantRow = new ChatEntry
 					{
 						Role = ChatRole.Assistant,
-						Text = text,
-						Thinking = thinking,
+						Text = bodyDeferred is null ? text : string.Empty,
+						Thinking = deferredThinking is null ? thinking : string.Empty,
 						ThinkingStartedAt = hasThinkingTiming ? thinkingTiming.StartedAt : null,
 						ThinkingEndedAt = hasThinkingTiming ? thinkingTiming.EndedAt : null,
 						DurationMs = assistant.DurationMs,
@@ -1421,7 +1452,19 @@ public sealed class ChatViewModel : IDisposable
 							: null,
 						ChangedFiles = changedFiles,
 						DiagnosticNotice = diagnosticNotice,
-					});
+					};
+					var assistantEntry = assistantRow;
+					if (bodyDeferred is not null)
+					{
+						assistantEntry = assistantEntry with { Deferred = bodyDeferred };
+					}
+
+					if (deferredThinking is not null)
+					{
+						assistantEntry = assistantEntry with { DeferredThinking = deferredThinking };
+					}
+
+					_entries.Add(assistantEntry);
 					if (changedFiles.Length > 0)
 					{
 						_turnChangeOwner = _entries.Count - 1;
@@ -1563,6 +1606,41 @@ public sealed class ChatViewModel : IDisposable
 		return true;
 	}
 
+	/// 正文块里是否有目标模式的终态标记行：延迟块只扫 UTF-8 字节，普通大回复不为剥离付全文解码。
+	private static bool BlocksNeedTerminalStrip(IReadOnlyList<ContentBlock> blocks)
+	{
+		foreach (var block in blocks)
+		{
+			if (block is not TextContent { TextLength: > 0 } text)
+			{
+				continue;
+			}
+
+			if (text.TryGetUtf8(out var utf8)
+				? GoalMode.MightStripTerminal(utf8)
+				: GoalMode.MightStripTerminal(text.Text))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// 正文块里是否有 DSML/XML 工具调用标记：延迟块只做字节预检，命中才在物化时清理残片。
+	private static bool BlocksNeedDsmlStrip(IReadOnlyList<ContentBlock> blocks)
+	{
+		foreach (var block in blocks)
+		{
+			if (block is TextContent { TextLength: > 0 } text && text.MightContainDsml())
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	private static string TextOfBlocks(IReadOnlyList<ContentBlock> blocks)
 	{
 		if (blocks.Count == 0)
@@ -1585,6 +1663,25 @@ public sealed class ChatViewModel : IDisposable
 		}
 
 		return builder.ToString();
+	}
+
+	private static bool CanDeferThinking(IReadOnlyList<ContentBlock> blocks)
+	{
+		foreach (var block in blocks)
+		{
+			if (block is not ThinkingContent { Redacted: not true } thinking || thinking.ThinkingLength == 0)
+			{
+				continue;
+			}
+
+			// 旧口径逐块剥离引用标签并跳过纯空白块；出现这些少见的边界就退回物化路径。
+			if (!thinking.HasNonWhitespace() || thinking.HasAcpTagMarker())
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private static string ThinkingOf(IReadOnlyList<ContentBlock> blocks)

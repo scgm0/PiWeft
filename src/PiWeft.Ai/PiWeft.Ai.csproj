@@ -9,6 +9,7 @@
   <ItemGroup>
 	<InternalsVisibleTo Include="PiWeft.Ai.Tests" />
 	<InternalsVisibleTo Include="PiWeft.CodingAgent" />
+	<InternalsVisibleTo Include="PiWeft" />
 	<InternalsVisibleTo Include="PiWeft.CodingAgent.Tests" />
 	<InternalsVisibleTo Include="pi" />
 	<InternalsVisibleTo Include="PiWeft.Cli.Tests" />

@@ -12,10 +12,10 @@ public enum RightPanelSection
 }
 
 /// 会话的右侧功能面板（对齐 PiDeck 的右侧 Dock）：顶部一条页签条，
-/// 下面按分段挂文件浏览器、Git 或检查点；切换分段不重建其它视图，收起只是隐藏。
+/// 下面按分段挂文件浏览器、Git 或检查点；收起只是隐藏。
 /// 每个会话各有一个面板，内容跟着会话的工作目录走，默认收起。
-/// 视图按需创建，之后一直保留。面板放在主窗口最右侧的定宽栏里，
-/// 由默认分隔条拖拽调宽，宽度是窗口级偏好（<see cref="DesktopPreference.RightPanelWidth"/>）。
+/// 视图按需创建，切走分段或停用会话时释放并重建；有未保存草稿时保留。
+/// 面板放在主窗口最右侧的定宽栏里，由默认分隔条拖拽调宽，宽度是窗口级偏好（<see cref="DesktopPreference.RightPanelWidth"/>）。
 public sealed class RightPanel : IDisposable
 {
 	private readonly Func<string> _cwd;
@@ -149,6 +149,15 @@ public sealed class RightPanel : IDisposable
 
 	public bool IsOpen => _open;
 
+	/// 面板里没有用户未保存的输入或在途操作时，可以随标签页一起卸载。
+	internal bool CanSuspend =>
+		_files?.IsEditing != true &&
+		_git?.HasPendingWork != true &&
+		_checkpoints?.HasPendingWork != true;
+
+	/// 当前分段是否持有已创建的视图（供释放/恢复路径核对）。
+	internal bool HasCurrentView => _views.ContainsKey(_section);
+
 	public void Show(RightPanelSection section)
 	{
 		if (_disposed)
@@ -176,18 +185,104 @@ public sealed class RightPanel : IDisposable
 		{
 			_trajectoryTimer.Start();
 		}
+
+		// 切到晚些才看的页签时把其它分段视图释放：轨迹模型和 Git 列表都不小，下次打开再重建。
+		ReleaseInactiveViews();
 	}
 
 	public void Close()
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		_open = false;
 		_trajectoryTimer.Stop();
 		_view.IsVisible(false);
 		_git?.HideOverlays();
+		// 收起后视图不可见，和停用标签一样释放；有草稿或在途操作时 CanSuspend 会拦住。
+		ReleaseInactiveViews(includeCurrent: true);
 	}
 
 	/// 面板被切走或整体收进时收掉挂在窗口上的浮层（Git 的文件差异）。
 	internal void HideOverlays() => _git?.HideOverlays();
+
+	/// 切回先前因停用而释放了视图的会话时，按原分段和开合状态重建视图。
+	internal void RestoreOpenView()
+	{
+		if (_disposed || !_open || _views.ContainsKey(_section))
+		{
+			return;
+		}
+
+		Show(_section);
+	}
+
+	/// 释放不可见的分段视图；有未提交草稿或在途 git 操作时不动。
+	/// <param name="includeCurrent">停用整个标签页时当前分段也不可见，一并释放。</param>
+	internal void ReleaseInactiveViews(bool includeCurrent = false)
+	{
+		if (_disposed || !CanSuspend || _views.Count == 0)
+		{
+			return;
+		}
+
+		List<RightPanelSection>? doomed = null;
+		foreach (var section in _views.Keys)
+		{
+			// 面板开着且当前就在这一段：保留可见视图，收起面板或切走时才释放。
+			if (!includeCurrent && _open && section == _section)
+			{
+				continue;
+			}
+
+			(doomed ??= []).Add(section);
+		}
+
+		if (doomed is null)
+		{
+			return;
+		}
+
+		foreach (var section in doomed)
+		{
+			if (_views.Remove(section, out var view))
+			{
+				ReleaseView(section, view);
+			}
+		}
+	}
+
+	// TrajectoryView.Dispose 自己释放 View；其余视图由面板统一释放。一个视图只有一个释放者。
+	private void ReleaseView(RightPanelSection section, UIElement view)
+	{
+		_host.Remove(view);
+		view.IsVisible(false);
+		switch (section)
+		{
+			case RightPanelSection.Files:
+				_files?.Dispose();
+				_files = null;
+				break;
+			case RightPanelSection.Git:
+				_git?.HideOverlays();
+				_git?.Dispose();
+				_git = null;
+				break;
+			case RightPanelSection.Trajectory:
+				_trajectoryTimer.Stop();
+				_trajectory?.Dispose();
+				_trajectory = null;
+				return;
+			case RightPanelSection.Checkpoints:
+				_checkpoints?.Dispose();
+				_checkpoints = null;
+				break;
+		}
+
+		UiLifetime.Release(view);
+	}
 
 	public void SelectFirstGitChangeForSmoke() => _git?.SelectFirstChangeForSmoke();
 
@@ -379,11 +474,21 @@ public sealed class RightPanel : IDisposable
 
 		_disposed = true;
 		_trajectoryTimer.Stop();
-		_trajectory?.Dispose();
+		foreach (var (section, view) in _views.ToArray())
+		{
+			ReleaseView(section, view);
+		}
+
+		_views.Clear();
 		// diff 浮层挂在窗口的 OverlayLayer 上，不属于面板可视树：不在这里收掉，
 		// 关掉会话后整窗遮罩与卡片会继续盖在新会话上。
 		_git?.HideOverlays();
 		_git?.Dispose();
+		_git = null;
+		_trajectory = null;
+		_files = null;
+		_checkpoints = null;
+		UiLifetime.Release(_view);
 	}
 
 	private sealed record TabView(

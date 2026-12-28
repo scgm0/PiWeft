@@ -23,6 +23,7 @@ public sealed class FileBrowserView
 	private string? _openFile;
 	private long _openTicks;
 	private int _refreshVersion;
+	private bool _disposed;
 
 	public FileBrowserView(Func<string> cwd)
 	{
@@ -86,6 +87,16 @@ public sealed class FileBrowserView
 
 	public UIElement View { get; }
 
+	/// 正在编辑文件：未保存的编辑器内容只在本进程里，休眠前要排除。
+	internal bool IsEditing => _openFile is not null;
+
+	/// 面板释放视图后让在途刷新结果失效，避免回调写已释放控件。
+	internal void Dispose()
+	{
+		_disposed = true;
+		_refreshVersion++;
+	}
+
 	public void ApplyTheme() => AppStyles.ApplyTextColors(View);
 
 	/// 会话切换当前目录后回到根目录并关闭编辑器：相对路径不能跟着换目录继续写。
@@ -102,6 +113,11 @@ public sealed class FileBrowserView
 
 	public void Refresh()
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		var cwd = _cwd();
 		var relativeDir = _relativeDir;
 		var version = ++_refreshVersion;
@@ -132,7 +148,7 @@ public sealed class FileBrowserView
 		var rows = await Task.Run(() => LoadRows(cwd, relativeDir)).ConfigureAwait(false);
 		void Complete()
 		{
-			if (version != _refreshVersion || _openFile is not null || _relativeDir != relativeDir)
+			if (_disposed || version != _refreshVersion || _openFile is not null || _relativeDir != relativeDir)
 			{
 				return;
 			}
@@ -167,6 +183,11 @@ public sealed class FileBrowserView
 
 	private void ApplyRows(List<FileRow> rows)
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		// 行文本由 RowView/BindRow 绑定，GetText 只参与 MeasureItems 的自然宽度测量；
 		// 垂直列表既然自己截断行内容，就别为了求宽度再逐项测文本（同 GitView 改动列表）。
 		_list.ItemsSource = ItemsView.Create(rows, static _ => string.Empty);

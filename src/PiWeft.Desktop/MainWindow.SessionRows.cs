@@ -490,6 +490,12 @@ public sealed partial class MainWindow
 				_subagentStatus.RemoveSession(id);
 			}
 
+			foreach (var dormant in _tabEntries.OfType<DormantTab>()
+				.Where(tab => removedPaths.Contains(tab.Path)).ToArray())
+			{
+				CloseDormantTab(dormant);
+			}
+
 			// 关联子会话没有标签时也要清掉它们名下的子代理索引。
 			foreach (var link in links)
 			{

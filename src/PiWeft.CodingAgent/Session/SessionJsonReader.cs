@@ -785,6 +785,8 @@ internal static class SessionJsonReader
 		var textLength = 0;
 		string? signature = null;
 		string? thinking = null;
+		byte[]? thinkingUtf8 = null;
+		var thinkingLength = 0;
 		string? thinkingSignature = null;
 		bool? redacted = null;
 		string? data = null;
@@ -815,6 +817,10 @@ internal static class SessionJsonReader
 			{
 				case "type": type = Str(ref reader) ?? string.Empty; break;
 				case "text":
+					// 重复字段按最后一个生效：重设前先清掉旧值，避免大块拒绝后仍残留先前的延迟字节。
+					text = null;
+					textUtf8 = null;
+					textLength = 0;
 					if (reader.TokenType != JsonTokenType.String)
 					{
 						reader.Skip();
@@ -855,10 +861,56 @@ internal static class SessionJsonReader
 					text = value;
 					break;
 				case "textSignature": signature = Str(ref reader); break;
-				case "thinking": thinking = Str(ref reader); break;
+				case "thinking":
+					thinking = null;
+					thinkingUtf8 = null;
+					thinkingLength = 0;
+					if (reader.TokenType != JsonTokenType.String)
+					{
+						reader.Skip();
+						break;
+					}
+
+					// 与 text 同样直接从 token 接管 UTF-8：大段思考不先物化成 UTF-16。
+					if (reader.ValueSpan.Length > TextContent.DeferredTextThreshold)
+					{
+						if (!reader.ValueIsEscaped)
+						{
+							var length = Encoding.UTF8.GetCharCount(reader.ValueSpan);
+							if (length > TextContent.DeferredTextThreshold)
+							{
+								thinkingUtf8 = reader.ValueSpan.ToArray();
+								thinkingLength = length;
+								break;
+							}
+						}
+						else if (SessionJsonUnescape.TryUnescape(reader.ValueSpan, out var unescaped, out var unescapedLength) &&
+							unescapedLength > TextContent.DeferredTextThreshold)
+						{
+							thinkingUtf8 = unescaped;
+							thinkingLength = unescapedLength;
+							break;
+						}
+					}
+
+					var thinkingValue = reader.GetString() ?? string.Empty;
+					if (thinkingValue.Length > TextContent.DeferredTextThreshold &&
+						SessionJson.TryEncodeUtf8(thinkingValue, out var thinkingBytes))
+					{
+						thinkingUtf8 = thinkingBytes;
+						thinkingLength = thinkingValue.Length;
+						break;
+					}
+
+					thinking = thinkingValue;
+					break;
 				case "thinkingSignature": thinkingSignature = Str(ref reader); break;
 				case "redacted": redacted = Bool(ref reader); break;
 				case "data":
+					// 重复字段按最后一个生效：清掉前一次留下的惰性/字节/字符串载荷。
+					lazyImage = null;
+					dataBytes = null;
+					data = null;
 					// base64 只含 ASCII：直接从 token 字节解码，不建 UTF-16 字符串。
 					// 非规范写法（空白、缺填充）退回字符串：写回时保留原文，不替用户改写历史。
 					if (reader.TokenType == JsonTokenType.String && IsCanonicalBase64(reader.ValueSpan))
@@ -915,12 +967,18 @@ internal static class SessionJsonReader
 			"text" => textUtf8 is not null
 				? TextContent.FromOwnedUtf8(textUtf8, textLength) with { TextSignature = signature }
 				: new TextContent { Text = text ?? string.Empty, TextSignature = signature },
-			"thinking" => new ThinkingContent
-			{
-				Thinking = thinking ?? string.Empty,
-				ThinkingSignature = thinkingSignature,
-				Redacted = redacted,
-			},
+			"thinking" => thinkingUtf8 is not null
+				? ThinkingContent.FromOwnedUtf8(thinkingUtf8, thinkingLength) with
+				{
+					ThinkingSignature = thinkingSignature,
+					Redacted = redacted,
+				}
+				: new ThinkingContent
+				{
+					Thinking = thinking ?? string.Empty,
+					ThinkingSignature = thinkingSignature,
+					Redacted = redacted,
+				},
 			"image" => lazyImage is not null
 				? lazyImage with { MimeType = mimeType ?? string.Empty }
 				: dataBytes is not null

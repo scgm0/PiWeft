@@ -1359,6 +1359,7 @@ public sealed partial class SessionTab : IDisposable
 	internal void SetActive(bool active)
 	{
 		if (_active == active) return;
+		LastActiveTick = Environment.TickCount64;
 		_active = active;
 		UpdateFrameGate();
 		if (!active)
@@ -1371,6 +1372,7 @@ public sealed partial class SessionTab : IDisposable
 		// 先清 pending 再渲染：渲染期间的新事件会重新置位并排下一拍。
 		Interlocked.Exchange(ref _renderPending, 0);
 		if (!_disposed && _windowVisible) Render();
+		if (_pendingHibernationScroll) SchedulePendingHibernationScroll();
 	}
 
 	/// <summary>窗口隐藏到托盘时停掉当前页签的渲染与心跳；恢复时补一帧。</summary>
@@ -1391,6 +1393,8 @@ public sealed partial class SessionTab : IDisposable
 			Interlocked.Exchange(ref _renderPending, 0);
 			Render();
 		}
+
+		if (_pendingHibernationScroll) SchedulePendingHibernationScroll();
 	}
 
 	/// 帧泵（思考预览、扫光）每拍检查这个标记（StreamPump.NeedsFrames）。
@@ -2164,6 +2168,7 @@ public sealed partial class SessionTab : IDisposable
 		{
 			SetScrollToLatestVisible(!_conversationScroll.Following);
 			Render();
+			if (_pendingHibernationScroll) SchedulePendingHibernationScroll();
 		}
 		else
 		{
@@ -3174,6 +3179,7 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		_conversationScroll.FollowContent();
+		if (_pendingHibernationScroll) SchedulePendingHibernationScroll();
 
 		if (renderWatch is not null)
 		{

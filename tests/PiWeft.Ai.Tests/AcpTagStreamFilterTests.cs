@@ -19,6 +19,15 @@ public sealed class AcpTagStreamFilterTests
 	}
 
 	[Fact]
+	public void IncompleteAcpLookalikeDoesNotStallStreaming()
+	{
+		var filter = new AcpTagStreamFilter();
+		Assert.Equal("code <acpfoo", filter.Push("code <acpfoo"));
+		Assert.Equal(" bar", filter.Push(" bar"));
+		Assert.Equal(string.Empty, filter.Flush());
+	}
+
+	[Fact]
 	public void ProseInsideATagStaysVisible()
 	{
 		var filter = new AcpTagStreamFilter();

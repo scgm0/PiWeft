@@ -736,6 +736,10 @@ public sealed class SessionCatalog
 		CancellationToken cancellationToken)
 	{
 		if (maxBytes <= 0) return null;
+		if (needle.NeedsDecoded)
+		{
+			return FindDecodedInFile(path, query, maxBytes, cancellationToken);
+		}
 
 		// 折叠比较时命中在文本里占的字节数可能与关键字本身不同（同一个字在不同大小写下编码长度可能差 1~3 字节），
 		// 跨块重叠按最坏情况——每个 rune 4 字节——留。关键字比一块还长时把块也放大。
@@ -793,6 +797,86 @@ public sealed class SessionCatalog
 		finally
 		{
 			System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+		}
+	}
+
+	/// 查询含 JSON 必须转义的字符（引号、反斜杠、控制符）时按行解码字符串值再找：
+	/// 直接扫 JSONL 原始字节会把键名引号、转义序列当正文命中，也会漏掉编码成 \n 的换行。
+	private static string? FindDecodedInFile(
+		string path,
+		string query,
+		long maxBytes,
+		CancellationToken cancellationToken)
+	{
+		try
+		{
+			using var stream = new FileStream(
+				path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024,
+				FileOptions.SequentialScan);
+			var length = stream.Length;
+			if (length <= 0)
+			{
+				return null;
+			}
+
+			var truncatedHead = length > maxBytes;
+			var skipFirst = false;
+			if (truncatedHead)
+			{
+				var windowStart = length - maxBytes;
+				if (windowStart > 0)
+				{
+					// 只有确实切在行中间时才丢首行；窗口恰好落在换行之后时首行是完整的。
+					stream.Seek(windowStart - 1, SeekOrigin.Begin);
+					var previous = stream.ReadByte();
+					stream.Seek(windowStart, SeekOrigin.Begin);
+					skipFirst = previous != (byte)'\n';
+				}
+			}
+
+			using var reader = new StreamReader(
+				stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024);
+			string? line;
+			if (skipFirst && reader.ReadLine() is null)
+			{
+				return null;
+			}
+
+			while ((line = reader.ReadLine()) is not null)
+			{
+				if (cancellationToken.IsCancellationRequested)
+				{
+					return null;
+				}
+
+				if (line.StartsWith('{'))
+				{
+					var text = ExtractText(line);
+					if (text is not null)
+					{
+						if (text.Length > 0 && text.Contains(query, StringComparison.OrdinalIgnoreCase))
+						{
+							return Center(FoldText.StripTags(text), query);
+						}
+					}
+					else if (line.Contains(query, StringComparison.OrdinalIgnoreCase))
+					{
+						// 损坏或不完整的 JSON 行没有可提取的字符串值，退回原始文本匹配。
+						return Center(FoldText.StripTags(line), query);
+					}
+				}
+				else if (line.Contains(query, StringComparison.OrdinalIgnoreCase))
+				{
+					return Center(FoldText.StripTags(line), query);
+				}
+			}
+
+			return null;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			AppLog.Failure(AppLog.For<SessionCatalog>(), "Search session content", ex);
+			return null;
 		}
 	}
 
@@ -915,6 +999,20 @@ public sealed class SessionCatalog
 			Cased = cased;
 			Rune.DecodeFromUtf16(query, out var first, out _);
 			FirstBytes = FirstBytesOf(first);
+			var needsDecoded = false;
+			foreach (var ch in query)
+			{
+				if (ch is '"' or '\\' || ch < 0x20 || ch == 0x7F ||
+					(ch >= 0x80 && ch <= 0x9F) ||
+					ch is '\u2028' or '\u2029' ||
+					char.IsSurrogate(ch))
+				{
+					needsDecoded = true;
+					break;
+				}
+			}
+
+			NeedsDecoded = needsDecoded;
 		}
 
 		public readonly byte[] Utf8;
@@ -925,6 +1023,9 @@ public sealed class SessionCatalog
 
 		/// 关键字里有大小写之分的字，得折着比。
 		public readonly bool Cased;
+
+		/// 关键字含 JSON 转义相关字符，必须按行解码字符串值再匹配。
+		public readonly bool NeedsDecoded;
 
 		public int Length => Utf8.Length;
 	}

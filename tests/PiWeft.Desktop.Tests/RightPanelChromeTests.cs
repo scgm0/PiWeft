@@ -34,4 +34,54 @@ public sealed class RightPanelChromeTests
 		Assert.False(MainWindow.IsCaptionPointerSource(header, button));
 		Assert.False(MainWindow.IsCaptionPointerSource(header, label));
 	}
+
+	[Fact]
+	public void ClosingPanelReleasesCurrentViewAndKeepsSection()
+	{
+		var dir = Directory.CreateTempSubdirectory("piweft-panel-").FullName;
+		try
+		{
+			using var panel = new RightPanel(() => dir);
+			panel.Show(RightPanelSection.Trajectory);
+			Assert.True(panel.HasCurrentView);
+			panel.Close();
+			Assert.False(panel.IsOpen);
+			Assert.False(panel.HasCurrentView);
+			Assert.Equal(RightPanelSection.Trajectory, panel.Section);
+			panel.Show(panel.Section);
+			Assert.True(panel.IsOpen);
+			Assert.True(panel.HasCurrentView);
+			Assert.Equal(RightPanelSection.Trajectory, panel.Section);
+		}
+		finally
+		{
+			Directory.Delete(dir, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void ReleasingCurrentViewKeepsPanelStateAndRecreatesOnRestore()
+	{
+		var dir = Directory.CreateTempSubdirectory("piweft-panel-").FullName;
+		try
+		{
+			using var panel = new RightPanel(() => dir);
+			panel.Show(RightPanelSection.Files);
+			Assert.True(panel.IsOpen);
+			Assert.True(panel.HasCurrentView);
+			panel.ReleaseInactiveViews();
+			Assert.True(panel.HasCurrentView);
+			panel.ReleaseInactiveViews(includeCurrent: true);
+			Assert.False(panel.HasCurrentView);
+			Assert.True(panel.IsOpen);
+			Assert.Equal(RightPanelSection.Files, panel.Section);
+			panel.RestoreOpenView();
+			Assert.True(panel.HasCurrentView);
+			Assert.True(panel.IsOpen);
+		}
+		finally
+		{
+			Directory.Delete(dir, recursive: true);
+		}
+	}
 }

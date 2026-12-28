@@ -144,12 +144,7 @@ internal static class PiJsonValue
 		return type switch
 		{
 			"text" => ReadTextBlock(obj),
-			"thinking" => new ThinkingContent
-			{
-				Thinking = Str(obj, "thinking") ?? string.Empty,
-				ThinkingSignature = Str(obj, "thinkingSignature"),
-				Redacted = Bool(obj, "redacted"),
-			},
+			"thinking" => ReadThinkingBlock(obj),
 			"image" => new ImageContent
 			{
 				Data = Str(obj, "data") ?? string.Empty,
@@ -191,6 +186,17 @@ internal static class PiJsonValue
 		}
 
 		return new TextContent { Text = text, TextSignature = signature };
+	}
+
+	private static ThinkingContent ReadThinkingBlock(JsonObject obj)
+	{
+		var thinking = Str(obj, "thinking") ?? string.Empty;
+		var signature = Str(obj, "thinkingSignature");
+		var redacted = Bool(obj, "redacted");
+		var block = thinking.Length > TextContent.DeferredTextThreshold && TryEncodeUtf8(thinking, out var utf8)
+			? ThinkingContent.FromOwnedUtf8(utf8, thinking.Length)
+			: new ThinkingContent { Thinking = thinking };
+		return block with { ThinkingSignature = signature, Redacted = redacted };
 	}
 
 	/// 编码的同时校验 UTF-16：孤立代理项编成 UTF-8 会变成 U+FFFD，回来就不是同一段文字了
@@ -310,7 +316,16 @@ internal static class PiJsonValue
 				break;
 			case ThinkingContent thinking:
 				writer.WriteString("type", "thinking");
-				writer.WriteString("thinking", thinking.Thinking);
+				writer.WritePropertyName("thinking");
+				if (thinking.TryGetUtf8(out var thinkingUtf8) && !JsonUtf8String.NeedsStringPath(thinkingUtf8))
+				{
+					JsonUtf8String.Write(writer, thinkingUtf8);
+				}
+				else
+				{
+					writer.WriteStringValue(thinking.Thinking);
+				}
+
 				WriteOptional(writer, "thinkingSignature", thinking.ThinkingSignature);
 				if (thinking.Redacted is { } redacted)
 				{

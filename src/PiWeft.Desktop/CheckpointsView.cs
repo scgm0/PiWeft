@@ -23,8 +23,10 @@ public sealed class CheckpointsView
 	private readonly ScrollViewer _scroll;
 
 	private int _generation;
+	private bool _disposed;
 
 	private bool _restoring;
+	private bool _creating;
 
 	public CheckpointsView(Func<string> cwd)
 	{
@@ -88,8 +90,23 @@ public sealed class CheckpointsView
 
 	public UIElement View { get; }
 
+	/// 恢复/创建快照期间不能释放视图，否则操作结果和后续刷新会落到已释放控件上。
+	internal bool HasPendingWork => _restoring || _creating;
+
+	/// 面板释放视图后让在途刷新与摘要结果失效。
+	internal void Dispose()
+	{
+		_disposed = true;
+		_generation++;
+	}
+
 	public void Refresh()
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		var generation = ++_generation;
 		_rows.Clear();
 		_count.Text(string.Empty);
@@ -125,7 +142,7 @@ public sealed class CheckpointsView
 		var data = await Task.Run(() => LoadRefresh(cwd)).ConfigureAwait(false);
 		void Complete()
 		{
-			if (_generation != generation)
+			if (_disposed || _generation != generation)
 			{
 				return;
 			}
@@ -139,6 +156,11 @@ public sealed class CheckpointsView
 
 	private void ApplyRefresh(string cwd, int generation, RefreshData data)
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		if (!data.Status.IsRepository)
 		{
 			SetEmpty(string.Equals(data.Status.Error, Strings.GitUnavailable, StringComparison.Ordinal)
@@ -290,7 +312,7 @@ public sealed class CheckpointsView
 				var (summary, error) = Checkpoints.ShortStat(cwd, row.Checkpoint.Sha);
 				Dispatch(() =>
 				{
-					if (Volatile.Read(ref _generation) != generation)
+					if (_disposed || Volatile.Read(ref _generation) != generation)
 					{
 						return;
 					}
@@ -307,6 +329,11 @@ public sealed class CheckpointsView
 
 	private async Task ToggleDiffAsync(CheckpointRow row)
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		if (row.DiffHost.IsVisible)
 		{
 			row.DiffHost.IsVisible(false).Child(null);
@@ -329,7 +356,7 @@ public sealed class CheckpointsView
 		var (stat, error) = await Task.Run(() => Checkpoints.Stat(cwd, row.Checkpoint.Sha)).ConfigureAwait(false);
 		Dispatch(() =>
 		{
-			if (generation != _generation)
+			if (_disposed || generation != _generation)
 			{
 				return;
 			}
@@ -436,19 +463,30 @@ public sealed class CheckpointsView
 
 	private async Task RestoreAsync(CheckpointRow row)
 	{
-		if (_restoring)
-		{
-			return;
-		}
-
-		var confirmed = await MessageBox.ConfirmAsync(
-			Strings.CheckpointRestoreConfirm(DescribeLabel(row.Checkpoint.Label)));
-		if (!confirmed)
+		if (_disposed || _restoring)
 		{
 			return;
 		}
 
 		_restoring = true;
+		bool confirmed;
+		try
+		{
+			confirmed = await MessageBox.ConfirmAsync(
+				Strings.CheckpointRestoreConfirm(DescribeLabel(row.Checkpoint.Label)));
+		}
+		catch
+		{
+			_restoring = false;
+			throw;
+		}
+
+		if (!confirmed)
+		{
+			_restoring = false;
+			return;
+		}
+
 		var cwd = _cwd();
 		try
 		{
@@ -462,6 +500,11 @@ public sealed class CheckpointsView
 			Dispatch(() =>
 			{
 				_restoring = false;
+				if (_disposed)
+				{
+					return;
+				}
+
 				if (failure is { Length: > 0 })
 				{
 					Toasts.Error(View, failure);
@@ -483,20 +526,38 @@ public sealed class CheckpointsView
 
 	private async Task CreateAsync()
 	{
-		var cwd = _cwd();
-		var checkpoint = await Task.Run(() => Checkpoints.Create(cwd, "manual")).ConfigureAwait(false);
-		if (checkpoint is null)
+		if (_disposed || _creating)
 		{
-			Dispatch(() => Toasts.Error(View, Strings.CheckpointCreateFailed));
 			return;
 		}
 
-		await Task.Run(() => Checkpoints.Prune(cwd)).ConfigureAwait(false);
-		Dispatch(() =>
+		_creating = true;
+		var cwd = _cwd();
+		try
 		{
-			Toasts.Success(View, Strings.CheckpointCreated);
-			Refresh();
-		});
+			var checkpoint = await Task.Run(() => Checkpoints.Create(cwd, "manual")).ConfigureAwait(false);
+			if (checkpoint is null)
+			{
+				Dispatch(() => Toasts.Error(View, Strings.CheckpointCreateFailed));
+				return;
+			}
+
+			await Task.Run(() => Checkpoints.Prune(cwd)).ConfigureAwait(false);
+			Dispatch(() =>
+			{
+				if (_disposed)
+				{
+					return;
+				}
+
+				Toasts.Success(View, Strings.CheckpointCreated);
+				Refresh();
+			});
+		}
+		finally
+		{
+			_creating = false;
+		}
 	}
 
 	private static string DescribeLabel(string label) => label switch
@@ -524,8 +585,13 @@ public sealed class CheckpointsView
 			: 0;
 	}
 
-	private static void Dispatch(Action action)
+	private void Dispatch(Action action)
 	{
+		if (_disposed)
+		{
+			return;
+		}
+
 		var dispatcher = Application.IsRunning ? Application.Current.Dispatcher : null;
 		if (dispatcher is null || dispatcher.IsOnUIThread)
 		{
@@ -533,7 +599,13 @@ public sealed class CheckpointsView
 			return;
 		}
 
-		dispatcher.BeginInvoke(action);
+		dispatcher.BeginInvoke(() =>
+		{
+			if (!_disposed)
+			{
+				action();
+			}
+		});
 	}
 
 	private sealed class CheckpointRow(Checkpoint checkpoint, TextBlock summary, Border diffHost)

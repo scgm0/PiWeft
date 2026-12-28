@@ -172,6 +172,11 @@ public sealed partial class GitView : IDisposable
 	private int _graphVersion;
 	private MultiLineTextBox? _commitInput;
 
+	/// 有正在进行的 git 操作或未提交的输入：卸载面板会取消操作或吞掉草稿。
+	internal bool HasPendingWork => _busy || _generating || _summaryPreparing ||
+		_commitDraft.Length > 0 || _branchDraft.Length > 0 ||
+		_worktreeDraft.Length > 0 || _worktreeBaseDraft.Length > 0;
+
 	// 提交摘要的结构化失败原因（对齐 PiDeck 的 GIT_COMMIT_* 码）：只在摘要链路里展示，
 	// 与其它 git 操作的失败展开条分开，免得模型没配好却被引去查仓库。
 	private GitSummaryFailure? _summaryFailure;

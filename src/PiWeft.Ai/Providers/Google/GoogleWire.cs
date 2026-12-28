@@ -400,7 +400,7 @@ internal static class GoogleWire
 
 				case ThinkingContent thinking:
 				{
-					if (string.IsNullOrWhiteSpace(thinking.Thinking) && string.IsNullOrEmpty(thinking.ThinkingSignature))
+					if (!thinking.HasNonWhitespace() && string.IsNullOrEmpty(thinking.ThinkingSignature))
 					{
 						break;
 					}

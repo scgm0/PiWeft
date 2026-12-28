@@ -288,4 +288,27 @@ public sealed class DsmlMarkupTests
 
 		Assert.Equal("说明", Assert.IsType<TextContent>(Assert.Single(cleaned.Content)).Text);
 	}
+	[Fact]
+	public void MightStrip_ByteOverload_MatchesStringPrecheck()
+	{
+		var cases = new[]
+		{
+			("plain text", false),
+			("<tool_calls>", true),
+			("<TOOL_CALLS>", true),
+			("invoke without bracket", false),
+			("<other>", false),
+			("中文 <invoke name=\"x\">", true),
+			("｜DSML｜ without bracket", false),
+			("<>DSML</>", true),
+		};
+		foreach (var (text, expected) in cases)
+		{
+			var bytes = Encoding.UTF8.GetBytes(text);
+			Assert.Equal(expected, DsmlMarkup.MightStrip(text));
+			Assert.Equal(expected, DsmlMarkup.MightStrip(bytes));
+		}
+	}
+
+
 }
