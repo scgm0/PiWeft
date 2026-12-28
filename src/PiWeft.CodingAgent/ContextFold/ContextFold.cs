@@ -19,7 +19,10 @@ public sealed record FoldTurn(
 /// 会话级折叠层：把会话投影折成请求视图，并按需注入 nudge。
 /// 状态与引用映射按会话修订号缓存；每次请求只重建变化的部分。
 /// </summary>
-public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> config)
+public sealed class FoldEngine(
+	Func<SessionManager?> session,
+	Func<FoldConfig> config,
+	Func<(IReadOnlyList<Message> Messages, IReadOnlyList<string?> EntryIds)>? projection = null)
 {
 	private readonly Lock _gate = new();
 
@@ -388,6 +391,7 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 					return _status;
 				}
 
+				RecordCacheUsage(cached, built.View);
 				_status = StatusOf(cached, built.RawTokens, built.ViewTokens);
 				_statusInitialized = true;
 				_statusRevision = revision;
@@ -471,14 +475,26 @@ public sealed class FoldEngine(Func<SessionManager?> session, Func<FoldConfig> c
 		// 不会出现旧快照被当成新修订的缓存命中。
 		var revision = manager.Revision;
 		var current = config();
-		var projection = manager.BuildProjectedMessages();
-		var ids = manager.BuildProjectedMessageIds();
-		var items = ItemsFor(manager, projection, ids);
+		// 与 Transform 用同一份带宿主提示词的投影，统计与 acp_status 的 token 口径才一致。
+		IReadOnlyList<Message> projected;
+		IReadOnlyList<string?> ids;
+		if (projection is { } build)
+		{
+			(projected, ids) = build();
+		}
+		else
+		{
+			projected = manager.BuildProjectedMessages();
+			ids = manager.BuildProjectedMessageIds();
+		}
+
+		var items = ItemsFor(manager, projected, ids);
 		_lastRawItems = items;
 		SyncBlocks(_state, items);
 		var covered = _state.CoveredMessageIds();
 		var recommendation = BuildRecommendation(items, _state, current, covered);
 		var built = BuildViewCore(manager, _state, current, items, covered, recommendation);
+		RecordCacheUsage(_state, built.View);
 		var snapshot = new FoldTurn(_state, recommendation, EmptyNudge, items, built.View, built.RawTokens, built.ViewTokens);
 		_lastRawItemsRevision = revision;
 		_status = StatusOf(_state, built.RawTokens, built.ViewTokens);

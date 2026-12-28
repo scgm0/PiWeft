@@ -199,6 +199,16 @@ public sealed class ContextFoldIntegrationTests : IDisposable
 	}
 
 	[Fact]
+	public void Snapshot_CountsHostPromptLikeRequestView()
+	{
+		using var session = CreateSession(["+builtin:context-fold"]);
+		var snapshot = session.Fold!.Snapshot();
+		var withoutHost = session.Session.BuildProjectedMessages()
+			.Sum(static message => PiWeft.CodingAgent.Compaction.ContextTokens.EstimateTokens(message));
+		Assert.True(snapshot.RawTokens > withoutHost, $"raw={snapshot.RawTokens}, projected={withoutHost}");
+	}
+
+	[Fact]
 	public async Task CompressCommit_InvalidatesStaleUsageAnchorUntilNextReply()
 	{
 		var manager = SessionManager.Create(_root, Path.Combine(_root, "sessions"));

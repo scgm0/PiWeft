@@ -615,7 +615,7 @@ public sealed partial class CodingAgentSession : IDisposable
 		// 由扩展开关整体启停；停用后即使调用方传入也不加载。
 		if (Settings.IsBuiltinExtensionEnabled(ExtensionRules.ContextFoldBuiltin))
 		{
-			_contextFold = new FoldEngine(() => Session, CurrentFoldConfig);
+			_contextFold = new FoldEngine(() => Session, CurrentFoldConfig, () => ProjectWithIds());
 			if (UsesExternalBillionContextProxy(options.Model))
 			{
 				_warnings.Add("内置上下文折叠与外部的 billion-context 代理同时启用，会双重压缩；请二选一：去掉 +builtin:context-fold，或把模型 baseUrl 改回直连。");

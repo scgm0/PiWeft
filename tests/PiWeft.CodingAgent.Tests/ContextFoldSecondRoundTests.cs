@@ -254,6 +254,44 @@ public sealed class ContextFoldSecondRoundTests : IDisposable
 	}
 
 	[Fact]
+	public void CacheMetrics_UseLatestAssistantUsageAfterReplyAndReopen()
+	{
+		var directory = Path.Combine(_root, "sessions");
+		var session = SessionManager.Create(_root, directory);
+		session.AppendMessage(User("opening task"));
+		session.AppendMessage(Call("c1", "bash"));
+		session.AppendMessage(Result("c1", "bash", new string('r', 500)));
+		session.AppendMessage(Assistant("summary", new Usage { Input = 100, CacheRead = 700, CacheWrite = 300 }));
+		session.AppendMessage(User("current"));
+		var config = SmallConfig(10_000);
+		var engine = Engine(session, config);
+		var (messages, ids) = Projection(session);
+		_ = engine.Transform(messages, ids, out _);
+		var turn = engine.Snapshot();
+		var applied = FoldApply.Apply(
+			turn.Items,
+			turn.State,
+			config,
+			FoldParser.Parse("m00001–m00003 Opening\nshort summary keeps detail"),
+			turn.RawTokens);
+		Assert.Equal(1, applied.BlocksCreated);
+		engine.Commit(applied.State);
+		Assert.Equal(700, engine.Status()!.LastCacheReadTokens);
+
+		// 新回复落盘后不必等下一次请求，折叠缓存的读/写就跟着最近一条助手用量。
+		session.AppendMessage(Assistant("next reply", new Usage { Input = 50, CacheRead = 40, CacheWrite = 10 }));
+		var status = engine.Status()!;
+		Assert.Equal(40, status.LastCacheReadTokens);
+		Assert.Equal(10, status.LastCacheWriteTokens);
+
+		// 重开时不能用上次提交快照里的旧读数。
+		var reopened = SessionManager.Open(session.SessionFile!, directory);
+		var reopenedStatus = Engine(reopened, config).Status()!;
+		Assert.Equal(40, reopenedStatus.LastCacheReadTokens);
+		Assert.Equal(10, reopenedStatus.LastCacheWriteTokens);
+	}
+
+	[Fact]
 	public void CompressFailure_IncludesRepairTargetAndFeedsNextNudge()
 	{
 		var session = NewSession(
