@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
+using PiWeft.Ai.Json;
 using PiWeft.CodingAgent.Compatibility;
 using PiWeft.CodingAgent.Session;
 using Xunit;
@@ -1036,6 +1037,124 @@ public class TrajectoryTests
 		Assert.Equal("prov/mod", modelChange.Summary);
 		Assert.Equal("prov", modelChange.Provider);
 		Assert.Equal("mod", modelChange.ModelId);
+	}
+
+	[Fact]
+	public void LiveTailReusesPersistedTurnRecordsAndMatchesFullBuild()
+	{
+		var entries = new List<SessionEntry>
+		{
+			Entry("user-1", Base, User("first", Base)),
+			Entry("assistant-1", Base + 100, Assistant(Base + 100, [TextContent.Of("reply one")], duration: 50)),
+			Entry("user-2", Base + 1000, User("second", Base + 1000)),
+			Entry("assistant-2", Base + 1100, Assistant(Base + 1100, [TextContent.Of("reply two")], duration: 50)),
+		};
+		var live = new ChatEntry
+		{
+			Role = ChatRole.Assistant,
+			Text = "stream one",
+			Timestamp = Base + 2000,
+			IsStreaming = true,
+		};
+		var projector = new TrajectoryProjector();
+		var first = projector.Project(entries, [live], Base + 2000, busy: true);
+		var persisted = first.Turns[^1].Records.Where(static record => record.Live is null).ToArray();
+		Assert.NotEmpty(persisted);
+
+		// 条目没变、只在流式长文本：不应重造最后一轮里已落盘的数十条记录。
+		live = live with { Text = "stream two grows across a summary bucket with enough extra characters" };
+		var second = projector.Project(entries, [live], Base + 2500, busy: true);
+		Assert.Equal(first.Turns.Count - 1, second.FirstChangedTurn);
+		var reused = second.Turns[^1].Records.Where(static record => record.Live is null).ToArray();
+		Assert.Equal(persisted.Length, reused.Length);
+		for (var index = 0; index < persisted.Length; index++)
+		{
+			Assert.Same(persisted[index], reused[index]);
+		}
+
+		AssertSameModel(
+			TrajectoryBuilder.Build(entries, [live], Base + 2500, busy: true),
+			second);
+
+		// 流式结束仍走同一条尾路径，但不能丢掉最后一条流式记录；条目落盘后全量一致。
+		var stopped = projector.Project(entries, [], Base + 3000, busy: true);
+		AssertSameModel(
+			TrajectoryBuilder.Build(entries, [], Base + 3000, busy: true),
+			stopped);
+	}
+
+	[Fact]
+	public void JsonPrefixMatchesCompactJsonAndTruncatesWithinBudget()
+	{
+		var node = new JsonObject
+		{
+			["path"] = "src/中文.cs",
+			["line"] = 42,
+			["ratio"] = 0.5,
+			["ok"] = true,
+			["missing"] = null,
+			["text"] = "a\nb\t\"q\"\\中😀",
+			["html"] = "<a href=\"x\">&'</a>",
+			["linesep"] = "a\u2028b\u2029c",
+			["items"] = new JsonArray(1, "two", false, new JsonObject { ["k"] = "v" }),
+		};
+		Assert.Equal(node.ToJsonString(PiJson.NodeOptions), TrajectoryText.JsonPrefix(node, 4096));
+
+		var big = new JsonObject { ["code"] = new string('x', 50_000) };
+		var prefix = TrajectoryText.JsonPrefix(big, 4096);
+		Assert.True(Encoding.UTF8.GetByteCount(prefix) <= 4096);
+		Assert.Contains("\"code\":\"", prefix, StringComparison.Ordinal);
+		Assert.Equal(4096, Encoding.UTF8.GetByteCount(prefix));
+	}
+
+	[Fact]
+	public void CopyOutputMatchesOutputOfAndSearchKeepsCaseInsensitiveMatching()
+	{
+		var text = string.Concat(Enumerable.Repeat("中文输出 🚀 MixedCase\n", 1200));
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		Assert.True(block.IsTextDeferred);
+		var record = new TrajectoryRecord
+		{
+			Id = "assistant",
+			Kind = TrajectoryKind.Assistant,
+			Lane = TrajectoryLane.Model,
+			Summary = "MixedCase summary",
+			StartedAt = Base,
+			Source = new AssistantMessage
+			{
+				Timestamp = Base,
+				Content = [block],
+				StopReason = StopReason.Stop,
+			},
+		};
+
+		foreach (var limit in new[] { 0, 1, 7, 1024, 4100, 9000 })
+		{
+			var buffer = new char[limit];
+			var written = TrajectoryText.CopyOutput(record, limit, buffer);
+			var expected = TrajectoryText.OutputOf(record, limit);
+			Assert.Equal(expected, new string(buffer, 0, written));
+		}
+
+		var document = TrajectorySearch.Document(record);
+		Assert.Contains("MixedCase", document, StringComparison.Ordinal);
+		Assert.True(TrajectorySearch.Matches(document, TrajectorySearch.Terms("mixedcase")));
+		Assert.True(TrajectorySearch.Matches(document, TrajectorySearch.Terms("MIXEDcase 中文")));
+
+		var longUser = new string('x', 120) + "NeedleUser";
+		var user = new TrajectoryRecord
+		{
+			Id = "user",
+			Kind = TrajectoryKind.User,
+			Lane = TrajectoryLane.Input,
+			Summary = "x",
+			StartedAt = Base,
+			Source = new UserMessage { Content = MessageContent.FromText(longUser), Timestamp = Base },
+		};
+		var userBuffer = new char[1024];
+		var userWritten = TrajectoryText.CopyOutput(user, 1024, userBuffer);
+		Assert.Contains("NeedleUser", new string(userBuffer, 0, userWritten));
+		Assert.True(TrajectorySearch.Matches(TrajectorySearch.Document(user), TrajectorySearch.Terms("needleuser")));
 	}
 
 	private static TrajectoryRecord ToolRecord(string id) => new()

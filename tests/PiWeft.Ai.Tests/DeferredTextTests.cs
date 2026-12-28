@@ -200,6 +200,27 @@ public class DeferredTextTests
 		Assert.Equal(SerializeTextProperty(inline), SerializeTextProperty(deferred));
 	}
 
+	[Fact]
+	public void DeferredText_PrefixAndCopyPrefixAgreeAcrossBoundaries()
+	{
+		var text = string.Concat(Enumerable.Repeat("中文输出 🚀 mixed\n", 700));
+		var block = TextContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		Assert.True(block.IsTextDeferred);
+
+		foreach (var limit in new[] { 0, 1, 2, 3, 6, 7, 16, 1024, 4096, text.Length - 1, text.Length, text.Length + 10 })
+		{
+			var expected = block.Prefix(limit);
+			var buffer = new char[limit];
+			var written = block.CopyPrefix(limit, buffer);
+			Assert.Equal(expected, new string(buffer, 0, written));
+		}
+
+		var streaming = TextContent.FromStreaming(new StringBuilder(text));
+		var streamingBuffer = new char[1024];
+		var streamingWritten = streaming.CopyPrefix(1024, streamingBuffer);
+		Assert.Equal(streaming.Prefix(1024), new string(streamingBuffer, 0, streamingWritten));
+	}
+
 	private static byte[] SerializeTextProperty(TextContent text)
 	{
 		var buffer = new ArrayBufferWriter<byte>();

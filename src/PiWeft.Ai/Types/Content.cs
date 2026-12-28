@@ -101,11 +101,50 @@ public sealed record TextContent : ContentBlock
 			return Text;
 		}
 
-		// 一个字符最多占 4 字节；多取 4 字节让被截断的字符落在取用范围之外。
-		var byteCount = (int)Math.Min(_utf8.Length, ((long)maxCharacters * 4) + 4);
-		var buffer = new char[byteCount];
-		var decoded = Encoding.UTF8.GetChars(_utf8.AsSpan(0, byteCount), buffer);
-		return new string(buffer, 0, Math.Min(decoded, maxCharacters));
+		var limit = Math.Min(maxCharacters, _length);
+		var rented = ArrayPool<char>.Shared.Rent(limit);
+		try
+		{
+			var copied = CopyPrefix(limit, rented.AsSpan(0, limit));
+			return new string(rented, 0, copied);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(rented);
+		}
+	}
+
+	/// <summary>把正文前 <paramref name="maxCharacters"/> 个字符复制到 <paramref name="destination"/>，返回写入字符数。</summary>
+	public int CopyPrefix(int maxCharacters, Span<char> destination)
+	{
+		var limit = Math.Min(Math.Min(Math.Max(0, maxCharacters), destination.Length), TextLength);
+		if (limit <= 0)
+		{
+			return 0;
+		}
+
+		if (_streaming is { } streaming)
+		{
+			streaming.CopyTo(0, destination[..limit], limit);
+			return limit;
+		}
+
+		if (_text is not null)
+		{
+			_text.AsSpan(0, limit).CopyTo(destination);
+			return limit;
+		}
+
+		if (_utf8 is not { } utf8)
+		{
+			return 0;
+		}
+
+		// UTF-8 解码直接写进调用方的缓冲；多取 4 字节保证末尾字符不被截断，
+		// DestinationTooSmall 时已写满目标容量，不会写半个字符。
+		var byteCount = (int)Math.Min(utf8.Length, ((long)limit * 4) + 4);
+		_ = System.Text.Unicode.Utf8.ToUtf16(utf8.AsSpan(0, byteCount), destination[..limit], out _, out var charsWritten);
+		return charsWritten;
 	}
 
 	/// 正文是否只存在 UTF-8 里（调试、测试与诊断用）。

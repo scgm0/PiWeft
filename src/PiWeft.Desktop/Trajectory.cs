@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using PiWeft.Ai;
 using PiWeft.Ai.Json;
@@ -132,15 +131,119 @@ internal sealed record TrajectoryTurn(
 
 	/// 本轮结束时的提示词装载状态；尾部增量重建从这里接着重放，旧轮共享同一份不可变状态。
 	internal TrajectoryPromptState? PromptState { get; init; }
+
+	/// 轮内最早的有效记录时间；复用轮不再逐条扫描，域端点直接取这里的缓存值。
+	internal long MinStartedAt { get; init; }
+
+	/// 轮内最晚的结束时间；无结束时间的进行中记录由 <see cref="InFlight"/> 覆盖。
+	internal long MaxEndedAt { get; init; }
 }
 
-internal sealed record TrajectoryModel(
-	IReadOnlyList<TrajectoryTurn> Turns,
-	IReadOnlyList<TrajectoryRecord> Records,
-	long DomainStart,
-	long DomainEnd)
+internal sealed class TrajectoryModel
 {
-	public static TrajectoryModel Empty { get; } = new([], [], 0, 0);
+	private readonly TurnRecords _records;
+
+	internal TrajectoryModel(
+		IReadOnlyList<TrajectoryTurn> turns,
+		int recordCount,
+		long domainStart,
+		long domainEnd,
+		int firstChangedTurn = 0,
+		bool hasInFlight = false)
+	{
+		Turns = turns;
+		DomainStart = domainStart;
+		DomainEnd = domainEnd;
+		FirstChangedTurn = firstChangedTurn;
+		HasInFlight = hasInFlight;
+		_recordCount = recordCount;
+		_records = new TurnRecords(turns, recordCount);
+	}
+
+	private readonly int _recordCount;
+
+	public IReadOnlyList<TrajectoryTurn> Turns { get; }
+
+	/// 跨轮扁平的只读视图：不复制 13k 条引用，按轮遍历走源轮自己的记录表。
+	public IReadOnlyList<TrajectoryRecord> Records => _records;
+
+	public int RecordCount => _recordCount;
+
+	public long DomainStart { get; }
+
+	public long DomainEnd { get; }
+
+	/// 前多少轮与上一次投影是同一批对象；0 表示全量换了（分支切换/首次构建）。
+	public int FirstChangedTurn { get; }
+
+	public bool HasInFlight { get; }
+
+	public static TrajectoryModel Empty { get; } = new([], 0, 0, 0);
+
+	public TrajectoryModel WithDomainEnd(long domainEnd) =>
+		new(Turns, _recordCount, DomainStart, domainEnd, FirstChangedTurn, HasInFlight);
+
+	/// 增量投影的复用契约：前 <see cref="FirstChangedTurn"/> 轮必须仍是上一份模型的同一批对象。
+	public bool ReusesPrefixOf(TrajectoryModel previous)
+	{
+		var count = FirstChangedTurn;
+		if (count <= 0 || count > Turns.Count || previous.Turns.Count < count)
+		{
+			return false;
+		}
+
+		for (var index = 0; index < count; index++)
+		{
+			if (!ReferenceEquals(previous.Turns[index], Turns[index]))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private sealed class TurnRecords(IReadOnlyList<TrajectoryTurn> turns, int count) : IReadOnlyList<TrajectoryRecord>
+	{
+		public int Count => count;
+
+		public TrajectoryRecord this[int index]
+		{
+			get
+			{
+				if ((uint)index >= (uint)count)
+				{
+					throw new ArgumentOutOfRangeException(nameof(index));
+				}
+
+				foreach (var turn in turns)
+				{
+					var records = turn.Records;
+					if (index < records.Count)
+					{
+						return records[index];
+					}
+
+					index -= records.Count;
+				}
+
+				throw new ArgumentOutOfRangeException(nameof(index));
+			}
+		}
+
+		public IEnumerator<TrajectoryRecord> GetEnumerator()
+		{
+			foreach (var turn in turns)
+			{
+				foreach (var record in turn.Records)
+				{
+					yield return record;
+				}
+			}
+		}
+
+		System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+	}
 }
 
 /// 轨迹页的数据源：当前分支的会话条目（事实）+ 聊天投影的流式尾行（还没落盘的部分）。
@@ -192,41 +295,26 @@ internal sealed class TrajectoryPromptReplay
 
 	private const int MaxTools = 200;
 
+	private readonly TrajectoryPromptState? _base;
 	private string _content;
-	private readonly OrderedDictionary<string, string> _sections = new(StringComparer.Ordinal);
-	private readonly Dictionary<string, Tool> _tools = new(StringComparer.Ordinal);
+	private OrderedDictionary<string, string>? _sections;
+	private Dictionary<string, Tool>? _tools;
 	private string _previousText = string.Empty;
 	private List<string> _previousTools = [];
-	private readonly OrderedDictionary<string, string> _previousSections = new(StringComparer.Ordinal);
+	private OrderedDictionary<string, string>? _previousSections;
 	private int _emitted;
 	private long _version;
 
 	public TrajectoryPromptReplay(TrajectoryPromptState? state = null)
 	{
+		_base = state;
 		_content = state?.Content ?? string.Empty;
-		if (state is not null)
-		{
-			foreach (var (name, value) in state.Sections)
-			{
-				_sections[name] = value;
-			}
-		}
-
-		if (state is not null)
-		{
-			foreach (var (name, tool) in state.Tools)
-			{
-				_tools[name] = tool;
-			}
-		}
-
 		if (state is { Emitted: true })
 		{
+			// 只有尾部真的追加系统消息时才需要上一次文本与字典副本。
+			// 流式每秒尾重建若在这里重渲染整份提示词，会白抄几十 KB 并分配两个字典。
 			_emitted = 1;
 			_version = 1;
-			_previousText = RenderText();
-			_previousTools = SortedToolNames();
-			CopySections(_sections, _previousSections);
 		}
 	}
 
@@ -235,14 +323,15 @@ internal sealed class TrajectoryPromptReplay
 	/// 应用一条普通系统消息（节补丁与工具增量），返回实际变化后的快照。
 	public TrajectoryPromptSnapshot? ApplySystemMessage(SystemMessage system)
 	{
+		EnsureMutable();
 		// 与新格式一致：content 只有非空时才替换，sections 按名字覆盖/null 删除。
 		if (system.Text.Length > 0)
 		{
 			_content = system.Text;
 		}
 
-		ApplySections(system.Sections);
-		ApplyTools(system, clear: false);
+		ApplySections(_sections!, system.Sections);
+		ApplyTools(_tools!, system, clear: false);
 		_version++;
 		return TakeSnapshot("update");
 	}
@@ -250,17 +339,18 @@ internal sealed class TrajectoryPromptReplay
 	/// 压缩检查点的 systemMessage 是完整快照：替换整份装载后再取快照。
 	public TrajectoryPromptSnapshot? ApplyCompactionSnapshot(SystemMessage snapshot)
 	{
+		EnsureMutable();
 		_content = snapshot.Text;
 		if (snapshot.Sections is not null)
 		{
-			_sections.Clear();
-			ApplySections(snapshot.Sections);
+			_sections!.Clear();
+			ApplySections(_sections, snapshot.Sections);
 		}
 
 		if (snapshot.ToolsAdded is not null)
 		{
-			_tools.Clear();
-			ApplyTools(snapshot, clear: true);
+			_tools!.Clear();
+			ApplyTools(_tools, snapshot, clear: true);
 		}
 
 		_version++;
@@ -270,18 +360,54 @@ internal sealed class TrajectoryPromptReplay
 	/// 取当前装载的不可变副本，交轮尾保存；只有 Version 变了才需要取。
 	public TrajectoryPromptState TakeState()
 	{
+		EnsureMutable();
 		var sections = new OrderedDictionary<string, string>(StringComparer.Ordinal);
-		CopySections(_sections, sections);
+		CopySections(_sections!, sections);
 		return new TrajectoryPromptState
 		{
 			Content = _content,
 			Sections = sections,
-			Tools = new Dictionary<string, Tool>(_tools, StringComparer.Ordinal),
+			Tools = new Dictionary<string, Tool>(_tools!, StringComparer.Ordinal),
 			Emitted = _emitted > 0,
 		};
 	}
 
-	private void ApplySections(Dictionary<string, string?>? sections)
+	private void EnsureMutable()
+	{
+		if (_sections is not null)
+		{
+			return;
+		}
+
+		_sections = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+		_tools = new Dictionary<string, Tool>(StringComparer.Ordinal);
+		if (_base is { } state)
+		{
+			foreach (var (name, value) in state.Sections)
+			{
+				_sections[name] = value;
+			}
+
+			foreach (var (name, tool) in state.Tools)
+			{
+				_tools[name] = tool;
+			}
+		}
+
+		if (_emitted > 0)
+		{
+			_previousText = RenderText(_content, _sections);
+			_previousTools = SortedToolNames(_tools);
+			_previousSections = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+			CopySections(_sections, _previousSections);
+		}
+		else
+		{
+			_previousSections = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+		}
+	}
+
+	private static void ApplySections(OrderedDictionary<string, string> target, Dictionary<string, string?>? sections)
 	{
 		if (sections is not { Count: > 0 })
 		{
@@ -292,22 +418,22 @@ internal sealed class TrajectoryPromptReplay
 		{
 			if (value is null)
 			{
-				_sections.Remove(name);
+				target.Remove(name);
 			}
 			else
 			{
-				_sections[name] = value;
+				target[name] = value;
 			}
 		}
 	}
 
-	private void ApplyTools(SystemMessage system, bool clear)
+	private static void ApplyTools(Dictionary<string, Tool> tools, SystemMessage system, bool clear)
 	{
 		if (!clear && system.ToolsRemoved is { Count: > 0 } removed)
 		{
 			foreach (var tool in removed)
 			{
-				_tools.Remove(tool.Name);
+				tools.Remove(tool.Name);
 			}
 		}
 
@@ -317,7 +443,7 @@ internal sealed class TrajectoryPromptReplay
 			{
 				if (tool.Name.Length > 0)
 				{
-					_tools[tool.Name] = tool;
+					tools[tool.Name] = tool;
 				}
 			}
 		}
@@ -326,15 +452,16 @@ internal sealed class TrajectoryPromptReplay
 		{
 			foreach (var tool in after)
 			{
-				_tools.Remove(tool.Name);
+				tools.Remove(tool.Name);
 			}
 		}
 	}
 
 	private TrajectoryPromptSnapshot? TakeSnapshot(string updateKind)
 	{
-		var text = RenderText();
-		var tools = SortedToolNames();
+		var sections = _sections!;
+		var text = RenderText(_content, sections);
+		var tools = SortedToolNames(_tools!);
 		var unchanged = _emitted > 0 &&
 			string.Equals(text, _previousText, StringComparison.Ordinal) &&
 			tools.SequenceEqual(_previousTools, StringComparer.Ordinal);
@@ -351,8 +478,8 @@ internal sealed class TrajectoryPromptReplay
 		List<string> sectionsRemoved = [];
 		if (_emitted > 0)
 		{
-			var previousTools = new HashSet<string>(_previousTools, StringComparer.Ordinal);
-			var currentTools = new HashSet<string>(tools, StringComparer.Ordinal);
+			HashSet<string> previousTools = [with(StringComparer.Ordinal), .. _previousTools];
+			HashSet<string> currentTools = [with(StringComparer.Ordinal), .. tools];
 			foreach (var name in tools)
 			{
 				if (!previousTools.Contains(name))
@@ -369,9 +496,9 @@ internal sealed class TrajectoryPromptReplay
 				}
 			}
 
-			foreach (var (name, value) in _sections)
+			foreach (var (name, value) in sections)
 			{
-				if (!_previousSections.TryGetValue(name, out var previous))
+				if (!_previousSections!.TryGetValue(name, out var previous))
 				{
 					sectionsAdded.Add(name);
 				}
@@ -381,9 +508,9 @@ internal sealed class TrajectoryPromptReplay
 				}
 			}
 
-			foreach (var name in _previousSections.Keys)
+			foreach (var name in _previousSections!.Keys)
 			{
-				if (!_sections.ContainsKey(name))
+				if (!sections.ContainsKey(name))
 				{
 					sectionsRemoved.Add(name);
 				}
@@ -402,8 +529,8 @@ internal sealed class TrajectoryPromptReplay
 		_emitted++;
 		_previousText = text;
 		_previousTools = tools;
-		_previousSections.Clear();
-		CopySections(_sections, _previousSections);
+		_previousSections!.Clear();
+		CopySections(sections, _previousSections);
 		return snapshot;
 	}
 
@@ -415,14 +542,14 @@ internal sealed class TrajectoryPromptReplay
 		}
 	}
 
-	private List<string> SortedToolNames() =>
-		[.. _tools.Keys.OrderBy(static name => name, StringComparer.Ordinal).Take(MaxTools)];
+	private static List<string> SortedToolNames(IReadOnlyDictionary<string, Tool> tools) =>
+		[with(capacity: Math.Min(tools.Count, MaxTools)), .. tools.Keys.OrderBy(static name => name, StringComparer.Ordinal).Take(MaxTools)];
 
-	private string RenderText()
+	private static string RenderText(string content, OrderedDictionary<string, string> sections)
 	{
 		var builder = new StringBuilder();
-		AppendPart(builder, _content);
-		foreach (var value in _sections.Values)
+		AppendPart(builder, content);
+		foreach (var value in sections.Values)
 		{
 			AppendPart(builder, value);
 		}
@@ -484,9 +611,10 @@ internal static class TrajectoryBuilder
 		long now,
 		bool busy,
 		IReadOnlyList<TrajectoryTurn> reuse,
+		int reuseCount,
 		IReadOnlyDictionary<long, ChatThinkingTiming>? thinkingTimings = null)
 	{
-		var draft = new Draft(busy, reuse, thinkingTimings);
+		var draft = new Draft(busy, reuse, reuseCount, thinkingTimings);
 		for (var index = Math.Max(0, startIndex); index < entries.Count; index++)
 		{
 			draft.Add(entries[index], index);
@@ -494,6 +622,74 @@ internal static class TrajectoryBuilder
 
 		AddLiveRows(draft, liveRows);
 		return draft.Complete(now);
+	}
+
+	/// 只刷新流式尾：条目没变时复用最后一轮的已落盘记录，只替换末尾的流式记录。
+	internal static TrajectoryModel BuildLiveTail(
+		IReadOnlyList<ChatEntry>? liveRows,
+		long now,
+		IReadOnlyList<TrajectoryTurn> previousTurns)
+	{
+		var previous = previousTurns[^1];
+		var records = new List<TrajectoryRecord>(previous.Records.Count + 2);
+		foreach (var record in previous.Records)
+		{
+			if (record.Live is null)
+			{
+				records.Add(record);
+			}
+		}
+
+		if (liveRows is not null)
+		{
+			for (var index = liveRows.Count - 1; index >= 0; index--)
+			{
+				var row = liveRows[index];
+				if (!row.IsStreaming)
+				{
+					break;
+				}
+
+				AddLiveRecord(records, row, row.Timestamp, previous.Index);
+			}
+		}
+
+		var updated = Draft.FinalizeTurn(previous with { Records = records }, busy: true);
+		List<TrajectoryTurn> turns = [with(capacity: previousTurns.Count)];
+		for (var index = 0; index < previousTurns.Count - 1; index++)
+		{
+			turns.Add(previousTurns[index]);
+		}
+
+		turns.Add(updated);
+		var total = 0;
+		var anyInFlight = false;
+		var max = 0L;
+		var min = long.MaxValue;
+		foreach (var turn in turns)
+		{
+			total += turn.Records.Count;
+			if (turn.MinStartedAt > 0)
+			{
+				min = Math.Min(min, turn.MinStartedAt);
+			}
+
+			max = Math.Max(max, turn.MaxEndedAt);
+			anyInFlight |= turn.InFlight;
+		}
+
+		if (min == long.MaxValue)
+		{
+			min = now;
+		}
+
+		if (max == 0)
+		{
+			max = now;
+		}
+
+		var domainEnd = anyInFlight ? Math.Max(max, now) : max;
+		return new TrajectoryModel(turns, total, min, domainEnd, previousTurns.Count - 1, anyInFlight);
 	}
 
 	private static void AddLiveRows(Draft draft, IReadOnlyList<ChatEntry>? liveRows)
@@ -516,10 +712,61 @@ internal static class TrajectoryBuilder
 		}
 	}
 
+	private static void AddLiveRecord(List<TrajectoryRecord> records, ChatEntry row, long at, int turnIndex)
+	{
+		// 落盘与流式行可能同时存在一帧：同时间戳的助手/思考记录已经在了就不再补。
+		foreach (var record in records)
+		{
+			if ((record.Kind is TrajectoryKind.Assistant or TrajectoryKind.Thinking) && record.StartedAt == at)
+			{
+				return;
+			}
+		}
+
+		if (row.ThinkingLength > 0)
+		{
+			var thinkingStart = row.ThinkingStartedAt ?? at;
+			var thinkingEnd = row.ThinkingEndedAt ?? (row.IsThinking ? (long?)null : at);
+			records.Add(new TrajectoryRecord
+			{
+				Id = $"live:{at}:thinking",
+				Kind = TrajectoryKind.Thinking,
+				Lane = TrajectoryLane.Model,
+				TurnIndex = turnIndex,
+				Summary = TrajectoryText.Summarize(row.ThinkingSource, SummaryLimit),
+				StartedAt = thinkingStart,
+				EndedAt = thinkingEnd,
+				DurationMs = row.ThinkingStartedAt is { } startedAt && row.ThinkingEndedAt is { } endedAt &&
+					endedAt >= startedAt
+					? endedAt - startedAt
+					: null,
+				Live = row,
+			});
+		}
+
+		if (row.TextLength > 0 || row.Images.Count > 0)
+		{
+			records.Add(new TrajectoryRecord
+			{
+				Id = $"live:{at}:assistant",
+				Kind = TrajectoryKind.Assistant,
+				Lane = TrajectoryLane.Model,
+				TurnIndex = turnIndex,
+				Summary = TrajectoryText.WithImages(
+					TrajectoryText.Summarize(row.BodyText, SummaryLimit),
+					row.Images.Count),
+				StartedAt = at,
+				EndedAt = null,
+				Status = "pending",
+				Live = row,
+			});
+		}
+	}
+
 	private sealed class Draft
 	{
 		private readonly bool _busy;
-		private readonly List<TrajectoryTurn> _turns = [];
+		private readonly List<TrajectoryTurn> _turns;
 		private readonly List<TrajectoryRecord> _current = [];
 		private readonly List<TrajectoryRecord> _leading = [];
 		private readonly Dictionary<string, TrajectoryRecord> _calls = new(StringComparer.Ordinal);
@@ -536,29 +783,34 @@ internal static class TrajectoryBuilder
 		private readonly TrajectoryPromptReplay _prompt;
 		private TrajectoryPromptState? _promptState;
 		private long _promptVersion;
+		private int _firstChangedTurn;
 		private bool _sawUser;
 
 		public Draft(
 			bool busy,
 			IReadOnlyList<TrajectoryTurn>? reuse = null,
+			int reuseCount = 0,
 			IReadOnlyDictionary<long, ChatThinkingTiming>? thinkingTimings = null)
 		{
 			_busy = busy;
 			_thinkingTimings = thinkingTimings;
-			_promptState = reuse is { Count: > 0 } ? reuse[^1].PromptState : null;
-			_prompt = new TrajectoryPromptReplay(_promptState);
-			_promptVersion = _prompt.Version;
-			if (reuse is null)
+			_reusedTurnCount = reuse is null ? 0 : Math.Clamp(reuseCount, 0, reuse.Count);
+			_firstChangedTurn = _reusedTurnCount;
+			_turns = [with(capacity: _reusedTurnCount + 1)];
+			if (reuse is not null)
 			{
-				return;
+				for (var index = 0; index < _reusedTurnCount; index++)
+				{
+					var turn = reuse[index];
+					_turns.Add(turn);
+					_sawUser |= turn.HasUser;
+				}
+
+				_promptState = _reusedTurnCount > 0 ? reuse[_reusedTurnCount - 1].PromptState : null;
 			}
 
-			_turns.AddRange(reuse);
-			_reusedTurnCount = reuse.Count;
-			foreach (var turn in reuse)
-			{
-				_sawUser |= turn.HasUser;
-			}
+			_prompt = new TrajectoryPromptReplay(_promptState);
+			_promptVersion = _prompt.Version;
 		}
 
 		public void Add(SessionEntry entry, int entryIndex)
@@ -979,51 +1231,8 @@ internal static class TrajectoryBuilder
 				return;
 			}
 
-			var at = row.Timestamp;
-			EnsureTurn(at, -1);
-			// 落盘与流式行可能同时存在一帧：同时间戳的助手/思考记录已经在了就不再补。
-			if (_current.Any(record => (record.Kind is TrajectoryKind.Assistant or TrajectoryKind.Thinking) &&
-				record.StartedAt == at))
-			{
-				return;
-			}
-
-			if (row.ThinkingLength > 0)
-			{
-				var thinkingStart = row.ThinkingStartedAt ?? at;
-				var thinkingEnd = row.ThinkingEndedAt ?? (row.IsThinking ? (long?)null : at);
-				_current.Add(new TrajectoryRecord
-				{
-					Id = $"live:{at}:thinking",
-					Kind = TrajectoryKind.Thinking,
-					Lane = TrajectoryLane.Model,
-					Summary = TrajectoryText.Summarize(row.ThinkingSource, SummaryLimit),
-					StartedAt = thinkingStart,
-					EndedAt = thinkingEnd,
-					DurationMs = row.ThinkingStartedAt is { } startedAt && row.ThinkingEndedAt is { } endedAt &&
-						endedAt >= startedAt
-						? endedAt - startedAt
-						: null,
-					Live = row,
-				});
-			}
-
-			if (row.TextLength > 0 || row.Images.Count > 0)
-			{
-				_current.Add(new TrajectoryRecord
-				{
-					Id = $"live:{at}:assistant",
-					Kind = TrajectoryKind.Assistant,
-					Lane = TrajectoryLane.Model,
-					Summary = TrajectoryText.WithImages(
-						TrajectoryText.Summarize(row.BodyText, SummaryLimit),
-						row.Images.Count),
-					StartedAt = at,
-					EndedAt = null,
-					Status = "pending",
-					Live = row,
-				});
-			}
+			EnsureTurn(row.Timestamp, -1);
+			AddLiveRecord(_current, row, row.Timestamp, _turns.Count);
 		}
 
 		private void StartTurn(long at, int entryIndex)
@@ -1115,13 +1324,25 @@ internal static class TrajectoryBuilder
 			var start = _busy ? _reusedTurnCount : 0;
 			for (var index = start; index < _turns.Count; index++)
 			{
-				_turns[index] = FinalizeTurn(_turns[index]);
+				var before = _turns[index];
+				var after = FinalizeTurn(before, _busy);
+				if (ReferenceEquals(before, after))
+				{
+					continue;
+				}
+
+				_turns[index] = after;
+				if (index < _reusedTurnCount && index < _firstChangedTurn)
+				{
+					// 转为空闲时复用轮可能收口悬挂工具：从被改动的最早轮起重新广播。
+					_firstChangedTurn = index;
+				}
 			}
 		}
 
-		private TrajectoryTurn FinalizeTurn(TrajectoryTurn turn)
+		internal static TrajectoryTurn FinalizeTurn(TrajectoryTurn turn, bool busy)
 		{
-			if (!_busy)
+			if (!busy)
 			{
 				foreach (var record in turn.Records)
 				{
@@ -1141,8 +1362,14 @@ internal static class TrajectoryBuilder
 
 			var inFlight = false;
 			var end = 0L;
+			var minStart = long.MaxValue;
 			foreach (var record in turn.Records)
 			{
+				if (record.StartedAt > 0)
+				{
+					minStart = Math.Min(minStart, record.StartedAt);
+				}
+
 				if (record.EndedAt is { } endedAt)
 				{
 					end = Math.Max(end, endedAt);
@@ -1153,10 +1380,25 @@ internal static class TrajectoryBuilder
 				}
 			}
 
+			var cachedMin = minStart == long.MaxValue ? 0 : minStart;
+			long? endedAtValue = inFlight ? null : end;
 			var duration = !inFlight && turn.StartedAt > 0 && end >= turn.StartedAt
 				? end - turn.StartedAt
 				: (double?)null;
-			return turn with { EndedAt = inFlight ? null : end, InFlight = inFlight, DurationMs = duration };
+			if (turn.EndedAt == endedAtValue && turn.InFlight == inFlight && turn.DurationMs == duration &&
+				turn.MinStartedAt == cachedMin && turn.MaxEndedAt == end)
+			{
+				return turn;
+			}
+
+			return turn with
+			{
+				EndedAt = endedAtValue,
+				InFlight = inFlight,
+				DurationMs = duration,
+				MinStartedAt = cachedMin,
+				MaxEndedAt = end,
+			};
 		}
 
 		private void Flush()
@@ -1234,6 +1476,8 @@ internal static class TrajectoryBuilder
 				HasUser = hasUser,
 				HasSystemPrompt = hasSystem,
 				PromptState = _promptState,
+				MinStartedAt = minStart == long.MaxValue ? 0 : minStart,
+				MaxEndedAt = end,
 			});
 			_current.Clear();
 			_currentStartIndex = -1;
@@ -1260,34 +1504,19 @@ internal static class TrajectoryBuilder
 
 			FinalizeTurns();
 			var total = 0;
+			var anyInFlight = false;
+			var max = 0L;
+			var min = long.MaxValue;
 			foreach (var turn in _turns)
 			{
 				total += turn.Records.Count;
-			}
-
-			var records = new List<TrajectoryRecord>(total);
-			var anyInFlight = false;
-			long min = long.MaxValue;
-			long max = long.MinValue;
-			foreach (var turn in _turns)
-			{
-				foreach (var record in turn.Records)
+				if (turn.MinStartedAt > 0)
 				{
-					records.Add(record);
-					if (record.StartedAt > 0)
-					{
-						min = Math.Min(min, record.StartedAt);
-					}
-
-					if (record.EndedAt is { } ended)
-					{
-						max = Math.Max(max, ended);
-					}
-					else
-					{
-						anyInFlight = true;
-					}
+					min = Math.Min(min, turn.MinStartedAt);
 				}
+
+				max = Math.Max(max, turn.MaxEndedAt);
+				anyInFlight |= turn.InFlight;
 			}
 
 			if (min == long.MaxValue)
@@ -1295,14 +1524,14 @@ internal static class TrajectoryBuilder
 				min = now;
 			}
 
-			if (max == long.MinValue)
+			if (max == 0)
 			{
 				max = now;
 			}
 
 			// 进行中的记录把概览右端伸到 now：时间线的开区间看得见，账本自身仍不写时长。
 			var domainEnd = anyInFlight ? Math.Max(max, now) : max;
-			return new TrajectoryModel(_turns, records, min, domainEnd);
+			return new TrajectoryModel(_turns, total, min, domainEnd, _firstChangedTurn, anyInFlight);
 		}
 	}
 
@@ -1336,6 +1565,8 @@ internal sealed class TrajectoryProjector
 	private SessionEntry? _lastEntry;
 	private TrajectoryModel _model = TrajectoryModel.Empty;
 	private bool _primed;
+	private bool _busy;
+	private IReadOnlyDictionary<long, ChatThinkingTiming>? _thinkingTimings;
 
 	public TrajectoryModel Project(
 		IReadOnlyList<SessionEntry> entries,
@@ -1358,6 +1589,15 @@ internal sealed class TrajectoryProjector
 			return Reset(entries, liveRows, now, busy, thinkingTimings);
 		}
 
+		// 条目没变、仍在跑：最后一轮里只有末尾的流式记录在长，
+		// 复用已落盘记录，不再把整轮几十条工具调用摘要每秒重造一遍。
+		if (entries.Count == _entryCount && busy && _busy &&
+			ReferenceEquals(_thinkingTimings, thinkingTimings) && _model.Turns.Count > 0)
+		{
+			_model = TrajectoryBuilder.BuildLiveTail(liveRows, now, _model.Turns);
+			return _model;
+		}
+
 		var lastTurn = _model.Turns.Count > 0 ? _model.Turns[^1] : null;
 		var startIndex = lastTurn?.SourceStartIndex ?? -1;
 		if (startIndex < 0 || startIndex >= entries.Count)
@@ -1377,15 +1617,11 @@ internal sealed class TrajectoryProjector
 		}
 
 		var reuseCount = _model.Turns.Count - 1;
-		var reuse = new TrajectoryTurn[reuseCount];
-		for (var index = 0; index < reuseCount; index++)
-		{
-			reuse[index] = _model.Turns[index];
-		}
-
-		_model = TrajectoryBuilder.BuildTail(entries, startIndex, liveRows, now, busy, reuse, thinkingTimings);
+		_model = TrajectoryBuilder.BuildTail(entries, startIndex, liveRows, now, busy, _model.Turns, reuseCount, thinkingTimings);
 		_entryCount = entries.Count;
 		_lastEntry = entries.Count > 0 ? entries[^1] : null;
+		_busy = busy;
+		_thinkingTimings = thinkingTimings;
 		return _model;
 	}
 
@@ -1399,6 +1635,8 @@ internal sealed class TrajectoryProjector
 		_model = TrajectoryBuilder.Build(entries, liveRows, now, busy, thinkingTimings);
 		_entryCount = entries.Count;
 		_lastEntry = entries.Count > 0 ? entries[^1] : null;
+		_busy = busy;
+		_thinkingTimings = thinkingTimings;
 		_primed = true;
 		return _model;
 	}
@@ -1948,70 +2186,243 @@ internal static class TrajectoryText
 	/// 不能每次都整篇序列化只为取 96 个字符或一段检索文本。
 	internal static string JsonPrefix(System.Text.Json.Nodes.JsonNode node, int maxBytes = 4096)
 	{
-		var buffer = new BoundedBuffer(Math.Max(64, maxBytes));
+		// 手写紧凑前缀：Utf8JsonWriter 每次构造/Flush 的开销在长会话里被几千个工具调用放大
+		// （实测 Debug 下 7k 次约 220ms）；这里直接走 JsonNode，写满预算就停。
+		var limit = Math.Max(64, maxBytes);
+		var chars = ArrayPool<char>.Shared.Rent(limit);
+		var bytes = ArrayPool<byte>.Shared.Rent(limit);
 		try
 		{
-			using var writer = new Utf8JsonWriter(buffer, CompactJson);
-			node.WriteTo(writer);
-		}
-		catch (BufferTruncatedException)
-		{
-			// 截断就是目的：已写入的前缀足够生成摘要。
-		}
+			var length = 0;
+			WriteJsonNode(node, chars.AsSpan(0, limit), ref length, limit);
+			if (length > 0 && char.IsHighSurrogate(chars[length - 1]))
+			{
+				length--;
+			}
 
-		var text = Encoding.UTF8.GetString(buffer.Written);
-		// 截断点落在多字节字符中间时，去掉解码器补的替换符。
-		return text.EndsWith('\uFFFD') ? text[..^1] : text;
+			// UTF-16 转 UTF-8 时按完整字符截断到字节上限，不需要事后清替换符。
+			_ = System.Text.Unicode.Utf8.FromUtf16(chars.AsSpan(0, length), bytes.AsSpan(0, limit), out _, out var written);
+			return Encoding.UTF8.GetString(bytes, 0, written);
+		}
+		finally
+		{
+			ArrayPool<char>.Shared.Return(chars);
+			ArrayPool<byte>.Shared.Return(bytes);
+		}
 	}
 
-	private static readonly JsonWriterOptions CompactJson = new()
+	internal static void WriteJsonNode(System.Text.Json.Nodes.JsonNode? node, Span<char> buffer, ref int length, int limit)
 	{
-		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-		SkipValidation = true,
-	};
-
-	/// 限制字节数的 UTF-8 缓冲：超出上限时中断序列化，只留下可读前缀。
-	private sealed class BoundedBuffer(int limit) : IBufferWriter<byte>
-	{
-		private byte[] _buffer = new byte[Math.Min(limit, 512)];
-		private int _length;
-
-		public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
-
-		public void Advance(int count)
+		if (length >= limit)
 		{
-			if (_length + count <= limit)
+			return;
+		}
+
+		switch (node)
+		{
+			case null:
+				WriteRaw(buffer, ref length, limit, "null");
+				return;
+
+			case System.Text.Json.Nodes.JsonObject obj:
 			{
-				_length += count;
+				Append(buffer, ref length, limit, '{');
+				var first = true;
+				foreach (var (name, value) in obj)
+				{
+					if (length >= limit)
+					{
+						return;
+					}
+
+					if (!first)
+					{
+						Append(buffer, ref length, limit, ',');
+					}
+
+					first = false;
+					WriteJsonString(buffer, ref length, limit, name);
+					if (length >= limit)
+					{
+						return;
+					}
+
+					Append(buffer, ref length, limit, ':');
+					WriteJsonNode(value, buffer, ref length, limit);
+				}
+
+				Append(buffer, ref length, limit, '}');
 				return;
 			}
 
-			_length = limit;
-			throw new BufferTruncatedException();
-		}
-
-		public Memory<byte> GetMemory(int sizeHint = 0) => Rent(sizeHint);
-
-		public Span<byte> GetSpan(int sizeHint = 0) => Rent(sizeHint).Span;
-
-		private Memory<byte> Rent(int sizeHint)
-		{
-			if (sizeHint <= 0)
+			case System.Text.Json.Nodes.JsonArray array:
 			{
-				sizeHint = 512;
+				Append(buffer, ref length, limit, '[');
+				var first = true;
+				foreach (var item in array)
+				{
+					if (length >= limit)
+					{
+						return;
+					}
+
+					if (!first)
+					{
+						Append(buffer, ref length, limit, ',');
+					}
+
+					first = false;
+					WriteJsonNode(item, buffer, ref length, limit);
+				}
+
+				Append(buffer, ref length, limit, ']');
+				return;
 			}
 
-			// 给 writer 留出写满一整块的空间，超出上限的字节在 Advance 时丢弃。
-			if (_buffer.Length - _length < sizeHint)
+			case System.Text.Json.Nodes.JsonValue value:
 			{
-				Array.Resize(ref _buffer, Math.Max(Math.Max(_length + sizeHint, _buffer.Length * 2), 512));
+				if (value.TryGetValue<string>(out var text))
+				{
+					WriteJsonString(buffer, ref length, limit, text);
+					return;
+				}
+
+				if (value.TryGetValue<bool>(out var flag))
+				{
+					WriteRaw(buffer, ref length, limit, flag ? "true" : "false");
+					return;
+				}
+
+				if (value.TryGetValue<long>(out var integer))
+				{
+					Span<char> number = stackalloc char[32];
+					integer.TryFormat(number, out var digits, default, CultureInfo.InvariantCulture);
+					WriteRaw(buffer, ref length, limit, number[..digits]);
+					return;
+				}
+
+				if (value.TryGetValue<double>(out var real))
+				{
+					Span<char> number = stackalloc char[32];
+					real.TryFormat(number, out var digits, default, CultureInfo.InvariantCulture);
+					WriteRaw(buffer, ref length, limit, number[..digits]);
+					return;
+				}
+
+				if (value.TryGetValue<decimal>(out var money))
+				{
+					Span<char> number = stackalloc char[48];
+					money.TryFormat(number, out var digits, default, CultureInfo.InvariantCulture);
+					WriteRaw(buffer, ref length, limit, number[..digits]);
+					return;
+				}
+
+				if (value.TryGetValue<System.Text.Json.JsonElement>(out var element))
+				{
+					if (element.ValueKind == JsonValueKind.String)
+					{
+						WriteJsonString(buffer, ref length, limit, element.GetString() ?? string.Empty);
+						return;
+					}
+
+					WriteRaw(buffer, ref length, limit, element.GetRawText());
+					return;
+				}
+
+				WriteRaw(buffer, ref length, limit, value.ToJsonString());
+				return;
 			}
 
-			return _buffer.AsMemory(_length);
+			default:
+				WriteRaw(buffer, ref length, limit, node.ToJsonString());
+				return;
 		}
 	}
 
-	private sealed class BufferTruncatedException : Exception;
+	private const string HexDigits = "0123456789ABCDEF";
+
+	private static void WriteJsonString(Span<char> buffer, ref int length, int limit, ReadOnlySpan<char> text)
+	{
+		Append(buffer, ref length, limit, '"');
+		for (var index = 0; index < text.Length; index++)
+		{
+			if (length >= limit)
+			{
+				return;
+			}
+
+			var character = text[index];
+			switch (character)
+			{
+				case '"':
+					WriteRaw(buffer, ref length, limit, "\\\"");
+					break;
+				case '\\':
+					WriteRaw(buffer, ref length, limit, "\\\\");
+					break;
+				case '\b':
+					WriteRaw(buffer, ref length, limit, "\\b");
+					break;
+				case '\f':
+					WriteRaw(buffer, ref length, limit, "\\f");
+					break;
+				case '\n':
+					WriteRaw(buffer, ref length, limit, "\\n");
+					break;
+				case '\r':
+					WriteRaw(buffer, ref length, limit, "\\r");
+					break;
+				case '\t':
+					WriteRaw(buffer, ref length, limit, "\\t");
+					break;
+				default:
+					// 与 JavaScriptEncoder.UnsafeRelaxedJsonEscaping 对齐：控制字符、行分隔符与 UTF-16 代理项写成 \uXXXX。
+					if (character < 0x20 || char.IsSurrogate(character) || character is '\u2028' or '\u2029')
+					{
+						WriteUnicodeEscape(buffer, ref length, limit, character);
+					}
+					else
+					{
+						Append(buffer, ref length, limit, character);
+					}
+					break;
+			}
+		}
+
+		if (length < limit)
+		{
+			Append(buffer, ref length, limit, '"');
+		}
+	}
+
+	private static void WriteUnicodeEscape(Span<char> buffer, ref int length, int limit, char character)
+	{
+		WriteRaw(buffer, ref length, limit, "\\u");
+		Append(buffer, ref length, limit, HexDigits[(character >> 12) & 0xF]);
+		Append(buffer, ref length, limit, HexDigits[(character >> 8) & 0xF]);
+		Append(buffer, ref length, limit, HexDigits[(character >> 4) & 0xF]);
+		Append(buffer, ref length, limit, HexDigits[character & 0xF]);
+	}
+
+	private static void Append(Span<char> buffer, ref int length, int limit, char value)
+	{
+		if (length < limit)
+		{
+			buffer[length++] = value;
+		}
+	}
+
+	private static void WriteRaw(Span<char> buffer, ref int length, int limit, ReadOnlySpan<char> text)
+	{
+		var take = Math.Min(text.Length, limit - length);
+		if (take <= 0)
+		{
+			return;
+		}
+
+		text[..take].CopyTo(buffer[length..]);
+		length += take;
+	}
 
 	private static string? JsonString(System.Text.Json.Nodes.JsonObject arguments, params ReadOnlySpan<string> names)
 	{
@@ -2201,6 +2612,135 @@ internal static class TrajectoryText
 		_ => string.Empty,
 	};
 
+	/// 把输出前缀直接写进目标缓冲，供搜索建索引与其它有界消费方复用；不物化中间字符串。
+	internal static int CopyOutput(TrajectoryRecord record, int maxCharacters, Span<char> destination)
+	{
+		if (maxCharacters <= 0 || destination.Length == 0)
+		{
+			return 0;
+		}
+
+		var limit = Math.Min(maxCharacters, destination.Length);
+		if (record.Kind == TrajectoryKind.Thinking)
+		{
+			if (record.Live is { } live)
+			{
+				return CopyStream(live.ThinkingSource, Math.Min(live.ThinkingLength, limit), destination);
+			}
+
+			return CopyThinkingBlocks((record.Source as AssistantMessage)?.Content, limit, destination);
+		}
+
+		if (record.Kind == TrajectoryKind.Tool)
+		{
+			return record.Result is { } result ? CopyTextBlocks(result.Content, limit, destination) : 0;
+		}
+
+		if (record.Kind == TrajectoryKind.Assistant && record.Live is { } liveRow)
+		{
+			return CopyStream(liveRow.BodyText, Math.Min(liveRow.TextLength, limit), destination);
+		}
+
+		if (record.Kind == TrajectoryKind.SystemPrompt && record.Prompt is { } prompt)
+		{
+			return CopyString(prompt.Text, limit, destination);
+		}
+
+		return record.Source switch
+		{
+			AssistantMessage assistant => CopyTextBlocks(assistant.Content, limit, destination),
+			ToolResultMessage result => CopyTextBlocks(result.Content, limit, destination),
+			SystemMessage system => CopyString(SystemPromptText(system, limit), limit, destination),
+			UserMessage user => CopyContent(user.Content, limit, destination),
+			_ => 0,
+		};
+	}
+
+	private static int CopyStream(StreamText text, int count, Span<char> destination)
+	{
+		var take = Math.Min(count, destination.Length);
+		if (take <= 0)
+		{
+			return 0;
+		}
+
+		text.CopyTo(0, take, destination[..take]);
+		return take;
+	}
+
+	private static int CopyString(string text, int limit, Span<char> destination)
+	{
+		if (text.Length == 0)
+		{
+			return 0;
+		}
+
+		var take = Math.Min(Math.Min(text.Length, limit), destination.Length);
+		if (take > 0)
+		{
+			text.AsSpan(0, take).CopyTo(destination);
+		}
+
+		return take;
+	}
+
+	private static int CopyTextBlocks(IReadOnlyList<ContentBlock>? blocks, int limit, Span<char> destination)
+	{
+		if (blocks is null || blocks.Count == 0)
+		{
+			return 0;
+		}
+
+		var written = 0;
+		for (var index = 0; index < blocks.Count && written < limit; index++)
+		{
+			if (blocks[index] is not TextContent text || text.TextLength == 0)
+			{
+				continue;
+			}
+
+			var remaining = limit - written;
+			var take = Math.Min(text.TextLength, remaining);
+			written += text.CopyPrefix(take, destination[written..]);
+		}
+
+		return written;
+	}
+
+	private static int CopyThinkingBlocks(IReadOnlyList<ContentBlock>? blocks, int limit, Span<char> destination)
+	{
+		if (blocks is null || blocks.Count == 0)
+		{
+			return 0;
+		}
+
+		var written = 0;
+		for (var index = 0; index < blocks.Count && written < limit; index++)
+		{
+			if (blocks[index] is not ThinkingContent thinking || thinking.Thinking.Length == 0)
+			{
+				continue;
+			}
+
+			var remaining = limit - written;
+			var take = Math.Min(thinking.Thinking.Length, remaining);
+			thinking.Thinking.AsSpan(0, take).CopyTo(destination[written..]);
+			written += take;
+		}
+
+		return written;
+	}
+
+	private static int CopyContent(MessageContent content, int limit, Span<char> destination)
+	{
+		if (content.IsText)
+		{
+			return CopyString(content.Text ?? string.Empty, limit, destination);
+		}
+
+		return CopyTextBlocks(content.Blocks, limit, destination);
+	}
+
 	/// <param name="maxCharacters">最多取的字符数。检查器先取有界前缀，复制时才要全文。</param>
 	public static string OutputOf(TrajectoryRecord record, int maxCharacters = int.MaxValue)
 	{
@@ -2242,6 +2782,7 @@ internal static class TrajectoryText
 
 /// 轨迹搜索：多词 AND、大小写不敏感，每个记录只索引有界前缀。
 /// 长会话里整段工具输出可能几十 KB；为所有记录存全文会把搜索索引变成几十 MB 的副本。
+/// 文档保留原大小写，匹配走 OrdinalIgnoreCase：省掉建索引时 14M 字符的逐字小写化。
 internal static class TrajectorySearch
 {
 	public const int DocumentLimit = 2048;
@@ -2269,66 +2810,138 @@ internal static class TrajectorySearch
 
 	public static string Document(TrajectoryRecord record)
 	{
-		var builder = new StringBuilder(256);
-		void Add(string? text, int limit)
-		{
-			if (string.IsNullOrEmpty(text) || builder.Length >= DocumentLimit || limit <= 0)
-			{
-				return;
-			}
-
-			if (builder.Length > 0)
-			{
-				builder.Append('\n');
-			}
-
-			var take = Math.Min(text.Length, Math.Min(limit, DocumentLimit - builder.Length));
-			if (take > 0 && take < text.Length && char.IsHighSurrogate(text[take - 1]))
-			{
-				take--;
-			}
-
-			builder.Append(text, 0, take);
-		}
-
-		Add(record.Summary, 128);
-		Add(record.Detail, 512);
-		Add(record.ToolName, 128);
-		Add(record.ToolCallId, 128);
-		Add(record.CustomType, 128);
-		Add(record.Provider, 128);
-		Add(record.ModelId, 128);
-		Add(record.ThinkingLevel, 64);
-		Add(record.Status, 64);
-		Add(record.RelatedId, 128);
-		Add(record.Note, 256);
+		// 固定 2048 字符的栈上缓冲：不再为每条记录长一个 StringBuilder、
+		// 再做几乎等长的 ToString + ToLowerInvariant 双份临时串。
+		Span<char> buffer = stackalloc char[DocumentLimit];
+		var length = 0;
+		Add(buffer, ref length, record.Summary, 128);
+		Add(buffer, ref length, record.Detail, 512);
+		Add(buffer, ref length, record.ToolName, 128);
+		Add(buffer, ref length, record.ToolCallId, 128);
+		Add(buffer, ref length, record.CustomType, 128);
+		Add(buffer, ref length, record.Provider, 128);
+		Add(buffer, ref length, record.ModelId, 128);
+		Add(buffer, ref length, record.ThinkingLevel, 64);
+		Add(buffer, ref length, record.Status, 64);
+		Add(buffer, ref length, record.RelatedId, 128);
+		Add(buffer, ref length, record.Note, 256);
 		if (record.Prompt is { } prompt)
 		{
-			Add(string.Join(' ', prompt.Tools), 256);
-			Add(prompt.Text, 768);
+			Add(buffer, ref length, string.Join(' ', prompt.Tools), 256);
+			Add(buffer, ref length, prompt.Text, 768);
 		}
 
 		if (record.Call is { } call)
 		{
 			if (call.ArgumentsError is { Length: > 0 } error)
 			{
-				Add(error, 512);
+				Add(buffer, ref length, error, 512);
 			}
 			else
 			{
-				Add(TrajectoryText.JsonPrefix(call.Arguments, 1024), 1024);
+				AddJson(buffer, ref length, call.Arguments, 1024);
 			}
 		}
 
-		Add(TrajectoryText.OutputOf(record, 1024), 1024);
-		return builder.ToString().ToLowerInvariant();
+		AddOutput(buffer, ref length, record, 1024);
+		return new string(buffer[..length]);
+	}
+
+	private static void AddJson(Span<char> buffer, ref int length, System.Text.Json.Nodes.JsonNode node, int limit)
+	{
+		if (length >= DocumentLimit || limit <= 0)
+		{
+			return;
+		}
+
+		var start = length;
+		if (length > 0)
+		{
+			buffer[length++] = '\n';
+		}
+
+		var space = Math.Min(limit, DocumentLimit - length);
+		if (space <= 0)
+		{
+			length = start;
+			return;
+		}
+
+		var written = 0;
+		TrajectoryText.WriteJsonNode(node, buffer.Slice(length, space), ref written, space);
+		if (written == 0)
+		{
+			length = start;
+			return;
+		}
+
+		length += written;
+	}
+
+	private static void AddOutput(Span<char> buffer, ref int length, TrajectoryRecord record, int limit)
+	{
+		if (length >= DocumentLimit || limit <= 0)
+		{
+			return;
+		}
+
+		var start = length;
+		if (length > 0)
+		{
+			buffer[length++] = '\n';
+		}
+
+		var space = Math.Min(limit, DocumentLimit - length);
+		if (space <= 0)
+		{
+			length = start;
+			return;
+		}
+
+		var written = TrajectoryText.CopyOutput(record, space, buffer.Slice(length, space));
+		if (written == 0)
+		{
+			length = start;
+			return;
+		}
+
+		length += written;
+	}
+
+	private static void Add(Span<char> buffer, ref int length, string? text, int limit)
+	{
+		if (string.IsNullOrEmpty(text) || length >= DocumentLimit || limit <= 0)
+		{
+			return;
+		}
+
+		if (length > 0)
+		{
+			buffer[length++] = '\n';
+		}
+
+		var space = Math.Min(limit, DocumentLimit - length);
+		if (space <= 0)
+		{
+			return;
+		}
+
+		var take = Math.Min(text.Length, space);
+		if (take > 0 && take < text.Length && char.IsHighSurrogate(text[take - 1]))
+		{
+			take--;
+		}
+
+		text.AsSpan(0, take).CopyTo(buffer[length..]);
+		length += take;
 	}
 
 	public static bool Matches(string document, IReadOnlyList<string> terms)
 	{
-		foreach (var term in terms)
+		// 索引循环：foreach 接口会为每条记录装箱一个数组枚举器，13k 条搜索一次多出 400 KB。
+		for (var index = 0; index < terms.Count; index++)
 		{
-			if (!document.Contains(term, StringComparison.Ordinal))
+			if (!document.Contains(terms[index], StringComparison.OrdinalIgnoreCase))
 			{
 				return false;
 			}

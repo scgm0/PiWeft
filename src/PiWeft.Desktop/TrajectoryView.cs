@@ -340,23 +340,37 @@ internal sealed class TrajectoryView : IDisposable
 			_projector.Invalidate();
 		}
 
+		var previousModel = _model;
 		_model = _projector.Project(source.Entries, source.LiveRows, now, source.Busy, source.ThinkingTimings);
-		_byId.Clear();
-		if (_model.Records is List<TrajectoryRecord> recordList)
+		// 尾重建只替换最后几轮：只摘掉旧尾、补上新尾，不再每秒清空重插 13k 条。
+		var changedFrom = _model.FirstChangedTurn;
+		var incremental = _model.ReusesPrefixOf(previousModel);
+		if (incremental)
 		{
-			foreach (var record in CollectionsMarshal.AsSpan(recordList))
+			for (var index = changedFrom; index < previousModel.Turns.Count; index++)
 			{
-				_byId[record.Id] = record;
+				foreach (var record in previousModel.Turns[index].Records)
+				{
+					_byId.Remove(record.Id);
+				}
 			}
 		}
 		else
 		{
-			foreach (var record in _model.Records)
+			_byId.Clear();
+			if (_searchTerms.Length > 0)
+			{
+				_searchIndex.Clear();
+			}
+		}
+
+		for (var index = incremental ? changedFrom : 0; index < _model.Turns.Count; index++)
+		{
+			foreach (var record in _model.Turns[index].Records)
 			{
 				_byId[record.Id] = record;
 			}
 		}
-
 		if (!_foldInitialized)
 		{
 			// 空会话的首帧不初始化：等第一批轮次真正到来时再默认「只展开最后一轮」，
@@ -410,7 +424,7 @@ internal sealed class TrajectoryView : IDisposable
 			? $" filter={(_searchTerms.Length > 0 ? "search" : "-")}/{(_range is null ? "-" : "range")} matched={_matchedRecordCount}"
 			: string.Empty;
 		Console.WriteLine(
-			$"PiWeft: trajectory turns={_model.Turns.Count} records={_model.Records.Count} " +
+			$"PiWeft: trajectory turns={_model.Turns.Count} records={_model.RecordCount} " +
 			$"folded={folded} window={window.Count} rows={_ledgerRows.Count} selected={_selectedId ?? "-"} " +
 			$"ledger={_ledger.Bounds.Width:0}x{_ledger.Bounds.Height:0} offset={_ledgerScroll.VerticalOffset:0}/{max:0} " +
 			$"turn0={(_model.Turns.Count > 0 ? $"{TrajectoryFormat.Time(_model.Turns[0].StartedAt)}..{TrajectoryFormat.Time(_model.Turns[0].EndedAt ?? 0)} dur={_model.Turns[0].DurationMs:0} live={_model.Turns[0].InFlight}" : "-")}{filter}");
@@ -452,14 +466,15 @@ internal sealed class TrajectoryView : IDisposable
 
 	private void Render(bool keepScroll, double offset = 0, bool follow = false)
 	{
-		_overview.SetData(_model.Records, _model.DomainStart, _model.DomainEnd, _selectedId);
+		var selected = _selectedId is { } id && _byId.TryGetValue(id, out var found) ? found : null;
+		_overview.SetData(_model, selected);
 		_overview.SetRange(_range);
 		BuildLedgerRows();
 		var filtering = IsFiltering;
 		SetText(_turns, Strings.TrajectoryTurns(_model.Turns.Count));
 		SetText(_recordCount, filtering
-			? Strings.TrajectoryFilteredRecords(_matchedRecordCount, _model.Records.Count)
-			: Strings.TrajectoryRecords(_model.Records.Count));
+			? Strings.TrajectoryFilteredRecords(_matchedRecordCount, _model.RecordCount)
+			: Strings.TrajectoryRecords(_model.RecordCount));
 		var allFolded = filtering
 			? _filteredTurns.Count > 0 && _filteredTurns.All(_filterFolded.Contains)
 			: _model.Turns.Count > 0 && _model.Turns.All(turn => _folded.Contains(turn.Index));
@@ -470,7 +485,7 @@ internal sealed class TrajectoryView : IDisposable
 
 		// 空会话不画四条空泳道和检查器；筛选无命中时保留概览与检查器，读者才能清除条件。
 		var empty = _ledgerRows.Count == 0;
-		var noModel = _model.Records.Count == 0;
+		var noModel = _model.RecordCount == 0;
 		if (noModel)
 		{
 			if (_emptyNoMatches)
@@ -495,7 +510,6 @@ internal sealed class TrajectoryView : IDisposable
 		_liveDurations.Clear();
 		_ledgerItems.Invalidate();
 
-		var selected = _selectedId is { } id && _byId.TryGetValue(id, out var found) ? found : null;
 		// 进行中的一轮每秒会重渲染账本；检查器只有内容真的变了才重建，
 		// 否则读者正在看的入参/结果会被每秒弹回顶部。
 		SyncInspector(selected);
@@ -758,24 +772,12 @@ internal sealed class TrajectoryView : IDisposable
 	private void TickLiveDurations()
 	{
 		var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-		if (_model.Turns.Count > 0)
+		if (_model.HasInFlight && now > _model.DomainEnd)
 		{
-			var anyInFlight = false;
-			foreach (var turn in _model.Turns)
-			{
-				if (turn.InFlight)
-				{
-					anyInFlight = true;
-					break;
-				}
-			}
-
-			if (anyInFlight && now > _model.DomainEnd)
-			{
-				// 进行中的会话右端跟着 now 生长：概览的开区间保持可见。
-				_model = _model with { DomainEnd = now };
-				_overview.SetData(_model.Records, _model.DomainStart, _model.DomainEnd, _selectedId);
-			}
+			// 进行中的会话右端跟着 now 生长：概览的开区间保持可见。
+			_model = _model.WithDomainEnd(now);
+			var selected = _selectedId is { } id && _byId.TryGetValue(id, out var found) ? found : null;
+			_overview.SetData(_model, selected);
 		}
 
 		if (_liveDurations.Count == 0)
@@ -1897,11 +1899,16 @@ internal sealed class TrajectoryOverview : FrameworkElement
 
 	private readonly List<Bucket> _buckets = [];
 	private readonly List<TrajectoryRecord>[] _laneRecords = [[], [], [], []];
-	private IReadOnlyList<TrajectoryRecord> _records = [];
+	private TrajectoryModel? _model;
 	private TrajectoryRecord? _selected;
 	private long _domainStart;
 	private long _domainEnd;
 	private string? _selectedId;
+
+	private static readonly Comparison<TrajectoryRecord> StartedComparison =
+		static (left, right) => left.StartedAt.CompareTo(right.StartedAt);
+
+	private bool HasRecords => _model is { RecordCount: > 0 };
 	private long? _rangeStart;
 	private long? _rangeEnd;
 	private bool _pressed;
@@ -1924,61 +1931,122 @@ internal sealed class TrajectoryOverview : FrameworkElement
 
 	internal TrajectoryTimeRange? RangeForTests => CurrentRange();
 
-	public void SetData(IReadOnlyList<TrajectoryRecord> records, long domainStart, long domainEnd, string? selectedId)
+	public void SetData(TrajectoryModel model, TrajectoryRecord? selected)
 	{
-		// 记录列表在模型重建时才换引用：选中/折叠导致的重复 SetData 不重新分 lane、不重排。
-		var dataChanged = !ReferenceEquals(_records, records);
+		// 尾重建只换最后几轮：lane 里保留复用轮，只摘旧尾、并把新尾并进已排序的 lane。
+		var dataChanged = !ReferenceEquals(_model?.Turns, model.Turns);
 		if (dataChanged)
 		{
-			_records = records;
-			foreach (var lane in _laneRecords)
+			if (_model is not null && model.ReusesPrefixOf(_model))
 			{
-				lane.Clear();
-			}
-
-			if (records is List<TrajectoryRecord> recordList)
-			{
-				foreach (var record in CollectionsMarshal.AsSpan(recordList))
-				{
-					_laneRecords[(int)record.Lane].Add(record);
-				}
+				UpdateLanesIncremental(model.Turns, model.FirstChangedTurn);
 			}
 			else
 			{
-				foreach (var record in records)
+				RebuildLanes(model.Turns);
+			}
+		}
+
+		var selectedChanged = !ReferenceEquals(_selected, selected) ||
+			!string.Equals(_selectedId, selected?.Id, StringComparison.Ordinal);
+		var domainChanged = _domainStart != model.DomainStart || _domainEnd != model.DomainEnd;
+		_model = model;
+		_selected = selected;
+		_selectedId = selected?.Id;
+		_domainStart = model.DomainStart;
+		_domainEnd = model.DomainEnd;
+		if (dataChanged || selectedChanged || domainChanged)
+		{
+			InvalidateVisual();
+		}
+	}
+
+	private void RebuildLanes(IReadOnlyList<TrajectoryTurn> turns)
+	{
+		foreach (var lane in _laneRecords)
+		{
+			lane.Clear();
+		}
+
+		AddTurnsToLanes(turns, 0);
+		foreach (var lane in _laneRecords)
+		{
+			lane.Sort(StartedComparison);
+		}
+
+		_buckets.Clear();
+	}
+
+	private void UpdateLanesIncremental(IReadOnlyList<TrajectoryTurn> turns, int changedFrom)
+	{
+		// 先把旧尾从四条已排序 lane 里就地滤掉，再把新尾按 lane 补回。
+		foreach (var lane in _laneRecords)
+		{
+			var write = 0;
+			for (var read = 0; read < lane.Count; read++)
+			{
+				var record = lane[read];
+				if (record.TurnIndex < changedFrom)
 				{
-					_laneRecords[(int)record.Lane].Add(record);
+					lane[write++] = record;
 				}
 			}
 
-			foreach (var lane in _laneRecords)
+			if (write < lane.Count)
 			{
-				lane.Sort(static (left, right) => left.StartedAt.CompareTo(right.StartedAt));
+				lane.RemoveRange(write, lane.Count - write);
 			}
-
-			_buckets.Clear();
 		}
 
-		if (dataChanged || !string.Equals(_selectedId, selectedId, StringComparison.Ordinal))
+		Span<int> tailStarts = stackalloc int[4];
+		for (var index = 0; index < _laneRecords.Length; index++)
 		{
-			_selectedId = selectedId;
-			_selected = null;
-			if (selectedId is not null)
+			tailStarts[index] = _laneRecords[index].Count;
+		}
+
+		AddTurnsToLanes(turns, changedFrom);
+		for (var index = 0; index < _laneRecords.Length; index++)
+		{
+			var lane = _laneRecords[index];
+			var from = tailStarts[index];
+			if (from >= lane.Count)
 			{
-				foreach (var record in records)
+				continue;
+			}
+
+			// 正常一条新记录按时间追加在末尾；迟到时间戳（思考起止补录）才排尾段，
+			// 只有尾段仍跨过前缀边界时才整条重排。
+			var sorted = from == 0 || lane[from - 1].StartedAt <= lane[from].StartedAt;
+			if (sorted)
+			{
+				for (var item = from + 1; item < lane.Count; item++)
 				{
-					if (string.Equals(record.Id, selectedId, StringComparison.Ordinal))
+					if (lane[item - 1].StartedAt > lane[item].StartedAt)
 					{
-						_selected = record;
+						sorted = false;
 						break;
 					}
 				}
 			}
+
+			if (!sorted)
+			{
+				lane.Sort(StartedComparison);
+			}
 		}
 
-		_domainStart = domainStart;
-		_domainEnd = domainEnd;
-		InvalidateVisual();
+		_buckets.Clear();
+	}
+
+	private void AddTurnsToLanes(IReadOnlyList<TrajectoryTurn> turns, int from)
+	{
+		for (var index = from; index < turns.Count; index++)
+		{
+			foreach (var record in turns[index].Records)
+			{
+				_laneRecords[(int)record.Lane].Add(record);
+			}
+		}
 	}
 
 	public void SetRange(TrajectoryTimeRange? range)
@@ -2002,7 +2070,7 @@ internal sealed class TrajectoryOverview : FrameworkElement
 
 	protected override void OnMouseDown(MouseEventArgs args)
 	{
-		if (_records.Count == 0 || args.Button != MouseButton.Left)
+		if (!HasRecords || args.Button != MouseButton.Left)
 		{
 			return;
 		}
@@ -2059,7 +2127,7 @@ internal sealed class TrajectoryOverview : FrameworkElement
 	protected override void OnMouseDoubleClick(MouseEventArgs args)
 	{
 		base.OnMouseDoubleClick(args);
-		if (_records.Count == 0 || args.Button != MouseButton.Left)
+		if (!HasRecords || args.Button != MouseButton.Left)
 		{
 			return;
 		}
@@ -2071,7 +2139,7 @@ internal sealed class TrajectoryOverview : FrameworkElement
 	protected override void OnMouseWheel(MouseWheelEventArgs args)
 	{
 		base.OnMouseWheel(args);
-		if (_records.Count == 0 || args.Delta.Y == 0)
+		if (!HasRecords || args.Delta.Y == 0)
 		{
 			return;
 		}
@@ -2083,7 +2151,7 @@ internal sealed class TrajectoryOverview : FrameworkElement
 	/// 无头测试没有窗口坐标：指针逻辑收在这些局部坐标入口，真实鼠标事件只负责换算。
 	internal void PointerDown(double x, double y, int clickCount = 1)
 	{
-		if (_records.Count == 0)
+		if (!HasRecords)
 		{
 			return;
 		}
@@ -2170,7 +2238,7 @@ internal sealed class TrajectoryOverview : FrameworkElement
 
 	internal void WheelAt(double x, double deltaY)
 	{
-		if (_records.Count == 0 || deltaY == 0 || _domainEnd <= _domainStart)
+		if (!HasRecords || deltaY == 0 || _domainEnd <= _domainStart)
 		{
 			return;
 		}
@@ -2206,12 +2274,8 @@ internal sealed class TrajectoryOverview : FrameworkElement
 		var anchor = Math.Clamp(TimeAt(x), start, end);
 		var fraction = (anchor - start) / (double)currentSpan;
 		var newStart = Math.Clamp(anchor - newSpan * fraction, _domainStart, _domainEnd - newSpan);
-		var startMs = (long)Math.Round(newStart);
-		var endMs = (long)Math.Round(newStart + newSpan);
-		if (endMs <= startMs)
-		{
-			endMs = Math.Min(_domainEnd, startMs + 1);
-		}
+		var startMs = Math.Clamp((long)Math.Round(newStart), _domainStart, _domainEnd - 1);
+		var endMs = Math.Clamp((long)Math.Round(newStart + newSpan), startMs + 1, _domainEnd);
 
 		if (startMs == _rangeStart && endMs == _rangeEnd)
 		{
@@ -2324,7 +2388,7 @@ internal sealed class TrajectoryOverview : FrameworkElement
 			context.DrawLine(new Point(x, box.Y + 2), new Point(x, box.Bottom - 2), palette.Accent.WithAlpha(0x40), 1, pixelSnap: true);
 		}
 
-		if (_records.Count == 0)
+		if (!HasRecords)
 		{
 			return;
 		}

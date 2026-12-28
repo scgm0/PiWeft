@@ -294,6 +294,40 @@ public sealed class TrajectoryViewTests
 	}
 
 	[Fact]
+	public void StreamingRefreshWhileSearchingReindexesOnlyTheLiveTail()
+	{
+		var body = new StreamingBuffer();
+		body.Append("alpha");
+		var timestamp = Base + 1100;
+		var entries = new List<SessionEntry>
+		{
+			UserEntry("user-0", Base, "first"),
+			AssistantEntry("assistant-0", Base + 100, "reply"),
+			UserEntry("user-1", Base + 1000, "second"),
+		};
+		var source = new TrajectorySource(entries, [Live(body, timestamp)], true);
+		using var view = new TrajectoryView(() => source);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		var search = Find<TextBox>(view.View).Single();
+		search.Text = "alpha";
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Equal(1, view.MatchedRecordCountForTests);
+
+		body.Append(new string('x', 70));
+		body.Append(" beta");
+		source = new TrajectorySource(entries, [Live(body, timestamp)], true);
+		view.Refresh();
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		search.Text = "beta";
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Equal(1, view.MatchedRecordCountForTests);
+		PressKey(search, Key.Enter);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains(" beta", StringComparison.Ordinal));
+	}
+
+	[Fact]
 	public void TimeRangeDragFiltersRecordsAndWheelAndDoubleClickManageTheRange()
 	{
 		var entries = new List<SessionEntry>();
@@ -358,6 +392,49 @@ public sealed class TrajectoryViewTests
 		overview.PointerUp(X(secondUser.StartedAt));
 		ConversationPerformanceTests.Layout(view.View, 420, 820);
 		Assert.Contains(Find<MultiLineTextBox>(view.View), box => box.Text.Contains("question 1", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void IncrementalTailRefreshReachesNewTurnsAndOverviewTicksWithoutFullModelRebuild()
+	{
+		var entries = new List<SessionEntry>();
+		for (var turn = 0; turn < 2; turn++)
+		{
+			var at = Base + turn * 1000;
+			entries.Add(UserEntry($"user-{turn}", at, $"question {turn}"));
+			entries.Add(AssistantEntry($"assistant-{turn}", at + 100, $"answer {turn}"));
+		}
+
+		var source = new TrajectorySource(entries, [], false);
+		using var view = new TrajectoryView(() => source);
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		var before = view.ModelForTests;
+		Assert.Equal(4, before.RecordCount);
+
+		entries = [.. entries,
+			UserEntry("user-2", Base + 2000, "question 2"),
+			AssistantEntry("assistant-2", Base + 2100, "answer 2")];
+		source = new TrajectorySource(entries, [], false);
+		view.Refresh();
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+
+		var after = view.ModelForTests;
+		Assert.Equal(6, after.RecordCount);
+		Assert.Equal(1, after.FirstChangedTurn);
+		Assert.Same(before.Turns[0], after.Turns[0]);
+		Assert.Same(before.Turns[0].Records[0], after.Turns[0].Records[0]);
+
+		var overview = Assert.Single(Find<TrajectoryOverview>(view.View));
+		var width = overview.Bounds.Width;
+		Assert.True(width > 100, $"overview must be laid out: {width:0}");
+		double X(long at) => 8 + Math.Clamp(
+			(at - after.DomainStart) / (double)Math.Max(1, after.DomainEnd - after.DomainStart), 0, 1) * Math.Max(1, width - 16);
+		var assistant = after.Turns[2].Records.First(static record => record.Kind == TrajectoryKind.Assistant);
+		overview.PointerDown(X(assistant.StartedAt), 22);
+		overview.PointerUp(X(assistant.StartedAt));
+		ConversationPerformanceTests.Layout(view.View, 420, 820);
+		Assert.Contains(Find<MultiLineTextBox>(view.View),
+			box => box.Text.Contains("answer 2", StringComparison.Ordinal));
 	}
 
 	[Fact]
