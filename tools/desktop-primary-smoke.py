@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Run under xvfb-run; verify real X11 PRIMARY ownership, independent CLIPBOARD and native middle paste."""
+"""Run under xvfb-run; verify real X11 PRIMARY ownership, independent CLIPBOARD and native middle paste.
+
+Usage: xvfb-run -a -s '-screen 0 1280x820x24' python3 tools/desktop-primary-smoke.py
+"""
 import base64
 import json
 import os
@@ -55,13 +58,17 @@ with (OUTPUT / "stdout.log").open("w") as stdout, (OUTPUT / "stderr.log").open("
             time.sleep(0.1)
         log = (OUTPUT / "stdout.log").read_text()
         selected = base64.b64decode(re.search(r"primary-source:(\S+)", log)[1]).decode()
-        time.sleep(0.4)
+        window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", f"^PiWeft Desktop — {project}$"], text=True).splitlines()[0]
+        mx, my = re.search(r"primary-markdown:(\d+),(\d+)", log).groups()
+        subprocess.run(["xdotool", "mousemove", "--window", window, mx, my, "click", "1"], check=True)
+        subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a"], check=True)
+        time.sleep(0.3)
         assert clip_read("primary") == selected, "Markdown selection not exported to PRIMARY"
         assert clip_read("clipboard") == "independent clipboard", "Selection overwrote CLIPBOARD"
         external_text = "外部 PRIMARY\nsecond line"
         external = clip_owner("primary", external_text)
         time.sleep(0.15)
-        window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", f"^PiWeft Desktop — {project}$"], text=True).splitlines()[0]
         x, y = re.search(r"primary-point:(\d+),(\d+)", log).groups()
         subprocess.run(["xdotool", "mousemove", "--window", window, x, y, "click", "2"], check=True)
         time.sleep(0.4)

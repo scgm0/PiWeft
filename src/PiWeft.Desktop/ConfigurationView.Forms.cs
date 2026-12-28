@@ -1078,7 +1078,7 @@ internal sealed partial class ConfigurationView
 				.Children(AppIcons.Icon("list-checks", AppStyles.RoleSubtle, 14), selectAllLabel))
 			.OnClick(ToggleVisibleSelection);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(selectAll, Strings.ConfigFetchSelectAll);
-		var search = new TextBox().PrimarySelection().StyleName(AppStyles.TextInputLine)
+		var search = new TextBox().StyleName(AppStyles.TextInputLine)
 			.Height(AppTheme.ControlHeightSm).FontSize(AppTheme.FontSizeCaption)
 			.Placeholder(Strings.ConfigFetchSearch).MinWidth(220).Text(fetch.Filter);
 		Aprillz.MewUI.Automation.AutomationProperties.SetName(search, Strings.ConfigFetchSearch);
@@ -1458,7 +1458,7 @@ internal sealed partial class ConfigurationView
 		_authList = new StackPanel().Spacing(0);
 		_authCount = new TextBlock().FontSize(AppTheme.FontSizeMicro).SubtleText();
 
-		var search = new TextBox().PrimarySelection().StyleName(AppStyles.TextInputLine)
+		var search = new TextBox().StyleName(AppStyles.TextInputLine)
 			.Height(AppTheme.ControlHeightSm).FontSize(AppTheme.FontSizeCaption)
 			.Placeholder(Strings.AuthKeySearch).MinWidth(220).Text(_authQuery);
 		search.OnTextChanged(_ =>
@@ -1867,7 +1867,7 @@ internal sealed partial class ConfigurationView
 			: string.Empty;
 		TextBox BrowserNumber(string key, int value)
 		{
-			var box = new TextBox().PrimarySelection()
+			var box = new TextBox()
 				.Text(value.ToString(CultureInfo.InvariantCulture)).MinWidth(160);
 			box.OnTextChanged(_ => { browserChanged.Add(key); SetDirty(true); });
 			return box;
@@ -1875,11 +1875,11 @@ internal sealed partial class ConfigurationView
 
 		// 空输入框用占位符显示自动探测结果：留空就是用它，用户要能看见最终会启动哪个浏览器。
 		var detectedBrowser = PiWeft.BrowserUser.ChromeLocator.Find();
-		var browserExecutableInput = new TextBox().PrimarySelection()
+		var browserExecutableInput = new TextBox()
 			.Text(BrowserText("executablePath"))
 			.Placeholder(detectedBrowser ?? Strings.SettingsBrowserExecutableMissing).MinWidth(340);
 		browserExecutableInput.OnTextChanged(_ => { browserChanged.Add("executablePath"); SetDirty(true); });
-		var browserProfileInput = new TextBox().PrimarySelection()
+		var browserProfileInput = new TextBox()
 			.Text(BrowserText("userDataDir"))
 			.Placeholder(Strings.SettingsBrowserProfilePlaceholder).MinWidth(340);
 		browserProfileInput.OnTextChanged(_ => { browserChanged.Add("userDataDir"); SetDirty(true); });
@@ -1917,7 +1917,7 @@ internal sealed partial class ConfigurationView
 			ReadInt(_root, "computer", key, ReadInt(global, "computer", key, fallback));
 		TextBox ComputerNumber(string key, int value)
 		{
-			var box = new TextBox().PrimarySelection()
+			var box = new TextBox()
 				.Text(value.ToString(CultureInfo.InvariantCulture)).MinWidth(160);
 			box.OnTextChanged(_ => { computerChanged.Add(key); SetDirty(true); });
 			return box;
@@ -2048,7 +2048,7 @@ internal sealed partial class ConfigurationView
 		var imagesBlock = SettingsUi.SwitchRow(Strings.SettingsImagesBlock, Strings.SettingsImagesBlockHint,
 			ReadBool(_root, "images", "blockImages", ReadBool(global, "images", "blockImages", false)),
 			_ => { imageChanged.Add("blockImages"); SetDirty(true); }, out var imagesBlockSwitch);
-		var imagesMaxRequestKbInput = new TextBox().PrimarySelection()
+		var imagesMaxRequestKbInput = new TextBox()
 			.Text((ReadInt(_root, "images", "maxRequestBytes",
 				ReadInt(global, "images", "maxRequestBytes", ImagesSettings.DefaultMaxRequestBytes)) / 1024)
 				.ToString(CultureInfo.InvariantCulture)).MinWidth(180);

@@ -144,7 +144,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 			.HoverTip(Strings.TerminalShell)
 			.OnClick(ShowShellMenu);
 
-		_shellInput = new TextBox().PrimarySelection()
+		_shellInput = new TextBox()
 			.Placeholder(Strings.TerminalShellPrompt)
 			.IsVisible(false)
 			.OnKeyDown(key =>
@@ -772,7 +772,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		if (key.Key == Key.V && key.PrimaryKey)
 		{
 			key.Handled = true;
-			PasteRequested();
+			_ = PasteRequestedAsync();
 			return;
 		}
 
@@ -931,9 +931,24 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		}
 	}
 
-	private void PasteRequested()
+	private async ValueTask PasteRequestedAsync(CancellationToken cancellationToken = default)
 	{
-		if (Clipboard?.TryGetText(out var text) != true || text.Length == 0)
+		if (_disposed || Clipboard is not { } clipboard)
+		{
+			return;
+		}
+
+		string? text;
+		try
+		{
+			text = await clipboard.GetTextAsync(cancellationToken).ConfigureAwait(true);
+		}
+		catch (OperationCanceledException)
+		{
+			return;
+		}
+
+		if (_disposed || string.IsNullOrEmpty(text))
 		{
 			return;
 		}
@@ -1020,13 +1035,8 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 
 	private async Task PastePrimaryAsync()
 	{
-		if (PrimarySelectionText.Service is not { } service)
-		{
-			return;
-		}
-
-		var text = await service.ReadAsync().ConfigureAwait(false);
-		if (!string.IsNullOrEmpty(text))
+		var text = await PrimarySelectionText.ReadAsync().ConfigureAwait(true);
+		if (!_disposed && !string.IsNullOrEmpty(text))
 		{
 			SendPaste(text);
 		}
@@ -1051,7 +1061,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 
 	private void PublishPrimarySelection()
 	{
-		if (_disposed || PrimarySelectionText.Service is not { } service)
+		if (_disposed)
 		{
 			return;
 		}
@@ -1068,7 +1078,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		}
 
 		_lastPrimaryText = text;
-		service.Publish(text);
+		PrimarySelectionText.Publish(text);
 	}
 
 	private static bool OpenLink(string uri)
@@ -1159,7 +1169,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		var copy = new Command("pi.terminal.copy", Strings.TerminalCopy);
 		_input.Commands.Register(copy, CopySelection);
 		var paste = new Command("pi.terminal.paste", Strings.TerminalPaste);
-		_input.Commands.Register(paste, PasteRequested);
+		_input.Commands.Register(paste, context => PasteRequestedAsync(context.CancellationToken));
 		var selectAll = new Command("pi.terminal.selectall", Strings.TerminalSelectAll);
 		_input.Commands.Register(selectAll, SelectAllText);
 		var clear = new Command("pi.terminal.clear", Strings.TerminalClear);

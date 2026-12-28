@@ -911,7 +911,7 @@ internal sealed class AskQuestionPanel
 		var draft = _textDrafts[questionIndex];
 		// 回答框统一用多行控件：路径引用要按主输入框的 chip 渲染，单行 TextBox 做不到。
 		// 外层正文视口已平滑，文本框不能再装控制器：嵌套里算不出余量，滚轮会被吞掉。
-		var editor = new MultiLineTextBox().PrimarySelection(smoothScroll: false)
+		var editor = new MultiLineTextBox()
 			.Height(multiLine ? 120 : 64)
 			.StyleName(AppStyles.TextInput)
 			.Text(draft)
@@ -1232,7 +1232,7 @@ internal sealed class AskQuestionPanel
 
 	private MultiLineTextBox CustomInputBox(AskQuestion question, string text)
 	{
-		var box = new MultiLineTextBox().PrimarySelection(smoothScroll: false)
+		var box = new MultiLineTextBox()
 			.Height(64)
 			.StyleName(AppStyles.TextInput)
 			.Text(text)

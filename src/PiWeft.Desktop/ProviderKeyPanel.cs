@@ -202,7 +202,7 @@ internal sealed class ProviderKeyPanel
 			}
 			else
 			{
-				var text = new TextBox().PrimarySelection().MinWidth(260).Text(value);
+				var text = new TextBox().MinWidth(260).Text(value);
 				if (field.Placeholder is { Length: > 0 } placeholder) text.Placeholder(placeholder);
 				_readers[field.Name] = () => text.Text;
 				_writers[field.Name] = textBox => text.Text = textBox;

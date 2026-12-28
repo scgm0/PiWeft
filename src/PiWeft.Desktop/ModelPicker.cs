@@ -55,7 +55,7 @@ internal sealed class ModelPicker
 			.VerticalAlignment(VerticalAlignment.Center)
 			.IsHitTestVisible(false);
 
-		_query = new TextBox().PrimarySelection()
+		_query = new TextBox()
 			.FontSize(AppTheme.FontSizeControl)
 			.Background(AppTheme.Transparent)
 			.BorderThickness(0)

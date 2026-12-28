@@ -109,7 +109,7 @@ public sealed partial class SessionTab : IDisposable
 
 	private bool _floatingHosted;
 	private Window? _floatingWindow;
-	private readonly TextBox _searchBox = new TextBox().PrimarySelection();
+	private readonly TextBox _searchBox = new TextBox();
 	private readonly Grid _searchHost = new();
 	// 框架的 Placeholder 聚焦即隐藏，而搜索框一展开就拿到焦点：提示自己画，空查询时一直可见。
 	private readonly TextBlock _searchHint = new();
@@ -446,7 +446,7 @@ public sealed partial class SessionTab : IDisposable
 		_scroll.ScrollChanged += OutlineScrolled;
 		_mainArea.SizeChanged += _ => UpdateOutlineVisibility();
 
-		_composer = new MultiLineTextBox().PrimarySelection()
+		_composer = new MultiLineTextBox().SmoothScrolling()
 			// 文本控件会处理点击（移光标），冒泡不到窗口根：输入区自己记一次。
 			.OnMouseDown(_ => Diagnostics.NoteInput())
 			.FontSize(AppTheme.FontSizeChat)
@@ -505,8 +505,8 @@ public sealed partial class SessionTab : IDisposable
 		// 执行时先试图片，再回退到文本框自己的文本粘贴。
 		_composer.Commands.Unregister(StandardCommands.Paste);
 		_composer.Commands.Register(StandardCommands.Paste, this,
-			static tab => tab.PasteFromClipboard(),
-			static tab => tab.CanPasteFromClipboard());
+			static (tab, context) => tab.PasteFromClipboardAsync(context.CancellationToken),
+			static (tab, _) => tab.CanPasteFromClipboard());
 
 		// 剪切选区时先把部分覆盖的引用扩成整枚 chip，菜单与快捷键共用这一条命令。
 		_composer.Commands.Unregister(StandardCommands.Cut);
@@ -4276,12 +4276,12 @@ public sealed partial class SessionTab : IDisposable
 		}
 	}
 
-	private void PasteFromClipboard()
+	private ValueTask PasteFromClipboardAsync(CancellationToken cancellationToken)
 	{
-		if (_disposed) return;
-		if (PasteImageFromClipboard()) return;
+		if (_disposed) return ValueTask.CompletedTask;
+		if (PasteImageFromClipboard()) return ValueTask.CompletedTask;
 		UserReferenceRichText.NormalizeForEdit(_composer);
-		_composer.Paste();
+		return _composer.PasteAsync(cancellationToken);
 	}
 
 	private void CutFromComposer()

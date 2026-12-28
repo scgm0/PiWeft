@@ -80,10 +80,10 @@ internal sealed class ProviderUsagePanel(Func<Model> current, Func<string> cwd)
 		_baseUrlGroup.Children(Field(Strings.UsageBaseUrl, Input(_baseUrl, Strings.UsageBaseUrlPlaceholder)));
 		_generalGroup.Children(Field(Strings.UsageApiKey, Input(_apiKey, Strings.UsageApiKeyPlaceholder)));
 		_newApiGroup.Children(
-			Field(Strings.UsageAccessToken, _newApiToken.PrimarySelection().Placeholder(Strings.UsageAccessTokenPlaceholder)),
+			Field(Strings.UsageAccessToken, _newApiToken.Placeholder(Strings.UsageAccessTokenPlaceholder)),
 			Field(Strings.UsageNewApiUserId, Input(_userId, Strings.UsageNewApiUserIdPlaceholder)));
 		_cookieGroup.Children(
-			Field(Strings.UsageCookieLabel, _cookieValue.PrimarySelection().Placeholder(Strings.UsageCookiePlaceholder)),
+			Field(Strings.UsageCookieLabel, _cookieValue.Placeholder(Strings.UsageCookiePlaceholder)),
 			Field(Strings.UsageCookiePath, Input(_cookiePath, Strings.UsageCookiePathPlaceholder)),
 			Field(Strings.UsageValuePath, Input(_valuePath, Strings.UsageValuePathPlaceholder)),
 			Field(Strings.UsageCurrencyPath, Input(_currencyPath, Strings.UsageCurrencyPathPlaceholder)));
@@ -515,7 +515,7 @@ internal sealed class ProviderUsagePanel(Func<Model> current, Func<string> cwd)
 
 	private static TextBlock Label(string text) => new TextBlock().Text(text).FontSize(AppTheme.FontSizeCaption).PrimaryText();
 	private static TextBox Input(TextBox box, string placeholder) =>
-		box.PrimarySelection().Placeholder(placeholder).MinWidth(220);
+		box.Placeholder(placeholder).MinWidth(220);
 	private static Element Field(string title, UIElement input) => new StackPanel().Spacing(4).Children(Label(title), input);
 	private static Button ActionButton(string title, Action action) => new Button().Content(Label(title)).OnClick(action);
 }

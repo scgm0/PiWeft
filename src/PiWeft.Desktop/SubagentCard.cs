@@ -875,7 +875,6 @@ internal sealed class SubagentCard
 				// 父会话可能不在这里，用户在卡片上直接答，不必等 20 秒摊到问询卡。
 				body.Add(Section(Strings.SubagentQuestion, question));
 				var answer = new TextBox()
-					.PrimarySelection()
 					.Placeholder(Strings.SubagentAnswerPlaceholder)
 					.Text(_drafts.GetValueOrDefault((run.Name, true)) ?? string.Empty)
 					.OnTextChanged(text => _drafts[(run.Name, true)] = text ?? string.Empty);
@@ -891,7 +890,6 @@ internal sealed class SubagentCard
 				// 空闲时排下一轮，运行中在当前工具边界插入。失败行的「继续」是一键路径，
 				// 这里是自由输入：追问、追范围、改变做法。
 				var message = new TextBox()
-					.PrimarySelection()
 					.Placeholder(Strings.SubagentMessagePlaceholder)
 					.Text(_drafts.GetValueOrDefault((run.Name, false)) ?? string.Empty)
 					.OnTextChanged(text => _drafts[(run.Name, false)] = text ?? string.Empty);

@@ -171,7 +171,7 @@ public sealed class SettingsView
 
 		// 搜索框放在内容列顶部而不是导航轨：结果行需要整行宽度，窄轨里既放不下提示也放不下面包屑。
 		// 查询期间结果列表替代分区内容，导航轨保持可点，草稿与滚动位置不受影响。
-		_searchBox = new TextBox().PrimarySelection()
+		_searchBox = new TextBox()
 			.StyleName(AppStyles.TextInputLine)
 			.Height(AppTheme.ControlHeightMd)
 			.FontSize(AppTheme.FontSizeCaption)
@@ -1274,7 +1274,7 @@ public sealed class SettingsView
 		// 提示词模板（对齐 PiDeck 的 gitCommitMessagePrompt）：{diff} 是暂存区 diff 的占位符。
 		// 偏好里存空串 = 跟随内置默认模板，所以框里直接展示默认模板，用户能直接在上面改。
 		// 嵌在平滑滚动的内容区里：文本框不再装控制器，否则嵌套里算不出余量、滚轮被吞。
-		var promptBox = new MultiLineTextBox().PrimarySelection(smoothScroll: false)
+		var promptBox = new MultiLineTextBox()
 			.Height(170)
 			.FontSize(AppTheme.FontSizeCaption)
 			.Padding(new Thickness(AppTheme.Space2, AppTheme.Space1, AppTheme.Space2, AppTheme.Space1))
@@ -1363,7 +1363,7 @@ public sealed class SettingsView
 		var items = DesktopPreference.Load(agentDir).QuickMessageList;
 
 		// 同样嵌在平滑滚动的内容区里，文本框的内建滚轮直接写偏移。
-		var box = new MultiLineTextBox().PrimarySelection(smoothScroll: false)
+		var box = new MultiLineTextBox()
 			.Height(240)
 			.FontSize(AppTheme.FontSizeCaption)
 			.Padding(new Thickness(AppTheme.Space2, AppTheme.Space1, AppTheme.Space2, AppTheme.Space1))

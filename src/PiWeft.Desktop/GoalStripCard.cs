@@ -398,7 +398,7 @@ internal sealed class GoalStripCard
 	/// 多行输入沿用主输入框的约定：Enter 保存，Shift+Enter 换行；长目标在框内滚动。
 	private MultiLineTextBox CreateEditor()
 	{
-		var editor = new MultiLineTextBox().PrimarySelection()
+		var editor = new MultiLineTextBox().SmoothScrolling()
 			.StyleName(AppStyles.TextInput)
 			.FontSize(AppTheme.FontSizeCaption)
 			.Height(64)

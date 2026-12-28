@@ -201,7 +201,6 @@ public sealed partial class MainWindow : Window
 
 		RegisterShortcuts();
 		BuildUi();
-		PrimarySelectionText.Attach(this);
 		WireSoundAlerts();
 		this.OnLoaded(Startup);
 	}
@@ -374,7 +373,7 @@ public sealed partial class MainWindow : Window
 			.MinHeight(AppTheme.ControlHeightLg)
 			.CornerRadius(AppTheme.RadiusMd);
 
-		_nameBox = new TextBox().PrimarySelection().FontSize(AppTheme.FontSizeCaption)
+		_nameBox = new TextBox().FontSize(AppTheme.FontSizeCaption)
 			.StyleName(AppStyles.TextInputLine)
 			.CornerRadius(AppTheme.RadiusMd)
 			.Height(AppTheme.ControlHeightMd)

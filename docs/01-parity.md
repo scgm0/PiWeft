@@ -85,7 +85,7 @@ PiWeft 复用 pi 兼容核心；桌面用 MewUI + NativeAOT，PiDeck 用 Electro
 ## Linux PRIMARY 与图片剪贴板
 
 - Linux 下选中的正文、Markdown、代码/工具输出和输入框文本自动发布到 PRIMARY；中键在可点击位置插入，不自动发送，可撤销。普通 Ctrl+C/V 走 CLIPBOARD；密码框不发布。
-- PRIMARY 默认由进程内 X11 实现持有（独立 Display + 事件线程，`libX11.so.6`，`poll` + `eventfd`，大文本按 ICCCM INCR 分块）。失败时按 `xclip` → `xsel` 回退；无 DISPLAY 才用 `wl-copy`/`wl-paste`。
+- PRIMARY/CLIPBOARD 由 MewUI 的 X11 宿主进程内管理（复用主连接与隐藏窗口，大文本按 ICCCM INCR 分块；退出时 CLIPBOARD 交给剪贴板管理器，Wayland 下优先 `wl-copy` helper）。应用只把 Markdown 与终端选区和终端粘贴接到 `PlatformServices.PrimarySelection`；文本框的中键粘贴走 MewUI 原生路径，只发布用户手势产生的选区，`Gtk/EnablePrimaryPaste=0` 时关闭中键粘贴。
 - 图片粘贴：剪贴板有图片就作为附件，否则交回文本粘贴；右键「粘贴」走同一命令；预览可「复制图片」。
 - 解码统一用 MewUI `ImageDecoders` / `ImageSource.CopyPixels`；Windows DIB↔PNG 为纯托管最小实现。
 

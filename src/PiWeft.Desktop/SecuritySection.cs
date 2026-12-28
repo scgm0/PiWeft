@@ -234,7 +234,7 @@ public sealed class SecuritySection
 
 		if (!captured.Builtin)
 		{
-			var name = new TextBox().PrimarySelection().Text(captured.Name)
+			var name = new TextBox().Text(captured.Name)
 				.Placeholder(Strings.SecurityLevelNamePlaceholder)
 				.StyleName(AppStyles.TextInputLine)
 				.Height(AppTheme.ControlHeightSm)
@@ -404,7 +404,7 @@ public sealed class SecuritySection
 	private UIElement ListEditor(string title, string hint, IReadOnlyList<string> values, Action<IReadOnlyList<string>> commit)
 	{
 		var input = new MultiLineTextBox()
-			.PrimarySelection()
+			.SmoothScrolling()
 			.StyleName(AppStyles.TextInput)
 			.FontFamily(AppTheme.MonoFont)
 			.FontSize(AppTheme.FontSizeMicro)

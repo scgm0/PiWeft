@@ -29,7 +29,7 @@ internal static class MessageText
 	public static MultiLineTextBox Create(string text = "", bool muted = false, bool mono = false, bool wrap = true,
 		double? fontSize = null, bool smoothScroll = true)
 	{
-		return new MultiLineTextBox
+		var view = new MultiLineTextBox
 		{
 			Text = text,
 			IsReadOnly = true,
@@ -47,6 +47,7 @@ internal static class MessageText
 			FontSize = fontSize ?? AppTheme.FontSizeChat,
 			Foreground = muted ? AppTheme.TextMuted : AppTheme.TextPrimary,
 			Tag = muted ? AppStyles.RoleMuted : AppStyles.RolePrimary,
-		}.PrimarySelection(smoothScroll);
+		};
+		return smoothScroll ? view.SmoothScrolling() : view;
 	}
 }

@@ -74,7 +74,7 @@ internal sealed class LogViewer : StackPanel
 			_ = Tracked(0);
 		};
 
-		var search = new TextBox().PrimarySelection()
+		var search = new TextBox()
 			.Placeholder(Strings.LogSearchPlaceholder)
 			.MinWidth(220);
 		search.OnTextChanged(value =>

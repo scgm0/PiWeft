@@ -187,8 +187,6 @@ public static class Program
 #endif
 		RegisterPlatform();
 		ReadingPreferences.Initialize(DesktopPreference.Load());
-		using var primarySelection = LinuxPrimarySelection.Create();
-		PrimarySelectionText.Service = primarySelection;
 		// 图片剪贴板是平台原生实现；没有实现的平台保持 null，界面会退回纯文本粘贴。
 		using var clipboardImages = ClipboardImages.Create();
 		ClipboardImages.Service = clipboardImages;
@@ -240,7 +238,6 @@ public static class Program
 		{
 			// 界面循环结束但 OAuth 刷新可能已轮换 token 还没写回 auth.json；等它落盘再退。
 			PiWeft.Ai.Auth.CredentialWrites.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-			PrimarySelectionText.Service = null;
 			ClipboardImages.Service = null;
 		}
 

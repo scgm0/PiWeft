@@ -13,6 +13,10 @@ public sealed partial class SessionTab
 		var viewer = Find<MarkdownView>(_messages).Last();
 		viewer.SelectAll();
 		Console.WriteLine("primary-source:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(viewer.SelectedText)));
+		// 脚本在这个点按下并 Ctrl+A：MewUI 只把用户手势的选区写入 PRIMARY，
+		// 程序化 SelectAll 不带输入时间戳，X11 selection owner 不会接受。
+		var markdownPoint = new Point(viewer.Bounds.X + 12, viewer.Bounds.Y + 12);
+		Console.WriteLine($"primary-markdown:{markdownPoint.X:0},{markdownPoint.Y:0}");
 		var point = _composer.GetCharRectInWindow(7);
 		Console.WriteLine($"primary-point:{point.X:0},{point.Y + point.Height / 2:0}");
 	}

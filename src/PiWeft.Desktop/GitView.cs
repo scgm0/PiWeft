@@ -1281,7 +1281,7 @@ public sealed partial class GitView : IDisposable
 	private UIElement BuildNewBranchEditor()
 	{
 		TextBox? input = null;
-		input = new TextBox().PrimarySelection()
+		input = new TextBox()
 			.Text(_branchDraft)
 			.Placeholder(Strings.GitBranchPlaceholder)
 			.Height(AppTheme.ControlHeightSm)
@@ -1457,7 +1457,7 @@ public sealed partial class GitView : IDisposable
 		var canCommit = staged > 0 && !_busy && !_generating;
 		var branch = status.Branch.Length > 0 ? status.Branch : "HEAD";
 
-		_commitInput = new MultiLineTextBox().PrimarySelection()
+		_commitInput = new MultiLineTextBox().SmoothScrolling()
 			.Text(_commitDraft)
 			.Placeholder(Strings.GitCommitPlaceholderTo(branch))
 			.Height(58)
@@ -2316,7 +2316,7 @@ public sealed partial class GitView : IDisposable
 	{
 		TextBox? name = null;
 		TextBox? baseline = null;
-		name = new TextBox().PrimarySelection()
+		name = new TextBox()
 			.Text(_worktreeDraft)
 			.Placeholder(Strings.GitWorktreeNamePlaceholder)
 			.Height(AppTheme.ControlHeightSm)
@@ -2325,7 +2325,7 @@ public sealed partial class GitView : IDisposable
 			.StyleName(AppStyles.TextInputLine)
 			.OnTextChanged(value => _worktreeDraft = value)
 			.OnKeyDown(key => WorktreeEditorKey(key, name, baseline));
-		baseline = new TextBox().PrimarySelection()
+		baseline = new TextBox()
 			.Text(_worktreeBaseDraft)
 			.Placeholder(Strings.GitWorktreeBasePlaceholder)
 			.Height(AppTheme.ControlHeightSm)

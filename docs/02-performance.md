@@ -74,8 +74,9 @@
 | CLI NativeAOT 产物（linux-x64，Release） | 当前提交 40,306,960 B（上一版依赖 36,863,056 B）。runtime-async 的 A/B 是更早树的记录：关 32,060,744 B → 开 31,321,368 B（-739,376 B，**-2.3%**） |
 | `SessionManager.Open` 46 MB / 26,984 行（只读+建索引，9 轮中位） | `List<object>` 管线 402 ms / 249.2 MiB → `List<SessionLine>` union 管线 403 ms / 249.2 MiB（各 5 次采样，无差异） |
 | SSE 事件解析 | 192 B/事件 → 72 B/事件，快 15–20% |
-| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 90.1 MiB（94,468,800 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。上一版依赖 86.8 MiB（90,987,936 B）；更早记录 86.6 / 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB 与 62.4 / 64.0 MB |
+| NativeAOT 桌面体积（linux-x64，Release，当前提交） | 91.3 MiB（95,696,064 B），配置含 `EventSourceSupport`（换来 `dotnet-counters`/`dotnet-trace` 可附着）与显式 `Aprillz.MewUI.Automation.Enabled=false`。上一版 90.1 MiB（94,468,800 B）；更早记录 86.8 MiB（90,987,936 B）与 86.6 / 84.7 / 84.3 / 82.9 / 82.5 / 82.1 / 80.6 / 80.0 / 75.8 / 77.4 MiB、62.4 / 64.0 MB |
 | 桌面托盘驻留的产物体积代价 | 同一份代码只加托盘入口：86,539,488 B → 86,706,856 B，+167,368 B（+0.19%）。托盘后端此前已由 X11 宿主带进产物，增量是 `TrayIcon` 实例、菜单与设置项 |
+| MewUI 子模块更新（75626315 → 7b001707）的产物体积代价 | 本次 linux-x64 NativeAOT 产物 95,696,064 B，较上一版当前提交 94,468,800 B 增加 1,227,264 B（+1.30%，含本轮项目改动）。85 个提交里进产物的是 X11 进程内 PRIMARY/CLIPBOARD 选区管理（含 INCR）、异步剪贴板接口、平台 PRIMARY 服务、新增可绑定属性与变高列表/文本布局改动；Direct2D、Win32 与 macOS 后端不在 Linux 路径 |
 | MewUI 子模块更新（5a7f5b7c → 75626315）的产物体积代价 | 只换子模块 90,841,696 B（上一条记录 90,304,656 B，+537,040 B / +0.59%）；加上本轮项目改动仍为 90,841,696 B。32 个提交里进产物的是所有者样式层与条目样式缓存、ItemsControl/TreeView 边框与缩进重写、弹层阴影圆角、X11 按输出刷新率查询、渲染脏区与透明度分组修正、Grid 布局分配去除、MewVG 0.11.2；Direct2D、Win32 字体目录扫描与 macOS 窗口修复不在 Linux 产物路径 |
 | MewUI 子模块更新（8dca070e → 5a7f5b7c）的产物体积代价 | 只换子模块 90,300,560 B，加上本轮项目改动为 90,304,656 B（+4,096 B）。上一条 MewUI 记录是 a53d98cd 的 89,926,688 B；之后 1d83759c 升到 0.23.0 没单记体积，累计 +377,968 B（+0.42%）。24 个提交里进产物的是 X11 扩展标题栏的命中判定与手势、窗口状态 atom 成对发送、非阻塞 wake pipe、MewVG 渐变 LUT 回收、Direct2D 渐变 stop 共享；GDI 修正、backdrop scope 判定与 Framebuffer 元包不在本项目路径 |
 | MewUI 子模块更新（84dd74c8 → a53d98cd）的产物体积代价 | 上一轮记录 88,814,384 B → 本次 89,926,688 B，+1,112,304 B（+1.25%，同一条 `dotnet publish` 命令，含本轮几处项目改动）。40 个提交里进产物的是样式层重写（`FrameworkElement.Styling`、`TemplatePart`、内置控件模板与 `StyleDeclarationOrder`）、`Popup`/`PopupManager` 的 `IsOpen` 化重写、`ScrollViewer`/`ToolBar`/`GridView`/`ComboBox` 的模板化，以及 `OuterBoxShadow` 与 backdrop pass；`ShaderFilter`、`SystemBackdropElement`、`ColorEditor` 本项目不引用，GL/Direct2D/Metal 三份 shader 后端里只有 Linux 的 GL 那份在可达范围 |
@@ -191,6 +192,18 @@
 - 已补：Markdig 1.8 的 `TomlFrontMatterBlock` 继承 `YamlFrontMatterBlock`，沿用元数据跳过；`MarkdownViewTests.TomlFrontMatterIsSkippedLikeYaml` 守着。
 - 已核对不改：MiniPty 1.7.1 的 Windows 输出合并已并入 `ReadOutputAsync`（`ReadOutputCoalescedAsync` 仍是 internal），Unix `KillProcessTree` 默认关，交互式终端不启用；Sdcb 2.1 的 PNG 编码 session 默认单帧（项目只用 `PngWriter.Encode`），流式 API 不适用于内存字节管线；Jint 5 的主机错误消息脱敏不影响现有桥（失败都以字符串落定）。
 - 验证：`dotnet build PiWeft.slnx` 0 错误（MewUI 子模块原有 6 条 CS1573 警告）；`xvfb-run -a dotnet test PiWeft.slnx` 全量通过；linux-x64 CLI/桌面 NativeAOT 发布成功，`pi --version` 报 `1.12.0`、桌面 `--self-check` 正常；独立 NativeAOT 探针跑通 `ScriptFunction` 与 codemode 的 `Engine.Execute`、工具桥、正则路径。
+
+## MewUI 7b001707 升级记录
+
+- MewUI 子模块 75626315 → 7b001707，85 个提交。全量重建 0 错误，MewUI 上游原有 6 条 CS1573 警告，与上一版相同；增量构建 0 警告。
+- 已改：删除 `LinuxPrimarySelection.cs`、`X11PrimarySelection.cs` 和 `PrimarySelectionText` 的文本框观察者与扩展方法，改用 MewUI `PlatformServices.PrimarySelection` 与原生 `TextBox`/`MultiLineTextBox` 中键粘贴。应用只保留 Markdown 与终端屏幕的发布、终端读取桥接；全部 `.PrimarySelection()` 调用点清理，多行文本框原先默认的平滑滚动改显式 `.SmoothScrolling()`。
+- 已改：剪贴板读取改为异步。`SessionTab` 的粘贴命令返回 `_composer.PasteAsync(context.CancellationToken)`，`TerminalDock` 用 `Clipboard.GetTextAsync` / `PrimarySelectionText.ReadAsync`，X11 选区往返不再占住 UI 线程；MewUI 的粘贴过期保护负责丢弃读取期间草稿、选区或窗口已变化的文本。
+- 已改：`PrimarySelectionText` 保持 4M 字符上限，空选区和清空不覆盖上一次 PRIMARY；Markdown 与终端的去重逻辑不变。新增 `ReadReturnsPlatformTextAndTreatsCancellationAsEmpty` 与 `ContextMenuPasteCommandWaitsForClipboardReadWithoutBlocking` 测试；删除的自写 X11 测试由真实 X11 smoke 覆盖。
+- 已改：`tools/desktop-primary-smoke.py` 用真实点击加 Ctrl+A 产生用户手势选区（MewUI 不再为程序化 `SelectAll` 发布 PRIMARY），检查 Markdown 导出、外部 xclip 读取与持有 PRIMARY、CLIPBOARD 不串、原生中键粘贴。脚本注明 Xvfb 需 `-screen 0 1280x820x24`；默认 640x480 会把输入框裁到屏幕外。
+- 已核对不改代码：`FrameRendered` 改在提交呈现后触发，`Diagnostics.ObserveFrame` 仍覆盖应用请求到帧结束，注释与帧档口径不变；`ScrollViewer` 与 `TextBase` 新绑定属性、变高列表按实测行填充与高度平衡、文本测量加速、内存与保留合成修正均不需要项目侧接线。`MainWindow.Startup` 的 X11 图标重设规避仍保留：`X11WindowBackend.CreateWindow` 里 `ApplyIcon()`（926 行）仍在 `_cardinalAtom`（939 行）赋值前调用。`SmoothScroll` 的像素吸附继续保留。
+- 已更新文档：`docs/01-parity.md` 的 Linux PRIMARY 节改描述 MewUI X11 宿主管理 PRIMARY/CLIPBOARD 与中键开关；上一版记录里 `PrimarySelectionText` 两处绑定已随观察者一起删除。
+- 自动获得：X11 选区服务复用主连接与隐藏窗口，进程退出时 CLIPBOARD 交给剪贴板管理器或 Wayland `wl-copy` helper；不再需要项目内的自写选区实现与事件线程。
+- 验证：`dotnet build PiWeft.slnx -t:Rebuild` 0 错误，6 条 MewUI CS1573 警告，增量构建 0 警告；`xvfb-run -a dotnet test PiWeft.slnx --no-build` 10 个项目 4761 项全部通过（Desktop 1823）；`xvfb-run -a -s '-screen 0 1280x820x24' python3 tools/desktop-primary-smoke.py` 通过；`dotnet publish src/PiWeft.Desktop/PiWeft.Desktop.csproj -c Release -r linux-x64` 成功，产物 95,696,064 B，`--self-check` 正常，发布版同一 PRIMARY smoke 通过。
 
 ## MewUI 75626315 升级记录
 

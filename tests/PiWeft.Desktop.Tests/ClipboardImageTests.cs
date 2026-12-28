@@ -88,6 +88,27 @@ public sealed class ClipboardImageTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ContextMenuPasteCommandWaitsForClipboardReadWithoutBlocking()
+	{
+		using var tab = Tab();
+		var composer = Find<MultiLineTextBox>(tab.View).Single();
+		var window = new Window().Content(tab.View);
+		var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+		composer.ClipboardService = new PendingTextClipboard(pending);
+		ClipboardImages.Service = new FakeClipboardImages { Image = false };
+		composer.Text = "draft";
+		composer.Select(composer.Text.Length, 0);
+
+		var target = CommandTarget.From(composer);
+		var execute = window.CommandRouter.ExecuteAsync(StandardCommands.Paste, target).AsTask();
+		Assert.False(execute.IsCompleted);
+		pending.SetResult(" hello");
+		Assert.True(await execute);
+
+		Assert.Equal("draft hello", composer.Text);
+	}
+
+	[Fact]
 	public void ClipboardWithoutImagesKeepsTheDefaultTextPastePath()
 	{
 		using var tab = Tab();
@@ -196,6 +217,21 @@ public sealed class ClipboardImageTests : IDisposable
 		public bool TrySetText(string text) { Text = text; return true; }
 
 		public bool TryGetText(out string text) { text = Text; return true; }
+	}
+
+	private sealed class PendingTextClipboard(TaskCompletionSource<string?> pending) : IClipboardService
+	{
+		public bool TrySetText(string text) => false;
+
+		public bool TryGetText(out string text)
+		{
+			text = string.Empty;
+			return true;
+		}
+
+		public bool HasText() => true;
+
+		public ValueTask<string?> GetTextAsync(CancellationToken cancellationToken = default) => new(pending.Task);
 	}
 
 	private sealed class FakeClipboardImages : IClipboardImages

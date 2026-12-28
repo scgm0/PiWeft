@@ -512,9 +512,6 @@ internal sealed class AssistantMessageView : IDisposable
 	internal static void ConfigureCodeText(MultiLineTextBox text, string? language, TextFocusScrollGuard focus, bool muted)
 	{
 		focus.Track(text);
-		// MarkdownCodeBlockView 直接 new MultiLineTextBox，不经过 MessageText.Create；
-		// 这里补上 Linux PRIMARY selection（选中即复制，中键粘贴到输入框）。
-		text.PrimarySelection(smoothScroll: false);
 		// 代码块的横向视口在 Markdown 建块时才出现（MarkdownView 建树早于它）：
 		// 这里补装同一个平滑滚动控制器，触控板横向滑动才不会落进 ScrollViewer 的即时跳变。
 		for (var parent = text.Parent; parent is not null; parent = parent.Parent)

@@ -89,7 +89,7 @@ internal sealed partial class WelcomeSurface : IDisposable
 			.CornerRadius(AppTheme.RadiusMd)
 			.Padding(new Thickness(AppTheme.Space3, 0, AppTheme.Space3, 0));
 
-		_input = new MultiLineTextBox().PrimarySelection()
+		_input = new MultiLineTextBox().SmoothScrolling()
 			.FontSize(AppTheme.FontSizeChat)
 			.Placeholder(string.Empty)
 			.Height(AppTheme.ComposerHeight)

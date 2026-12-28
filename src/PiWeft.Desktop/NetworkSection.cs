@@ -60,7 +60,7 @@ internal sealed class NetworkSection
 		AutomationProperties.SetName(_modePicker, Strings.SettingsNetworkProxyMode);
 		_modePicker.SelectionChanged += _ => OnModeChanged();
 
-		_proxyInput = new TextBox().PrimarySelection()
+		_proxyInput = new TextBox()
 			.StyleName(AppStyles.TextInputLine)
 			.Height(AppTheme.ControlHeightMd)
 			.Placeholder(Strings.SettingsNetworkProxyUrlPlaceholder)
@@ -68,7 +68,7 @@ internal sealed class NetworkSection
 			.OnKeyDown(OnInputKeyDown);
 		AutomationProperties.SetName(_proxyInput, Strings.SettingsNetworkProxyUrl);
 
-		_bypassInput = new TextBox().PrimarySelection()
+		_bypassInput = new TextBox()
 			.StyleName(AppStyles.TextInputLine)
 			.Height(AppTheme.ControlHeightMd)
 			.Placeholder(Strings.SettingsNetworkProxyBypassPlaceholder)

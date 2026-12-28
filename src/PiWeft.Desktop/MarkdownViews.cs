@@ -36,8 +36,7 @@ internal static class MarkdownViews
 			Diagnostics.Count("markdown.empty.realize");
 			Diagnostics.Record("markdown.empty.realize", 0, geometry);
 		};
-		view.SelectionChanged += () => PrimarySelectionText.Service?.Publish(
-			view.SelectedText.Length <= LinuxPrimarySelection.MaxCharacters ? view.SelectedText : string.Empty);
+		view.SelectionChanged += () => PrimarySelectionText.Publish(view.SelectedText);
 		if (focus is not null)
 		{
 			focus.Track(view);

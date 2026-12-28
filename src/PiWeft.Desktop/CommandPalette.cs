@@ -37,7 +37,7 @@ public sealed class CommandPalette
 		_emptyText = emptyText ?? Strings.PaletteNoMatch;
 		var prompt = placeholder ?? Strings.PalettePlaceholder;
 		// 框架的 Placeholder 聚焦即隐藏，而命令面板打开就聚焦输入框：提示自己画。
-		_query = new TextBox().PrimarySelection()
+		_query = new TextBox()
 			.StyleName(AppStyles.TextInputLine)
 			.CornerRadius(AppTheme.RadiusMd)
 			.Height(AppTheme.ControlHeightMd)

@@ -65,7 +65,7 @@ public sealed class SessionSearchPalette
 			.FontSize(AppTheme.FontSizeControl).SubtleText()
 			.VerticalAlignment(VerticalAlignment.Center).IsHitTestVisible(false);
 
-		_query = new TextBox().PrimarySelection().FontSize(AppTheme.FontSizeControl)
+		_query = new TextBox().FontSize(AppTheme.FontSizeControl)
 			.Background(AppTheme.Transparent).BorderThickness(0).Padding(Thickness.Zero)
 			.OnTextChanged(value =>
 			{

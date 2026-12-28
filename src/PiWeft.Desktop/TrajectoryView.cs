@@ -105,7 +105,6 @@ internal sealed class TrajectoryView : IDisposable
 		_clearRange = LinkButton(Strings.TrajectoryClearRange, ClearRange);
 		_clearRange.IsVisible(false);
 		_searchBox
-			.PrimarySelection()
 			.StyleName(AppStyles.TextInputLine)
 			.CornerRadius(AppTheme.RadiusMd)
 			.Height(AppTheme.ControlHeightSm)

@@ -612,7 +612,7 @@ internal sealed partial class ConfigurationView
 		{
 			// JSON 编辑框嵌在平滑滚动的内容区里，又自带高 420 的上限：
 			// 文本框再装平滑控制器会在嵌套里吞掉滚轮，用内建处理直接写偏移。
-			var editor = new MultiLineTextBox().PrimarySelection(smoothScroll: false).StyleName(AppStyles.TextInput).FontFamily(AppTheme.MonoFont)
+			var editor = new MultiLineTextBox().StyleName(AppStyles.TextInput).FontFamily(AppTheme.MonoFont)
 				.FontSize(AppTheme.FontSizeCaption).Height(420).Text(_document?.Raw is { Length: > 0 } raw ? raw : "{}")
 				.OnTextChanged(_ => SetDirty(true));
 			content = new StackPanel().Spacing(AppTheme.Space2).Children(
@@ -627,7 +627,7 @@ internal sealed partial class ConfigurationView
 		StateChanged?.Invoke();
 	}
 
-	private TextBox Input(string value = "") => new TextBox().PrimarySelection().Text(value).MinWidth(160).OnTextChanged(_ => SetDirty(true));
+	private TextBox Input(string value = "") => new TextBox().Text(value).MinWidth(160).OnTextChanged(_ => SetDirty(true));
 	private static TextBlock Label(string text) => new TextBlock().Text(text).FontSize(AppTheme.FontSizeCaption).PrimaryText();
 	private static StackPanel Field(string title, UIElement input, double labelMaxWidth = 0) =>
 		new StackPanel().Spacing(4).Children(SettingsUi.Field(title, input, labelMaxWidth));

@@ -36,7 +36,7 @@ internal sealed class StreamingTextView
 			FontSize = fontSize ?? AppTheme.FontSizeChat,
 			Foreground = muted ? AppTheme.TextMuted : AppTheme.TextPrimary,
 			Tag = muted ? AppStyles.RoleMuted : AppStyles.RolePrimary,
-		}.PrimarySelection();
+		}.SmoothScrolling();
 		// 只读展示不保留撤销历史：每帧追加只产生一个文档增量，不留编辑记录。
 		_view.Document.UndoSizeLimit = 0;
 	}

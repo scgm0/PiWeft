@@ -313,7 +313,7 @@ internal sealed class ContextFoldSection
 	{
 		var summary = new TextBlock().FontSize(AppTheme.FontSizeCaption).PrimaryText()
 			.TextWrapping(TextWrapping.Wrap).Text(CurrentModelOverrideSummary());
-		var box = new MultiLineTextBox().PrimarySelection(smoothScroll: false)
+		var box = new MultiLineTextBox()
 			.Height(140).StyleName(AppStyles.TextInput)
 			.Text(SerializeModelOverrides())
 			.Placeholder(Strings.SettingsContextFoldModelOverridesPlaceholder);

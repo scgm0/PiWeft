@@ -69,7 +69,7 @@ internal sealed class ProviderLoginPanel
 			.Content(new Border().StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
 				.Padding(new Thickness(AppTheme.Space2)).Child(_logText));
 		_promptLabel.FontSize(AppTheme.FontSizeCaption).PrimaryText().TextWrapping(TextWrapping.Wrap);
-		_promptInput.PrimarySelection().Placeholder(Strings.AuthPromptDefault)
+		_promptInput.Placeholder(Strings.AuthPromptDefault)
 			.OnKeyDown(key =>
 			{
 				if (key.Key != Key.Enter) return;
