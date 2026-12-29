@@ -49,8 +49,15 @@ public sealed class ComposerLayoutTests
 		ConversationPerformanceTests.Layout(tab.View, 1400, 800);
 		var composer = Composer(tab);
 		var pane = Assert.IsType<Border>(composer.Parent!.Parent!.Parent);
-		Assert.InRange(pane.Bounds.Width, 900, AppTheme.MessageMaxWidth + AppTheme.Space6 + 1);
-		Assert.True(composer.Bounds.Width > 800, $"composer width={composer.Bounds.Width}");
+		// 卡片与正文阅读列同宽同中心：两边不再各多出 16 留白。
+		var expected = AppTheme.MessageMaxWidth + AppTheme.Space6;
+		Assert.Equal(expected, pane.Bounds.Width, 1);
+		Assert.Equal((1400 - expected) / 2, pane.Bounds.X, 1);
+		Assert.Equal(AppTheme.MessageMaxWidth, composer.Bounds.Width, 1);
+
+		ConversationPerformanceTests.Layout(tab.View, 760, 800);
+		Assert.Equal(760 - 32, pane.Bounds.Width, 1);
+		Assert.Equal(16, pane.Bounds.X, 1);
 	}
 
 	[Fact]

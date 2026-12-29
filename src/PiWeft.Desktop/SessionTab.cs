@@ -161,7 +161,11 @@ public sealed partial class SessionTab : IDisposable
 	/// 输入区（widget 卡 / 空会话提示 / 进行态行 / 输入卡）。问询卡打开时整块收起，
 	/// 与 PiDeck 一致：代理在等回答，输入框不该继续抢键盘焦点。
 	private readonly StackPanel _inputStack;
-	private readonly ReadingColumn _composerHost = new();
+	private readonly ReadingColumn _composerHost = new()
+	{
+		// 与 _widgetColumn 同一列宽：左右各 16 的外边距放在列上，卡片本身不再缩。
+		Margin = new Thickness(AppTheme.Space4, 0, AppTheme.Space4, 0),
+	};
 	private readonly AskQuestionPanel _askPanel;
 	private Border? _askCard;
 	private Border _headerRow = null!;
@@ -803,7 +807,9 @@ public sealed partial class SessionTab : IDisposable
 			.CornerRadius(AppTheme.RadiusLg)
 			.HorizontalAlignment(HorizontalAlignment.Stretch)
 			.Padding(new Thickness(AppTheme.Space3, AppTheme.Space3, AppTheme.Space3, AppTheme.Space2))
-			.Margin(new Thickness(AppTheme.Space4, AppTheme.Space2, AppTheme.Space4, AppTheme.Space3))
+			// 外边距落在 ReadingColumn 上：卡片自己的外边距会被它撑满的阅读列再让出 32，
+			// 比正文列窄一截。这里只留上下间距。
+			.Margin(new Thickness(0, AppTheme.Space2, 0, AppTheme.Space3))
 			// 卡片空白处点击也回到输入框；按钮自己吃掉的事件不会冒泡到这里。
 			.OnMouseDown(e =>
 			{
