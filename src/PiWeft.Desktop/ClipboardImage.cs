@@ -8,14 +8,21 @@ internal readonly record struct ClipboardAttachment(string Name, ImageContent Co
 /// 与 PRIMARY 选区一样通过可替换的服务定位器接进界面，测试注入假实现即可覆盖交互。
 internal interface IClipboardImages : IDisposable
 {
+	/// 同步确认是否有图片；需要等外部进程的实现只读缓存，不阻塞调用线程。
 	bool HasImage();
+
+	/// 异步确认是否有图片。
+	Task<bool> HasImageAsync() => Task.FromResult(HasImage());
 
 	Task<IReadOnlyList<ClipboardAttachment>> ReadAsync();
 
 	Task<bool> TrySetImageAsync(string mimeType, byte[] data);
 
-	/// 剪贴板里是否有文件/目录路径列表（文件管理器复制）。
+	/// 剪贴板里是否有文件/目录路径列表（文件管理器复制）；同 HasImage，不得阻塞调用线程。
 	bool HasFiles() => false;
+
+	/// 异步确认是否有文件/目录路径列表。
+	Task<bool> HasFilesAsync() => Task.FromResult(HasFiles());
 
 	/// 读取剪贴板里的文件/目录路径列表；没有文件时返回空列表。
 	Task<IReadOnlyList<string>> ReadFilesAsync() => Task.FromResult<IReadOnlyList<string>>([]);

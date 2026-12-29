@@ -4480,12 +4480,12 @@ public sealed partial class SessionTab : IDisposable
 		if (_disposed) return;
 		if (ClipboardImages.Service is { } service)
 		{
-			if (service.HasFiles())
+			if (await service.HasFilesAsync().ConfigureAwait(true))
 			{
 				await PasteFilesAsync(service).ConfigureAwait(true);
 				return;
 			}
-			if (service.HasImage())
+			if (await service.HasImageAsync().ConfigureAwait(true))
 			{
 				await PasteImageAsync(service).ConfigureAwait(true);
 				return;
@@ -4512,8 +4512,10 @@ public sealed partial class SessionTab : IDisposable
 	private bool CanPasteFromClipboard()
 	{
 		if (_disposed || _composer.IsReadOnly) return false;
-		if (ClipboardImages.Service is { } service && (service.HasFiles() || service.HasImage())) return true;
-		return ClipboardTextService()?.HasText() == true;
+		// 菜单 CanExecute 在 UI 线程同步跑：先看各平台都能即时判断的文本，
+		// X11 的图片/文件探测要等外部进程，只放在异步粘贴路径里。
+		if (ClipboardTextService()?.HasText() == true) return true;
+		return ClipboardImages.Service is { } service && (service.HasFiles() || service.HasImage());
 	}
 
 	/// 键盘粘贴入口：路径列表优先，位图次之，文本里超长的落盘成引用，其余交给文本框。
@@ -4534,7 +4536,8 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		if (ClipboardTextService() is null) return false;
-		_pendingPaste = PasteTextFromClipboardAsync();
+		// 同步探测没命中不代表没有内容：X11 的图片/文件探测不在按键线程等外部进程。
+		_pendingPaste = PasteFromClipboardAsync(CancellationToken.None).AsTask();
 		return true;
 	}
 

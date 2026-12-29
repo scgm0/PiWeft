@@ -292,7 +292,7 @@ public sealed class ClipboardImageTests : IDisposable
 		IReadOnlyList<ClipboardAttachment> attachments = [];
 		for (var attempt = 0; attempt < 40; attempt++)
 		{
-			if (service.HasImage()) attachments = await service.ReadAsync();
+			if (await service.HasImageAsync()) attachments = await service.ReadAsync();
 			if (attachments.Count > 0) break;
 			await Task.Delay(25);
 		}
@@ -301,6 +301,46 @@ public sealed class ClipboardImageTests : IDisposable
 		Assert.Equal("image/png", attachment.Content.MimeType);
 		Assert.Equal(png, Convert.FromBase64String(attachment.Content.Data));
 		Assert.EndsWith(".png", attachment.Name);
+	}
+
+	[Fact]
+	public async Task LinuxSynchronousProbeNeverStartsXclip()
+	{
+		if (!OperatingSystem.IsLinux()) return;
+		var fakeDir = Path.Combine(_root, "fake-bin");
+		Directory.CreateDirectory(fakeDir);
+		var marker = Path.Combine(_root, "xclip-started");
+		var executable = Path.Combine(fakeDir, "xclip");
+		File.WriteAllText(executable, $"#!/bin/sh\necho started > '{marker}'\nsleep 5\n");
+		File.SetUnixFileMode(executable,
+			UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+		var previousPath = Environment.GetEnvironmentVariable("PATH");
+		var previousDisplay = Environment.GetEnvironmentVariable("DISPLAY");
+		try
+		{
+			Environment.SetEnvironmentVariable("PATH", fakeDir + Path.PathSeparator + previousPath);
+			Environment.SetEnvironmentVariable("DISPLAY", ":99");
+			if (ClipboardImages.Create() is not { } service) return;
+			using (service)
+			{
+				// 右键菜单的 CanExecute 在 UI 线程同步调查询：缓存未命中只能返回 false，不能等子进程。
+				var watch = System.Diagnostics.Stopwatch.StartNew();
+				Assert.False(service.HasFiles());
+				Assert.False(service.HasImage());
+				Assert.True(watch.ElapsedMilliseconds < 500, $"同步探测耗时 {watch.ElapsedMilliseconds} ms");
+				Assert.False(File.Exists(marker));
+
+				// 异步探测才允许启动 xclip；脚本不响应时按超时返回空结果。
+				Assert.False(await service.HasImageAsync());
+				Assert.True(File.Exists(marker));
+			}
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("PATH", previousPath);
+			Environment.SetEnvironmentVariable("DISPLAY", previousDisplay);
+		}
 	}
 
 	private static void Press(UIElement element, KeyEventArgs args) =>
