@@ -1,3 +1,4 @@
+using PiWeft.Ai;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
@@ -69,7 +70,7 @@ internal static class PngCodec
 		header[9] = 6;
 
 		var maxCompressed = checked((int)ZLibEncoder.GetMaxCompressedLength(raw.Length));
-		var rented = ArrayPool<byte>.Shared.Rent(maxCompressed);
+		var rented = PooledArray<byte>.Rent(maxCompressed);
 		try
 		{
 			using var encoder = new ZLibEncoder();
@@ -89,7 +90,7 @@ internal static class PngCodec
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(rented);
+			PooledArray<byte>.Return(rented);
 		}
 	}
 

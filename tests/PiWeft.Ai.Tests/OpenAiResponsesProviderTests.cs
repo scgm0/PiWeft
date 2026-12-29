@@ -536,6 +536,43 @@ public class OpenAiResponsesProviderTests
 	}
 
 	[Fact]
+	public async Task ReplaysLargeDeferredReasoningItem()
+	{
+		var model = Model();
+		var secret = new string('s', 700);
+		var signature = "{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"" + secret + "\"}";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new OpenAiResponsesProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Messages =
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				new AssistantMessage
+				{
+					Api = model.Api,
+					Provider = model.Provider,
+					Model = model.Id,
+					Content = [new ThinkingContent { Thinking = "reason", ThinkingSignature = signature }],
+					Timestamp = 2,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 3 },
+			],
+		};
+
+		var stream = provider.Stream(model, context, new StreamOptions { ApiKey = "test-key", MaxTokens = 512 });
+		await foreach (var _ in stream)
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var reasoning = document.RootElement.GetProperty("input").EnumerateArray()
+			.Single(item => item.TryGetProperty("type", out var type) && type.GetString() == "reasoning");
+		Assert.Equal("rs_1", reasoning.GetProperty("id").GetString());
+		Assert.Equal(secret, reasoning.GetProperty("encrypted_content").GetString());
+	}
+
+	[Fact]
 	public async Task IncompleteResponseMapsToLength()
 	{
 		const string body = """

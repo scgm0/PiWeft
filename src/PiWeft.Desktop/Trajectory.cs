@@ -2235,8 +2235,8 @@ internal static class TrajectoryText
 		// 手写紧凑前缀：Utf8JsonWriter 每次构造/Flush 的开销在长会话里被几千个工具调用放大
 		// （实测 Debug 下 7k 次约 220ms）；这里直接走 JsonNode，写满预算就停。
 		var limit = Math.Max(64, maxBytes);
-		var chars = ArrayPool<char>.Shared.Rent(limit);
-		var bytes = ArrayPool<byte>.Shared.Rent(limit);
+		var chars = PooledArray<char>.Rent(limit);
+		var bytes = PooledArray<byte>.Rent(limit);
 		try
 		{
 			var length = 0;
@@ -2252,8 +2252,8 @@ internal static class TrajectoryText
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(chars);
-			ArrayPool<byte>.Shared.Return(bytes);
+			PooledArray<char>.Return(chars);
+			PooledArray<byte>.Return(bytes);
 		}
 	}
 

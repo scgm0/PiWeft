@@ -633,4 +633,41 @@ public class GoogleGenerativeAiProviderTests
 		Assert.NotEqual(calls[0].Id, calls[1].Id);
 		Assert.All(calls, static call => Assert.StartsWith("read_", call.Id));
 	}
+
+	[Fact]
+	public async Task ReplaysLargeDeferredThoughtSignature()
+	{
+		var model = Model("gemini-3-pro");
+		var signature = new string('G', 700);
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new GoogleGenerativeAiProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Messages =
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				new AssistantMessage
+				{
+					Api = model.Api,
+					Provider = model.Provider,
+					Model = model.Id,
+					Content = [new ThinkingContent { Thinking = "reason", ThinkingSignature = signature }],
+					Timestamp = 2,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 3 },
+			],
+		};
+
+		var stream = provider.Stream(model, context, new StreamOptions { ApiKey = "k" });
+		await foreach (var _ in stream)
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var assistant = document.RootElement.GetProperty("contents").EnumerateArray()
+			.Single(content => content.GetProperty("role").GetString() == "model");
+		var part = assistant.GetProperty("parts")[0];
+		Assert.Equal("reason", part.GetProperty("text").GetString());
+		Assert.Equal(signature, part.GetProperty("thoughtSignature").GetString());
+	}
 }

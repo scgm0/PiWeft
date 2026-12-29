@@ -71,6 +71,26 @@ internal sealed record CompletionsReasoningReplay(
 		};
 	}
 
+	private static CompletionsReasoningReplay? Decode(ThinkingContent thinking)
+	{
+		if (!thinking.TryGetSignatureUtf8(out var utf8))
+		{
+			return Decode(thinking.ThinkingSignature);
+		}
+
+		if (utf8.IsEmpty)
+		{
+			return null;
+		}
+
+		return utf8[0] switch
+		{
+			(byte)'[' => DecodeDetails(utf8),
+			(byte)'{' => DecodeOpaque(utf8),
+			_ => null,
+		};
+	}
+
 	/// 一条助手消息的回放数据：优先 details（没有文本时也要回放），其次 Copilot 的 opaque，
 	/// 最后是第一个带正文的思考块的字段名。
 	public static CompletionsReasoningReplay? Resolve(IReadOnlyList<ThinkingContent> thinking)
@@ -79,7 +99,7 @@ internal sealed record CompletionsReasoningReplay(
 		CompletionsReasoningReplay? firstWithText = null;
 		for (var i = 0; i < thinking.Count; i++)
 		{
-			var replay = Decode(thinking[i].ThinkingSignature);
+			var replay = Decode(thinking[i]);
 			if (replay is null)
 			{
 				continue;
@@ -292,7 +312,31 @@ internal sealed record CompletionsReasoningReplay(
 
 	private static CompletionsReasoningReplay? DecodeDetails(string signature)
 	{
-		if (JsonNode.Parse(signature, NodeOptions) is not JsonArray array || array.Count == 0)
+		try
+		{
+			return DecodeDetails(JsonNode.Parse(signature, NodeOptions));
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	private static CompletionsReasoningReplay? DecodeDetails(ReadOnlySpan<byte> signature)
+	{
+		try
+		{
+			return DecodeDetails(JsonNode.Parse(signature, NodeOptions));
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	private static CompletionsReasoningReplay? DecodeDetails(JsonNode? node)
+	{
+		if (node is not JsonArray array || array.Count == 0)
 		{
 			return null;
 		}
@@ -310,7 +354,31 @@ internal sealed record CompletionsReasoningReplay(
 
 	private static CompletionsReasoningReplay? DecodeOpaque(string signature)
 	{
-		if (JsonNode.Parse(signature, NodeOptions) is not JsonObject obj ||
+		try
+		{
+			return DecodeOpaque(JsonNode.Parse(signature, NodeOptions));
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	private static CompletionsReasoningReplay? DecodeOpaque(ReadOnlySpan<byte> signature)
+	{
+		try
+		{
+			return DecodeOpaque(JsonNode.Parse(signature, NodeOptions));
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	private static CompletionsReasoningReplay? DecodeOpaque(JsonNode? node)
+	{
+		if (node is not JsonObject obj ||
 			GetString(obj, "reasoning_opaque") is not { Length: > 0 } opaque)
 		{
 			return null;

@@ -78,7 +78,7 @@ public static class MessageTransform
 					}
 
 					if (!thinking.Redacted.GetValueOrDefault() &&
-						string.IsNullOrEmpty(thinking.ThinkingSignature) &&
+						!thinking.HasSignature &&
 						!thinking.HasNonWhitespace())
 					{
 						continue;
@@ -129,7 +129,7 @@ public static class MessageTransform
 		{
 			if (content[index] is ThinkingContent thinking &&
 				!thinking.Redacted.GetValueOrDefault() &&
-				string.IsNullOrEmpty(thinking.ThinkingSignature) &&
+				!thinking.HasSignature &&
 				!thinking.HasNonWhitespace())
 			{
 				return true;
@@ -229,7 +229,7 @@ public static class MessageTransform
 				// 半截思考跟着重放：同名模型能续上；没签名的由 provider 侧降级成文本。
 				case ThinkingContent thinking:
 					if (!thinking.Redacted.GetValueOrDefault() &&
-						string.IsNullOrEmpty(thinking.ThinkingSignature) &&
+						!thinking.HasSignature &&
 						!thinking.HasNonWhitespace())
 					{
 						break;

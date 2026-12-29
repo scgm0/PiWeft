@@ -548,4 +548,181 @@ public class DeferredTextTests
 		Assert.True(deferredTagged.MightContainDsml());
 		Assert.True(deferredTagged.IsTextDeferred);
 	}
+	[Fact]
+	public void LargeThinkingSignatureIsStoredAsUtf8AndWritesRawJson()
+	{
+		var signature = "{\"encrypted_content\":\"" + new string('s', 600) + "\",\"id\":\"rs_1\"}";
+		var block = new ThinkingContent { Thinking = "x", ThinkingSignature = signature };
+		Assert.True(block.TryGetSignatureUtf8(out var utf8));
+		Assert.Equal(signature, Encoding.UTF8.GetString(utf8));
+		Assert.Null(block.RawSignature);
+		Assert.True(block.HasSignature);
+		Assert.True(block.HasNonWhitespaceSignature());
+		Assert.Equal(signature, block.ThinkingSignature);
+
+		var copy = block with { Thinking = "y" };
+		Assert.True(copy.TryGetSignatureUtf8(out _));
+		Assert.Equal(signature, copy.ThinkingSignature);
+
+		using var stream = new MemoryStream();
+		using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+		{
+			writer.WriteStartObject();
+			JsonUtf8String.WriteSignatureProperty(writer, "thinkingSignature", block);
+			writer.WriteEndObject();
+		}
+
+		using var document = JsonDocument.Parse(stream.ToArray());
+		Assert.Equal(signature, document.RootElement.GetProperty("thinkingSignature").GetString());
+
+		var empty = new ThinkingContent { ThinkingSignature = string.Empty };
+		Assert.False(empty.HasSignature);
+		Assert.Equal(string.Empty, empty.ThinkingSignature);
+		Assert.False(empty.TryGetSignatureUtf8(out _));
+	}
+
+	[Fact]
+	public void LargeDeferredSlicesMatchInlineWithoutPoolingFullPrefix()
+	{
+		var body = string.Concat(Enumerable.Repeat("中文😀abc", 240));
+		var text = TextContent.FromUtf8(Encoding.UTF8.GetBytes(body), body.Length);
+		Assert.Equal(body[..600], text.Prefix(600));
+		Assert.Equal(body.Substring(300, 543), text.Slice(300, 543));
+		Assert.Equal(body[^700..], text.Suffix(700));
+
+		var thought = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(body), body.Length);
+		Assert.Equal(body[..600], thought.Prefix(600));
+		Assert.Equal(body.Substring(300, 543), thought.Slice(300, 543));
+		Assert.Equal(body[^700..], thought.Suffix(700));
+		Assert.True(thought.Contains("中文😀abc", StringComparison.Ordinal));
+		Assert.False(thought.Contains("不存在的串", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void Utf8DecodeExactHandlesBoundariesAndSplitSurrogates()
+	{
+		var text = new string('中', 300) + "a🚀b";
+		var bytes = Encoding.UTF8.GetBytes(text);
+		Assert.Equal(string.Empty, Utf8Decode.Exact(bytes, 0, bytes.Length, 0));
+		Assert.Equal(text, Utf8Decode.Exact(bytes, 0, bytes.Length, text.Length));
+		Assert.Equal(new string('中', 256), Utf8Decode.Exact(bytes, 0, bytes.Length, 256));
+		Assert.Equal(new string('中', 257), Utf8Decode.Exact(bytes, 0, bytes.Length, 257));
+		Assert.Equal(text[..301], Utf8Decode.Exact(bytes, 0, bytes.Length, 301));
+		Assert.Null(Utf8Decode.Exact(bytes, 0, bytes.Length, 302));
+		Assert.Equal(text[..303], Utf8Decode.Exact(bytes, 0, bytes.Length, 303));
+		Assert.Equal(text, Utf8Decode.Exact(bytes, 0, bytes.Length, 304));
+		Assert.Equal("a", Utf8Decode.Exact(bytes, 900, 5, 1));
+		Assert.Null(Utf8Decode.Exact(bytes, -1, 1, 1));
+		Assert.Null(Utf8Decode.Exact(bytes, 0, bytes.Length + 1, 1));
+		Assert.Null(Utf8Decode.Exact([0x80], 0, 1, 1));
+	}
+
+	[Fact]
+	public void DeferredSignatureWhitespaceMatchesStringSemantics()
+	{
+		var nbsp = new string('\u00A0', 600);
+		var nbspBlock = new ThinkingContent { ThinkingSignature = nbsp };
+		Assert.True(nbspBlock.TryGetSignatureUtf8(out _));
+		Assert.False(nbspBlock.HasNonWhitespaceSignature());
+
+		var ideographic = new string('\u3000', 600);
+		Assert.False(new ThinkingContent { ThinkingSignature = ideographic }.HasNonWhitespaceSignature());
+		Assert.False(new ThinkingContent { ThinkingSignature = " \t\r\n" + nbsp }.HasNonWhitespaceSignature());
+		Assert.True(new ThinkingContent { ThinkingSignature = nbsp + "x" }.HasNonWhitespaceSignature());
+		Assert.False(new ThinkingContent { ThinkingSignature = "\u00A0\u3000" }.HasNonWhitespaceSignature());
+	}
+
+	[Theory]
+	[InlineData("plain ascii and 中文")]
+	[InlineData("quote \" backslash \\ newline \n tab \t backspace \u0008 formfeed \u000C cr \r control \u0001")]
+	[InlineData("emoji 🚀 and cjk 中文")]
+	[InlineData("c1 \u0085\u009F and separators \u2028\u2029")]
+	public void JsonUtf8String_MatchesWriteStringValue(string value)
+	{
+		var utf8 = Encoding.UTF8.GetBytes(value);
+		if (JsonUtf8String.NeedsStringPath(utf8))
+		{
+			// 含代理项 / C1 / U+2028 的输入由调用方走字符串路径，第二组用例覆盖。
+			return;
+		}
+
+		var baseline = SerializeJsonString(value);
+		var buffer = new ArrayBufferWriter<byte>();
+		using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+		{
+			Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		}))
+		{
+			JsonUtf8String.Write(writer, utf8);
+			writer.Flush();
+		}
+
+		Assert.Equal(baseline, buffer.WrittenSpan.ToArray());
+		Assert.Equal(buffer.WrittenCount, JsonUtf8String.DirectEncodedLength(utf8));
+	}
+
+	[Fact]
+	public void JsonUtf8String_AsciiControlsMatchWriteStringValue()
+	{
+		var value = new string(Enumerable.Range(0, 0x80).Select(static code => (char)code).ToArray());
+		var utf8 = Encoding.UTF8.GetBytes(value);
+		Assert.False(JsonUtf8String.NeedsStringPath(utf8));
+		var baseline = SerializeJsonString(value);
+		var buffer = new ArrayBufferWriter<byte>();
+		using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+		{
+			Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		}))
+		{
+			JsonUtf8String.Write(writer, utf8);
+			writer.Flush();
+		}
+
+		Assert.Equal(baseline, buffer.WrittenSpan.ToArray());
+		Assert.Equal(buffer.WrittenCount, JsonUtf8String.DirectEncodedLength(utf8));
+	}
+
+	[Theory]
+	[InlineData("plain ascii and 中文")]
+	[InlineData("quote \" slash \\ newline \n control \u0001")]
+	[InlineData("emoji 🚀 and cjk 中文")]
+	[InlineData("c1 \u0085\u009F and separators \u2028\u2029")]
+	public void DeferredTextAndSignatureJson_MatchesInlineWriter(string value)
+	{
+		var textValue = value + new string('x', Threshold);
+		var baselineText = SerializeTextProperty(new TextContent { Text = textValue });
+		var deferredText = TextContent.FromUtf8(Encoding.UTF8.GetBytes(textValue), textValue.Length);
+		Assert.Equal(baselineText, SerializeTextProperty(deferredText));
+
+		var signature = value + new string('s', 600);
+		var block = new ThinkingContent { Thinking = "x", ThinkingSignature = signature };
+		Assert.True(block.HasSignature);
+		var buffer = new ArrayBufferWriter<byte>();
+		using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+		{
+			Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		}))
+		{
+			JsonUtf8String.WriteSignatureValue(writer, block);
+			writer.Flush();
+		}
+
+		Assert.Equal(SerializeJsonString(signature), buffer.WrittenSpan.ToArray());
+	}
+
+	private static byte[] SerializeJsonString(string value)
+	{
+		var buffer = new ArrayBufferWriter<byte>();
+		using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+		{
+			Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		}))
+		{
+			writer.WriteStringValue(value);
+			writer.Flush();
+		}
+
+		return buffer.WrittenSpan.ToArray();
+	}
+
 }

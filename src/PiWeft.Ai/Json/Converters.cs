@@ -270,7 +270,7 @@ internal static class PiJsonValue
 		var mime = JsonEncodedText.Encode(mimeType).EncodedUtf8Bytes;
 		var payloadLength = Base64.GetMaxEncodedToUtf8Length(bytes.Length);
 		var total = 2 + PrefixLength + mime.Length + SuffixLength + payloadLength;
-		var rented = ArrayPool<byte>.Shared.Rent(total);
+		var rented = PooledArray<byte>.Rent(total);
 		try
 		{
 			var span = rented.AsSpan(0, total);
@@ -289,7 +289,7 @@ internal static class PiJsonValue
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(rented);
+			PooledArray<byte>.Return(rented);
 		}
 	}
 
@@ -326,7 +326,10 @@ internal static class PiJsonValue
 					writer.WriteStringValue(thinking.Thinking);
 				}
 
-				WriteOptional(writer, "thinkingSignature", thinking.ThinkingSignature);
+				if (thinking.RawSignature is not null || thinking.TryGetSignatureUtf8(out _))
+				{
+					JsonUtf8String.WriteSignatureProperty(writer, "thinkingSignature", thinking);
+				}
 				if (thinking.Redacted is { } redacted)
 				{
 					writer.WriteBoolean("redacted", redacted);

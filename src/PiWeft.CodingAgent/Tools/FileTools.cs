@@ -263,7 +263,7 @@ public static class FileTools
 			hasText = false;
 		}
 
-		var buffer = ArrayPool<char>.Shared.Rent(64 * 1024);
+		var buffer = PooledArray<char>.Rent(64 * 1024);
 		try
 		{
 			using var stream = new FileStream(
@@ -322,7 +322,7 @@ public static class FileTools
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(buffer);
+			PooledArray<char>.Return(buffer);
 		}
 
 		var stored = storedLines.Count == 0 ? string.Empty : string.Join('\n', storedLines);
@@ -403,7 +403,7 @@ public static class FileTools
 		}
 
 		var encoder = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetEncoder();
-		var buffer = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(WriteChunkChars));
+		var buffer = PooledArray<byte>.Rent(Encoding.UTF8.GetMaxByteCount(WriteChunkChars));
 		try
 		{
 			var remaining = content.AsSpan();
@@ -422,7 +422,7 @@ public static class FileTools
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(buffer);
+			PooledArray<byte>.Return(buffer);
 		}
 	}
 

@@ -1,3 +1,4 @@
+using PiWeft.Ai;
 using System.Buffers;
 using System.Net;
 using System.Text.Json;
@@ -410,7 +411,7 @@ public static class OnlineModelCatalog
 
 		await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 		// 43 个数据文件并发下载时，每份再临时分配 64 KB 归零缓冲区没必要；租一块循环用。
-		var chunk = ArrayPool<byte>.Shared.Rent(64 * 1024);
+		var chunk = PooledArray<byte>.Rent(64 * 1024);
 		try
 		{
 			using var buffer = content.Headers.ContentLength is { } expected && expected <= maxBytes
@@ -431,7 +432,7 @@ public static class OnlineModelCatalog
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(chunk);
+			PooledArray<byte>.Return(chunk);
 		}
 	}
 

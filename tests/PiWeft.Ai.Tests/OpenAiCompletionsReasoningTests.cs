@@ -474,4 +474,38 @@ public class OpenAiCompletionsReasoningTests
 			"plan",
 			document.RootElement.GetProperty("messages")[1].GetProperty("reasoning_content").GetString());
 	}
+
+	[Fact]
+	public void ResolveReadsLargeDeferredDetailsAndOpaqueSignatures()
+	{
+		var detailSecret = new string('d', 700);
+		var detailsSignature = CompletionsReasoningReplay.Encode(new CompletionsReasoningReplay(
+			CompletionsReasoningKind.Details,
+			Details: [new System.Text.Json.Nodes.JsonObject
+			{
+				["type"] = "reasoning.text",
+				["text"] = "plan",
+				["signature"] = detailSecret,
+			}]));
+		Assert.True(detailsSignature.Length >= 512);
+		var details = CompletionsReasoningReplay.Resolve([new ThinkingContent { Thinking = "text", ThinkingSignature = detailsSignature }]);
+		Assert.NotNull(details);
+		Assert.Equal(CompletionsReasoningKind.Details, details!.Kind);
+		Assert.Equal(detailSecret, (string?)details.Details![0]!["signature"]);
+
+		var opaqueSecret = new string('o', 700);
+		var opaqueSignature = CompletionsReasoningReplay.Encode(new CompletionsReasoningReplay(
+			CompletionsReasoningKind.Opaque,
+			Field: "reasoning_content",
+			Opaque: opaqueSecret));
+		Assert.True(opaqueSignature.Length >= 512);
+		var opaque = CompletionsReasoningReplay.Resolve([new ThinkingContent { Thinking = string.Empty, ThinkingSignature = opaqueSignature }]);
+		Assert.NotNull(opaque);
+		Assert.Equal(CompletionsReasoningKind.Opaque, opaque!.Kind);
+		Assert.Equal(opaqueSecret, opaque.Opaque);
+
+		Assert.Null(CompletionsReasoningReplay.Resolve([
+			new ThinkingContent { Thinking = "text", ThinkingSignature = new string('[', 600) },
+		]));
+	}
 }

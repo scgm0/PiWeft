@@ -331,7 +331,7 @@ public static partial class AuthStore
 
 	private static string? ReadCommandOutput(Process process, StreamReader reader)
 	{
-		var buffer = ArrayPool<char>.Shared.Rent(4096);
+		var buffer = PooledArray<char>.Rent(4096);
 		var builder = new StringBuilder(Math.Min(CommandOutputLimit, 4096));
 		try
 		{
@@ -361,7 +361,7 @@ public static partial class AuthStore
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+			PooledArray<char>.Return(buffer, clearArray: true);
 		}
 	}
 
@@ -370,7 +370,7 @@ public static partial class AuthStore
 		StreamReader reader,
 		CancellationToken cancellationToken)
 	{
-		var buffer = ArrayPool<char>.Shared.Rent(4096);
+		var buffer = PooledArray<char>.Rent(4096);
 		var builder = new StringBuilder(Math.Min(CommandOutputLimit, 4096));
 		try
 		{
@@ -406,13 +406,13 @@ public static partial class AuthStore
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+			PooledArray<char>.Return(buffer, clearArray: true);
 		}
 	}
 
 	private static void DrainCommandError(StreamReader reader)
 	{
-		var buffer = ArrayPool<char>.Shared.Rent(4096);
+		var buffer = PooledArray<char>.Rent(4096);
 		try
 		{
 			while (reader.Read(buffer, 0, buffer.Length) > 0)
@@ -424,13 +424,13 @@ public static partial class AuthStore
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+			PooledArray<char>.Return(buffer, clearArray: true);
 		}
 	}
 
 	private static async Task DrainCommandErrorAsync(StreamReader reader, CancellationToken cancellationToken)
 	{
-		var buffer = ArrayPool<char>.Shared.Rent(4096);
+		var buffer = PooledArray<char>.Rent(4096);
 		try
 		{
 			while (await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false) > 0)
@@ -442,7 +442,7 @@ public static partial class AuthStore
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+			PooledArray<char>.Return(buffer, clearArray: true);
 		}
 	}
 

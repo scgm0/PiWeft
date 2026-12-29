@@ -1,3 +1,4 @@
+using PiWeft.Ai;
 using System.Buffers;
 using System.Text;
 
@@ -56,7 +57,7 @@ public sealed class StreamedText
 		{
 			for (var i = 0; i < _segmentCount; i++)
 			{
-				if (_segments[i].Contains(value[0])) return true;
+				if (_segments[i].Contains(value[0], comparison)) return true;
 			}
 			return false;
 		}
@@ -68,7 +69,7 @@ public sealed class StreamedText
 		var buffer = stackBuffer;
 		if (bufferLength > buffer.Length)
 		{
-			rented = ArrayPool<char>.Shared.Rent(bufferLength);
+			rented = PooledArray<char>.Rent(bufferLength);
 			buffer = rented;
 		}
 		try
@@ -82,7 +83,7 @@ public sealed class StreamedText
 		}
 		finally
 		{
-			if (rented is not null) ArrayPool<char>.Shared.Return(rented);
+			if (rented is not null) PooledArray<char>.Return(rented);
 		}
 	}
 

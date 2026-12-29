@@ -102,6 +102,16 @@ public sealed class StreamedTextTests
 	}
 
 	[Fact]
+	public void SingleCharacterSearchHonorsComparison()
+	{
+		var snapshot = Snapshot(Buffer("abc"));
+		Assert.True(snapshot.Contains("A", StringComparison.OrdinalIgnoreCase));
+		Assert.False(snapshot.Contains("A", StringComparison.Ordinal));
+		Assert.True(snapshot.Contains("b", StringComparison.Ordinal));
+		Assert.False(snapshot.Contains("z", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
 	public void RowEqualityComparesStreamSnapshotsWithoutMaterializing()
 	{
 		var body = Buffer("abc");

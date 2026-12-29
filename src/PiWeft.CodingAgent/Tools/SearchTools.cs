@@ -756,7 +756,9 @@ public static class SearchTools
 
 	/// 分块读：固定大小的池化缓冲反复用，避免为每个文件（尤其是 Go 那种 20 MB 以上
 	/// 的 svg/二进制）租一整块 LOH 数组。切块点对齐到最后一个 '\n'，行语义不变。
-	private const int ScanChunkSize = 256 * 1024;
+	// 32 KiB：字节缓冲 32 KiB、UTF-8 解码缓冲 32769 个字符，都落在共享池的线程本地槽位里。
+	// 并行 worker 扫描时不再争抢大池的单块，长行扩容仍可退回 PooledArray 的有界大池。
+	private const int ScanChunkSize = 32 * 1024;
 
 	/// 大文件走 mmap：不复制、不用缓冲，直接对映射出来的字节做 SIMD 查找。
 	/// 阈值以上的文件在页缓存里本来就是共享页，映射比「读进池化缓冲」少一次拷贝。
@@ -991,7 +993,7 @@ public static class SearchTools
 				return;
 			}
 
-			var chars = ArrayPool<char>.Shared.Rent(Encoding.UTF8.GetMaxCharCount(line.Length));
+			var chars = PooledArray<char>.Rent(Encoding.UTF8.GetMaxCharCount(line.Length));
 			try
 			{
 				var count = Encoding.UTF8.GetChars(line, chars);
@@ -999,7 +1001,7 @@ public static class SearchTools
 			}
 			finally
 			{
-				ArrayPool<char>.Shared.Return(chars);
+				PooledArray<char>.Return(chars);
 			}
 		}
 	}
@@ -1045,7 +1047,7 @@ public static class SearchTools
 		SearchValues<byte> values,
 		CancellationToken cancellationToken)
 	{
-		var buffer = ArrayPool<byte>.Shared.Rent(ScanChunkSize);
+		var buffer = PooledArray<byte>.Rent(ScanChunkSize);
 		char[]? chars = null;
 		var carry = 0;
 		long lineNumber = 0;
@@ -1078,9 +1080,9 @@ public static class SearchTools
 					}
 					else
 					{
-						var bigger = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
+						var bigger = PooledArray<byte>.Rent(buffer.Length * 2);
 						buffer.AsSpan(0, total).CopyTo(bigger);
-						ArrayPool<byte>.Shared.Return(buffer);
+						PooledArray<byte>.Return(buffer);
 						buffer = bigger;
 						carry = total;
 						continue;
@@ -1128,10 +1130,10 @@ public static class SearchTools
 		{
 			if (chars is not null)
 			{
-				ArrayPool<char>.Shared.Return(chars);
+				PooledArray<char>.Return(chars);
 			}
 
-			ArrayPool<byte>.Shared.Return(buffer);
+			PooledArray<byte>.Return(buffer);
 		}
 
 		void ScanByteMatches(ReadOnlySpan<byte> data, ref long line)
@@ -1236,10 +1238,10 @@ public static class SearchTools
 			{
 				if (chars is not null)
 				{
-					ArrayPool<char>.Shared.Return(chars);
+					PooledArray<char>.Return(chars);
 				}
 
-				chars = ArrayPool<char>.Shared.Rent(needed);
+				chars = PooledArray<char>.Rent(needed);
 			}
 
 			var count = Encoding.UTF8.GetChars(line, chars);
@@ -1255,8 +1257,8 @@ public static class SearchTools
 		byte[]? prefilter,
 		CancellationToken cancellationToken)
 	{
-		var bytes = ArrayPool<byte>.Shared.Rent(ScanChunkSize);
-		var chars = ArrayPool<char>.Shared.Rent(Encoding.UTF8.GetMaxCharCount(ScanChunkSize));
+		var bytes = PooledArray<byte>.Rent(ScanChunkSize);
+		var chars = PooledArray<char>.Rent(Encoding.UTF8.GetMaxCharCount(ScanChunkSize));
 		var decoder = Encoding.UTF8.GetDecoder();
 		var carry = 0;
 		long lineNumber = 0;
@@ -1286,9 +1288,9 @@ public static class SearchTools
 				{
 					if (bytes.Length < 8 * ScanChunkSize)
 					{
-						var bigger = ArrayPool<byte>.Shared.Rent(bytes.Length * 2);
+						var bigger = PooledArray<byte>.Rent(bytes.Length * 2);
 						data.CopyTo(bigger);
-						ArrayPool<byte>.Shared.Return(bytes);
+						PooledArray<byte>.Return(bytes);
 						bytes = bigger;
 						carry = total;
 						continue;
@@ -1322,8 +1324,8 @@ public static class SearchTools
 				var needed = Encoding.UTF8.GetMaxCharCount(processed);
 				if (chars.Length < needed)
 				{
-					ArrayPool<char>.Shared.Return(chars);
-					chars = ArrayPool<char>.Shared.Rent(needed);
+					PooledArray<char>.Return(chars);
+					chars = PooledArray<char>.Rent(needed);
 				}
 
 				var charCount = decoder.GetChars(bytes.AsSpan(0, processed), chars, flush: eof && processed == total);
@@ -1370,8 +1372,8 @@ public static class SearchTools
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(bytes);
-			ArrayPool<char>.Shared.Return(chars);
+			PooledArray<byte>.Return(bytes);
+			PooledArray<char>.Return(chars);
 		}
 	}
 
@@ -1393,7 +1395,7 @@ public static class SearchTools
 		try
 		{
 			using var reader = OpenUtf16Reader(stream);
-			var buffer = ArrayPool<char>.Shared.Rent(64 * 1024);
+			var buffer = PooledArray<char>.Rent(64 * 1024);
 			var pending = new StringBuilder();
 			var lineNumber = 0L;
 			try
@@ -1436,7 +1438,7 @@ public static class SearchTools
 			}
 			finally
 			{
-				ArrayPool<char>.Shared.Return(buffer);
+				PooledArray<char>.Return(buffer);
 			}
 
 			void Add(string text)

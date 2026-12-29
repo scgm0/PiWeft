@@ -21,7 +21,7 @@ internal sealed class AnthropicStreamState
 	private readonly StringBuilder _toolJson = new();
 
 	private AssistantMessage _partial;
-	private string _signature = string.Empty;
+	private readonly StringBuilder _signature = new();
 	private int _wireIndex = -1;
 	private int _index = -1;
 	private string _blockKind = string.Empty;
@@ -227,12 +227,13 @@ internal sealed class AnthropicStreamState
 
 			case "thinking":
 				_blockKind = "thinking";
-				_signature = GetString(block, "signature") ?? string.Empty;
+				_signature.Clear();
+				_signature.Append(GetString(block, "signature") ?? string.Empty);
 				_thinking.Append(GetString(block, "thinking") ?? string.Empty);
 				_content.Add(new ThinkingContent
 				{
 					Thinking = _thinking.ToString(),
-					ThinkingSignature = _signature,
+					ThinkingSignature = _signature.ToString(),
 				});
 				Push(new ThinkingStartEvent { ContentIndex = _index, Partial = Snapshot() });
 				break;
@@ -319,10 +320,10 @@ internal sealed class AnthropicStreamState
 					return;
 				}
 
-				_signature += signature;
-				if (_content[index] is ThinkingContent thinking)
+				_signature.Append(signature);
+				if (_blockKind == "thinking" && index >= 0 && index < _content.Count && _content[index] is ThinkingContent)
 				{
-					_content[index] = thinking with { ThinkingSignature = _signature };
+					_content[index] = ThinkingContent.FromStreaming(_thinking, _signature);
 				}
 
 				break;
@@ -572,7 +573,7 @@ internal sealed class AnthropicStreamState
 		_text.Clear();
 		_thinking.Clear();
 		_toolJson.Clear();
-		_signature = string.Empty;
+		_signature.Clear();
 	}
 
 	private void ApplyStopReason(string stopReason, JsonElement delta)

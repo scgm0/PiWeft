@@ -163,7 +163,7 @@ public sealed class PiDeckModelTrace : IDisposable
 			return json;
 		}
 
-		var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+		var rented = PooledArray<byte>.Rent(maxBytes);
 		try
 		{
 			var head = rented.AsSpan(0, maxBytes);
@@ -199,7 +199,7 @@ public sealed class PiDeckModelTrace : IDisposable
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(rented);
+			PooledArray<byte>.Return(rented);
 		}
 	}
 

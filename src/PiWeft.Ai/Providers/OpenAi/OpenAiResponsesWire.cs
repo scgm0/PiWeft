@@ -485,6 +485,28 @@ internal static class OpenAiResponsesWire
 		writer.WriteEndObject();
 	}
 
+	private static void WriteReasoningReplay(Utf8JsonWriter writer, ThinkingContent thinking)
+	{
+		// 回放不透明的推理项，让 provider 能与自己的状态配对。
+		try
+		{
+			if (thinking.TryGetSignatureMemory(out var memory))
+			{
+				using var document = JsonDocument.Parse(memory);
+				document.RootElement.WriteTo(writer);
+			}
+			else if (thinking.ThinkingSignature is { Length: > 0 } signature)
+			{
+				using var document = JsonDocument.Parse(signature);
+				document.RootElement.WriteTo(writer);
+			}
+		}
+		catch (JsonException)
+		{
+			// 签名损坏时直接丢弃，不让整个请求失败。
+		}
+	}
+
 	private static void WriteAssistant(Utf8JsonWriter writer, AssistantMessage message)
 	{
 		var textIndex = 0;
@@ -492,18 +514,8 @@ internal static class OpenAiResponsesWire
 		{
 			switch (block)
 			{
-				case ThinkingContent { ThinkingSignature: { Length: > 0 } signature }:
-					// 回放不透明的推理项，让 provider 能与自己的状态配对。
-					try
-					{
-						using var document = JsonDocument.Parse(signature);
-						document.RootElement.WriteTo(writer);
-					}
-					catch (JsonException)
-					{
-						// 签名损坏时直接丢弃，不让整个请求失败。
-					}
-
+				case ThinkingContent thinking when thinking.HasSignature:
+					WriteReasoningReplay(writer, thinking);
 					break;
 
 				case TextContent text when text.TextLength > 0:

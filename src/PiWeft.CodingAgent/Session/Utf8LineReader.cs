@@ -1,17 +1,15 @@
-using System.Buffers;
+using PiWeft.Ai;
 
 namespace PiWeft.CodingAgent.Session;
 
-/// Reads a UTF-8 file line by line without decoding each line to a string. The returned span is
-/// backed by a pooled buffer and stays valid until the next <see cref="TryReadLine"/> call.
+/// 按 UTF-8 行读取文件，不把每行解码成字符串。返回的跨度由池化缓冲承载，仅在下次
+/// <see cref="TryReadLine"/> 调用前有效；大行缓冲的归还门槛由 <see cref="PooledArray{T}"/> 统一控制。
 public sealed class Utf8LineReader : IDisposable
 {
 	private const int ReadBufferSize = 64 * 1024;
 	private const int LineFeed = 10;      // '\n'
 	private const int CarriageReturn = 13; // '\r'
 	private const int InitialLineCapacity = 4 * 1024;
-
-	private const int MaxPooledLineBuffer = 256 * 1024;
 
 	private readonly FileStream _stream;
 	private readonly int _maxLineBytes;
@@ -51,8 +49,8 @@ public sealed class Utf8LineReader : IDisposable
 			_skipPartialLine = _stream.ReadByte() is not (LineFeed or CarriageReturn);
 			_stream.Seek(fromBytes, SeekOrigin.Begin);
 		}
-		_readBuffer = ArrayPool<byte>.Shared.Rent(ReadBufferSize);
-		_lineBuffer = ArrayPool<byte>.Shared.Rent(InitialLineCapacity);
+		_readBuffer = PooledArray<byte>.Rent(ReadBufferSize);
+		_lineBuffer = PooledArray<byte>.Rent(InitialLineCapacity);
 	}
 
 	public long BytesRead => _stream.Position - (_readEnd - _readStart);
@@ -211,13 +209,10 @@ public sealed class Utf8LineReader : IDisposable
 			return;
 		}
 
-		var next = ArrayPool<byte>.Shared.Rent(Math.Max(required, _lineBuffer.Length * 2));
+		var next = PooledArray<byte>.Rent(Math.Max(required, _lineBuffer.Length * 2));
 		_lineBuffer.AsSpan(0, _lineLength).CopyTo(next);
-		// 与 Dispose 同一门槛：几 MB 的正文行不给共享池留常驻块。
-		if (_lineBuffer.Length <= MaxPooledLineBuffer)
-		{
-			ArrayPool<byte>.Shared.Return(_lineBuffer);
-		}
+		// 归还门槛由 PooledArray 按长度决定：大行不会把超大块长期留在共享池。
+		PooledArray<byte>.Return(_lineBuffer);
 		_lineBuffer = next;
 	}
 
@@ -230,14 +225,10 @@ public sealed class Utf8LineReader : IDisposable
 
 		_disposed = true;
 		_stream.Dispose();
-		ArrayPool<byte>.Shared.Return(_readBuffer);
-		// 行缓冲会跟着最大的一行长膨胀（几 MB 的会话正文很常见）。
-		// 这么大的数组还给共享池，等于进程永久留着它；超过阈值直接交给 GC，
-		// 池里只留正常尺寸的分桶，下一次读还能复用。
-		if (_lineBuffer.Length <= MaxPooledLineBuffer)
-		{
-			ArrayPool<byte>.Shared.Return(_lineBuffer);
-		}
+		PooledArray<byte>.Return(_readBuffer);
+		// 行缓冲会跟着最大的行膨胀；PooledArray 只把 1 MiB 以内的块还给有界大池，
+		// 更大的块直接交给 GC，避免进程长期留住超大数组。
+		PooledArray<byte>.Return(_lineBuffer);
 
 		_currentLine = default;
 		_readBuffer = [];

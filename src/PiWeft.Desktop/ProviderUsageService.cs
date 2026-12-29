@@ -372,7 +372,7 @@ internal sealed class ProviderUsageService(HttpClient client)
 		await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 		// 上限 1 MiB，按需扩容并从 ArrayPool 借缓冲区：一次解析只留一个 string，
 		// 避免 MemoryStream 增长、ToArray 拷贝和每请求一个 8 KiB 数组。
-		var buffer = ArrayPool<byte>.Shared.Rent(8192);
+		var buffer = PooledArray<byte>.Rent(8192);
 		try
 		{
 			var length = 0;
@@ -380,9 +380,9 @@ internal sealed class ProviderUsageService(HttpClient client)
 			{
 				if (length == buffer.Length)
 				{
-					var next = ArrayPool<byte>.Shared.Rent((int)Math.Min(buffer.Length * 2L, MaxResponseBytes + 1L));
+					var next = PooledArray<byte>.Rent((int)Math.Min(buffer.Length * 2L, MaxResponseBytes + 1L));
 					buffer.AsSpan(0, length).CopyTo(next);
-					ArrayPool<byte>.Shared.Return(buffer);
+					PooledArray<byte>.Return(buffer);
 					buffer = next;
 				}
 				var space = Math.Min(buffer.Length, MaxResponseBytes + 1) - length;
@@ -395,7 +395,7 @@ internal sealed class ProviderUsageService(HttpClient client)
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(buffer);
+			PooledArray<byte>.Return(buffer);
 		}
 	}
 

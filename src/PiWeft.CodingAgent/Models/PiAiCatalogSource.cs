@@ -237,7 +237,7 @@ internal static class PiAiCatalogSource
 
 	private static void CopyBounded(Stream source, Stream destination, int limit, CancellationToken cancellationToken)
 	{
-		var chunk = ArrayPool<byte>.Shared.Rent(64 * 1024);
+		var chunk = PooledArray<byte>.Rent(64 * 1024);
 		try
 		{
 			var total = 0;
@@ -256,7 +256,7 @@ internal static class PiAiCatalogSource
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(chunk);
+			PooledArray<byte>.Return(chunk);
 		}
 	}
 

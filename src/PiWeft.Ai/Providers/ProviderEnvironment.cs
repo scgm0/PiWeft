@@ -76,7 +76,7 @@ internal static class ProviderHttp
 
 		await using var stream = raw;
 		using var buffer = new MemoryStream();
-		var chunk = ArrayPool<byte>.Shared.Rent(16 * 1024);
+		var chunk = PooledArray<byte>.Rent(16 * 1024);
 		try
 		{
 			while (buffer.Length < MaxErrorBodyBytes)
@@ -95,7 +95,7 @@ internal static class ProviderHttp
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(chunk);
+			PooledArray<byte>.Return(chunk);
 		}
 
 		var length = (int)buffer.Length;

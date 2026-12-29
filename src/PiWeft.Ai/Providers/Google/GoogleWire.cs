@@ -400,7 +400,7 @@ internal static class GoogleWire
 
 				case ThinkingContent thinking:
 				{
-					if (!thinking.HasNonWhitespace() && string.IsNullOrEmpty(thinking.ThinkingSignature))
+					if (!thinking.HasNonWhitespace() && !thinking.HasSignature)
 					{
 						break;
 					}
@@ -412,9 +412,9 @@ internal static class GoogleWire
 					}
 
 					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
-					if (isSameModel && !string.IsNullOrEmpty(thinking.ThinkingSignature))
+					if (isSameModel && thinking.HasSignature)
 					{
-						writer.WriteString("thoughtSignature", thinking.ThinkingSignature);
+						JsonUtf8String.WriteSignatureProperty(writer, "thoughtSignature", thinking);
 					}
 
 					writer.WriteEndObject();

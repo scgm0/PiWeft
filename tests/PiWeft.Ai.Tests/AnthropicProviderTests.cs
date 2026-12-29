@@ -1698,6 +1698,84 @@ public class AnthropicProviderTests
 		Assert.Equal("partial", Assert.IsType<TextContent>(Assert.Single(error.Error.Content)).Text);
 	}
 
+	[Fact]
+	public async Task StreamingSignatureDeltasMaterializeOnceAndMatchConcat()
+	{
+		var signature = new string('s', 700);
+		var chunks = new[] { signature[..250], signature[250..500], signature[500..] };
+		var body = new StringBuilder();
+		body.Append("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1}}}\n\n");
+		body.Append("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n");
+		body.Append("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"think\"}}\n\n");
+		foreach (var chunk in chunks)
+		{
+			body.Append("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"")
+				.Append(chunk).Append("\"}}\n\n");
+		}
+
+		body.Append("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n");
+		body.Append("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n");
+		body.Append("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body.ToString()) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var stream = provider.Stream(
+			Sonnet(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var _ in stream)
+		{
+		}
+
+		var message = await stream.Result;
+		var thinking = Assert.IsType<ThinkingContent>(Assert.Single(message.Content));
+		Assert.Equal("think", thinking.Thinking);
+		Assert.Equal(signature, thinking.ThinkingSignature);
+		Assert.True(thinking.TryGetSignatureUtf8(out var utf8));
+		Assert.Equal(signature, Encoding.UTF8.GetString(utf8));
+	}
+
+	[Fact]
+	public async Task ReplaysLargeDeferredSignatureAndRedactedData()
+	{
+		var model = Sonnet();
+		var signature = new string('S', 700);
+		var redacted = new string('R', 700);
+		var handler = new FakeHttpHandler { Responder = _ => Sse(StreamBody) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var context = new Context
+		{
+			Messages =
+			[
+				new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+				new AssistantMessage
+				{
+					Api = model.Api,
+					Provider = model.Provider,
+					Model = model.Id,
+					Content =
+					[
+						new ThinkingContent { Thinking = "reason", ThinkingSignature = signature },
+						new ThinkingContent { ThinkingSignature = redacted, Redacted = true },
+					],
+					Timestamp = 2,
+				},
+				new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 3 },
+			],
+		};
+
+		var stream = provider.Stream(model, context, new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.High });
+		await foreach (var _ in stream)
+		{
+		}
+
+		using var document = JsonDocument.Parse(handler.LastBody!);
+		var blocks = document.RootElement.GetProperty("messages")[1].GetProperty("content").EnumerateArray().ToList();
+		Assert.Equal(2, blocks.Count);
+		Assert.Equal(signature, blocks[0].GetProperty("signature").GetString());
+		Assert.Equal(redacted, blocks[1].GetProperty("data").GetString());
+	}
+
 	[Theory]
 	[InlineData("https://api.anthropic.com", "https://api.anthropic.com/v1/messages")]
 	[InlineData("https://api.anthropic.com/v1", "https://api.anthropic.com/v1/messages")]

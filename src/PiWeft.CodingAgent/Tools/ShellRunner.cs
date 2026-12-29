@@ -1,3 +1,4 @@
+using PiWeft.Ai;
 using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
@@ -590,7 +591,7 @@ public static partial class ShellRunner
 		CancellationToken cancellationToken)
 	{
 		// 每个 pump 一块池化缓冲：小命令每次调用就要两条管道，8192 字节的新数组不值得干等着 GC。
-		var buffer = ArrayPool<byte>.Shared.Rent(8192);
+		var buffer = PooledArray<byte>.Rent(8192);
 		var lastSnapshot = Stopwatch.GetTimestamp();
 		try
 		{
@@ -629,7 +630,7 @@ public static partial class ShellRunner
 		{
 			// 不清零：同一块输出的文本还在 _tail 和 string 里，池内残留不会多泄露什么，
 			// 每次 memset 8KB 只是白花 CPU。
-			ArrayPool<byte>.Shared.Return(buffer);
+			PooledArray<byte>.Return(buffer);
 		}
 	}
 
@@ -1850,7 +1851,7 @@ public static partial class ShellRunner
 
 		private int WriteToFileLocked(string text)
 		{
-			var buffer = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
+			var buffer = PooledArray<byte>.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
 			try
 			{
 				var written = Encoding.UTF8.GetBytes(text, buffer);
@@ -1872,7 +1873,7 @@ public static partial class ShellRunner
 			}
 			finally
 			{
-				ArrayPool<byte>.Shared.Return(buffer);
+				PooledArray<byte>.Return(buffer);
 			}
 		}
 

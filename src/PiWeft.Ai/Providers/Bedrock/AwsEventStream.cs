@@ -78,10 +78,10 @@ public static class AwsEventStream
 				{
 					if (frame is not null)
 					{
-						ArrayPool<byte>.Shared.Return(frame);
+						PooledArray<byte>.Return(frame);
 					}
 
-					frame = ArrayPool<byte>.Shared.Rent(Math.Max(totalLength, 4096));
+					frame = PooledArray<byte>.Rent(Math.Max(totalLength, 4096));
 				}
 
 				prelude.CopyTo(frame, 0);
@@ -107,7 +107,7 @@ public static class AwsEventStream
 		{
 			if (frame is not null)
 			{
-				ArrayPool<byte>.Shared.Return(frame);
+				PooledArray<byte>.Return(frame);
 			}
 		}
 	}

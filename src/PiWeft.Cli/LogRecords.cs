@@ -1,3 +1,4 @@
+using PiWeft.Ai;
 using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -45,8 +46,8 @@ public static class LogRecords
 
 	/// 单个文件默认读取的尾部字节数。
 	/// <remarks>
-	/// 比 1 MiB 少 1 KiB：<see cref="ArrayPool{T}.Shared"/> 只缓存到 1 M 个元素，请求再大就每次新分配。
-	/// 满 1 MiB 的日志文件按 1 MiB 请求，等于每查一次都新开 1 MiB 字节 + 2 MiB 字符缓冲。
+	/// 比 1 MiB 少 1 KiB：<see cref="PiWeft.Ai.PooledArray{T}"/> 的有界大池只保留到 1 M 个元素，
+	/// 请求再大就每次新分配。满 1 MiB 的日志文件按 1 MiB 请求，等于每查一次都新开 1 MiB 字节 + 2 MiB 字符缓冲。
 	/// </remarks>
 	public const long MaxBytesPerFile = (1024 * 1024) - 1024;
 
@@ -203,8 +204,8 @@ public static class LogRecords
 		foreach (var file in files)
 		{
 			var budget = ByteBudget(file, maxBytesPerFile);
-			var bytes = ArrayPool<byte>.Shared.Rent(budget);
-			var buffer = ArrayPool<char>.Shared.Rent(budget + 2);
+			var bytes = PooledArray<byte>.Rent(budget);
+			var buffer = PooledArray<char>.Rent(budget + 2);
 			try
 			{
 				if (!TryReadTail(file.FullName, maxBytesPerFile, bytes, buffer, out var start, out var end))
@@ -274,8 +275,8 @@ public static class LogRecords
 			}
 			finally
 			{
-				ArrayPool<char>.Shared.Return(buffer);
-				ArrayPool<byte>.Shared.Return(bytes);
+				PooledArray<char>.Return(buffer);
+				PooledArray<byte>.Return(bytes);
 			}
 		}
 

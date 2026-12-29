@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using System.Text.Json.Nodes;
 using PiWeft.Ai;
 using PiWeft.Ai.Json;
@@ -717,7 +718,7 @@ internal static class SessionJsonReader
 	/// 也不再每次往 LOH 扔 4/3 倍编码长度的垃圾。
 	private static byte[] ReadBase64At(SessionLineOrigin origin, long tokenStart, int tokenLength)
 	{
-		var encoded = ArrayPool<byte>.Shared.Rent(tokenLength);
+		var encoded = PooledArray<byte>.Rent(tokenLength);
 		try
 		{
 			using var handle = File.OpenHandle(origin.Path!, FileMode.Open, FileAccess.Read,
@@ -750,7 +751,7 @@ internal static class SessionJsonReader
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(encoded);
+			PooledArray<byte>.Return(encoded);
 		}
 	}
 
@@ -833,12 +834,16 @@ internal static class SessionJsonReader
 					{
 						if (!reader.ValueIsEscaped)
 						{
-							var length = Encoding.UTF8.GetCharCount(reader.ValueSpan);
-							if (length > TextContent.DeferredTextThreshold)
+							// 非法 UTF-8 不能直接接管：短路径的 GetString() 会抛校验异常，长路径必须保持一致。
+							if (Utf8.IsValid(reader.ValueSpan))
 							{
-								textUtf8 = reader.ValueSpan.ToArray();
-								textLength = length;
-								break;
+								var length = Encoding.UTF8.GetCharCount(reader.ValueSpan);
+								if (length > TextContent.DeferredTextThreshold)
+								{
+									textUtf8 = reader.ValueSpan.ToArray();
+									textLength = length;
+									break;
+								}
 							}
 						}
 						else if (SessionJsonUnescape.TryUnescape(reader.ValueSpan, out var unescaped, out var unescapedLength) &&
@@ -876,12 +881,15 @@ internal static class SessionJsonReader
 					{
 						if (!reader.ValueIsEscaped)
 						{
-							var length = Encoding.UTF8.GetCharCount(reader.ValueSpan);
-							if (length > TextContent.DeferredTextThreshold)
+							if (Utf8.IsValid(reader.ValueSpan))
 							{
-								thinkingUtf8 = reader.ValueSpan.ToArray();
-								thinkingLength = length;
-								break;
+								var length = Encoding.UTF8.GetCharCount(reader.ValueSpan);
+								if (length > TextContent.DeferredTextThreshold)
+								{
+									thinkingUtf8 = reader.ValueSpan.ToArray();
+									thinkingLength = length;
+									break;
+								}
 							}
 						}
 						else if (SessionJsonUnescape.TryUnescape(reader.ValueSpan, out var unescaped, out var unescapedLength) &&

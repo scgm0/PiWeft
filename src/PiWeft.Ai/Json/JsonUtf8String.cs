@@ -16,7 +16,7 @@ internal static class JsonUtf8String
 	{
 		if (!NeedsEscape(utf8))
 		{
-			var plain = ArrayPool<byte>.Shared.Rent(utf8.Length + 2);
+			var plain = PooledArray<byte>.Rent(utf8.Length + 2);
 			try
 			{
 				plain[0] = (byte)'"';
@@ -26,14 +26,14 @@ internal static class JsonUtf8String
 			}
 			finally
 			{
-				ArrayPool<byte>.Shared.Return(plain);
+				PooledArray<byte>.Return(plain);
 			}
 
 			return;
 		}
 
-		// 最坏 6 倍：控制字符写成 \u00XX。
-		var escaped = ArrayPool<byte>.Shared.Rent((utf8.Length * 6) + 2);
+		// 先精确计数再租精确长度：按最坏 6 倍租会白白把大缓冲顶进更大的池桶。
+		var escaped = PooledArray<byte>.Rent(DirectEncodedLength(utf8));
 		try
 		{
 			var written = 0;
@@ -106,7 +106,47 @@ internal static class JsonUtf8String
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(escaped);
+			PooledArray<byte>.Return(escaped);
+		}
+	}
+
+	/// <summary>写 <c>"propertyName": 思考签名</c>；延迟签名直接写 UTF-8，其他情况按字符串或 null 写出。</summary>
+	public static void WriteSignatureProperty(Utf8JsonWriter writer, string propertyName, ThinkingContent thinking, bool nullAsEmpty = false)
+	{
+		writer.WritePropertyName(propertyName);
+		WriteSignatureValue(writer, thinking, nullAsEmpty);
+	}
+
+	/// <summary>写思考签名的 JSON 字符串值（含引号）。</summary>
+	public static void WriteSignatureValue(Utf8JsonWriter writer, ThinkingContent thinking, bool nullAsEmpty = false)
+	{
+		if (thinking.TryGetSignatureUtf8(out var utf8))
+		{
+			if (!NeedsStringPath(utf8))
+			{
+				Write(writer, utf8);
+				return;
+			}
+
+			writer.WriteStringValue(thinking.ThinkingSignature ?? string.Empty);
+			return;
+		}
+
+		if (thinking.RawSignature is { } signature)
+		{
+			writer.WriteStringValue(signature);
+		}
+		else if (thinking.IsSignatureStreaming)
+		{
+			writer.WriteStringValue(thinking.ThinkingSignature ?? string.Empty);
+		}
+		else if (nullAsEmpty)
+		{
+			writer.WriteStringValue(string.Empty);
+		}
+		else
+		{
+			writer.WriteNullValue();
 		}
 	}
 

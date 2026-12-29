@@ -1,4 +1,6 @@
+using PiWeft.Ai;
 using System.Buffers;
+using System.Text.Unicode;
 
 namespace PiWeft.CodingAgent.Session;
 
@@ -10,9 +12,17 @@ internal static class SessionJsonUnescape
 	/// <summary>解转义。成功时 <paramref name="utf8"/> 是最终字节，<paramref name="characterLength"/> 是码点数。</summary>
 	public static bool TryUnescape(ReadOnlySpan<byte> source, out byte[] utf8, out int characterLength)
 	{
+		// 先校验原始字节：非法 UTF-8 交给调用方回退 GetString() 抛校验错误，不能静默接管。
+		if (!Utf8.IsValid(source))
+		{
+			utf8 = [];
+			characterLength = 0;
+			return false;
+		}
+
 		// 解转义后的长度未知，先租池化缓冲；最后只复制实际用到的那段，
 		// 池数组不交给 TextContent 长期持有（它可能比正文大）。
-		var rented = ArrayPool<byte>.Shared.Rent(source.Length);
+		var rented = PooledArray<byte>.Rent(source.Length);
 		var written = 0;
 		var characters = 0;
 
@@ -72,8 +82,15 @@ internal static class SessionJsonUnescape
 						break;
 					}
 
-					// 孤立代理项按 U+FFFD 处理，与 GetString 的行为一致。
-					written += EncodeRune(unit is >= 0xD800 and <= 0xDFFF ? 0xFFFD : unit, rented.AsSpan(written));
+					// 孤立代理项不是合法 JSON 文本；返回失败让调用方走 GetString() 抛校验异常。
+					if (unit is >= 0xD800 and <= 0xDFFF)
+					{
+						utf8 = [];
+						characterLength = 0;
+						return false;
+					}
+
+					written += EncodeRune(unit, rented.AsSpan(written));
 					characters++;
 					break;
 				}
@@ -91,7 +108,7 @@ internal static class SessionJsonUnescape
 		}
 		finally
 		{
-			ArrayPool<byte>.Shared.Return(rented);
+			PooledArray<byte>.Return(rented);
 		}
 	}
 

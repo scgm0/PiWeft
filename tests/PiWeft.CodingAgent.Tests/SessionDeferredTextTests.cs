@@ -219,6 +219,129 @@ public sealed class SessionDeferredTextTests : IDisposable
 		Assert.Equal("not-base64!", image.Data);
 	}
 
+	[Fact]
+	public void LargeThinkingSignatureSurvivesOpenAndSerializesByteForByte()
+	{
+		var signature = "{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"" + new string('s', 700) + "\"}";
+		var manager = SessionManager.Create(_root, _sessions);
+		var entryId = manager.AppendMessage(new AssistantMessage
+		{
+			Api = "openai-responses",
+			Provider = "test",
+			Model = "m",
+			Content = [new ThinkingContent { Thinking = "思考", ThinkingSignature = signature, Redacted = false }],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+		});
+
+		var path = manager.SessionFile!;
+		var expected = File.ReadAllLines(path);
+		var opened = SessionManager.Open(path);
+		var actual = new List<string>();
+		if (opened.Header is { } header)
+		{
+			actual.Add(SessionJson.Serialize(header));
+		}
+
+		foreach (var entry in opened.Entries)
+		{
+			actual.Add(SessionJson.Serialize(entry));
+		}
+
+		Assert.Equal(expected, actual);
+		var message = Assert.IsType<AssistantMessage>(
+			Assert.IsType<SessionMessageEntry>(opened.Entries.Single(entry => entry.Id == entryId)).Message);
+		var thinking = Assert.IsType<ThinkingContent>(Assert.Single(message.Content));
+		Assert.True(thinking.TryGetSignatureUtf8(out var utf8));
+		Assert.Null(thinking.RawSignature);
+		Assert.Equal(signature, Encoding.UTF8.GetString(utf8));
+		Assert.Equal(signature, thinking.ThinkingSignature);
+		Assert.False(thinking.Redacted);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void InvalidUtf8LargeValueFailsLikeShortValue(bool thinking)
+	{
+		foreach (var tail in new byte[][] { [0x80], [0xE2, 0x80] })
+		{
+			var bytes = MessageWithValue(new string('a', 2048), tail, thinking);
+			Assert.Throws<InvalidOperationException>(() =>
+			{
+				_ = SessionJsonReader.Parse(bytes.AsSpan());
+			});
+		}
+	}
+
+	[Theory]
+	[InlineData("\\uD800")]
+	[InlineData("\\uDC00")]
+	[InlineData("\\uD83D\\u0041")]
+	public void LongEscapedLoneSurrogateFailsLikeShortValue(string escaped)
+	{
+		var bytes = Encoding.UTF8.GetBytes(MessageTextLine(new string('a', 2048) + escaped));
+		Assert.Throws<InvalidOperationException>(() =>
+		{
+			_ = SessionJsonReader.Parse(bytes.AsSpan());
+		});
+	}
+
+	[Fact]
+	public void LongEscapedSurrogatePairStillDefersWithExactText()
+	{
+		var escaped = new string('a', 2048) + "\\uD83D\\uDE00\\n";
+		var bytes = Encoding.UTF8.GetBytes(MessageTextLine(escaped));
+		var parsed = SessionJsonReader.Parse(bytes.AsSpan());
+		var assistant = Assert.IsType<AssistantMessage>(
+			Assert.IsType<SessionMessageEntry>(parsed!.Value.Entry).Message);
+		var block = Assert.IsType<TextContent>(Assert.Single(assistant.Content));
+
+		var expected = new string('a', 2048) + "😀\n";
+		Assert.True(block.IsTextDeferred);
+		Assert.Equal(expected.Length, block.TextLength);
+		Assert.Equal(expected, block.Text);
+	}
+
+	[Fact]
+	public void TryUnescapeRejectsMalformedInputAndLoneSurrogates()
+	{
+		Assert.False(SessionJsonUnescape.TryUnescape([(byte)'a', 0x80], out _, out _));
+		Assert.False(SessionJsonUnescape.TryUnescape("\\uD800"u8, out _, out _));
+		Assert.False(SessionJsonUnescape.TryUnescape("\\uDC00"u8, out _, out _));
+		Assert.False(SessionJsonUnescape.TryUnescape("\\uD83D\\u0041"u8, out _, out _));
+		Assert.False(SessionJsonUnescape.TryUnescape("\\x"u8, out _, out _));
+
+		Assert.True(SessionJsonUnescape.TryUnescape("\\uD83D\\uDE00"u8, out var pair, out var pairLength));
+		Assert.Equal("😀", Encoding.UTF8.GetString(pair));
+		Assert.Equal(2, pairLength);
+
+		Assert.True(SessionJsonUnescape.TryUnescape("a\\nb"u8, out var newline, out var newlineLength));
+		Assert.Equal("a\nb", Encoding.UTF8.GetString(newline));
+		Assert.Equal(3, newlineLength);
+	}
+
+	private static string MessageTextLine(string textField)
+	{
+		return "{\"type\":\"message\",\"id\":\"e1\",\"parentId\":null,\"timestamp\":\"t\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"" +
+			textField +
+			"\"}],\"api\":\"test\",\"provider\":\"test\",\"model\":\"m\",\"stopReason\":\"stop\",\"timestamp\":1}}";
+	}
+
+	private static byte[] MessageWithValue(string body, byte[] invalidTail, bool thinking)
+	{
+		var prefix = thinking
+			? "{\"type\":\"message\",\"id\":\"e1\",\"parentId\":null,\"timestamp\":\"t\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\""
+			: "{\"type\":\"message\",\"id\":\"e1\",\"parentId\":null,\"timestamp\":\"t\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"";
+		var suffix = "\"}],\"api\":\"test\",\"provider\":\"test\",\"model\":\"m\",\"stopReason\":\"stop\",\"timestamp\":1}}";
+		var bytes = new List<byte>(Encoding.UTF8.GetByteCount(prefix) + Encoding.UTF8.GetByteCount(body) + invalidTail.Length + Encoding.UTF8.GetByteCount(suffix));
+		bytes.AddRange(Encoding.UTF8.GetBytes(prefix));
+		bytes.AddRange(Encoding.UTF8.GetBytes(body));
+		bytes.AddRange(invalidTail);
+		bytes.AddRange(Encoding.UTF8.GetBytes(suffix));
+		return bytes.ToArray();
+	}
+
 	private static string LargeText(string label, int lines)
 	{
 		var builder = new StringBuilder();

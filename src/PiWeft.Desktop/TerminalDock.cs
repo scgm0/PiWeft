@@ -1,3 +1,4 @@
+using PiWeft.Ai;
 using System.Buffers;
 using System.Diagnostics;
 using System.Text;
@@ -595,7 +596,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 	private async Task PumpAsync(PtySession session, CancellationToken cancellationToken)
 	{
 		var decoder = Encoding.UTF8.GetDecoder();
-		var chars = ArrayPool<char>.Shared.Rent(8192);
+		var chars = PooledArray<char>.Rent(8192);
 		try
 		{
 			await foreach (var chunk in session.ReadOutputAsync(cancellationToken).ConfigureAwait(false))
@@ -632,7 +633,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		}
 		finally
 		{
-			ArrayPool<char>.Shared.Return(chars);
+			PooledArray<char>.Return(chars);
 			Dispatch(() =>
 			{
 				if (_disposed || !ReferenceEquals(_session, session))
@@ -652,7 +653,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 		{
 			await foreach (var text in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
 			{
-				var buffer = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
+				var buffer = PooledArray<byte>.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
 				try
 				{
 					var length = Encoding.UTF8.GetBytes(text, buffer);
@@ -660,7 +661,7 @@ public sealed class TerminalDock : IDisposable, ITerminalInputSink
 				}
 				finally
 				{
-					ArrayPool<byte>.Shared.Return(buffer);
+					PooledArray<byte>.Return(buffer);
 				}
 			}
 		}

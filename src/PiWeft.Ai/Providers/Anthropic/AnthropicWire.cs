@@ -590,13 +590,13 @@ internal static class AnthropicWire
 
 					writer.WriteStartObject();
 					writer.WriteString("type", "redacted_thinking");
-					writer.WriteString("data", redacted.ThinkingSignature ?? string.Empty);
+					JsonUtf8String.WriteSignatureProperty(writer, "data", redacted, nullAsEmpty: true);
 					writer.WriteEndObject();
 					break;
 
 				case ThinkingContent thinking:
 				{
-					var hasSignature = !string.IsNullOrWhiteSpace(thinking.ThinkingSignature);
+					var hasSignature = thinking.HasNonWhitespaceSignature();
 					if (!thinking.HasNonWhitespace() && !hasSignature)
 					{
 						break;
@@ -607,7 +607,7 @@ internal static class AnthropicWire
 					{
 						writer.WriteString("type", "thinking");
 						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
-						writer.WriteString("signature", thinking.ThinkingSignature);
+						JsonUtf8String.WriteSignatureProperty(writer, "signature", thinking);
 					}
 					else if (deepSeek)
 					{

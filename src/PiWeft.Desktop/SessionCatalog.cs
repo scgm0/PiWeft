@@ -452,7 +452,7 @@ public sealed class SessionCatalog
 			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
 				FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, FileOptions.RandomAccess);
 			stream.Seek(offset - count, SeekOrigin.Begin);
-			var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(count);
+			var buffer = PooledArray<byte>.Rent(count);
 			try
 			{
 				var read = stream.ReadAtLeast(buffer.AsSpan(0, count), count, throwOnEndOfStream: false);
@@ -460,7 +460,7 @@ public sealed class SessionCatalog
 			}
 			finally
 			{
-				System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+				PooledArray<byte>.Return(buffer);
 			}
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -688,8 +688,9 @@ public sealed class SessionCatalog
 		return result;
 	}
 
-	/// 分块读的大小。块越小跨块重叠的开销越多，越大则取消与预算的粒度越粗。
-	private const int ScanChunkBytes = 1 << 20;
+	/// 分块读的大小。32 KiB 让并行扫描的字节缓冲留在共享线程本地槽位，
+	/// 不会因每桶一块的大池在多 worker 并发下反复分配。
+	private const int ScanChunkBytes = 32 * 1024;
 
 	/// 命中行前后读多少字节来凑摘要。
 	private const int ExcerptMarginBytes = 4 * 1024;
@@ -746,7 +747,7 @@ public sealed class SessionCatalog
 		var maxSpan = Math.Max(needle.Length, needle.Folded.Length * 4);
 		var chunk = Math.Max(ScanChunkBytes, maxSpan);
 		var overlap = maxSpan - 1;
-		var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(chunk + overlap);
+		var bytes = PooledArray<byte>.Rent(chunk + overlap);
 		try
 		{
 			using var handle = File.OpenHandle(
@@ -796,7 +797,7 @@ public sealed class SessionCatalog
 		}
 		finally
 		{
-			System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+			PooledArray<byte>.Return(bytes);
 		}
 	}
 
@@ -950,8 +951,8 @@ public sealed class SessionCatalog
 		var count = (int)(end - start);
 		if (count <= 0) return null;
 
-		var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(count);
-		var chars = System.Buffers.ArrayPool<char>.Shared.Rent(count);
+		var bytes = PooledArray<byte>.Rent(count);
+		var chars = PooledArray<char>.Rent(count);
 		try
 		{
 			var read = ReadChunk(handle, bytes.AsSpan(0, count), start);
@@ -974,8 +975,8 @@ public sealed class SessionCatalog
 		}
 		finally
 		{
-			System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
-			System.Buffers.ArrayPool<char>.Shared.Return(chars);
+			PooledArray<byte>.Return(bytes);
+			PooledArray<char>.Return(chars);
 		}
 	}
 
