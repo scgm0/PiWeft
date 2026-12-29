@@ -796,6 +796,27 @@ public sealed class ShellOutputTests : IDisposable
 	}
 
 	[Fact]
+	public void ShellFormatterDoesNotFakeAFullOutputFileFromTheTailWindow()
+	{
+		// 临时目录不可写时 OutputCapture 只有尾部窗口：不能把尾部当完整输出再写一份新文件。
+		var result = new ShellResult(new string('x', 200_000), 0, false)
+		{
+			OutputTruncated = true,
+			TotalBytes = 300_000,
+			TotalLines = 1,
+		};
+
+		var formatted = ShellToolFormatter.Format(result, "pi-bash", 1.0);
+
+		Assert.NotNull(formatted.Details);
+		Assert.False(formatted.Details!.ContainsKey("fullOutputPath"));
+		Assert.Contains("Full output could not be saved:", formatted.Text);
+		var error = formatted.Details["fullOutputError"]!.GetValue<string>();
+		Assert.True(error.Length > 0);
+		Assert.Equal("only the tail of the output is available", error);
+	}
+
+	[Fact]
 	public void ShellFormatterClearsStaleSaveErrorAfterFallbackSucceeds()
 	{
 		var result = new ShellResult(new string('x', 200_000), 0, false)

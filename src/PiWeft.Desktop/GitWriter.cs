@@ -1032,6 +1032,8 @@ public static class GitWriter
 			var stderrTask = process.StandardError.ReadToEndAsync();
 			if (!process.WaitForExit((int)timeout.TotalMilliseconds))
 			{
+				// 与 GitStatusReader.RunDetailed 同模板：kill 后给读任务短收尾窗口，
+				// 否则管道释放后 ReadToEndAsync 的异常无人观察。
 				try
 				{
 					process.Kill(entireProcessTree: true);
@@ -1039,6 +1041,18 @@ public static class GitWriter
 				catch (InvalidOperationException)
 				{
 					// 已经退出。
+				}
+				catch (System.ComponentModel.Win32Exception)
+				{
+					// 进程已不可杀。
+				}
+
+				try
+				{
+					Task.WaitAll([stdoutTask, stderrTask], TimeSpan.FromSeconds(2));
+				}
+				catch (AggregateException)
+				{
 				}
 
 				return new GitCapture(string.Empty, Strings.GitTimeout, false, true);

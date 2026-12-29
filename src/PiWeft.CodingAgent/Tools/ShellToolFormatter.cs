@@ -35,17 +35,25 @@ internal static class ShellToolFormatter
 		if (truncation.Truncated)
 		{
 			// 临时目录不可写时 OutputCapture 会退化成只有尾部窗口；这里再写一次也会失败，
-			// 不能因此把已经成功的命令变成工具错误。
+			// 不能因此把已经成功的命令变成工具错误。只有 Output 本身是完整内容时才补写；
+			// 已被裁剪过的尾部窗口再落一份文件，会把「尾部」伪装成「完整输出」。
 			if (fullOutputPath is null)
 			{
-				try
+				if (IsCompleteOutput(result))
 				{
-					fullOutputPath = ShellRunner.WriteFullOutput(result.Output, tempFilePrefix);
-					fullOutputError = null;
+					try
+					{
+						fullOutputPath = ShellRunner.WriteFullOutput(result.Output, tempFilePrefix);
+						fullOutputError = null;
+					}
+					catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+					{
+						fullOutputError = exception.Message;
+					}
 				}
-				catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+				else if (fullOutputError is null)
 				{
-					fullOutputError = exception.Message;
+					fullOutputError = "only the tail of the output is available";
 				}
 			}
 
@@ -190,6 +198,9 @@ internal static class ShellToolFormatter
 		},
 		["required"] = new JsonArray("output", "truncated", "exit_code", "wall_time_seconds"),
 	};
+
+	private static bool IsCompleteOutput(ShellResult result) =>
+		!result.OutputTruncated || result.TotalBytes <= Truncate.ByteCount(result.Output);
 
 	private static long LastLineBytes(string text)
 	{

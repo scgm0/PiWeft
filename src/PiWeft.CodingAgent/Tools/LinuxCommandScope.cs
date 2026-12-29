@@ -165,6 +165,14 @@ internal sealed class LinuxCommandScope
 					// 已经被别的路径收掉。
 				}
 
+				try
+				{
+					Task.WaitAll([stdout, stderr], TimeSpan.FromSeconds(2));
+				}
+				catch (AggregateException)
+				{
+				}
+
 				return null;
 			}
 

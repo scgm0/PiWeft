@@ -159,6 +159,22 @@ public sealed class SearchToolsTests : IDisposable
 	}
 
 	[Fact]
+	public async Task GitIgnore_AnyDepthCharacterClassRulesApplyAtEverySegment()
+	{
+		Write(".gitignore", "**/[Pp]ackages/secret.txt\n");
+		Write("packages/secret.txt", "x");
+		Write("src/Packages/secret.txt", "x");
+		Write("packages/keep.txt", "x");
+
+		var lines = Text(await SearchTools.Find(_root).Execute(
+			Invoke("find", new JsonObject { ["pattern"] = "*.txt" }))).Split('\n');
+
+		Assert.DoesNotContain("packages/secret.txt", lines);
+		Assert.DoesNotContain("src/Packages/secret.txt", lines);
+		Assert.Contains("packages/keep.txt", lines);
+	}
+
+	[Fact]
 	public async Task Find_DoesNotDescendIntoLinkedDirectories()
 	{
 		if (OperatingSystem.IsWindows())
@@ -447,6 +463,32 @@ public sealed class SearchToolsTests : IDisposable
 
 		Assert.Contains("keep/a.txt", text);
 		Assert.DoesNotContain("skip/b.txt", text);
+	}
+
+	[Fact]
+	public async Task Grep_LongLineLongerThanScanBufferKeepsTheWholeLine()
+	{
+		// 单行超过旧的 256 KiB 上限时不能拆行：needle 跨块边界仍要命中，后续行号不能错。
+		var boundary = 8 * 32 * 1024;
+		var line = new string('a', boundary - 3) + "needle" + new string('b', 50_000);
+		File.WriteAllText(Path.Combine(_root, "long.txt"), line + "\nneedle second\n");
+
+		var literal = Text(await SearchTools.Grep(_root).Execute(Invoke("grep", new JsonObject
+		{
+			["pattern"] = "needle",
+			["path"] = "long.txt",
+		})));
+		Assert.Contains("long.txt:1:", literal);
+		Assert.Contains("long.txt:2: needle second", literal);
+
+		// 正则路径（非法字符集外再带一个可预筛片段，确保走 ScanCharChunks 而非字节快路径）。
+		var regex = Text(await SearchTools.Grep(_root).Execute(Invoke("grep", new JsonObject
+		{
+			["pattern"] = "needle\\s+second|needle",
+			["path"] = "long.txt",
+		})));
+		Assert.Contains("long.txt:1:", regex);
+		Assert.Contains("long.txt:2: needle second", regex);
 	}
 
 	[Fact]

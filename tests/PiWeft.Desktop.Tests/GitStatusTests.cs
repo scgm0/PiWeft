@@ -174,4 +174,18 @@ public class GitDiffTests
 		Assert.DoesNotContain("line 6", truncated);
 		Assert.Contains("还有 25 行未显示", truncated);
 	}
+
+	[Fact]
+	public void TruncateKeepsBlankLinesAmongTheKeptLines()
+	{
+		// 旧实现 Join('\n', Take(maxLines)) 会保留前段里的空行；只去掉截断处那个换行。
+		var text = "a\n\n\nb\nc\n";
+		var truncated = GitStatusReader.Truncate(text, 3);
+
+		// Split 后是 ["a","","","b","c",""]：前 3 行 Join 得到 "a\n\n"。
+		Assert.StartsWith("a\n\n\n… 还有 3 行未显示", truncated);
+		var crlf = GitStatusReader.Truncate("a\r\nb\r\nc\r\n", 2);
+		Assert.StartsWith("a\nb\n… 还有 2 行未显示", crlf);
+		Assert.DoesNotContain("\r", crlf);
+	}
 }

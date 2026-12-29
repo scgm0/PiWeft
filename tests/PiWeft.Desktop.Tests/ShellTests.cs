@@ -668,6 +668,14 @@ public class SessionContentSearchTests : IDisposable
 	}
 
 	[Fact]
+	public void ExtractTextReadsOnlyMessageContent()
+	{
+		var line = """{"type":"message","id":"ab","cwd":"/tmp/needle","message":{"role":"user","content":[{"type":"text","text":"正文"},{"type":"toolCall","name":"needle","arguments":{"command":"needle"}}]}}""";
+
+		Assert.Equal("正文", SessionCatalog.ExtractText(line));
+	}
+
+	[Fact]
 	public void SummaryIsCenteredOnTheKeywordAndBounded()
 	{
 		var line = new string('a', 200) + "NEEDLE" + new string('b', 200);

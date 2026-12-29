@@ -1164,9 +1164,11 @@ public sealed class SessionCatalog
 		return length >= text.Length ? text : string.Concat(text.AsSpan(0, length), "…");
 	}
 
-	/// 取 JSON 行里的字符串值（跳过键名）。
+	/// 取 JSON 行里 <c>message.content</c> 的文本（跳过键名、id、cwd 等元数据与工具调用参数）。
 	/// 用的是 <c>isFinalBlock: false</c> 的读取器：正文搜索只读文件尾部，最后一行常常是半个 JSON，
 	/// 完整文档式的解析（JsonNode）会整行报错，摘要就只能退回原始 JSON 噪音。
+	/// 旧实现收集所有字符串 token，会把 <c>"type"</c>、<c>"role"</c>、<c>"timestamp"</c>
+	/// 拼进摘要，命中元数据时还会把正文挤掉。
 	internal static string? ExtractText(string line)
 	{
 		if (line.Length == 0 || line[0] != '{')
@@ -1178,21 +1180,221 @@ public sealed class SessionCatalog
 		{
 			var reader = new Utf8JsonReader(
 				System.Text.Encoding.UTF8.GetBytes(line), isFinalBlock: false, state: default);
+			if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+			{
+				return null;
+			}
+
 			List<string>? parts = null;
 			while (reader.Read())
 			{
-				if (reader.TokenType == JsonTokenType.String && reader.GetString() is { Length: > 0 } text)
+				if (reader.TokenType == JsonTokenType.EndObject)
 				{
-					parts ??= [];
-					parts.Add(text);
+					break;
+				}
+
+				if (reader.TokenType != JsonTokenType.PropertyName)
+				{
+					if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+					{
+						if (!reader.TrySkip())
+					{
+						return null;
+					}
+					}
+
+					continue;
+				}
+
+				if (reader.CurrentDepth == 1 && reader.ValueTextEquals("message"u8))
+				{
+					reader.Read();
+					if (reader.TokenType == JsonTokenType.StartObject)
+					{
+						ReadMessageText(ref reader, ref parts);
+					}
+					else if (reader.TokenType == JsonTokenType.StartArray)
+					{
+						if (!reader.TrySkip())
+					{
+						return null;
+					}
+					}
+				}
+				else
+				{
+					if (!reader.TrySkip())
+					{
+						return null;
+					}
 				}
 			}
 
 			return parts is null ? null : string.Join(' ', parts);
 		}
-		catch (JsonException)
+		catch (Exception ex) when (ex is JsonException or InvalidOperationException)
 		{
 			return null;
+		}
+
+		static void ReadMessageText(ref Utf8JsonReader reader, ref List<string>? parts)
+		{
+			while (reader.Read())
+			{
+				if (reader.TokenType == JsonTokenType.EndObject)
+				{
+					return;
+				}
+
+				if (reader.TokenType != JsonTokenType.PropertyName)
+				{
+					if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+					{
+						if (!reader.TrySkip())
+					{
+						return;
+					}
+					}
+
+					continue;
+				}
+
+				if (reader.ValueTextEquals("content"u8))
+				{
+					reader.Read();
+					ReadContent(ref reader, ref parts);
+				}
+				else
+				{
+					if (!reader.TrySkip())
+					{
+						return;
+					}
+				}
+			}
+		}
+
+		static void ReadContent(ref Utf8JsonReader reader, ref List<string>? parts)
+		{
+			if (reader.TokenType == JsonTokenType.String)
+			{
+				if (reader.GetString() is { Length: > 0 } text)
+				{
+					(parts ??= []).Add(text);
+				}
+
+				return;
+			}
+
+			if (reader.TokenType != JsonTokenType.StartArray)
+			{
+				if (reader.TokenType == JsonTokenType.StartObject)
+				{
+					if (!reader.TrySkip())
+					{
+						return;
+					}
+				}
+
+				return;
+			}
+
+			while (reader.Read())
+			{
+				if (reader.TokenType == JsonTokenType.EndArray)
+				{
+					return;
+				}
+
+				if (reader.TokenType == JsonTokenType.String)
+				{
+					if (reader.GetString() is { Length: > 0 } text)
+					{
+						(parts ??= []).Add(text);
+					}
+				}
+				else if (reader.TokenType == JsonTokenType.StartObject)
+				{
+					ReadContentObject(ref reader, ref parts);
+				}
+				else if (reader.TokenType == JsonTokenType.StartArray)
+				{
+					if (!reader.TrySkip())
+					{
+						return;
+					}
+				}
+			}
+		}
+
+		static void ReadContentObject(ref Utf8JsonReader reader, ref List<string>? parts)
+		{
+			string? kind = null;
+			string? text = null;
+			while (reader.Read())
+			{
+				if (reader.TokenType == JsonTokenType.EndObject)
+				{
+					break;
+				}
+
+				if (reader.TokenType != JsonTokenType.PropertyName)
+				{
+					if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+					{
+						if (!reader.TrySkip())
+					{
+						return;
+					}
+					}
+
+					continue;
+				}
+
+				if (reader.ValueTextEquals("type"u8))
+				{
+					reader.Read();
+					if (reader.TokenType == JsonTokenType.String)
+					{
+						kind = reader.GetString();
+					}
+					else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+					{
+						if (!reader.TrySkip())
+					{
+						return;
+					}
+					}
+				}
+				else if (reader.ValueTextEquals("text"u8))
+				{
+					reader.Read();
+					if (reader.TokenType == JsonTokenType.String)
+					{
+						text = reader.GetString();
+					}
+					else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+					{
+						if (!reader.TrySkip())
+					{
+						return;
+					}
+					}
+				}
+				else
+				{
+					if (!reader.TrySkip())
+					{
+						return;
+					}
+				}
+			}
+
+			// 与 ScanMessage.ReadContentText 一致：只取 type=text 的块；截断在 type 之前时按 text 兜底。
+			if (text is { Length: > 0 } && (kind is null or "text"))
+			{
+				(parts ??= []).Add(text);
+			}
 		}
 	}
 
@@ -1360,6 +1562,7 @@ public sealed class SessionCatalog
 			}
 
 			using var lines = new Utf8LineReader(path, start);
+			var fastLines = 0;
 			// 首行（会话头部）的指纹用来判断下次能不能续扫；整份扫描时只看第一行，
 			// 不能逐行覆盖：覆盖后存下来的是末行指纹，校验却读首行，续扫会永远失败。
 			var fingerprintFirstLine = start == 0;
@@ -1379,7 +1582,7 @@ public sealed class SessionCatalog
 
 				// 目录行只需要标题、cwd、预览和条数：绝大多数行按字节确认类别就够了，
 				// 为 47 MB 的会话逐行建 JsonNode 树纯属浪费（实测整份扫描的九成时间花在这里）。
-				if (FastScanLine(line, ref scan))
+				if (FastScanLine(line, ref scan, ref fastLines))
 				{
 					continue;
 				}
@@ -1483,7 +1686,7 @@ public sealed class SessionCatalog
 	/// 兼容两种真实写法：pi 的 <c>{"id":"…",…,"type":"message"…}</c> 与外部导出的
 	/// <c>{"type": "message", …}</c>（键后带空格）。只读行首窗口里的头几个键，正文一概不碰；
 	/// 尾部被截断（不以 <c>}</c> 结束）或键序异常的行退回完整解析，容错与原来一致。
-	private static bool FastScanLine(ReadOnlySpan<byte> line, ref CatalogScan scan)
+	private static bool FastScanLine(ReadOnlySpan<byte> line, ref CatalogScan scan, ref int fastLines)
 	{
 		if (line.Length < 24 || line[^1] != (byte)'}')
 		{
@@ -1524,12 +1727,13 @@ public sealed class SessionCatalog
 		}
 
 		scan.Messages++;
+		fastLines++;
 		return true;
 	}
 
 	private static bool StartsForKey(ReadOnlySpan<byte> head, ReadOnlySpan<byte> key)
 	{
-		if (head.Length < key.Length + 3 || head[0] != (byte)'{' || head[1] != (byte)'\'')
+		if (head.Length < key.Length + 3 || head[0] != (byte)'{' || head[1] != (byte)'"')
 		{
 			return false;
 		}
@@ -1803,9 +2007,13 @@ public sealed class SessionCatalog
 
 	/// 无窗口测试用：按真实读盘顺序扫描，先走快速字节判定，判定不了才完整解析。
 	/// 与 <see cref="ScanLinesForTest"/> 的结果必须逐字段相同，否则快速路径改写了目录语义。
-	internal static (string? Cwd, string? Name, string? Preview, int Messages, string? ParentSession, string? Origin) ScanLinesFastForTest(IEnumerable<string> lines)
+	internal static (string? Cwd, string? Name, string? Preview, int Messages, string? ParentSession, string? Origin) ScanLinesFastForTest(IEnumerable<string> lines) =>
+		ScanLinesFastForTest(lines, out _);
+
+	internal static (string? Cwd, string? Name, string? Preview, int Messages, string? ParentSession, string? Origin) ScanLinesFastForTest(IEnumerable<string> lines, out int fastLines)
 	{
 		var scan = new CatalogScan();
+		fastLines = 0;
 		foreach (var raw in lines)
 		{
 			var line = System.Text.Encoding.UTF8.GetBytes(raw);
@@ -1814,7 +2022,7 @@ public sealed class SessionCatalog
 				continue;
 			}
 
-			if (FastScanLine(line, ref scan))
+			if (FastScanLine(line, ref scan, ref fastLines))
 			{
 				continue;
 			}

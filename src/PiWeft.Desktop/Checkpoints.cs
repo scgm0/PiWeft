@@ -295,8 +295,9 @@ public static class Checkpoints
 			}
 
 			// 两路并发读：顺序读时子进程写满另一路缓冲会阻塞，进而永远不退出（超时也等不到）。
-			var stdoutTask = process.StandardOutput.ReadToEndAsync();
-			var stderrTask = process.StandardError.ReadToEndAsync();
+			// stdout 用与 GitStatusReader 相同的有界读：diff/stat 可能很大，截断后仍排空管道。
+			var stdoutTask = GitStatusReader.ReadBoundedAsync(process.StandardOutput, maxOutput);
+			var stderrTask = GitStatusReader.ReadBoundedAsync(process.StandardError, maxOutput);
 			if (!process.WaitForExit(30_000))
 			{
 				try
@@ -304,6 +305,17 @@ public static class Checkpoints
 					process.Kill(entireProcessTree: true);
 				}
 				catch (InvalidOperationException)
+				{
+				}
+				catch (System.ComponentModel.Win32Exception)
+				{
+				}
+
+				try
+				{
+					Task.WaitAll([stdoutTask, stderrTask], TimeSpan.FromSeconds(2));
+				}
+				catch (AggregateException)
 				{
 				}
 

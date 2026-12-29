@@ -179,7 +179,9 @@ public sealed class SessionCatalogFastScanTests
 			"""{"type":"session","version":3,"id":"s","timestamp":"t","cwd":"/tmp/pi"}""",
 			"""{"id":"a1","parentId":"s","type":"message","timestamp":"t","message":{"role":"user","content":[{"type":"text","text":"第一个问题"}],"timestamp":1}}""",
 			"""{"id":"a2","parentId":"a1","type":"message","timestamp":"t","message":{"role":"assistant","content":[{"type":"text","text":"答"}],"timestamp":2}}""",
-		});
+		}, out var fastLines);
+		// session 行与需要预览的首条用户消息退回完整解析；assistant 行必须真的命中字节快路径。
+		Assert.Equal(1, fastLines);
 		Assert.Equal("/tmp/pi", scan.Cwd);
 		Assert.Equal("第一个问题", scan.Preview);
 		Assert.Equal(2, scan.Messages);

@@ -335,9 +335,9 @@ public static partial class AuthStore
 		var builder = new StringBuilder(Math.Min(CommandOutputLimit, 4096));
 		try
 		{
-			while (builder.Length < CommandOutputLimit)
+			while (builder.Length <= CommandOutputLimit)
 			{
-				var remaining = CommandOutputLimit - builder.Length;
+				var remaining = CommandOutputLimit + 1 - builder.Length;
 				var count = reader.Read(buffer, 0, Math.Min(buffer.Length, remaining));
 				if (count == 0)
 				{
@@ -347,7 +347,9 @@ public static partial class AuthStore
 				builder.Append(buffer, 0, count);
 			}
 
-			if (builder.Length >= CommandOutputLimit)
+			// 多读一个字符确认 EOF：恰好 CommandOutputLimit 个字符的输出是合法 key，
+			// 只有超过上限才按截断处理。
+			if (builder.Length > CommandOutputLimit)
 			{
 				TryKill(process);
 				return null;
@@ -374,9 +376,9 @@ public static partial class AuthStore
 		var builder = new StringBuilder(Math.Min(CommandOutputLimit, 4096));
 		try
 		{
-			while (builder.Length < CommandOutputLimit)
+			while (builder.Length <= CommandOutputLimit)
 			{
-				var remaining = CommandOutputLimit - builder.Length;
+				var remaining = CommandOutputLimit + 1 - builder.Length;
 				var count = await reader
 					.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining)), cancellationToken)
 					.ConfigureAwait(false);
@@ -388,7 +390,7 @@ public static partial class AuthStore
 				builder.Append(buffer, 0, count);
 			}
 
-			if (builder.Length >= CommandOutputLimit)
+			if (builder.Length > CommandOutputLimit)
 			{
 				TryKill(process);
 				return (null, true);

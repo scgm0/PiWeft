@@ -74,7 +74,7 @@ internal static class FoldAnchors
 
 		var quotes = new Dictionary<string, Quote>(StringComparer.Ordinal);
 		// 继承先入：被消费的旧块里的引文比本区间新折的内容更早，保留它们的序号。
-		foreach (var block in consumedBlocks)
+		foreach (var block in consumed)
 		{
 			foreach (var (index, reference, text) in Parse(block.Summary))
 			{

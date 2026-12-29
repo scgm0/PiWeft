@@ -135,6 +135,15 @@ internal static class McpLaunchEnvironment
 			catch (OperationCanceledException)
 			{
 				Kill(process);
+				// 杀掉后给读任务一个短窗口收尾：直接退出会让 ReadToEndAsync 在管道 Dispose 后变成未观察异常。
+				try
+				{
+					await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+				}
+				catch (Exception)
+				{
+				}
+
 				return string.Empty;
 			}
 
@@ -401,7 +410,14 @@ internal static class McpLaunchEnvironment
 				return false;
 			}
 
-			value = checked(value * 10 + (ulong)(character - '0'));
+			var digit = (ulong)(character - '0');
+			if (value > (ulong.MaxValue - digit) / 10)
+			{
+				// 超长目录名不是版本号：返回 false 按无版本名排序，不能让 checked 抛异常打断整个探测。
+				return false;
+			}
+
+			value = value * 10 + digit;
 		}
 
 		return true;

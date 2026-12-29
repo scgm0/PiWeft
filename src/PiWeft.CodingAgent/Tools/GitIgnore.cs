@@ -504,7 +504,10 @@ public sealed class GitIgnore
 			}
 		}
 
-		if (matcher.PathByHead is null && matcher.PathByAnyDepth is null && matcher.PathOpen is null)
+		if (matcher.PathByHead is null
+			&& matcher.PathByAnyDepth is null
+			&& matcher.PathByAnyDepthChar is null
+			&& matcher.PathOpen is null)
 		{
 			return false;
 		}
@@ -518,15 +521,25 @@ public sealed class GitIgnore
 			return true;
 		}
 
-		if (matcher.PathByAnyDepth is { } anyDepth)
+		if (matcher.PathByAnyDepth is not null || matcher.PathByAnyDepthChar is not null)
 		{
-			var lookup = anyDepth.GetAlternateLookup<ReadOnlySpan<char>>();
+			var lookup = matcher.PathByAnyDepth?.GetAlternateLookup<ReadOnlySpan<char>>() ?? default;
 			var rest = relative;
 			while (!rest.IsEmpty)
 			{
 				var slash = rest.IndexOf('/');
 				var segment = slash < 0 ? rest : rest[..slash];
-				if (lookup.TryGetValue(segment, out var segmentBucket) && MatchesAny(segmentBucket, relative, scope))
+				if (matcher.PathByAnyDepth is not null
+					&& lookup.TryGetValue(segment, out var segmentBucket)
+					&& MatchesAny(segmentBucket, relative, scope))
+				{
+					return true;
+				}
+
+				if (matcher.PathByAnyDepthChar is { } anyDepthByChar
+					&& !segment.IsEmpty
+					&& anyDepthByChar.TryGetValue(segment[0], out var anyDepthBucket)
+					&& MatchesAny(anyDepthBucket, relative, scope))
 				{
 					return true;
 				}

@@ -151,6 +151,8 @@ public static class GitStatusReader
 
 			if (!process.WaitForExit((int)(timeout ?? TimeSpan.FromSeconds(10)).TotalMilliseconds))
 			{
+				// 与 RunDetailed 同一收尾：先杀进程树，再给读任务一个短窗口；
+				// 直接返回会让两个 ReadToEndAsync 在管道 Release 后抛未观察异常。
 				try
 				{
 					process.Kill(entireProcessTree: true);
@@ -158,6 +160,18 @@ public static class GitStatusReader
 				catch (InvalidOperationException)
 				{
 					// 已经退出。
+				}
+				catch (System.ComponentModel.Win32Exception)
+				{
+					// 进程已不可杀。
+				}
+
+				try
+				{
+					Task.WaitAll([stdoutTask, stderrTask], TimeSpan.FromSeconds(2));
+				}
+				catch (AggregateException)
+				{
 				}
 
 				return new GitStatus { Error = Strings.GitTimeout };
@@ -296,14 +310,44 @@ public static class GitStatusReader
 
 	internal static string Truncate(string text, int maxLines)
 	{
-		var lines = text.Replace("\r\n", "\n").Split('\n');
-
-		if (lines.Length <= maxLines)
+		if (text.Length == 0)
 		{
 			return text;
 		}
 
-		return string.Join('\n', lines.Take(maxLines)) + $"\n… 还有 {lines.Length - maxLines} 行未显示（在终端运行 git diff 查看完整内容）";
+		// 只扫到第 maxLines 个换行就停：大 diff 几十 MB，旧实现 Replace+Split 全量分配。
+		var cut = -1;
+		var kept = 0;
+		var total = 1;
+		for (var index = 0; index < text.Length; index++)
+		{
+			if (text[index] != '\n')
+			{
+				continue;
+			}
+
+			total++;
+			if (kept < maxLines)
+			{
+				kept++;
+				cut = index + 1;
+			}
+		}
+
+		if (total <= maxLines)
+		{
+			return text;
+		}
+
+		// 旧实现是 Join('\n', 前 maxLines 行)：只去掉第 maxLines 行之后的那个换行，空行照留；
+		// 先归一 CRLF 再剥换行，避免 CRLF 文本留下尾随 \r。
+		var head = cut < 0 ? string.Empty : text[..cut].Replace("\r\n", "\n");
+		if (head.EndsWith('\n'))
+		{
+			head = head[..^1];
+		}
+
+		return head + $"\n… 还有 {total - maxLines} 行未显示（在终端运行 git diff 查看完整内容）";
 	}
 
 	private static (string Output, int ExitCode) Run(string cwd, string[] arguments)
@@ -386,7 +430,7 @@ public static class GitStatusReader
 
 	/// 读完 stdout，但最多保留 <paramref name="cap"/> 个字符。超限后继续排空管道，
 	/// 子进程不会因为写满缓冲而卡到超时；调用方拿到的文本已带截断标记。
-	private static async Task<string> ReadBoundedAsync(StreamReader reader, int cap)
+	internal static async Task<string> ReadBoundedAsync(StreamReader reader, int cap)
 	{
 		if (cap <= 0)
 		{
@@ -449,38 +493,46 @@ public static class GitStatusReader
 		var changes = new List<GitChange>();
 
 		// 尾随 NUL 会切出一个空字段；改名条目多出一个「原路径」字段，按需跳过。
-		var fields = output.Split('\0');
-		for (var position = 0; position < fields.Length; position++)
+		// 直接按 NUL 位置扫切片，不 Split 出整个字段数组（几百个改动时省一次数组与空字段）。
+		var start = 0;
+		while (start < output.Length)
 		{
-			var line = fields[position];
-			if (line.Length == 0)
+			var end = output.IndexOf('\0', start);
+			var next = end < 0 ? output.Length : end + 1;
+			var line = output.AsSpan(start, (end < 0 ? output.Length : end) - start);
+			if (line.IsEmpty)
 			{
+				start = next;
 				continue;
 			}
 
 			if (line.StartsWith("## ", StringComparison.Ordinal))
 			{
-				(branch, ahead, behind, hasUpstream, detached) = ParseBranchLine(line[3..]);
+				(branch, ahead, behind, hasUpstream, detached) = ParseBranchLine(line[3..].ToString());
+				start = next;
 				continue;
 			}
 
 			if (line.Length < 4)
 			{
+				start = next;
 				continue;
 			}
 
-			var index = line[0].ToString();
-			var workTree = line[1].ToString();
-			var path = line[3..];
+			var indexStatus = line[0];
+			var workTreeStatus = line[1];
+			var path = line[3..].ToString();
 
 			// -z 形态下改名/复制把原路径放在紧随其后的独立字段里（顺序与文本形态的 "old -> new" 相反，
 			// 目标路径反而在前）。展示目标路径更有用，原路径直接跳过。
-			if (line[0] is 'R' or 'C' || line[1] is 'R' or 'C')
+			if (indexStatus is 'R' or 'C' || workTreeStatus is 'R' or 'C')
 			{
-				position++;
+				var skippedEnd = output.IndexOf('\0', next);
+				next = skippedEnd < 0 ? output.Length : skippedEnd + 1;
 			}
 
-			changes.Add(new GitChange(index, workTree, path));
+			changes.Add(new GitChange(indexStatus.ToString(), workTreeStatus.ToString(), path));
+			start = next;
 		}
 
 		return new GitStatus

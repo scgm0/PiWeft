@@ -246,6 +246,17 @@ public class AuthStoreTests : IDisposable
 	}
 
 	[Fact]
+	public async Task CommandOutputAtTheExactLimitIsAccepted()
+	{
+		if (OperatingSystem.IsWindows()) return;
+
+		// 输出恰好 64 KiB 是合法 key，不能因多读了一个字符的边界被当成截断。
+		WriteAuth("""{"deepseek":{"type":"api_key","key":"!yes x | tr -d '\\n' | head -c 65536"}}""");
+
+		Assert.Equal(new string('x', 65536), await AuthStore.ReadApiKeyAsync(Provider, _agentDir));
+	}
+
+	[Fact]
 	public async Task CommandCredentialCancellationStopsTheCommand()
 	{
 		var command = OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 > nul" : "sleep 30";

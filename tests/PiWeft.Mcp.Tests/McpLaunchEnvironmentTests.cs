@@ -104,6 +104,21 @@ public class McpLaunchEnvironmentTests : IDisposable
 	}
 
 	[Fact]
+	public void VersionDirectoriesWithHugeNumbersSortAtTheEndInsteadOfThrowing()
+	{
+		// 目录名是 v99999999999999999999 这类超长数字时，旧实现会在 checked 乘法上抛
+		// OverflowException，把整个 WarmAsync/PrepareAsync 探针打挂。
+		var ordered = McpLaunchEnvironment.OrderVersionsNewestFirst(
+		[
+			Path.Combine(_root, "v99999999999999999999.0.0"),
+			Path.Combine(_root, "v24.15.0"),
+			Path.Combine(_root, "v12.22.12"),
+		]).Select(Path.GetFileName).ToList();
+
+		Assert.Equal(["v24.15.0", "v12.22.12", "v99999999999999999999.0.0"], ordered);
+	}
+
+	[Fact]
 	public void NvmDefaultAliasResolvesThroughChainedAliasesToTheHighestPartialMatch()
 	{
 		// 复现 macOS 朋友机器的布局：default → stable → "24.15"，已装 v12.22.12 与 v24.15.0。

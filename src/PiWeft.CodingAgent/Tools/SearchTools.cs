@@ -1073,20 +1073,14 @@ public static class SearchTools
 				var cut = data.LastIndexOf((byte)'\n');
 				if (cut < 0 && !eof)
 				{
-					// 一行比缓冲还长：扩容，最多到 8 MB 就不再等，直接按整块处理。
-					if (buffer.Length >= 8 * ScanChunkSize)
-					{
-						cut = total - 1;
-					}
-					else
-					{
-						var bigger = PooledArray<byte>.Rent(buffer.Length * 2);
-						buffer.AsSpan(0, total).CopyTo(bigger);
-						PooledArray<byte>.Return(buffer);
-						buffer = bigger;
-						carry = total;
-						continue;
-					}
+					// 一行比缓冲还长：扩容到能装下整行，不能把块当整行拆开——
+					// 行号会错位，跨块的 needle 也会漏（以前到 8 倍就按整块处理，256 KiB 以上的单行会拆成多行）。
+					var bigger = PooledArray<byte>.Rent(buffer.Length * 2);
+					buffer.AsSpan(0, total).CopyTo(bigger);
+					PooledArray<byte>.Return(buffer);
+					buffer = bigger;
+					carry = total;
+					continue;
 				}
 
 				var processed = cut < 0 ? total : cut + 1;
@@ -1286,17 +1280,13 @@ public static class SearchTools
 				var processed = eof ? total : cut < 0 ? -1 : cut + 1;
 				if (processed < 0)
 				{
-					if (bytes.Length < 8 * ScanChunkSize)
-					{
-						var bigger = PooledArray<byte>.Rent(bytes.Length * 2);
-						data.CopyTo(bigger);
-						PooledArray<byte>.Return(bytes);
-						bytes = bigger;
-						carry = total;
-						continue;
-					}
-
-					processed = total;
+					// 一行比缓冲还长：扩容到能装下整行。拆开会把同一行当多行、行号推进、跨块正则匹配失败。
+					var bigger = PooledArray<byte>.Rent(bytes.Length * 2);
+					data.CopyTo(bigger);
+					PooledArray<byte>.Return(bytes);
+					bytes = bigger;
+					carry = total;
+					continue;
 				}
 
 				// 预筛：这一块里连必需的片段都没有，就没必要解码，也不可能命中。
