@@ -170,19 +170,79 @@ public static class FoldText
 	/// 延迟大正文贴标签：前面的旧标签通常不存在，直接在 UTF-8 上拼前缀，不把整段解码成 UTF-16。
 	private static TextContent TaggedText(TextContent text, string prefix, string reference)
 	{
-		if (text.IsTextDeferred && text.TryGetUtf8(out var utf8) && !StartsWithOpenTag(utf8))
+		if (text.IsTextDeferred && text.TryGetUtf8(out var utf8))
 		{
-			var prefixBytes = Encoding.UTF8.GetBytes(prefix);
-			var combined = GC.AllocateUninitializedArray<byte>(prefixBytes.Length + utf8.Length);
-			prefixBytes.CopyTo(combined, 0);
-			utf8.CopyTo(combined.AsSpan(prefixBytes.Length));
-			return TextContent.FromOwnedUtf8(combined, prefix.Length + text.TextLength) with
+			if (!StartsWithOpenTag(utf8))
 			{
-				TextSignature = text.TextSignature,
-			};
+				var prefixBytes = Encoding.UTF8.GetBytes(prefix);
+				var combined = GC.AllocateUninitializedArray<byte>(prefixBytes.Length + utf8.Length);
+				prefixBytes.CopyTo(combined, 0);
+				utf8.CopyTo(combined.AsSpan(prefixBytes.Length));
+				return TextContent.FromOwnedUtf8(combined, prefix.Length + text.TextLength) with
+				{
+					TextSignature = text.TextSignature,
+				};
+			}
+
+			// 延迟正文开头带旧标签时走 UTF-8 剥离：与字符串路径严格一致，
+			// 但不把大正文解码成 UTF-16；被删的旧标签以外仍保留延迟存储。
+			if (TryStripLeadingUtf8(utf8, reference, out var stripped, out var strippedLength))
+			{
+				var prefixBytes = Encoding.UTF8.GetBytes(prefix);
+				var combined = GC.AllocateUninitializedArray<byte>(prefixBytes.Length + stripped.Length);
+				prefixBytes.CopyTo(combined, 0);
+				stripped.CopyTo(combined.AsSpan(prefixBytes.Length));
+				return TextContent.FromOwnedUtf8(combined, prefix.Length + strippedLength) with
+				{
+					TextSignature = text.TextSignature,
+				};
+			}
 		}
 
 		return text with { Text = prefix + AcpTags.StripLeading(text.Text, reference) };
+	}
+
+	/// 在 UTF-8 上对应 <see cref="AcpTags.StripLeading"/>：开头 <c><acp …>body</c> 的 body 是
+	/// 旧引用或纯引用列表时，删掉整段开/闭标签（以及紧随的换行），只返回剩余正文的切片。
+	/// 返回 false 表示按原样保留（需要走与字符串路径一致的判定），调用方保持既有行为。
+	private static bool TryStripLeadingUtf8(ReadOnlySpan<byte> utf8, string reference, out ReadOnlySpan<byte> body, out int characterLength)
+	{
+		body = utf8;
+		characterLength = 0;
+		// 只检查开头这段可能的旧标签：完整标签通常只有几十字节，超长（没有闭标签）直接不认。
+		const int MaxLeadingTagBytes = 4096;
+		var probe = utf8.Length > MaxLeadingTagBytes ? utf8[..MaxLeadingTagBytes] : utf8;
+		var openEnd = probe.IndexOf((byte)'>');
+		if (openEnd < 0)
+		{
+			return false;
+		}
+
+		var closeStart = probe[(openEnd + 1)..].IndexOf("</acp>"u8);
+		if (closeStart < 0)
+		{
+			return false;
+		}
+
+		closeStart += openEnd + 1;
+		var tagBody = utf8.Slice(openEnd + 1, closeStart - openEnd - 1);
+		var bodyText = Encoding.UTF8.GetString(tagBody);
+		if (!AcpTags.IsLeadingBody(bodyText, reference))
+		{
+			return false;
+		}
+
+		var after = closeStart + "</acp>"u8.Length;
+		if (after < utf8.Length && utf8[after] == (byte)'\n')
+		{
+			after++;
+		}
+
+		// 计算剩余正文的 UTF-16 长度：需要精确值给 TextContent 的字符长度；虽然重扫一遍
+		// 却不需要构建字符串，只有真正带旧标签的少数消息会走到这里。
+		body = utf8[after..];
+		characterLength = Encoding.UTF8.GetCharCount(body);
+		return true;
 	}
 
 	private static bool StartsWithOpenTag(ReadOnlySpan<byte> utf8)

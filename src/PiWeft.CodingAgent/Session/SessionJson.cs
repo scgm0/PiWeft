@@ -26,52 +26,125 @@ public static class SessionJson
 	// 调用结束后 Reset 到空停靠缓冲，避免线程长期攥着上一次的大会话缓冲。
 	[ThreadStatic] private static Utf8JsonWriter? _lineWriter;
 	[ThreadStatic] private static ArrayBufferWriter<byte>? _lineWriterPark;
+	[ThreadStatic] private static bool _lineWriterInUse;
+	[ThreadStatic] private static ArrayBufferWriter<byte>? _serializeBuffer;
+	[ThreadStatic] private static bool _serializeBufferInUse;
+
+	// 落盘热路径的线程缓冲保留上限：大条目用完就换回小缓冲，不把上一次大会话的容量长期钉在线程上。
+	private const int MaxRetainedSerializeBuffer = 64 * 1024;
 
 	public static string Serialize(SessionHeader header)
 	{
-		var buffer = new ArrayBufferWriter<byte>(256);
-		using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+		var buffer = RentSerializeBuffer(256, out var pooled);
+		try
 		{
-			WriteHeader(writer, header);
-			writer.Flush();
-		}
+			var writer = RentLineWriter(buffer, out var rented);
+			try
+			{
+				WriteHeader(writer, header);
+				writer.Flush();
+			}
+			finally
+			{
+				ParkLineWriter(writer, rented);
+			}
 
-		return Encoding.UTF8.GetString(buffer.WrittenSpan);
+			return Encoding.UTF8.GetString(buffer.WrittenSpan);
+		}
+		finally
+		{
+			ReturnSerializeBuffer(buffer, pooled);
+		}
 	}
 
 	public static string Serialize(SessionEntry entry)
 	{
-		var buffer = new ArrayBufferWriter<byte>(512);
-		using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+		var buffer = RentSerializeBuffer(512, out var pooled);
+		try
 		{
-			WriteEntry(writer, entry);
-			writer.Flush();
-		}
+			var writer = RentLineWriter(buffer, out var rented);
+			try
+			{
+				WriteEntry(writer, entry);
+				writer.Flush();
+			}
+			finally
+			{
+				ParkLineWriter(writer, rented);
+			}
 
-		return Encoding.UTF8.GetString(buffer.WrittenSpan);
+			return Encoding.UTF8.GetString(buffer.WrittenSpan);
+		}
+		finally
+		{
+			ReturnSerializeBuffer(buffer, pooled);
+		}
 	}
 
 	/// <summary>把单个会话条目写成 JSON 对象，供 RPC 与扩展事件直接复用。</summary>
 	public static JsonObject SerializeEntryNode(SessionEntry entry)
 	{
-		var buffer = new ArrayBufferWriter<byte>(512);
-		var writer = RentLineWriter(buffer);
+		var buffer = RentSerializeBuffer(512, out var pooled);
 		try
 		{
-			WriteEntry(writer, entry);
-			writer.Flush();
+			var writer = RentLineWriter(buffer, out var rented);
+			try
+			{
+				WriteEntry(writer, entry);
+				writer.Flush();
+			}
+			finally
+			{
+				ParkLineWriter(writer, rented);
+			}
+
+			return JsonNode.Parse(buffer.WrittenSpan) as JsonObject ?? new JsonObject();
 		}
 		finally
 		{
-			ParkLineWriter(writer);
+			ReturnSerializeBuffer(buffer, pooled);
+		}
+	}
+
+	private static ArrayBufferWriter<byte> RentSerializeBuffer(int capacity, out bool pooled)
+	{
+		if (_serializeBufferInUse)
+		{
+			pooled = false;
+			return new ArrayBufferWriter<byte>(capacity);
 		}
 
-		return JsonNode.Parse(buffer.WrittenSpan) as JsonObject ?? new JsonObject();
+		// 首次调用也得把缓冲挂回线程静态字段，否则每次 Serialize 都新建一份，复用从未生效。
+		_serializeBufferInUse = true;
+		pooled = true;
+		_serializeBuffer ??= new ArrayBufferWriter<byte>(capacity);
+		_serializeBuffer.Clear();
+		return _serializeBuffer;
+	}
+
+	private static void ReturnSerializeBuffer(ArrayBufferWriter<byte> buffer, bool pooled)
+	{
+		if (!pooled)
+		{
+			return;
+		}
+
+		_serializeBufferInUse = false;
+		if (buffer.Capacity > MaxRetainedSerializeBuffer)
+		{
+			// 大缓冲直接交给 GC，换一个小缓冲，避免线程长期攥着几十 MB。
+			_serializeBuffer = new ArrayBufferWriter<byte>(512);
+		}
+		else
+		{
+			buffer.Clear();
+			_serializeBuffer = buffer;
+		}
 	}
 
 	public static void WriteHeaderLine(IBufferWriter<byte> buffer, SessionHeader header)
 	{
-		var writer = RentLineWriter(buffer);
+		var writer = RentLineWriter(buffer, out var rented);
 		try
 		{
 			WriteHeader(writer, header);
@@ -79,7 +152,7 @@ public static class SessionJson
 		}
 		finally
 		{
-			ParkLineWriter(writer);
+			ParkLineWriter(writer, rented);
 		}
 
 		var newline = buffer.GetSpan(1);
@@ -92,7 +165,7 @@ public static class SessionJson
 	/// encoding it again.
 	public static void WriteEntryLine(IBufferWriter<byte> buffer, SessionEntry entry)
 	{
-		var writer = RentLineWriter(buffer);
+		var writer = RentLineWriter(buffer, out var rented);
 		try
 		{
 			WriteEntry(writer, entry);
@@ -100,7 +173,7 @@ public static class SessionJson
 		}
 		finally
 		{
-			ParkLineWriter(writer);
+			ParkLineWriter(writer, rented);
 		}
 
 		// A top-level WriteRawValue after the object makes Utf8JsonWriter treat the values as a
@@ -110,8 +183,17 @@ public static class SessionJson
 		buffer.Advance(1);
 	}
 
-	private static Utf8JsonWriter RentLineWriter(IBufferWriter<byte> buffer)
+	private static Utf8JsonWriter RentLineWriter(IBufferWriter<byte> buffer, out bool rented)
 	{
+		if (_lineWriterInUse)
+		{
+			// 同线程重入（例如自定义条目在写回过程中再次触发序列化）：另建 writer，别复用正在写的那个。
+			rented = false;
+			return new Utf8JsonWriter(buffer, WriterOptions);
+		}
+
+		rented = true;
+		_lineWriterInUse = true;
 		var writer = _lineWriter;
 		if (writer is null)
 		{
@@ -124,7 +206,17 @@ public static class SessionJson
 		return writer;
 	}
 
-	private static void ParkLineWriter(Utf8JsonWriter writer) => writer.Reset(_lineWriterPark!);
+	private static void ParkLineWriter(Utf8JsonWriter writer, bool rented)
+	{
+		if (!rented)
+		{
+			writer.Dispose();
+			return;
+		}
+
+		writer.Reset(_lineWriterPark!);
+		_lineWriterInUse = false;
+	}
 
 	public static void WriteHeader(Utf8JsonWriter writer, SessionHeader header)
 	{

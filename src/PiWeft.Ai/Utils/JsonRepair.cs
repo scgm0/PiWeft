@@ -38,7 +38,15 @@ public static class JsonRepair
 
 			if (current != '\\')
 			{
-				repaired.Append(IsControl(current) ? EscapeControl(current) : current);
+				if (IsControl(current))
+				{
+					EscapeControl(repaired, current);
+				}
+				else
+				{
+					repaired.Append(current);
+				}
+
 				continue;
 			}
 
@@ -176,13 +184,32 @@ public static class JsonRepair
 		return true;
 	}
 
-	private static string EscapeControl(char value) => value switch
+	private static void EscapeControl(StringBuilder builder, char value)
 	{
-		'\b' => "\\b",
-		'\f' => "\\f",
-		'\n' => "\\n",
-		'\r' => "\\r",
-		'\t' => "\\t",
-		_ => $"\\u{(int)value:x4}",
-	};
+		switch (value)
+		{
+			case '\b':
+				builder.Append("\\b");
+				break;
+			case '\f':
+				builder.Append("\\f");
+				break;
+			case '\n':
+				builder.Append("\\n");
+				break;
+			case '\r':
+				builder.Append("\\r");
+				break;
+			case '\t':
+				builder.Append("\\t");
+				break;
+			default:
+				builder.Append("\\u00");
+				builder.Append(HexDigit((value >> 4) & 0xF));
+				builder.Append(HexDigit(value & 0xF));
+				break;
+		}
+
+		static char HexDigit(int value) => (char)(value < 10 ? '0' + value : 'a' + value - 10);
+	}
 }

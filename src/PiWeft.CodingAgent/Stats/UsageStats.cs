@@ -239,6 +239,7 @@ public static partial class UsageStats
 		var timeZone = options.TimeZone ?? TimeZoneInfo.Local;
 		state?.Prepare(sessionsRoot, timeZone, options);
 		state?.EnsureLoaded();
+		state?.BeginScan();
 
 		var scanned = new List<FileScan>();
 		var turns = 0;
@@ -393,7 +394,9 @@ public static partial class UsageStats
 
 		state?.PersistIfDirty();
 
-		return BuildReport(scanned, options, sessions, turns, longestSessionMs, truncated);
+		var report = BuildReport(scanned, options, sessions, turns, longestSessionMs, truncated);
+		state?.EndScan(rootExists, sessions, truncated);
+		return report;
 	}
 
 	private readonly record struct FileCandidate(
@@ -972,7 +975,19 @@ public static partial class UsageStats
 			yield break;
 		}
 
-		Array.Sort(files, static (left, right) => string.CompareOrdinal(Path.GetFileName(right), Path.GetFileName(left)));
+		// 排序比较器不要每次比较都 Path.GetFileName：O(n log n) 次截取分配。
+		if (files.Length > 1)
+		{
+			var names = new string[files.Length];
+			for (var index = 0; index < files.Length; index++)
+			{
+				names[index] = Path.GetFileName(files[index]);
+			}
+
+			Array.Sort(names, files, StringComparer.Ordinal);
+			Array.Reverse(files);
+		}
+
 		foreach (var file in files)
 		{
 			yield return file;

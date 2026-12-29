@@ -214,6 +214,7 @@ public sealed class ContextFoldTests : IDisposable
 
 		var again = Assert.IsType<AssistantMessage>(FoldText.WithTag(tagged, "m00002", 1234, "text"));
 		var text2 = Assert.IsType<TextContent>(Assert.Single(again.Content));
+		Assert.True(text2.IsTextDeferred);
 		Assert.Equal(expected, text2.Text);
 		Assert.Equal(1, text2.Text.Split("<acp ", StringSplitOptions.None).Length - 1);
 	}

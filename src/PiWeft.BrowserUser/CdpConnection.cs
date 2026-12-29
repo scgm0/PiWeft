@@ -27,6 +27,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 	// 多会话共享一条连接后会并发发命令：ClientWebSocket 不允许并发发送，发送缓冲也只有一份。
 	private readonly SemaphoreSlim _sendGate = new(1, 1);
 	private readonly ArrayBufferWriter<byte> _sendBuffer = new(SendBufferSize);
+	private Utf8JsonWriter? _sendWriter;
 	private int _nextId;
 	private int _disposed;
 	private int _broken;
@@ -170,6 +171,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 		}
 
 		FailAll(new BrowserException("CDP 连接已关闭。"));
+		_sendWriter?.Dispose();
 		_closed.Dispose();
 	}
 
@@ -264,11 +266,19 @@ internal sealed class CdpConnection : IAsyncDisposable
 	private ReadOnlyMemory<byte> Encode(JsonObject message)
 	{
 		_sendBuffer.ResetWrittenCount();
-		using (var writer = new Utf8JsonWriter(_sendBuffer))
+		var writer = _sendWriter;
+		if (writer is null)
 		{
-			message.WriteTo(writer);
+			writer = new Utf8JsonWriter(_sendBuffer);
+			_sendWriter = writer;
+		}
+		else
+		{
+			writer.Reset(_sendBuffer);
 		}
 
+		message.WriteTo(writer);
+		writer.Flush();
 		return _sendBuffer.WrittenMemory;
 	}
 

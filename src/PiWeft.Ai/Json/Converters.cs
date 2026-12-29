@@ -170,8 +170,48 @@ internal static class PiJsonValue
 			return new JsonObject();
 		}
 
-		// 延迟的 JsonObject 碰到重复键会在枚举之外的地方抛；先序列化再按 JSON.parse 语义收敛。
-		return JsonRepair.ParseObject(arguments.ToJsonString()).Value ?? new JsonObject();
+		// 常见路径直接克隆成独立的 JsonObject：旧实现先 ToJsonString 再 ParseObject，
+		// 每个工具调用把大参数树序列化一遍又重新解析一遍。
+		// 延迟的 JsonObject 碰到重复键会在枚举（含嵌套）时抛 ArgumentException；
+		// 这时退回序列化再按 JSON.parse 语义收敛（后者保留最后一次的值）。
+		try
+		{
+			return CloneObject(arguments);
+		}
+		catch (ArgumentException)
+		{
+			return JsonRepair.ParseObject(arguments.ToJsonString()).Value ?? new JsonObject();
+		}
+
+		static JsonObject CloneObject(JsonObject source)
+		{
+			var result = new JsonObject();
+			foreach (var (key, value) in source)
+			{
+				result[key] = CloneNode(value);
+			}
+
+			return result;
+		}
+
+		static JsonNode? CloneNode(JsonNode? node) => node switch
+		{
+			JsonObject obj => CloneObject(obj),
+			JsonArray array => CloneArray(array),
+			null => null,
+			_ => node.DeepClone(),
+		};
+
+		static JsonArray CloneArray(JsonArray source)
+		{
+			var result = new JsonArray();
+			foreach (var item in source)
+			{
+				result.Add(CloneNode(item));
+			}
+
+			return result;
+		}
 	}
 
 	/// 大段正文（工具输出）先按字符串读出、立刻编码成 UTF-8 再丢掉字符串：稳态只留一份

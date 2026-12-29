@@ -132,7 +132,9 @@ internal sealed class BedrockStreamState
 		}
 
 		EnsureStarted();
-		foreach (var slot in _slots.Values.OrderBy(static pair => pair.ContentIndex))
+		var slots = _slots.Values.ToArray();
+		Array.Sort(slots, static (left, right) => left.ContentIndex.CompareTo(right.ContentIndex));
+		foreach (var slot in slots)
 		{
 			CloseSlot(slot);
 		}
@@ -349,7 +351,7 @@ internal sealed class BedrockStreamState
 	{
 		_partial = _partial with
 		{
-			Content = [.. _content],
+			Content = ContentBlocks.Materialize(_content),
 			Usage = _usage,
 			StopReason = reason,
 			RawStopReason = _rawStopReason,

@@ -25,12 +25,36 @@ public static partial class UsageStats
 		/// <summary>上一次 Scan 从断点续读的文件数。</summary>
 		public int ResumedFiles { get; internal set; }
 
+		/// <summary>上一次 Scan 的输出是否可能与上一份报告不同；全为 false 时缓存可复用旧报告对象。</summary>
+		internal bool InputsChanged { get; private set; }
+
+		private bool _hasScanned;
+		private bool _lastRootExists;
+		private int _lastSessions;
+		private bool _lastTruncated;
+
+		internal void BeginScan() => InputsChanged = false;
+
+		internal void EndScan(bool rootExists, int sessions, bool truncated)
+		{
+			if (_hasScanned && (rootExists != _lastRootExists || sessions != _lastSessions || truncated != _lastTruncated))
+			{
+				InputsChanged = true;
+			}
+
+			_hasScanned = true;
+			_lastRootExists = rootExists;
+			_lastSessions = sessions;
+			_lastTruncated = truncated;
+		}
+
 		internal bool TryGetFile(string path, out FileScan scan) => _files.TryGetValue(path, out scan!);
 
 		internal void SetFile(string path, FileScan scan)
 		{
 			_files[path] = scan;
 			_dirty = true;
+			InputsChanged = true;
 		}
 
 		internal void Prepare(string root, TimeZoneInfo timeZone, UsageStatsOptions options)
@@ -44,6 +68,8 @@ public static partial class UsageStats
 				_files.Clear();
 				_dirty = false;
 				_loaded = false;
+				_hasScanned = false;
+				InputsChanged = true;
 				_root = root;
 				_timeZoneId = timeZone.Id;
 				_since = options.Since;
@@ -79,6 +105,11 @@ public static partial class UsageStats
 			foreach (var path in missing)
 			{
 				_files.Remove(path);
+			}
+
+			if (missing.Count > 0)
+			{
+				InputsChanged = true;
 			}
 
 			_dirty |= missing.Count > 0;

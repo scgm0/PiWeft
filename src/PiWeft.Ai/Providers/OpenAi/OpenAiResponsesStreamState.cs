@@ -182,7 +182,9 @@ internal sealed class OpenAiResponsesStreamState
 		EnsureStarted();
 
 		// 关闭 provider 没有显式收尾的内容块。
-		foreach (var slot in _slots.Values.OrderBy(static pair => pair.ContentIndex))
+		var slots = _slots.Values.ToArray();
+		Array.Sort(slots, static (left, right) => left.ContentIndex.CompareTo(right.ContentIndex));
+		foreach (var slot in slots)
 		{
 			CloseSlot(slot);
 		}

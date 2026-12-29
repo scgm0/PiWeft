@@ -299,4 +299,17 @@ public class JsonEscapingTests
 		Assert.Equal(text, JsonSerializer.Deserialize(json, context.CodexCredentials)!.Access);
 		return json;
 	}
+
+	[Fact]
+	public void DuplicateToolArgumentKeysKeepTheLastValue()
+	{
+		var json = """
+			{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"a","command":"b","nested":{"x":1,"x":2},"items":[{"k":1,"k":2}]}}
+			""";
+		var block = Assert.IsType<ToolCall>(JsonSerializer.Deserialize(json, PiJsonContext.Default.ContentBlock));
+
+		Assert.Equal("b", block.Arguments["command"]!.GetValue<string>());
+		Assert.Equal(2, block.Arguments["nested"]!["x"]!.GetValue<int>());
+		Assert.Equal(2, block.Arguments["items"]!.AsArray()[0]!["k"]!.GetValue<int>());
+	}
 }

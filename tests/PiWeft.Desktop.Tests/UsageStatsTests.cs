@@ -453,6 +453,27 @@ public sealed class UsageStatsCacheTests
 	}
 
 	[Fact]
+	public async Task UnchangedRescanReusesTheSameReportObject()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "piweft-usage-cache-" + Guid.NewGuid().ToString("N")[..8]);
+		try
+		{
+			WriteAssistant(root, 10);
+			var cache = new UsageStatsCache(statePath: null);
+			Func<string, string, PiWeft.Ai.ModelCostRates?> rates = (_, _) => null;
+			var first = await cache.GetAsync(root, rates, force: false, CancellationToken.None);
+			var second = await cache.GetAsync(root, rates, force: false, CancellationToken.None);
+			Assert.Equal(2, cache.Scans);
+			Assert.Equal(0, cache.ReparsedFiles);
+			Assert.Same(first.Report, second.Report);
+		}
+		finally
+		{
+			Directory.Delete(root, recursive: true);
+		}
+	}
+
+	[Fact]
 	public async Task ConcurrentRequestsShareOneScan()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "piweft-usage-shared-" + Guid.NewGuid().ToString("N")[..8]);

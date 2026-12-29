@@ -1858,16 +1858,51 @@ public sealed class ChatViewModel : IDisposable
 	private static string? StringOf(JsonNode? node) =>
 		node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-	private static string TextOf(MessageContent content) =>
-		content.Blocks is { Count: > 0 } blocks
-			? string.Concat(blocks.OfType<TextContent>().Select(static block => block.Text))
-			: content.Text ?? string.Empty;
+	private static string TextOf(MessageContent content)
+	{
+		if (content.Blocks is not { Count: > 0 } blocks)
+		{
+			return content.Text ?? string.Empty;
+		}
+
+		// 手写循环：流式投影每次重建都会走这里，LINQ 的枚举器与 Select 闭包是纯开销。
+		StringBuilder? builder = null;
+		foreach (var block in blocks)
+		{
+			if (block is not TextContent text)
+			{
+				continue;
+			}
+
+			if (builder is null)
+			{
+				builder = new StringBuilder(text.Text);
+			}
+			else
+			{
+				builder.Append(text.Text);
+			}
+		}
+
+		return builder?.ToString() ?? string.Empty;
+	}
 
 	private static IReadOnlyList<ChatImage> ImagesOf(MessageContent content) =>
 		content.Blocks is { Count: > 0 } blocks ? ImagesOfBlocks(blocks) : [];
 
-	private static IReadOnlyList<ChatImage> ImagesOfBlocks(IReadOnlyList<ContentBlock> blocks) =>
-		[.. blocks.OfType<ImageContent>().Select(static image => ChatImage.From(image))];
+	private static IReadOnlyList<ChatImage> ImagesOfBlocks(IReadOnlyList<ContentBlock> blocks)
+	{
+		List<ChatImage>? images = null;
+		foreach (var block in blocks)
+		{
+			if (block is ImageContent image)
+			{
+				(images ??= []).Add(ChatImage.From(image));
+			}
+		}
+
+		return images ?? [];
+	}
 
 	private sealed record ToolEntry(
 		string ToolCallId,
@@ -1899,6 +1934,26 @@ public sealed class ChatViewModel : IDisposable
 		};
 	}
 
-	private static string ToolResultText(AgentToolResult result) =>
-		string.Concat(result.Content.OfType<TextContent>().Select(static block => block.Text));
+	private static string ToolResultText(AgentToolResult result)
+	{
+		StringBuilder? builder = null;
+		foreach (var block in result.Content)
+		{
+			if (block is not TextContent text)
+			{
+				continue;
+			}
+
+			if (builder is null)
+			{
+				builder = new StringBuilder(text.Text);
+			}
+			else
+			{
+				builder.Append(text.Text);
+			}
+		}
+
+		return builder?.ToString() ?? string.Empty;
+	}
 }

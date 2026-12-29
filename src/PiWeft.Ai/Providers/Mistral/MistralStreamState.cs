@@ -23,6 +23,9 @@ internal sealed class MistralStreamState
 	private string? _responseModel;
 	private int _textIndex = -1;
 	private int _thinkingIndex = -1;
+	// 逐 delta 拼接字符串是 O(n²)：流式期间共享 StringBuilder，块收尾再物化。
+	private StringBuilder? _textBuffer;
+	private StringBuilder? _thinkingBuffer;
 	private bool _started;
 	private bool _finished;
 
@@ -113,7 +116,7 @@ internal sealed class MistralStreamState
 			Push(new TextEndEvent
 			{
 				ContentIndex = _textIndex,
-				Content = ((TextContent)_content[_textIndex]).Text,
+				Content = _textBuffer?.ToString() ?? string.Empty,
 				Partial = Snapshot(),
 			});
 		}
@@ -123,12 +126,15 @@ internal sealed class MistralStreamState
 			Push(new ThinkingEndEvent
 			{
 				ContentIndex = _thinkingIndex,
-				Content = ((ThinkingContent)_content[_thinkingIndex]).Thinking,
+				Content = _thinkingBuffer?.ToString() ?? string.Empty,
 				Partial = Snapshot(),
 			});
 		}
 
-		foreach (var (streamIndex, entry) in _toolCalls.OrderBy(static pair => pair.Key))
+		// 按 streamIndex 排序工具调用但不走 LINQ OrderBy：数组 + Span.Sort 避免枚举器与闭包分配。
+		var toolEntries = _toolCalls.ToArray();
+		Array.Sort(toolEntries, static (left, right) => left.Key.CompareTo(right.Key));
+		foreach (var (streamIndex, entry) in toolEntries)
 		{
 			if (_content[entry.ContentIndex] is not ToolCall call)
 			{
@@ -155,7 +161,7 @@ internal sealed class MistralStreamState
 		_finished = true;
 		_partial = _partial with
 		{
-			Content = [.. _content],
+			Content = ContentBlocks.Materialize(_content),
 			Usage = _usage,
 			StopReason = reason,
 			RawStopReason = _rawStopReason,
@@ -221,12 +227,13 @@ internal sealed class MistralStreamState
 		if (_textIndex < 0)
 		{
 			_textIndex = _content.Count;
-			_content.Add(new TextContent { Text = string.Empty });
+			_textBuffer = new StringBuilder();
+			_content.Add(TextContent.FromStreaming(_textBuffer));
 			Push(new TextStartEvent { ContentIndex = _textIndex, Partial = Snapshot() });
 		}
 
-		var current = (TextContent)_content[_textIndex];
-		_content[_textIndex] = current with { Text = current.Text + delta };
+		_textBuffer!.Append(delta);
+		_content[_textIndex] = TextContent.FromStreaming(_textBuffer);
 		Push(new TextDeltaEvent { ContentIndex = _textIndex, Delta = delta, Partial = Snapshot() });
 	}
 
@@ -254,12 +261,13 @@ internal sealed class MistralStreamState
 		if (_thinkingIndex < 0)
 		{
 			_thinkingIndex = _content.Count;
-			_content.Add(new ThinkingContent { Thinking = string.Empty });
+			_thinkingBuffer = new StringBuilder();
+			_content.Add(ThinkingContent.FromStreaming(_thinkingBuffer));
 			Push(new ThinkingStartEvent { ContentIndex = _thinkingIndex, Partial = Snapshot() });
 		}
 
-		var current = (ThinkingContent)_content[_thinkingIndex];
-		_content[_thinkingIndex] = current with { Thinking = current.Thinking + text };
+		_thinkingBuffer!.Append(text);
+		_content[_thinkingIndex] = ThinkingContent.FromStreaming(_thinkingBuffer);
 		Push(new ThinkingDeltaEvent { ContentIndex = _thinkingIndex, Delta = text, Partial = Snapshot() });
 	}
 

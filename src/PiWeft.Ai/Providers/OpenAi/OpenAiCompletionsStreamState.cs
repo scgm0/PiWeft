@@ -163,7 +163,9 @@ internal sealed class OpenAiCompletionsStreamState
 			});
 		}
 
-		foreach (var (streamIndex, contentIndex) in _toolContentIndex.OrderBy(static pair => pair.Key))
+		var toolEntries = _toolContentIndex.ToArray();
+		Array.Sort(toolEntries, static (left, right) => left.Key.CompareTo(right.Key));
+		foreach (var (streamIndex, contentIndex) in toolEntries)
 		{
 			if (_content[contentIndex] is not ToolCall call)
 			{
@@ -471,6 +473,7 @@ internal sealed class OpenAiCompletionsStreamState
 
 	private AssistantMessage Snapshot() => _partial = _partial with
 	{
+		// 每个 delta 都会调 Snapshot：别在这里 Materialize，text/thinking 仍是共享 StringBuilder 的流式块。
 		Content = [.. _content],
 		ResponseId = _responseId,
 		ResponseModel = _responseModel,
@@ -499,7 +502,7 @@ internal sealed class OpenAiCompletionsStreamState
 		_content.Any(static block => block switch
 		{
 			ToolCall => true,
-			TextContent text => text.Text.Trim().Length > 0,
+			TextContent text => text.HasNonWhitespace(),
 			_ => false,
 		});
 

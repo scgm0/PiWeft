@@ -88,7 +88,7 @@ public static class FoldStore
 			}
 
 			if (custom.Data is JsonObject previous &&
-				string.Equals(previous.ToJsonString(), data.ToJsonString(), StringComparison.Ordinal))
+				JsonNode.DeepEquals(previous, data))
 			{
 				return custom.Id;
 			}

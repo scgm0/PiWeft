@@ -185,8 +185,9 @@ internal sealed class UsageStatsPanel
 
 	private void ApplyReport(UsageStatsReport report, DateTimeOffset refreshedAt)
 	{
-		if (ReferenceEquals(report, _report) && _refreshedAt == refreshedAt)
+		if (ReferenceEquals(report, _report))
 		{
+			_refreshedAt = refreshedAt;
 			var previousDay = _sliceDay;
 			var today = Today();
 			if (today != previousDay)

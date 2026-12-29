@@ -62,6 +62,18 @@ internal sealed class UsageStatsCache
 			cancellationToken.ThrowIfCancellationRequested();
 
 			Scans++;
+			// 没有重读、没有文件集合/口径变化时输出必然与上次相同：复用旧报告对象，
+			// 让面板的 ReferenceEquals 命中，只更新页脚而不是重建 364 个热力格。
+			if (!force
+				&& _report is not null
+				&& string.Equals(_root, root, StringComparison.Ordinal)
+				&& Equals(rates, _rates)
+				&& !_state.InputsChanged
+				&& _report.Truncated == report.Truncated)
+			{
+				report = _report;
+			}
+
 			_root = root;
 			_report = report;
 			_rates = rates;

@@ -119,8 +119,7 @@ public static class AcpTags
 			return text;
 		}
 
-		var body = text[(openEnd + 1)..close].Trim();
-		if (!string.Equals(body, reference, StringComparison.Ordinal) && !IsRefsOnly(body))
+		if (!IsLeadingBody(text[(openEnd + 1)..close], reference))
 		{
 			return text;
 		}
@@ -254,6 +253,13 @@ public static class AcpTags
 		return cleaned ?? source;
 	}
 
+	/// 判断一段开标签正文是否属于「旧引用/空引用」：是的话贴新标签时应把它删掉。
+	internal static bool IsLeadingBody(string body, string reference)
+	{
+		var trimmed = body.Trim();
+		return string.Equals(trimmed, reference, StringComparison.Ordinal) || IsRefsOnly(trimmed);
+	}
+
 	private static bool IsRefsOnly(string body)
 	{
 		var index = 0;
@@ -309,7 +315,7 @@ public sealed class AcpTagStreamFilter
 			return string.Empty;
 		}
 
-		var text = _pending + delta;
+		var text = _pending.Length == 0 ? delta : string.Concat(_pending, delta);
 		_pending = string.Empty;
 		var hold = HoldStart(text);
 		if (hold < 0)

@@ -68,16 +68,15 @@ internal sealed class PiMessagesStreamState
 				var delta = GetString(root, "delta") ?? string.Empty;
 				if (_content[index] is TextContent text)
 				{
-					if (_textBuffers.TryGetValue(index, out var buffer))
+					if (!_textBuffers.TryGetValue(index, out var buffer))
 					{
-						buffer.Append(delta);
-						_content[index] = TextContent.FromStreaming(buffer);
+						// 没见过 text_start（或 start 与 delta 之间被截断）：懒建缓冲，别退回字符串拼接。
+						buffer = new StringBuilder(text.Text);
+						_textBuffers[index] = buffer;
 					}
-					else
-					{
-						// 没见过 text_start：退回拼接，块保持不可变。
-						_content[index] = text with { Text = string.Concat(text.Text, delta) };
-					}
+
+					buffer.Append(delta);
+					_content[index] = TextContent.FromStreaming(buffer);
 
 					Push(new TextDeltaEvent { ContentIndex = index, Delta = delta, Partial = Snapshot() });
 				}
@@ -115,15 +114,14 @@ internal sealed class PiMessagesStreamState
 				var delta = GetString(root, "delta") ?? string.Empty;
 				if (_content[index] is ThinkingContent thinking)
 				{
-					if (_thinkingBuffers.TryGetValue(index, out var buffer))
+					if (!_thinkingBuffers.TryGetValue(index, out var buffer))
 					{
-						buffer.Append(delta);
-						_content[index] = ThinkingContent.FromStreaming(buffer);
+						buffer = new StringBuilder(thinking.Thinking);
+						_thinkingBuffers[index] = buffer;
 					}
-					else
-					{
-						_content[index] = thinking with { Thinking = string.Concat(thinking.Thinking, delta) };
-					}
+
+					buffer.Append(delta);
+					_content[index] = ThinkingContent.FromStreaming(buffer, thinking.ThinkingSignature);
 
 					Push(new ThinkingDeltaEvent { ContentIndex = index, Delta = delta, Partial = Snapshot() });
 				}
@@ -178,10 +176,7 @@ internal sealed class PiMessagesStreamState
 			case "toolcall_end":
 			{
 				var index = EnsureBlock(root, static () => new ToolCall { Id = string.Empty, Name = string.Empty });
-				var call = ReadToolCall(
-						root.TryGetProperty("toolCall", out var toolCallNode) && toolCallNode.ValueKind == JsonValueKind.Object
-							? JsonNode.Parse(toolCallNode.GetRawText()) as JsonObject
-							: null)
+				var call = ReadToolCall(root)
 					?? (_content[index] as ToolCall)
 					?? new ToolCall { Id = string.Empty, Name = string.Empty };
 				_content[index] = call;
@@ -232,7 +227,7 @@ internal sealed class PiMessagesStreamState
 
 		_partial = _partial with
 		{
-			Content = [.. _content],
+			Content = ContentBlocks.Materialize(_content),
 			Usage = _usage,
 			StopReason = reason,
 			RawStopReason = _rawStopReason,
@@ -295,29 +290,35 @@ internal sealed class PiMessagesStreamState
 		});
 	}
 
-	private static ToolCall? ReadToolCall(JsonObject? node)
+	private static ToolCall? ReadToolCall(JsonElement root)
 	{
-		if (node is null)
+		if (!root.TryGetProperty("toolCall", out var node) || node.ValueKind != JsonValueKind.Object)
 		{
 			return null;
 		}
 
-		var rawArguments = node["arguments"];
-		var (arguments, argumentsError) = rawArguments switch
+		var (arguments, argumentsError) = (new JsonObject(), (string?)null);
+		if (node.TryGetProperty("arguments", out var rawArguments))
 		{
-			JsonObject value => (value, (string?)null),
-			JsonValue value when value.GetValueKind() == System.Text.Json.JsonValueKind.String =>
-				JsonRepair.ParseObject(value.GetValue<string>()),
-			_ => (new JsonObject(), null),
-		};
+			if (rawArguments.ValueKind == JsonValueKind.Object)
+			{
+				arguments = JsonNode.Parse(rawArguments.GetRawText()) as JsonObject ?? new JsonObject();
+			}
+			else if (rawArguments.ValueKind == JsonValueKind.String)
+			{
+				(arguments, argumentsError) = JsonRepair.ParseObject(rawArguments.GetString());
+			}
+		}
 
 		return new ToolCall
 		{
-			Id = node["id"]?.GetValue<string>() ?? string.Empty,
-			Name = node["name"]?.GetValue<string>() ?? string.Empty,
+			Id = node.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() ?? string.Empty : string.Empty,
+			Name = node.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() ?? string.Empty : string.Empty,
 			Arguments = arguments ?? new JsonObject(),
 			ArgumentsError = argumentsError,
-			ThoughtSignature = node["thoughtSignature"]?.GetValue<string>(),
+			ThoughtSignature = node.TryGetProperty("thoughtSignature", out var signature) && signature.ValueKind == JsonValueKind.String
+				? signature.GetString()
+				: null,
 		};
 	}
 

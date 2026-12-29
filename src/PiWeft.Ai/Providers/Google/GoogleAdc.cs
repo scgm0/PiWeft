@@ -245,8 +245,7 @@ public sealed class GoogleAdc
 
 	internal static string Base64Url(string value) => Base64Url(Encoding.UTF8.GetBytes(value));
 
-	internal static string Base64Url(byte[] bytes) =>
-		Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+	internal static string Base64Url(byte[] bytes) => System.Buffers.Text.Base64Url.EncodeToString(bytes);
 
 	private static string Truncate(string value, int max) =>
 		value.Length <= max ? value : string.Concat(value.AsSpan(0, max), "…");
