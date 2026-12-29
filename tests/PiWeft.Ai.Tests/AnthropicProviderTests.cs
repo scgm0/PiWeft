@@ -1461,6 +1461,153 @@ public class AnthropicProviderTests
 	}
 
 	[Fact]
+	public async Task DeepSeekInterleavedParallelToolCallsKeepEachArgumentsBuffer()
+	{
+		// DeepSeek 会在前一个 tool_use 尚未 stop 时启动下一个块；每块必须有自己的参数缓冲，
+		// 按事件 index 收尾。否则前 N-1 个调用会以空参数结束。
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":0}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"read","input":{}}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call_2","name":"edit","input":{}}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"b.txt\",\"edits\":[]}"}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"call_3","name":"bash","input":{}}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"echo ok\"}"}}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":1}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":2}
+
+			event: content_block_stop
+			data: {"type":"content_block_stop","index":3}
+
+			event: message_delta
+			data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}
+
+			event: message_stop
+			data: {"type":"message_stop"}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Max });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var message = await stream.Result;
+		Assert.Equal(StopReason.ToolUse, message.StopReason);
+		Assert.Collection(
+			message.Content,
+			block =>
+			{
+				var thinking = Assert.IsType<ThinkingContent>(block);
+				Assert.Equal("plan", thinking.Thinking);
+				Assert.Equal("sig", thinking.ThinkingSignature);
+			},
+			block =>
+			{
+				var call = Assert.IsType<ToolCall>(block);
+				Assert.Equal("call_1", call.Id);
+				Assert.Null(call.ArgumentsError);
+				Assert.Equal("a.txt", call.Arguments["path"]!.GetValue<string>());
+			},
+			block =>
+			{
+				var call = Assert.IsType<ToolCall>(block);
+				Assert.Equal("call_2", call.Id);
+				Assert.Null(call.ArgumentsError);
+				Assert.Equal("b.txt", call.Arguments["path"]!.GetValue<string>());
+			},
+			block =>
+			{
+				var call = Assert.IsType<ToolCall>(block);
+				Assert.Equal("call_3", call.Id);
+				Assert.Null(call.ArgumentsError);
+				Assert.Equal("echo ok", call.Arguments["command"]!.GetValue<string>());
+			});
+
+		var ends = events.OfType<ToolCallEndEvent>().Select(static end => end.ContentIndex).ToArray();
+		Assert.Equal([1, 2, 3], ends);
+	}
+
+	[Fact]
+	public async Task DeepSeekInterleavedToolCallsFinishArgumentsWhenStreamEndsWithoutBlockStops()
+	{
+		const string body = """
+			event: message_start
+			data: {"type":"message_start","message":{"id":"msg_1","model":"deepseek-v4.1-flash-1214","usage":{"input_tokens":12}}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"read","input":{}}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}
+
+			event: content_block_start
+			data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_2","name":"read","input":{}}}
+
+			event: content_block_delta
+			data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"b.txt\"}"}}
+
+			""";
+		var handler = new FakeHttpHandler { Responder = _ => Sse(body) };
+		var provider = new AnthropicProvider(new HttpClient(handler));
+		var events = new List<AssistantMessageEvent>();
+		var stream = provider.Stream(
+			DeepSeekFlash(),
+			new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+			new StreamOptions { ApiKey = "test-key", ThinkingLevel = ThinkingLevels.Max });
+		await foreach (var @event in stream)
+		{
+			events.Add(@event);
+		}
+
+		var error = Assert.IsType<ErrorEvent>(events[^1]);
+		Assert.Equal("Anthropic stream ended before message_stop", error.Error.ErrorMessage);
+		Assert.Collection(
+			error.Error.Content,
+			block => Assert.Equal("a.txt", Assert.IsType<ToolCall>(block).Arguments["path"]!.GetValue<string>()),
+			block => Assert.Equal("b.txt", Assert.IsType<ToolCall>(block).Arguments["path"]!.GetValue<string>()));
+		Assert.Equal([0, 1], events.OfType<ToolCallEndEvent>().Select(static end => end.ContentIndex).ToArray());
+	}
+
+	[Fact]
 	public async Task DeepSeekUsageUsesFinalMessageDeltaAndPreservesOmittedFields()
 	{
 		const string body = """

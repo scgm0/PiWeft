@@ -9,22 +9,30 @@ namespace PiWeft.Ai.Providers.Anthropic;
 /// 每次变化后都会重新生成实时的 <see cref="AssistantMessageEvent.Partial"/> 快照。
 internal sealed class AnthropicStreamState
 {
+	// 一个在途内容块的状态。DeepSeek 的并行工具调用会交错发送多个块的 start/delta/stop，
+	// 每块必须拥有独立缓冲，否则前一个块的参数会被后一个块的 start 清掉。
+	private sealed class Block
+	{
+		public required int ContentIndex { get; init; }
+
+		public required string Kind { get; init; }
+
+		// text 存正文，thinking 存思考正文，tool 存 input_json_delta 拼出的参数。
+		public StringBuilder Buffer { get; } = new();
+
+		// thinking 的回放签名。
+		public StringBuilder? Signature { get; init; }
+	}
+
 	private readonly Model _model;
 	private readonly AssistantMessageEventStream _stream;
 	private readonly IReadOnlyList<Tool>? _tools;
 	private readonly bool _claudeCodeToolNames;
 	private readonly List<ContentBlock> _content = [];
-	private readonly Dictionary<int, int> _wireToContent = [];
-
-	private readonly StringBuilder _text = new();
-	private readonly StringBuilder _thinking = new();
-	private readonly StringBuilder _toolJson = new();
+	private readonly Dictionary<int, Block> _blocks = [];
 
 	private AssistantMessage _partial;
-	private readonly StringBuilder _signature = new();
-	private int _wireIndex = -1;
-	private int _index = -1;
-	private string _blockKind = string.Empty;
+	private int _lastWireIndex = -1;
 	private long _input;
 	private long _output;
 	private long _cacheRead;
@@ -109,7 +117,7 @@ internal sealed class AnthropicStreamState
 				OnContentBlockDelta(root);
 				break;
 			case "content_block_stop":
-				OnContentBlockStop();
+				OnContentBlockStop(root);
 				break;
 			case "message_delta":
 				OnMessageDelta(root);
@@ -148,10 +156,16 @@ internal sealed class AnthropicStreamState
 		EnsureStarted();
 
 		// 服务端若在 content_block_stop 之前就结束（代理截断 / TCP 干净关闭），
-		// 在途的工具参数还没解析成 ToolCallEndEvent，会丢参数；这里补一次收尾。
-		if (_blockKind.Length > 0)
+		// 在途的工具参数还没解析成 ToolCallEndEvent，会丢参数；这里补齐所有在途块的收尾。
+		if (_blocks.Count > 0)
 		{
-			OnContentBlockStop();
+			var pending = new List<Block>(_blocks.Values);
+			pending.Sort(static (left, right) => left.ContentIndex.CompareTo(right.ContentIndex));
+			_blocks.Clear();
+			foreach (var block in pending)
+			{
+				CloseBlock(block);
+			}
 		}
 
 		if (_stopReason is StopReason.Error or StopReason.Aborted)
@@ -203,80 +217,72 @@ internal sealed class AnthropicStreamState
 	private void OnContentBlockStart(JsonElement root)
 	{
 		EnsureStarted();
-		_wireIndex = GetInt(root, "index") ?? _content.Count;
-		_index = _content.Count;
-		_wireToContent[_wireIndex] = _index;
-		// 缓冲按块复用：换块前先把上一块落成字符串，清缓冲才不会把它的正文一起抹掉。
-		MaterializeStreamingBlocks();
-		ResetBuffers();
+		var wireIndex = GetInt(root, "index") ?? _content.Count;
+		_lastWireIndex = wireIndex;
 
-		if (!root.TryGetProperty("content_block", out var block))
+		if (!root.TryGetProperty("content_block", out var native))
 		{
 			return;
 		}
 
-		switch (GetString(block, "type"))
+		var index = _content.Count;
+		Block block;
+		switch (GetString(native, "type"))
 		{
 			case "text":
-				_blockKind = "text";
-				// 与 thinking 一样保留起始块里的正文，后续 delta 不能把它覆盖掉。
-				_text.Append(GetString(block, "text") ?? string.Empty);
-				_content.Add(new TextContent { Text = _text.ToString() });
-				Push(new TextStartEvent { ContentIndex = _index, Partial = Snapshot() });
+				block = new Block { ContentIndex = index, Kind = "text" };
+				// 保留起始块里的正文，后续 delta 不能把它覆盖掉。
+				block.Buffer.Append(GetString(native, "text") ?? string.Empty);
+				_content.Add(TextContent.FromStreaming(block.Buffer));
+				Push(new TextStartEvent { ContentIndex = index, Partial = Snapshot() });
 				break;
 
 			case "thinking":
-				_blockKind = "thinking";
-				_signature.Clear();
-				_signature.Append(GetString(block, "signature") ?? string.Empty);
-				_thinking.Append(GetString(block, "thinking") ?? string.Empty);
-				_content.Add(new ThinkingContent
+				block = new Block
 				{
-					Thinking = _thinking.ToString(),
-					ThinkingSignature = _signature.ToString(),
-				});
-				Push(new ThinkingStartEvent { ContentIndex = _index, Partial = Snapshot() });
+					ContentIndex = index,
+					Kind = "thinking",
+					Signature = new StringBuilder(GetString(native, "signature") ?? string.Empty),
+				};
+				block.Buffer.Append(GetString(native, "thinking") ?? string.Empty);
+				_content.Add(ThinkingContent.FromStreaming(block.Buffer, block.Signature));
+				Push(new ThinkingStartEvent { ContentIndex = index, Partial = Snapshot() });
 				break;
 
 			case "redacted_thinking":
-				_blockKind = "redacted";
+				block = new Block { ContentIndex = index, Kind = "redacted" };
 				_content.Add(new ThinkingContent
 				{
 					Thinking = string.Empty,
-					ThinkingSignature = GetString(block, "data") ?? string.Empty,
+					ThinkingSignature = GetString(native, "data") ?? string.Empty,
 					Redacted = true,
 				});
-				Push(new ThinkingStartEvent { ContentIndex = _index, Partial = Snapshot() });
+				Push(new ThinkingStartEvent { ContentIndex = index, Partial = Snapshot() });
 				break;
 
 			case "tool_use":
-				_blockKind = "tool";
+				block = new Block { ContentIndex = index, Kind = "tool" };
 				_content.Add(new ToolCall
 				{
-					Id = GetString(block, "id") ?? string.Empty,
+					Id = GetString(native, "id") ?? string.Empty,
 					Name = _claudeCodeToolNames
-						? ClaudeCodeNames.FromClaudeCodeName(GetString(block, "name") ?? string.Empty, _tools)
-						: GetString(block, "name") ?? string.Empty,
-					Arguments = ReadObject(block, "input"),
+						? ClaudeCodeNames.FromClaudeCodeName(GetString(native, "name") ?? string.Empty, _tools)
+						: GetString(native, "name") ?? string.Empty,
+					Arguments = ReadObject(native, "input"),
 				});
-				Push(new ToolCallStartEvent { ContentIndex = _index, Partial = Snapshot() });
+				Push(new ToolCallStartEvent { ContentIndex = index, Partial = Snapshot() });
 				break;
 
 			default:
-				_blockKind = string.Empty;
-				break;
+				return;
 		}
+
+		_blocks[wireIndex] = block;
 	}
 
 	private void OnContentBlockDelta(JsonElement root)
 	{
-		var wireIndex = GetInt(root, "index") ?? _wireIndex;
-		if (!_wireToContent.TryGetValue(wireIndex, out var index) || index < 0 || index >= _content.Count)
-		{
-			return;
-		}
-
-		if (!root.TryGetProperty("delta", out var delta))
+		if (!TryResolveBlock(root, out var block) || !root.TryGetProperty("delta", out var delta))
 		{
 			return;
 		}
@@ -286,113 +292,157 @@ internal sealed class AnthropicStreamState
 			case "text_delta":
 			{
 				var text = GetString(delta, "text");
-				if (string.IsNullOrEmpty(text))
+				if (string.IsNullOrEmpty(text) || block.Kind != "text")
 				{
 					return;
 				}
 
-				_text.Append(text);
-				// 共享缓冲：每个 delta 一次 ToString() 会让长回复的分配变成 O(n²)。
-				_content[index] = TextContent.FromStreaming(_text);
-				Push(new TextDeltaEvent { ContentIndex = index, Delta = text, Partial = Snapshot() });
+				block.Buffer.Append(text);
+				// 每块独立缓冲：每个 delta 一次 ToString() 会让长回复的分配变成 O(n²)。
+				_content[block.ContentIndex] = TextContent.FromStreaming(block.Buffer);
+				Push(new TextDeltaEvent { ContentIndex = block.ContentIndex, Delta = text, Partial = Snapshot() });
 				break;
 			}
 
 			case "thinking_delta":
 			{
 				var text = GetString(delta, "thinking");
-				if (string.IsNullOrEmpty(text))
+				if (string.IsNullOrEmpty(text) || block.Kind != "thinking")
 				{
 					return;
 				}
 
-				_thinking.Append(text);
-				_content[index] = ThinkingContent.FromStreaming(_thinking, _signature);
-				Push(new ThinkingDeltaEvent { ContentIndex = index, Delta = text, Partial = Snapshot() });
+				block.Buffer.Append(text);
+				_content[block.ContentIndex] = ThinkingContent.FromStreaming(block.Buffer, block.Signature!);
+				Push(new ThinkingDeltaEvent { ContentIndex = block.ContentIndex, Delta = text, Partial = Snapshot() });
 				break;
 			}
 
 			case "signature_delta":
 			{
 				var signature = GetString(delta, "signature");
-				if (string.IsNullOrEmpty(signature))
+				if (string.IsNullOrEmpty(signature) || block.Kind != "thinking")
 				{
 					return;
 				}
 
-				_signature.Append(signature);
-				if (_blockKind == "thinking" && index >= 0 && index < _content.Count && _content[index] is ThinkingContent)
-				{
-					_content[index] = ThinkingContent.FromStreaming(_thinking, _signature);
-				}
-
+				block.Signature!.Append(signature);
+				_content[block.ContentIndex] = ThinkingContent.FromStreaming(block.Buffer, block.Signature);
 				break;
 			}
 
 			case "input_json_delta":
 			{
 				var partial = GetString(delta, "partial_json");
-				if (string.IsNullOrEmpty(partial))
+				if (string.IsNullOrEmpty(partial) || block.Kind != "tool")
 				{
 					return;
 				}
 
-				_toolJson.Append(partial);
-				Push(new ToolCallDeltaEvent { ContentIndex = index, Delta = partial, Partial = Snapshot() });
+				block.Buffer.Append(partial);
+				Push(new ToolCallDeltaEvent { ContentIndex = block.ContentIndex, Delta = partial, Partial = Snapshot() });
 				break;
 			}
 		}
 	}
 
-	private void OnContentBlockStop()
+	private void OnContentBlockStop(JsonElement root)
 	{
-		// 块收尾后缓冲还可能被下一个块复用：先把这一块落成字符串。
-		MaterializeStreamingBlocks();
-		switch (_blockKind)
+		var wireIndex = ResolveWireIndex(root);
+		if (!_blocks.Remove(wireIndex, out var block))
+		{
+			return;
+		}
+
+		CloseBlock(block);
+	}
+
+	/// 并行调用时 delta/stop 的 index 决定落到哪一块；缺失 index 的网关事件回退到最近/唯一在途块。
+	private bool TryResolveBlock(JsonElement root, out Block block)
+	{
+		var wireIndex = ResolveWireIndex(root);
+		if (_blocks.TryGetValue(wireIndex, out block!))
+		{
+			if (GetInt(root, "index") is { } explicitIndex)
+			{
+				_lastWireIndex = explicitIndex;
+			}
+
+			return true;
+		}
+
+		block = null!;
+		return false;
+	}
+
+	private int ResolveWireIndex(JsonElement root)
+	{
+		if (GetInt(root, "index") is { } index)
+		{
+			return index;
+		}
+
+		if (_blocks.Count == 1)
+		{
+			foreach (var only in _blocks.Keys)
+			{
+				return only;
+			}
+		}
+
+		return _lastWireIndex;
+	}
+
+	private void CloseBlock(Block block)
+	{
+		var index = block.ContentIndex;
+		if (index < 0 || index >= _content.Count)
+		{
+			return;
+		}
+
+		switch (block.Kind)
 		{
 			case "text":
-				Push(new TextEndEvent
-				{
-					ContentIndex = _index,
-					Content = _text.ToString(),
-					Partial = Snapshot(),
-				});
+			{
+				var text = block.Buffer.ToString();
+				_content[index] = new TextContent { Text = text };
+				Push(new TextEndEvent { ContentIndex = index, Content = text, Partial = Snapshot() });
 				break;
+			}
 
 			case "thinking":
-				Push(new ThinkingEndEvent
-				{
-					ContentIndex = _index,
-					Content = _thinking.ToString(),
-					Partial = Snapshot(),
-				});
+			{
+				var thinking = block.Buffer.ToString();
+				var signature = block.Signature!.ToString();
+				_content[index] = new ThinkingContent { Thinking = thinking, ThinkingSignature = signature };
+				Push(new ThinkingEndEvent { ContentIndex = index, Content = thinking, Partial = Snapshot() });
 				break;
+			}
 
 			case "redacted":
-				Push(new ThinkingEndEvent { ContentIndex = _index, Content = string.Empty, Partial = Snapshot() });
+				Push(new ThinkingEndEvent { ContentIndex = index, Content = string.Empty, Partial = Snapshot() });
 				break;
 
 			case "tool":
 			{
-				if (_index >= 0 && _index < _content.Count && _content[_index] is ToolCall call)
+				if (_content[index] is not ToolCall call)
 				{
-					if (_toolJson.Length > 0)
-					{
-						var (arguments, argumentsError) = JsonRepair.ParseObject(_toolJson.ToString());
-						call = call with { Arguments = arguments ?? new(), ArgumentsError = argumentsError };
-						_content[_index] = call;
-					}
-
-					// 没有 input_json_delta 时保留 content_block_start 里的初始 input（DeepSeek 可能直接给完整参数）。
-					Push(new ToolCallEndEvent { ContentIndex = _index, ToolCall = call, Partial = Snapshot() });
+					break;
 				}
 
+				if (block.Buffer.Length > 0)
+				{
+					var (arguments, argumentsError) = JsonRepair.ParseObject(block.Buffer.ToString());
+					call = call with { Arguments = arguments ?? new(), ArgumentsError = argumentsError };
+					_content[index] = call;
+				}
+
+				// 没有 input_json_delta 时保留 content_block_start 里的初始 input（DeepSeek 可能直接给完整参数）。
+				Push(new ToolCallEndEvent { ContentIndex = index, ToolCall = call, Partial = Snapshot() });
 				break;
 			}
 		}
-
-		_blockKind = string.Empty;
-		_wireIndex = -1;
 	}
 
 	private void OnMessageDelta(JsonElement root)
@@ -552,28 +602,6 @@ internal sealed class AnthropicStreamState
 	private void Push(AssistantMessageEvent @event)
 	{
 		_stream.Push(@event);
-	}
-
-	/// 把还挂着流式缓冲的块落成字符串：缓冲随后会被清掉或复用。
-	private void MaterializeStreamingBlocks()
-	{
-		for (var i = 0; i < _content.Count; i++)
-		{
-			_content[i] = _content[i] switch
-			{
-				TextContent { IsStreaming: true } text => text.Materialize(),
-				ThinkingContent { IsStreaming: true } thinking => thinking.Materialize(),
-				var other => other,
-			};
-		}
-	}
-
-	private void ResetBuffers()
-	{
-		_text.Clear();
-		_thinking.Clear();
-		_toolJson.Clear();
-		_signature.Clear();
 	}
 
 	private void ApplyStopReason(string stopReason, JsonElement delta)
