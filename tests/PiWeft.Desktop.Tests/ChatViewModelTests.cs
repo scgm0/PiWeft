@@ -259,6 +259,53 @@ public class ChatViewModelTests : IDisposable
 	}
 
 	[Fact]
+	public void OldThinkingDsmlLeakIsStrippedWhenProjectingHistory()
+	{
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = FakeStreams.Model("deepseek-v4.1-flash-1214"),
+			StreamFn = _streams.Invoke,
+			ThinkingLevel = "off",
+			Session = SessionManager.InMemory(_root),
+			Persist = false,
+			Skills = [],
+		});
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content =
+			[
+				new ThinkingContent { Thinking = "<｜DSML｜tool_calls>\n</｜DSML｜tool_calls>" },
+				new TextContent { Text = "在思考里泄漏的残片" },
+			],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		});
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content =
+			[
+				new ThinkingContent { Thinking = "先想一下\n</｜｜DSML｜｜ calls>" },
+				new TextContent { Text = "回复" },
+			],
+			StopReason = StopReason.Stop,
+			Timestamp = 2,
+		});
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+
+		var entries = viewModel.Entries();
+		Assert.DoesNotContain(entries, entry => entry.Thinking.Contains("DSML", StringComparison.Ordinal));
+		Assert.Contains(entries, entry => entry.Role == ChatRole.Assistant && entry.Thinking == "先想一下");
+	}
+
+	[Fact]
 	public void OldBareXmlLeakRowsAreHiddenWhenProjectingHistory()
 	{
 		using var session = new CodingAgentSession(new CodingAgentSessionOptions

@@ -34,6 +34,21 @@ public sealed class DsmlTagStreamFilterTests
 		}
 	}
 
+	[Theory]
+	[InlineData("前文 </｜｜DSML｜｜ invocation> 后文", "前文  后文")]
+	[InlineData("前文 </｜｜DSML｜｜ c>\n\nPress Enter", "前文 \n\nPress Enter")]
+	[InlineData("</｜｜DSML｜｜ invocation>", "")]
+	[InlineData("</｜｜DSML｜｜ c>", "")]
+	public void TruncatedDsmlClosersAreSuppressedAcrossChunks(string full, string expected)
+	{
+		for (var split = 0; split <= full.Length; split++)
+		{
+			var filter = new DsmlTagStreamFilter();
+			var text = filter.Push(full[..split]) + filter.Push(full[split..]);
+			Assert.True(text == expected, $"split={split} text={text}");
+		}
+	}
+
 	[Fact]
 	public void LeadingResidueKeepsFollowingTextAndPendingPrefix()
 	{
@@ -71,6 +86,65 @@ public sealed class DsmlTagStreamFilterTests
 		Assert.DoesNotContain("DSML", string.Concat(deltas));
 		var block = Assert.Single(final.Content);
 		Assert.Equal("分析", Assert.IsType<ThinkingContent>(block).Thinking);
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_FiltersThinkingDsmlAndFlagsStripped()
+	{
+		var full = "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"grep\">\n</｜DSML｜tool_calls>";
+		var message = BuildMessage("deepseek-v4.1-flash-1214", full, text: string.Empty);
+		var stream = new AssistantMessageEventStream();
+		var deltas = new List<string>();
+		var reading = Task.Run(async () =>
+		{
+			await foreach (var @event in stream)
+			{
+				if (@event is ThinkingDeltaEvent delta)
+				{
+					deltas.Add(delta.Delta);
+				}
+			}
+		});
+
+		stream.Push(new StartEvent { Partial = message });
+		stream.Push(new ThinkingStartEvent { Partial = message, ContentIndex = 0 });
+		foreach (var chunk in full.Split('\n'))
+		{
+			stream.Push(new ThinkingDeltaEvent { Partial = message, ContentIndex = 0, Delta = chunk + "\n" });
+		}
+
+		stream.Push(new ThinkingEndEvent { Partial = message, ContentIndex = 0, Content = full });
+		stream.Push(new DoneEvent { Partial = message, Reason = StopReason.Stop });
+		var final = await stream.Result;
+		await reading;
+
+		Assert.True(stream.DsmlMarkupStripped);
+		Assert.DoesNotContain("DSML", string.Concat(deltas));
+		Assert.DoesNotContain("DSML", string.Concat(final.Content.OfType<ThinkingContent>().Select(thinking => thinking.Thinking)));
+		Assert.DoesNotContain(final.Content, block => block is ThinkingContent thinking && thinking.Thinking.Length > 0);
+	}
+
+	[Fact]
+	public async Task AssistantMessageEventStream_LeavesOtherModelThinkingAlone()
+	{
+		var full = "<｜DSML｜ calls>";
+		var message = BuildMessage("test-model", full, text: string.Empty);
+		var stream = new AssistantMessageEventStream();
+		var reading = Task.Run(async () =>
+		{
+			await foreach (var _ in stream) { }
+		});
+
+		stream.Push(new StartEvent { Partial = message });
+		stream.Push(new ThinkingStartEvent { Partial = message, ContentIndex = 0 });
+		stream.Push(new ThinkingDeltaEvent { Partial = message, ContentIndex = 0, Delta = full });
+		stream.Push(new ThinkingEndEvent { Partial = message, ContentIndex = 0, Content = full });
+		stream.Push(new DoneEvent { Partial = message, Reason = StopReason.Stop });
+		var final = await stream.Result;
+		await reading;
+
+		Assert.False(stream.DsmlMarkupStripped);
+		Assert.Equal(full, Assert.IsType<ThinkingContent>(Assert.Single(final.Content.OfType<ThinkingContent>())).Thinking);
 	}
 
 	[Fact]

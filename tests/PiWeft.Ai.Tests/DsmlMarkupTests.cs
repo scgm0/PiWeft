@@ -20,10 +20,93 @@ public sealed class DsmlMarkupTests
 	[InlineData("</|DSML|invoke>\n</|DSML|calls>", "")]
 	[InlineData("</｜\u200BDSML｜ invoke>", "")]
 	[InlineData("</｜DSML｜ calls>", "")]
+	[InlineData("</｜｜DSML｜｜ invocation>", "")]
+	[InlineData("</｜｜DSML｜｜ c>", "")]
 	[InlineData("</DSML/calls>", "</DSML/calls>")]
 	public void Strip_RemovesOrphanTagsAndKeepsPlainText(string text, string expected)
 	{
 		Assert.Equal(expected, DsmlMarkup.Strip(text));
+	}
+
+	[Theory]
+	[InlineData("</th>\n</antml:thinking>\nUse this.", "Use this.")]
+	[InlineData("</antml:thinking>\nUse this.", "Use this.")]
+	[InlineData("</th>\n</antml:thinking>\n用 `x`\n\n" + BareXmlLeak, "用 `x`")]
+	public void Strip_RemovesLeadingThinkingClosersEvenWithoutToolTags(string text, string expected)
+	{
+		Assert.Equal(expected, DsmlMarkup.Strip(text));
+	}
+
+	[Fact]
+	public void Strip_RemovesTruncatedParameterCloserAndKeepsFollowingProse()
+	{
+		var text = "</｜｜DSML｜｜ c>\n\nPress Enter to execute.";
+
+		Assert.Equal("Press Enter to execute.", DsmlMarkup.Strip(text));
+	}
+
+	[Fact]
+	public void Clean_StripsDsmlFromThinkingBlocksAndDropsEmptyOnes()
+	{
+		var thinking = new ThinkingContent
+		{
+			Thinking = "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"grep\">\n</｜DSML｜tool_calls>",
+		};
+		var prose = new ThinkingContent { Thinking = "先看日志" };
+		var assistant = new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			Content = [thinking, prose],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+
+		var cleaned = DsmlMarkup.Clean(assistant);
+
+		Assert.NotSame(assistant, cleaned);
+		Assert.Same(prose, Assert.Single(cleaned.Content));
+	}
+
+	[Fact]
+	public void Clean_StripsDsmlFromReasoningSignatureSummary()
+	{
+		var signature = "{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"keep\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"<invoke name=\\\"bash\\\">\\n<parameter name=\\\"command\\\">ls</parameter>\\n</invoke>\"}]}";
+		var assistant = new AssistantMessage
+		{
+			Api = "test",
+			Provider = "wd2",
+			Model = "deepseek-v4.1-flash",
+			Content = [new ThinkingContent { Thinking = "思考", ThinkingSignature = signature }],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+
+		var cleaned = DsmlMarkup.Clean(assistant);
+
+		var thinking = Assert.IsType<ThinkingContent>(Assert.Single(cleaned.Content));
+		Assert.DoesNotContain("invoke", thinking.ThinkingSignature, StringComparison.Ordinal);
+		Assert.Contains("\"encrypted_content\":\"keep\"", thinking.ThinkingSignature, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Clean_KeepsDeferredThinkingWithoutMarkersDeferred()
+	{
+		var text = new string('t', TextContent.DeferredTextThreshold + 10);
+		var block = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(text), text.Length);
+		var assistant = new AssistantMessage
+		{
+			Provider = "deepseek",
+			Model = "deepseek-chat",
+			Content = [block],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		};
+
+		var cleaned = DsmlMarkup.Clean(assistant);
+
+		Assert.Same(assistant, cleaned);
 	}
 
 	[Fact]
@@ -288,6 +371,16 @@ public sealed class DsmlMarkupTests
 
 		Assert.Equal("说明", Assert.IsType<TextContent>(Assert.Single(cleaned.Content)).Text);
 	}
+	[Fact]
+	public void MightStrip_ThinkingBlockReportsMarkersWithoutDecoding()
+	{
+		var clean = new ThinkingContent { Thinking = "普通思考" };
+		Assert.False(clean.MightContainDsml());
+
+		var leak = new ThinkingContent { Thinking = "想一下 <invoke name=\"bash\">" };
+		Assert.True(leak.MightContainDsml());
+	}
+
 	[Fact]
 	public void MightStrip_ByteOverload_MatchesStringPrecheck()
 	{

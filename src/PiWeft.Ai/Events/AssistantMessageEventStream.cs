@@ -100,8 +100,11 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 	private readonly AcpTagStreamFilter _textTags = new();
 	private readonly AcpTagStreamFilter _thinkingTags = new();
 	private readonly DsmlTagStreamFilter _dsmlTags = new();
+	private readonly DsmlTagStreamFilter _thinkingDsmlTags = new();
 	private bool _dsmlChecked;
+	private bool _thinkingDsmlChecked;
 	private bool _dsmlEnabled;
+	private bool _thinkingDsmlEnabled;
 	// 虚拟模型包装流在后台任务里登记标记，AgentLoop 在消费端读取。
 	private volatile bool _dsmlStripped;
 
@@ -189,6 +192,9 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 				break;
 			case ThinkingStartEvent:
 				_thinkingTags.Reset();
+				_thinkingDsmlTags.Reset();
+				_thinkingDsmlChecked = false;
+				_thinkingDsmlEnabled = false;
 				break;
 			case ThinkingDeltaEvent { Delta.Length: > 0 } thinking:
 			{
@@ -196,6 +202,21 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 				if (text.Length == 0)
 				{
 					return;
+				}
+
+				if (!_thinkingDsmlChecked)
+				{
+					_thinkingDsmlEnabled = DsmlMarkup.IsTarget(thinking.Partial.Model, thinking.Partial.Provider);
+					_thinkingDsmlChecked = true;
+				}
+
+				if (_thinkingDsmlEnabled)
+				{
+					text = _thinkingDsmlTags.Push(text);
+					if (text.Length == 0)
+					{
+						return;
+					}
 				}
 
 				if (!ReferenceEquals(text, thinking.Delta))
@@ -208,7 +229,18 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 			}
 			case ThinkingEndEvent thinkingEnd:
 				_thinkingTags.Reset();
+				_thinkingDsmlTags.Reset();
 				var thinkingContent = AcpTags.Strip(thinkingEnd.Content);
+				if (DsmlMarkup.IsTarget(thinkingEnd.Partial.Model, thinkingEnd.Partial.Provider))
+				{
+					var strippedThinking = DsmlMarkup.Strip(thinkingContent);
+					if (!ReferenceEquals(strippedThinking, thinkingContent))
+					{
+						_dsmlStripped = true;
+						thinkingContent = strippedThinking;
+					}
+				}
+
 				if (!ReferenceEquals(thinkingContent, thinkingEnd.Content))
 				{
 					@event = thinkingEnd with { Content = thinkingContent };
@@ -218,6 +250,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 				_textTags.Reset();
 				_thinkingTags.Reset();
 				_dsmlTags.Reset();
+				_thinkingDsmlTags.Reset();
 				var doneMessage = AcpTags.Clean(done.Partial);
 				var dsmlDone = DsmlMarkup.Clean(doneMessage);
 				if (!ReferenceEquals(dsmlDone, doneMessage))
@@ -237,6 +270,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 				_textTags.Reset();
 				_thinkingTags.Reset();
 				_dsmlTags.Reset();
+				_thinkingDsmlTags.Reset();
 				var errorMessage = AcpTags.Clean(error.Partial);
 				var dsmlError = DsmlMarkup.Clean(errorMessage);
 				if (!ReferenceEquals(dsmlError, errorMessage))
@@ -262,6 +296,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 		_textTags.Reset();
 		_thinkingTags.Reset();
 		_dsmlTags.Reset();
+		_thinkingDsmlTags.Reset();
 		if (!IsDone)
 		{
 			result = AcpTags.Clean(result);

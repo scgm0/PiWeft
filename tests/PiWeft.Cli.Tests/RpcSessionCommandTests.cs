@@ -629,6 +629,31 @@ public class RpcSessionCommandTests : IDisposable
 	}
 
 	[Fact]
+	public void ExportHtmlStripsDeepSeekThinkingLeak()
+	{
+		var html = SessionHtml.RenderMessageForTests(new PiWeft.Ai.AssistantMessage
+		{
+			Api = "anthropic-messages",
+			Provider = "OpenDesign",
+			Model = "deepseek-v4.1-flash-1214",
+			Content =
+			[
+				new PiWeft.Ai.ThinkingContent
+				{
+					Thinking = "<｜DSML｜tool_calls>\n</｜DSML｜tool_calls>\n可见思考",
+				},
+				new PiWeft.Ai.TextContent { Text = "正常回复\n\n</｜｜DSML｜｜ calls>" },
+			],
+			StopReason = PiWeft.Ai.StopReason.Stop,
+			Timestamp = 1,
+		});
+
+		Assert.Contains("可见思考", html);
+		Assert.Contains("正常回复", html);
+		Assert.DoesNotContain("DSML", html);
+	}
+
+	[Fact]
 	public void ExportHtmlConvertsToolAnsiAndLinks()
 	{
 		var html = SessionHtml.RenderMessageForTests(new PiWeft.Ai.ToolResultMessage

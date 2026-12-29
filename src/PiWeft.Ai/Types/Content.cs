@@ -599,6 +599,22 @@ public sealed record ThinkingContent : ContentBlock
 		return _utf8 is not null && AcpTags.HasMarker(_utf8);
 	}
 
+	/// 是否可能含有 DSML/XML 工具调用标记；延迟思考只做字节预检，不预先整段解码。
+	internal bool MightContainDsml()
+	{
+		if (_streaming is not null)
+		{
+			return DsmlMarkup.MightStrip(Thinking);
+		}
+
+		if (_thinking is not null)
+		{
+			return DsmlMarkup.MightStrip(_thinking);
+		}
+
+		return _utf8 is not null && DsmlMarkup.MightStrip(_utf8);
+	}
+
 	/// 搜索用子串判定：延迟正文直接在 UTF-8 上找。
 	internal bool Contains(string value, StringComparison comparison)
 	{

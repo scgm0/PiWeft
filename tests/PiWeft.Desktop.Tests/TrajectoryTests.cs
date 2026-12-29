@@ -1157,6 +1157,40 @@ public class TrajectoryTests
 		Assert.True(TrajectorySearch.Matches(TrajectorySearch.Document(user), TrajectorySearch.Terms("needleuser")));
 	}
 
+	[Fact]
+	public void DeepSeekDsmlLeakInThinkingAndTextIsStrippedFromRecordsAndOutput()
+	{
+		var leak = new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = "deepseek-v4.1-flash-1214",
+			ThinkingLevel = "medium",
+			Timestamp = Base + 1000,
+			Content =
+			[
+				new ThinkingContent { Thinking = "<｜DSML｜tool_calls>\n</｜DSML｜tool_calls>\n可见思考" },
+				new TextContent { Text = "正常回复\n\n<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>\n</invoke>" },
+			],
+			StopReason = StopReason.Stop,
+			Usage = new Usage(),
+		};
+		var entries = new List<SessionEntry>
+		{
+			Entry("user", Base, User("下一步", Base)),
+			Entry("assistant", Base + 1000, leak),
+		};
+
+		var model = TrajectoryBuilder.Build(entries, [], Base + 5000);
+
+		var active = model.Records.Where(record => record.Kind is TrajectoryKind.Thinking or TrajectoryKind.Assistant).ToList();
+		Assert.Equal(2, active.Count);
+		Assert.DoesNotContain("DSML", string.Concat(active.Select(record => record.Summary)));
+		Assert.DoesNotContain("invoke", string.Concat(active.Select(record => TrajectoryText.OutputOf(record))));
+		Assert.Contains("可见思考", TrajectoryText.OutputOf(active[0]));
+		Assert.Contains("正常回复", TrajectoryText.OutputOf(active[1]));
+	}
+
 	private static TrajectoryRecord ToolRecord(string id) => new()
 	{
 		Id = id,

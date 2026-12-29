@@ -1,6 +1,9 @@
 using System.Buffers;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using PiWeft.Ai.Json;
 using PiWeft.Ai.Utils;
 
 namespace PiWeft.Ai;
@@ -19,7 +22,8 @@ public static partial class DsmlMarkup
 
 	private const string DsmlTagPrefix = @"[\s\u200B]*[｜|]{1,2}[\s\u200B]*DSML[\s\u200B]*[｜|]{1,2}[\s\u200B]*";
 
-	private const string TagHeadPattern = @"<\s*(?:/\s*(?:(?:" + DsmlTagPrefix + @")(?:" + AllTagNames + @")\b|(?:antml:)?(?:" + AllTagNames + @")\b)"
+	// DSML 前缀的闭标签不限定名字：截断或损坏时常出现 </｜DSML｜｜ invocation>、</｜DSML｜｜ c> 这类残片。
+	private const string TagHeadPattern = @"<\s*(?:/\s*(?:(?:" + DsmlTagPrefix + @")[A-Za-z0-9_]+\b|(?:antml:)?(?:" + AllTagNames + @")\b)"
 		+ @"|(?:(?:" + DsmlTagPrefix + @")(?:" + AllTagNames + @")\b"
 		+ @"|(?:antml:)?(?:" + WrapperTagNames + @"|codemode)\b"
 		+ @"|(?:antml:)?(?:invoke|parameter)\b(?=[^<>]*\sname\s*=)))";
@@ -28,11 +32,13 @@ public static partial class DsmlMarkup
 
 	private const string CompleteTagPattern = TagHeadPattern + @"[^<>]*>";
 
-	private const string WrapperCloserPattern = @"<\s*\/\s*(?:(?:" + DsmlTagPrefix + @")(?:" + WrapperTagNames + @")\b|(?:antml:)?(?:" + WrapperTagNames + @")\b)[^<>]*>";
+	// DSML 前缀的闭合名放宽到任意词，覆盖 </｜DSML｜｜ invocation> 这类截断残片；
+	// 用否定前瞻排除其它已知标签名，免得 </invoke> 提前关掉外层 wrapper 或 parameter 提前关掉 invoke。
+	private const string WrapperCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"(?!(?:invoke|parameter|codemode)\b)[A-Za-z0-9_]+\b|(?:antml:)?(?:" + WrapperTagNames + @")\b)[^<>]*>";
 
-	private const string InvokeCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"invoke\b|(?:antml:)?invoke\b)[^<>]*>";
+	private const string InvokeCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"(?!(?:parameter|codemode|" + WrapperTagNames + @")\b)[A-Za-z0-9_]+\b|(?:antml:)?invoke\b)[^<>]*>";
 
-	private const string CodeModeCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"codemode\b|(?:antml:)?codemode\b)[^<>]*>";
+	private const string CodeModeCloserPattern = @"<\s*\/\s*(?:" + DsmlTagPrefix + @"(?!(?:invoke|parameter|" + WrapperTagNames + @")\b)[A-Za-z0-9_]+\b|(?:antml:)?codemode\b)[^<>]*>";
 
 	private static readonly string[] TagNames =
 		["tool_calls", "tool_call", "function_calls", "function_call", "invoke", "parameter", "calls", "codemode"];
@@ -61,6 +67,16 @@ public static partial class DsmlMarkup
 	/// 去掉正文里的工具调用标记。代码块与行内代码里的示例保留。
 	public static string Strip(string text)
 	{
+		// 截断的思考常以 </th>、</antml:thinking> 这类思维闭合标签开头；没有后续工具标签时也要先剥掉。
+		if (text.IndexOf('<') >= 0 && text.AsSpan().TrimStart().StartsWith("</".AsSpan(), StringComparison.Ordinal))
+		{
+			var withoutClosers = TrimLeadingLeakClosers(text.AsSpan());
+			if (withoutClosers.Length != text.Length)
+			{
+				text = withoutClosers.ToString();
+			}
+		}
+
 		// 大多数正文既不含标签也不含标记；先做一次向量化的 '<' 扫描。
 		if (text.IndexOf('<') < 0 || !HasTagHint(text.AsSpan()))
 		{
@@ -90,7 +106,7 @@ public static partial class DsmlMarkup
 		return builder?.ToString() ?? text;
 	}
 
-	/// 清理助手消息里的工具调用标记残片；仅处理正文块，清空的正文块直接删掉。
+	/// 清理助手消息里的工具调用标记残片；正文和思考块分开处理，清空的块直接删掉。
 	public static AssistantMessage Clean(AssistantMessage message)
 	{
 		if (!IsTarget(message.Model, message.Provider))
@@ -103,43 +119,190 @@ public static partial class DsmlMarkup
 		for (var index = 0; index < source.Count; index++)
 		{
 			var block = source[index];
-			if (block is not TextContent text)
+			if (block is TextContent text)
 			{
-				cleaned?.Add(block);
-				continue;
-			}
-
-			// 延迟正文里没有 '<' 就不可能含标记；不为一次预检把整段 UTF-8 解成字符串。
-			if (text.TryGetUtf8(out var utf8) && utf8.IndexOf((byte)'<') < 0)
-			{
-				cleaned?.Add(block);
-				continue;
-			}
-
-			var value = text.Text;
-			var stripped = Strip(value);
-			if (ReferenceEquals(stripped, value))
-			{
-				cleaned?.Add(block);
-				continue;
-			}
-
-			if (cleaned is null)
-			{
-				cleaned = [with(capacity: source.Count)];
-				for (var copy = 0; copy < index; copy++)
+				// 延迟正文里没有 '<' 就不可能含标记；不为一次预检把整段 UTF-8 解成字符串。
+				if (text.TryGetUtf8(out var utf8) && utf8.IndexOf((byte)'<') < 0)
 				{
-					cleaned.Add(source[copy]);
+					cleaned?.Add(block);
+					continue;
 				}
+
+				var value = text.Text;
+				var stripped = Strip(value);
+				if (ReferenceEquals(stripped, value))
+				{
+					cleaned?.Add(block);
+					continue;
+				}
+
+				EnsureCleaned(ref cleaned, source, index);
+				if (stripped.AsSpan().Trim().Length > 0)
+				{
+					cleaned!.Add(text with { Text = stripped });
+				}
+
+				continue;
 			}
 
-			if (stripped.AsSpan().Trim().Length > 0)
+			if (block is ThinkingContent thinking)
 			{
-				cleaned.Add(text with { Text = stripped });
+				// 签名里可能单独带着 reasoning summary 文本；即使思考正文延迟且无 '<' 也要先检查签名。
+				var signatureChanged = TryCleanThinkingSignature(thinking, out var strippedSignature);
+				if (!signatureChanged && thinking.TryGetUtf8(out var utf8) && utf8.IndexOf((byte)'<') < 0)
+				{
+					cleaned?.Add(block);
+					continue;
+				}
+
+				var value = thinking.Thinking;
+				var stripped = Strip(value);
+				if (ReferenceEquals(stripped, value) && !signatureChanged)
+				{
+					cleaned?.Add(block);
+					continue;
+				}
+
+				EnsureCleaned(ref cleaned, source, index);
+				if (stripped.AsSpan().Trim().Length > 0 || signatureChanged)
+				{
+					cleaned!.Add(signatureChanged
+						? thinking with { Thinking = stripped, ThinkingSignature = strippedSignature }
+						: thinking with { Thinking = stripped });
+				}
+
+				continue;
 			}
+
+			cleaned?.Add(block);
 		}
 
 		return cleaned is null ? message : message with { Content = cleaned };
+
+		static void EnsureCleaned(ref List<ContentBlock>? target, IReadOnlyList<ContentBlock> blocks, int upTo)
+		{
+			if (target is not null)
+			{
+				return;
+			}
+
+			target = [with(capacity: blocks.Count)];
+			for (var copy = 0; copy < upTo; copy++)
+			{
+				target.Add(blocks[copy]);
+			}
+		}
+	}
+
+	// 延迟签名的预检直接在 UTF-8 上做，命中标记才解码成字符串；无泄漏的历史不物化大签名。
+	private static bool TryCleanThinkingSignature(ThinkingContent thinking, out string? stripped)
+	{
+		stripped = null;
+		if (!thinking.HasSignature)
+		{
+			return false;
+		}
+
+		if (thinking.TryGetSignatureMemory(out var memory) && !MightStrip(memory.Span))
+		{
+			return false;
+		}
+
+		var signature = thinking.ThinkingSignature;
+		var value = StripReasoningSignature(signature);
+		if (ReferenceEquals(value, signature))
+		{
+			return false;
+		}
+
+		stripped = value;
+		return true;
+	}
+
+	/// 回放用的思考签名常原样携带 reasoning summary 文本；只清文本字段，id 与不透明状态保持不动。
+	/// 没有命中标记时返回原串，免得为无泄漏的历史重复解析与分配。
+	internal static string? StripReasoningSignature(string? signature)
+	{
+		if (string.IsNullOrEmpty(signature) || !MightStrip(signature))
+		{
+			return signature;
+		}
+
+		JsonNode? root;
+		try
+		{
+			root = JsonNode.Parse(signature);
+		}
+		catch (JsonException)
+		{
+			return signature;
+		}
+
+		return StripJsonNode(root) ? root!.ToJsonString(PiJson.NodeOptions) : signature;
+	}
+
+	private static bool StripJsonNode(JsonNode? node)
+	{
+		if (node is JsonObject obj)
+		{
+			List<(string Name, JsonNode Value)>? replacements = null;
+			var changed = false;
+			foreach (var (name, value) in obj)
+			{
+				if (value is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var text))
+				{
+					if (name is "text" or "summary")
+					{
+						var stripped = Strip(text);
+						if (!ReferenceEquals(stripped, text))
+						{
+							(replacements ??= []).Add((name, JsonValue.Create(stripped)!));
+							changed = true;
+						}
+					}
+				}
+				else if (StripJsonNode(value))
+				{
+					changed = true;
+				}
+			}
+
+			// JsonObject 枚举期间不能改键值（版本号变化会抛），先收集再替换。
+			if (replacements is not null)
+			{
+				foreach (var (name, value) in replacements)
+				{
+					obj[name] = value;
+				}
+			}
+
+			return changed;
+		}
+
+		if (node is JsonArray array)
+		{
+			var changed = false;
+			for (var index = 0; index < array.Count; index++)
+			{
+				if (array[index] is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var text))
+				{
+					var stripped = Strip(text);
+					if (!ReferenceEquals(stripped, text))
+					{
+						array[index] = stripped;
+						changed = true;
+					}
+				}
+				else if (StripJsonNode(array[index]))
+				{
+					changed = true;
+				}
+			}
+
+			return changed;
+		}
+
+		return false;
 	}
 
 	/// 清理历史投影里的助手消息，避免旧会话的残片继续回放给模型。
@@ -878,7 +1041,8 @@ public sealed class DsmlTagStreamFilter
 			{
 				PrefixMatch.Invalid => false,
 				PrefixMatch.Partial => true,
-				_ => CouldMatchCloserName(candidate, index, markup),
+				// DSML 前缀的闭标签不限定名字：截断名为 invocation/c 的残片也应关掉当前块。
+				_ => CouldMatchAnyTagNamePrefix(candidate, index),
 			};
 		}
 
@@ -945,6 +1109,21 @@ public sealed class DsmlTagStreamFilter
 
 		SkipSpace(text, ref index);
 		return PrefixMatch.Complete;
+	}
+
+	private static bool CouldMatchAnyTagNamePrefix(ReadOnlySpan<char> candidate, int index)
+	{
+		while (index < candidate.Length)
+		{
+			if (!DsmlMarkup.IsTagNameWord(candidate[index]))
+			{
+				return false;
+			}
+
+			index++;
+		}
+
+		return true;
 	}
 
 	private static bool CouldMatchCloserName(ReadOnlySpan<char> candidate, int index, MarkupState markup)
@@ -1016,7 +1195,8 @@ public sealed class DsmlTagStreamFilter
 
 		var index = 1;
 		SkipSpace(candidate, ref index);
-		if (index < candidate.Length && candidate[index] == '/')
+		var closing = index < candidate.Length && candidate[index] == '/';
+		if (closing)
 		{
 			index++;
 			SkipSpace(candidate, ref index);
@@ -1030,7 +1210,9 @@ public sealed class DsmlTagStreamFilter
 
 		if (bars == 0)
 		{
-			return CouldBeBareTagPrefix(candidate, index);
+			return closing && candidate.Length - index == 0
+				? true
+				: CouldBeBareTagPrefix(candidate, index);
 		}
 
 		foreach (var expected in DsmlMarkup.TagMarker)
@@ -1058,6 +1240,11 @@ public sealed class DsmlTagStreamFilter
 		if (bars == 0)
 		{
 			return false;
+		}
+
+		if (closing)
+		{
+			return CouldMatchAnyTagNamePrefix(candidate, index);
 		}
 
 		var remaining = candidate[index..];

@@ -94,6 +94,52 @@ public sealed class DeepSeekDsmlRecoveryTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ThinkingLeakIsStrippedAndModelIsNudgedToReissue()
+	{
+		const string envelope = "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"grep\">\n<｜DSML｜parameter name=\"pattern\" string=\"true\">x</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>";
+		var script = new ScriptedStreamFn();
+		script.Enqueue(model => LeakThinkingStream(model, envelope, text: string.Empty));
+		script.EnqueueText("好了");
+		using var session = CreateSession(script);
+
+		await session.PromptAsync("hi");
+
+		Assert.Equal(2, script.Requests.Count);
+		var firstReply = session.Messages.OfType<AssistantMessage>().First();
+		Assert.DoesNotContain(firstReply.Content, block => block is ThinkingContent);
+		Assert.DoesNotContain("DSML", string.Concat(firstReply.Content.OfType<TextContent>().Select(text => text.Text)));
+		var nudge = Assert.Single(script.Requests[1].OfType<UserMessage>(), user => user.CustomType == PiWeftProtocol.DsmlLeakContinueRole);
+		Assert.StartsWith("Tool call failed:", nudge.Content.Text);
+		Assert.Equal("好了", ReplyText(session.Messages.OfType<AssistantMessage>().Last()));
+	}
+
+	[Fact]
+	public async Task ThinkingLeakInHistoryIsRemovedFromRequests()
+	{
+		const string envelope = "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"bash\">\n</｜DSML｜tool_calls>";
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("正常回复");
+		using var session = CreateSession(script);
+		session.Session.AppendMessage(new AssistantMessage
+		{
+			Api = "test",
+			Provider = "test",
+			Model = DeepSeekModel,
+			Content = [new ThinkingContent { Thinking = envelope }, new TextContent { Text = "说明" }],
+			StopReason = StopReason.Stop,
+			Timestamp = 1,
+		});
+
+		await session.PromptAsync("继续");
+
+		var request = script.Requests[0];
+		Assert.DoesNotContain(request.OfType<AssistantMessage>(), assistant =>
+			assistant.Content.OfType<ThinkingContent>().Any(thinking => thinking.Thinking.Contains("DSML", StringComparison.Ordinal)));
+		Assert.Contains(session.Messages.OfType<AssistantMessage>(), assistant =>
+			assistant.Content.OfType<ThinkingContent>().Any(thinking => thinking.Thinking.Contains("DSML", StringComparison.Ordinal)));
+	}
+
+	[Fact]
 	public async Task DsmlInsideCodeFenceIsKeptAndDoesNotTriggerNudge()
 	{
 		var script = new ScriptedStreamFn();
@@ -274,6 +320,27 @@ public sealed class DeepSeekDsmlRecoveryTests : IDisposable
 		stream.Push(new TextStartEvent { ContentIndex = index, Partial = message });
 		stream.Push(new TextDeltaEvent { ContentIndex = index, Delta = text, Partial = message });
 		stream.Push(new TextEndEvent { ContentIndex = index, Content = text, Partial = message });
+		stream.Push(new DoneEvent { Reason = StopReason.Stop, Partial = message });
+		return stream;
+	}
+
+	private static AssistantMessageEventStream LeakThinkingStream(Model model, string thinking, string text)
+	{
+		var blank = ScriptedSessions.Blank(model);
+		List<ContentBlock> content = [new ThinkingContent { Thinking = thinking }, new TextContent { Text = text }];
+		var message = blank with { Content = content, StopReason = StopReason.Stop };
+		var stream = new AssistantMessageEventStream();
+		stream.Push(new StartEvent { Partial = blank });
+		stream.Push(new ThinkingStartEvent { Partial = message, ContentIndex = 0 });
+		stream.Push(new ThinkingDeltaEvent { Partial = message, ContentIndex = 0, Delta = thinking });
+		stream.Push(new ThinkingEndEvent { Partial = message, ContentIndex = 0, Content = thinking });
+		if (text.Length > 0)
+		{
+			stream.Push(new TextStartEvent { Partial = message, ContentIndex = 1 });
+			stream.Push(new TextDeltaEvent { Partial = message, ContentIndex = 1, Delta = text });
+			stream.Push(new TextEndEvent { Partial = message, ContentIndex = 1, Content = text });
+		}
+
 		stream.Push(new DoneEvent { Reason = StopReason.Stop, Partial = message });
 		return stream;
 	}

@@ -114,19 +114,29 @@ public static class SessionHtml
 
 			case AssistantMessage assistant:
 				builder.Append("<article class=\"assistant\">\n<h2>assistant</h2>\n");
+				// 旧会话里落过 DSML/XML 工具标记残片；导出视图与界面保持一致，不把残片铺出来。
+				var stripDsml = DsmlMarkup.IsTarget(assistant.Model, assistant.Provider);
 				foreach (var block in assistant.Content)
 				{
 					switch (block)
 					{
 						case TextContent text:
-							MarkdownBody(builder, text.Text);
+							MarkdownBody(builder, stripDsml ? DsmlMarkup.Strip(text.Text) : text.Text);
 							break;
 
-						case ThinkingContent thinking when !string.IsNullOrWhiteSpace(thinking.Thinking):
+						case ThinkingContent thinking:
+						{
+							var visibleThinking = stripDsml ? DsmlMarkup.Strip(thinking.Thinking) : thinking.Thinking;
+							if (string.IsNullOrWhiteSpace(visibleThinking))
+							{
+								break;
+							}
+
 							builder.Append("<details><summary>thinking</summary><pre>")
-								.Append(Escape(thinking.Thinking))
+								.Append(Escape(visibleThinking))
 								.Append("</pre></details>\n");
 							break;
+						}
 
 						case ToolCall call:
 							builder.Append("<pre class=\"tool\">→ ").Append(Escape(call.Name)).Append(' ')

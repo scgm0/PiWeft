@@ -985,6 +985,10 @@ internal static class TrajectoryBuilder
 		private void AddAssistant(AssistantMessage assistant, string entryId, long at)
 		{
 			EnsureTurn(at, _entryIndex);
+			// 旧会话可能落过 DSML/XML 工具标记残片；轨迹摘要与检查器详情统一读清理后的副本。
+			var source = DsmlMarkup.IsTarget(assistant.Model, assistant.Provider)
+				? DsmlMarkup.Clean(assistant)
+				: assistant;
 			var pending = assistant.StopReason == StopReason.Pending;
 			if (HasUsage(assistant.Usage))
 			{
@@ -995,7 +999,7 @@ internal static class TrajectoryBuilder
 				_turnReasoningTokens += assistant.Usage.Reasoning ?? 0;
 			}
 
-			var thinking = TrajectoryText.ThinkingSummary(assistant.Content, SummaryLimit);
+			var thinking = TrajectoryText.ThinkingSummary(source.Content, SummaryLimit);
 			if (thinking.Length > 0)
 			{
 				ChatThinkingTiming? timing = null;
@@ -1025,12 +1029,12 @@ internal static class TrajectoryBuilder
 					DurationMs = timing is { } span && span.EndedAt >= span.StartedAt
 						? span.EndedAt - span.StartedAt
 						: null,
-					Source = assistant,
+					Source = source,
 				});
 			}
 
-			var text = TrajectoryText.BlocksSummary(assistant.Content, SummaryLimit);
-			var images = TrajectoryText.ImageCount(assistant.Content);
+			var text = TrajectoryText.BlocksSummary(source.Content, SummaryLimit);
+			var images = TrajectoryText.ImageCount(source.Content);
 			if (text.Length > 0 || images > 0)
 			{
 				var duration = assistant.DurationMs;
@@ -1063,12 +1067,12 @@ internal static class TrajectoryBuilder
 					ModelId = assistant.Model,
 					ThinkingLevel = assistant.ThinkingLevel,
 					Usage = HasUsage(assistant.Usage) ? assistant.Usage : null,
-					Source = assistant,
+					Source = source,
 				});
 			}
 
 			var index = 0;
-			foreach (var block in assistant.Content)
+			foreach (var block in source.Content)
 			{
 				if (block is not ToolCall call)
 				{
@@ -1093,7 +1097,7 @@ internal static class TrajectoryBuilder
 					ToolName = call.Name,
 					ToolCallId = call.Id,
 					Call = call,
-					Source = assistant,
+					Source = source,
 				};
 				index++;
 				_current.Add(record);
@@ -1115,7 +1119,7 @@ internal static class TrajectoryBuilder
 					EndedAt = at,
 					IsError = true,
 					Detail = error,
-					Source = assistant,
+					Source = source,
 				});
 			}
 		}

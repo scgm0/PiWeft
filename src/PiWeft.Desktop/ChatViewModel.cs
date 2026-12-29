@@ -1456,7 +1456,9 @@ public sealed class ChatViewModel : IDisposable
 				var deferredThinking = CanDeferThinking(assistant.Content)
 					? DeferredText.OfThinking(assistant.Content)
 					: null;
-				var thinking = deferredThinking is null ? ThinkingOf(assistant.Content) : string.Empty;
+				var thinking = deferredThinking is null
+					? ThinkingOf(assistant.Content, DsmlMarkup.IsTarget(assistant.Model, assistant.Provider))
+					: string.Empty;
 				var calls = CallsOf(assistant.Content);
 				var images = ImagesOfBlocks(assistant.Content);
 
@@ -1735,7 +1737,8 @@ public sealed class ChatViewModel : IDisposable
 			}
 
 			// 旧口径逐块剥离引用标签并跳过纯空白块；出现这些少见的边界就退回物化路径。
-			if (!thinking.HasNonWhitespace() || thinking.HasAcpTagMarker())
+			// 思考里混进 DSML 残片时同样退回，由 ThinkingOf 在物化路径上剥离。
+			if (!thinking.HasNonWhitespace() || thinking.HasAcpTagMarker() || thinking.MightContainDsml())
 			{
 				return false;
 			}
@@ -1744,7 +1747,7 @@ public sealed class ChatViewModel : IDisposable
 		return true;
 	}
 
-	private static string ThinkingOf(IReadOnlyList<ContentBlock> blocks)
+	private static string ThinkingOf(IReadOnlyList<ContentBlock> blocks, bool stripDsml)
 	{
 		StringBuilder? builder = null;
 		foreach (var block in blocks)
@@ -1753,6 +1756,10 @@ public sealed class ChatViewModel : IDisposable
 			{
 				// 模型也可能在思考里回显引用标签；标签不是可见思考。
 				var text = FoldText.StripTags(thinking.Thinking);
+				if (stripDsml)
+				{
+					text = DsmlMarkup.Strip(text);
+				}
 				// 纯空白（常见于 provider 只回一个空格）不是可见思考；留着会生成空步骤。
 				if (string.IsNullOrWhiteSpace(text)) continue;
 				if (builder is null)
