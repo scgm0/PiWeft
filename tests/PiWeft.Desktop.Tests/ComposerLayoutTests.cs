@@ -43,6 +43,17 @@ public sealed class ComposerLayoutTests
 	}
 
 	[Fact]
+	public void ComposerPaneFillsTheReadingWidthInsteadOfShrinkingToTheToolbar()
+	{
+		using var tab = Tab();
+		ConversationPerformanceTests.Layout(tab.View, 1400, 800);
+		var composer = Composer(tab);
+		var pane = Assert.IsType<Border>(composer.Parent!.Parent!.Parent);
+		Assert.InRange(pane.Bounds.Width, 900, AppTheme.MessageMaxWidth + AppTheme.Space6 + 1);
+		Assert.True(composer.Bounds.Width > 800, $"composer width={composer.Bounds.Width}");
+	}
+
+	[Fact]
 	public async Task SendingByClickingTheButtonReturnsFocusToTheComposer()
 	{
 		using var tab = Tab();

@@ -161,6 +161,7 @@ public sealed partial class SessionTab : IDisposable
 	/// 输入区（widget 卡 / 空会话提示 / 进行态行 / 输入卡）。问询卡打开时整块收起，
 	/// 与 PiDeck 一致：代理在等回答，输入框不该继续抢键盘焦点。
 	private readonly StackPanel _inputStack;
+	private readonly ReadingColumn _composerHost = new();
 	private readonly AskQuestionPanel _askPanel;
 	private Border? _askCard;
 	private Border _headerRow = null!;
@@ -800,8 +801,7 @@ public sealed partial class SessionTab : IDisposable
 		var composerPane = _composerPane = new Border()
 			.StyleName(AppStyles.Composer)
 			.CornerRadius(AppTheme.RadiusLg)
-			.MaxWidth(AppTheme.MessageMaxWidth + AppTheme.Space6)
-			.HorizontalAlignment(HorizontalAlignment.Center)
+			.HorizontalAlignment(HorizontalAlignment.Stretch)
 			.Padding(new Thickness(AppTheme.Space3, AppTheme.Space3, AppTheme.Space3, AppTheme.Space2))
 			.Margin(new Thickness(AppTheme.Space4, AppTheme.Space2, AppTheme.Space4, AppTheme.Space3))
 			// 卡片空白处点击也回到输入框；按钮自己吃掉的事件不会冒泡到这里。
@@ -916,9 +916,12 @@ public sealed partial class SessionTab : IDisposable
 			.HorizontalAlignment(HorizontalAlignment.Center).TextTrimming(TextTrimming.CharacterEllipsis)
 			.Margin(new Thickness(AppTheme.Space4, 0, AppTheme.Space4, 0)).IsVisible(false);
 
+		// 输入卡放进 ReadingColumn：_composer 开了 SizeToDocument，测量宽度跟文档走，
+		// 外层若只有 MaxWidth 会被内容（工具栏）压窄，撑不到阅读宽度。
+		_composerHost.Children(composerPane);
 		_inputStack = new StackPanel()
 			.Spacing(2)
-			.Children(_widgetColumn, _emptyCard.IsVisible(false), composerPane);
+			.Children(_widgetColumn, _emptyCard.IsVisible(false), _composerHost);
 
 		// 问询卡片与会话同宽同列：真实窗口里该宽由 ReadingPreferences 随阅读宽度再算一次。
 		_askPanel = new AskQuestionPanel(OnAskVisibilityChanged, () => Session.WorkingDirectory);
@@ -1589,7 +1592,7 @@ public sealed partial class SessionTab : IDisposable
 	{
 		if (_disposed) return;
 		_timeline.ApplyReadingWidth();
-		_composerPane.MaxWidth(AppTheme.MessageMaxWidth + AppTheme.Space6);
+		_composerHost.MaxWidth(AppTheme.MessageMaxWidth + AppTheme.Space6);
 		_widgetColumn.MaxWidth(AppTheme.MessageMaxWidth + AppTheme.Space6);
 		// 进行态行也在这列里：跟着阅读宽度走，否则改完宽度后状态条会和输入卡错位。
 		_busyColumn.MaxWidth(AppTheme.MessageMaxWidth + AppTheme.Space6);
