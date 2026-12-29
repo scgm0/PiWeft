@@ -32,8 +32,8 @@ public static class ProjectFiles
 			return [];
 		}
 
-		var directories = new List<ProjectEntry>();
-		var files = new List<ProjectEntry>();
+		List<ProjectEntry> directories = [with(capacity: 32)];
+		List<ProjectEntry> files = [with(capacity: 32)];
 		try
 		{
 			foreach (var child in Directory.EnumerateDirectories(directory))

@@ -135,6 +135,8 @@ public static class AppTheme
 
 	public const double SidebarWidth = 280;
 	public const double ComposerHeight = 64;
+	/// 输入框随内容增高的上限；超过后内部滚动（与 PiDeck / deepseek-harness 的 336 同值）。
+	public const double ComposerMaxHeight = 336;
 
 	/// 右侧功能面板的默认宽度与可拖拽范围：面板页签与窗口按钮共用标题栏那一行，
 	/// 所以下限要留出「三段页签 + 窗口按钮」的宽度；对话区保底见下方。

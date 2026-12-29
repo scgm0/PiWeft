@@ -341,7 +341,15 @@ public sealed partial class MainWindow : Window
 				break;
 
 			case ShortcutActions.QuickMessages:
-				CurrentTab()?.ShowQuickMessages();
+				if (CurrentTab() is { } quickMessagesTab)
+				{
+					quickMessagesTab.ShowQuickMessages();
+				}
+				else if (_welcomeSurface.View.IsVisible)
+				{
+					_welcomeSurface.ShowQuickMessagesForShortcut();
+				}
+
 				break;
 
 			case ShortcutActions.FoldContext:
@@ -1403,6 +1411,7 @@ public sealed partial class MainWindow : Window
 			}
 
 			var moved = _catalog.Delete(selected.Path);
+			RemoveComposerDraft(selected.Path);
 			RefreshSessions(force: true);
 			_banner.Text(Strings.Deleted(moved));
 		}
@@ -2293,6 +2302,8 @@ public sealed partial class MainWindow : Window
 		}
 		// 发过一条消息才记「上次用过的模型」（PiDeck 的 lastUsedModel），选而未发不算。
 		tab.MessageSent += sent => RememberUsedModel(sent.Session.Model);
+		// 草稿按会话落盘：关标签、退进程后重开还能接着写。
+		AttachComposerDraft(tab);
 		// 快捷消息浮层的「管理」：设置分区属于宿主，标签与起始页只发意图。
 		tab.QuickMessagesSettingsRequested += _ => OpenQuickMessagesSettings();
 		// 回合边沿：只在「跑完 → 空闲」那一次刷右侧面板。

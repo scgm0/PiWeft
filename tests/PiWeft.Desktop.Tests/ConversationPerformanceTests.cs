@@ -202,7 +202,7 @@ public sealed class ConversationPerformanceTests(ITestOutputHelper output)
 		composer.Text = "draft";
 		composer.Select(1, 3);
 		Layout(tab.View, 500, 420);
-		Assert.Equal(56, composer.Height);
+		Assert.Equal(56, composer.Bounds.Height, 1);
 		Assert.Equal("draft", composer.Text);
 		Assert.Equal(3, composer.SelectionLength);
 		var scroll = Find<ScrollViewer>(tab.View).First();

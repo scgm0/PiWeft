@@ -33,6 +33,10 @@ internal sealed class SendOptionsMenu : IDisposable
 
 	private readonly FadePopup _popup = new();
 
+	public SendOptionsMenu() => _popup.Closed += (_, _) => Closed?.Invoke();
+
+	public event Action? Closed;
+
 	public void Show(FrameworkElement anchor, IReadOnlyList<Item> items)
 	{
 		// 原生弹窗需要真实后端；无头（单元测试、诊断脚本未 Run）时静默降级，

@@ -10,6 +10,8 @@ namespace PiWeft.Desktop;
 internal sealed partial class MacClipboardImages : IClipboardImages
 {
 	private const ulong BitmapFileTypePng = 4;
+	private const string FilenamesType = "NSFilenamesPboardType";
+	private const string FileUrlType = "public.file-url";
 
 	private static readonly string[] Readable = ["public.png", "public.jpeg", "public.tiff"];
 
@@ -35,6 +37,53 @@ internal sealed partial class MacClipboardImages : IClipboardImages
 		return Readable.Any(type => Data(pasteboard, type) != 0);
 	}
 
+	public bool HasFiles()
+	{
+		if (_disposed) return false;
+		using var pool = new ObjC.Pool();
+		var pasteboard = Pasteboard();
+		if (pasteboard == 0) return false;
+		return Data(pasteboard, FilenamesType) != 0 || Data(pasteboard, FileUrlType) != 0;
+	}
+
+	public Task<IReadOnlyList<string>> ReadFilesAsync()
+	{
+		if (_disposed) return Task.FromResult<IReadOnlyList<string>>([]);
+		using var pool = new ObjC.Pool();
+		var pasteboard = Pasteboard();
+		if (pasteboard == 0) return Task.FromResult<IReadOnlyList<string>>([]);
+
+		var paths = new List<string>();
+		// Finder 多选复制走 NSFilenamesPboardType（路径字符串数组）；
+		// 单个文件 URL 在 public.file-url 里。
+		var list = ObjC.MsgSend_nint_nint(pasteboard, ObjC.Sel("propertyListForType:"), ObjC.CreateNSString(FilenamesType));
+		if (list != 0)
+		{
+			var count = (int)ObjC.MsgSend_ulong(list, ObjC.Sel("count"));
+			for (var index = 0; index < count && paths.Count < 100; index++)
+			{
+				var item = ObjC.MsgSend_nint_ulong(list, ObjC.Sel("objectAtIndex:"), (ulong)index);
+				if (ObjC.Utf8(item) is { Length: > 0 } path) paths.Add(path);
+			}
+		}
+
+		if (paths.Count == 0 && StringForType(pasteboard, FileUrlType) is { Length: > 0 } url)
+		{
+			try
+			{
+				var path = new Uri(url).LocalPath;
+				if (path.Length > 0) paths.Add(path);
+			}
+			catch (UriFormatException)
+			{
+			}
+		}
+
+		var existing = paths.Where(static path => File.Exists(path) || Directory.Exists(path))
+			.Distinct(StringComparer.Ordinal).ToArray();
+		return Task.FromResult<IReadOnlyList<string>>(existing);
+	}
+
 	public Task<IReadOnlyList<ClipboardAttachment>> ReadAsync()
 	{
 		if (_disposed) return Task.FromResult<IReadOnlyList<ClipboardAttachment>>([]);
@@ -52,7 +101,7 @@ internal sealed partial class MacClipboardImages : IClipboardImages
 			IReadOnlyList<ClipboardAttachment> attachments =
 			[
 				new ClipboardAttachment(ClipboardImages.PastedName(mimeType),
-					ImageContent.FromBytes(bytes, mimeType)),
+					ImageContent.FromOwnedBytes(bytes, mimeType)),
 			];
 			return Task.FromResult(attachments);
 		}
@@ -104,6 +153,14 @@ internal sealed partial class MacClipboardImages : IClipboardImages
 		return name == 0 ? 0 : ObjC.MsgSend_nint_nint(pasteboard, ObjC.Sel("dataForType:"), name);
 	}
 
+	private static string? StringForType(nint pasteboard, string type)
+	{
+		var name = ObjC.CreateNSString(type);
+		if (name == 0) return null;
+		var value = ObjC.MsgSend_nint_nint(pasteboard, ObjC.Sel("stringForType:"), name);
+		return ObjC.Utf8(value);
+	}
+
 	private static byte[]? Bytes(nint data)
 	{
 		var length = ObjC.MsgSend_ulong(data, ObjC.Sel("length"));
@@ -140,6 +197,9 @@ internal sealed partial class MacClipboardImages : IClipboardImages
 
 		[LibraryImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
 		private static partial nint objc_msgSend_nint_nint_ulong(nint receiver, nint selector, ulong first, nint second);
+
+		[LibraryImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+		private static partial nint objc_msgSend_nint_ulong(nint receiver, nint selector, ulong argument);
 
 		[LibraryImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
 		private static partial ulong objc_msgSend_ulong(nint receiver, nint selector);
@@ -182,6 +242,16 @@ internal sealed partial class MacClipboardImages : IClipboardImages
 
 		public static nint MsgSend_nint_nint(nint receiver, nint selector, nint argument) =>
 			objc_msgSend_nint_nint(receiver, selector, argument);
+
+		public static nint MsgSend_nint_ulong(nint receiver, nint selector, ulong argument) =>
+			objc_msgSend_nint_ulong(receiver, selector, argument);
+
+		public static string? Utf8(nint value)
+		{
+			if (value == 0) return null;
+			var pointer = MsgSend_nint(value, Sel("UTF8String"));
+			return pointer == 0 ? null : Marshal.PtrToStringUTF8(pointer);
+		}
 
 		public static nint MsgSend_nint_nint_ulong(nint receiver, nint selector, ulong first, nint second) =>
 			objc_msgSend_nint_nint_ulong(receiver, selector, first, second);

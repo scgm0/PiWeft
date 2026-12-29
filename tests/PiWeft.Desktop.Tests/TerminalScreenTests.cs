@@ -446,6 +446,21 @@ public sealed class TerminalScreenTests
 	}
 
 	[Fact]
+	public void OversizedOscSequenceIsDroppedInsteadOfTruncated()
+	{
+		var screen = NewScreen();
+		string? clipboard = null;
+		screen.ClipboardWrite = text => clipboard = text;
+
+		// 截断到 512 字符时 504 个 A 仍是合法 base64，旧实现会把垃圾内容写进剪贴板。
+		screen.Feed($"\u001b]52;cccc;{new string('A', 600)}\u0007".AsSpan());
+		Assert.Null(clipboard);
+
+		screen.Feed("\u001b]52;c;aGVsbG8=\u0007".AsSpan());
+		Assert.Equal("hello", clipboard);
+	}
+
+	[Fact]
 	public void Osc52WritesToTheClipboardCallback()
 	{
 		var screen = NewScreen();

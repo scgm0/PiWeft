@@ -506,15 +506,32 @@ public sealed class SessionCatalog
 			return sessions;
 		}
 
-		return
-		[
-			.. sessions.Where(item =>
-				item.Preview.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+		// 每个按键都会走这里：下标循环 + span 取文件名干，避免 LINQ 委托与 2000 条路径字符串分配。
+		var needle = trimmed.AsSpan();
+		var matches = new List<SessionListItem>();
+		foreach (var item in sessions)
+		{
+			if (item.Preview.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
 				item.Name.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
 				item.Id.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
 				item.Cwd.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
-				Path.GetFileNameWithoutExtension(item.Path).Contains(trimmed, StringComparison.OrdinalIgnoreCase)),
-		];
+				FileNameStemContains(item.Path, needle))
+			{
+				matches.Add(item);
+			}
+		}
+
+		return matches;
+	}
+
+	private static bool FileNameStemContains(string path, ReadOnlySpan<char> needle)
+	{
+		var name = path.AsSpan();
+		var slash = name.LastIndexOfAny('/', '\\');
+		if (slash >= 0) name = name[(slash + 1)..];
+		var dot = name.LastIndexOf('.');
+		if (dot >= 0 && dot != name.Length - 1) name = name[..dot];
+		return name.Contains(needle, StringComparison.OrdinalIgnoreCase);
 	}
 
 	public IReadOnlyList<SessionListItem> ListDeleted(int limit = 200) => ListCore(true, null, limit);

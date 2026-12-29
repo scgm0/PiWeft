@@ -1,4 +1,5 @@
 using Aprillz.MewUI;
+using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Input;
 using PiWeft.Ai;
@@ -20,7 +21,13 @@ internal sealed partial class WelcomeSurface : IDisposable
 
 	private readonly Button _startButton;
 
+	private readonly ComposerSuggestionPanel _commandBar = new();
+
 	private readonly WrapPanel _attachmentBar = new();
+
+	private ComposerSuggestionsController _composerSuggestions = null!;
+
+	private readonly ImagePreview _imagePreview = new();
 
 	private readonly ModelPicker _modelPicker;
 
@@ -31,6 +38,8 @@ internal sealed partial class WelcomeSurface : IDisposable
 	private bool _composing;
 
 	private bool _disposed;
+
+	private bool _suppressDraftChanged;
 
 	private ComposerMode _mode = ComposerMode.Normal;
 
@@ -92,30 +101,47 @@ internal sealed partial class WelcomeSurface : IDisposable
 		_input = new MultiLineTextBox().SmoothScrolling()
 			.FontSize(AppTheme.FontSizeChat)
 			.Placeholder(string.Empty)
-			.Height(AppTheme.ComposerHeight)
+			.MinHeight(AppTheme.ComposerHeight)
+			.MaxHeight(AppTheme.ComposerMaxHeight)
+			.SizeToDocument(true)
 			.CornerRadius(AppTheme.RadiusMd)
 			.StyleName(AppStyles.TextInput)
 			.BorderThickness(0)
 			.Background(AppTheme.Transparent)
 			.Padding(new Thickness(AppTheme.Space2))
-			.OnTextChanged(_ => SyncHint())
+			.OnTextChanged(_ =>
+			{
+				SyncHint();
+				_composerSuggestions?.Refresh();
+				if (!_suppressDraftChanged) DraftChanged?.Invoke();
+			})
 			// 组合串画在输入框里：占位叠上去就是两层字。
 			.OnTextCompositionStart(_ => CompositionStarted())
 			.OnTextCompositionUpdate(_ => CompositionStarted())
 			.OnTextCompositionEnd(_ => CompositionEnded())
 			.OnKeyDown(key =>
 			{
+				// 组合输入期间所有按键归输入法：回车是选字，方向键是翻候选。
+				if (IsComposingNow()) return;
+				if (_composerSuggestions.HandleKey(key)) return;
+
 				// 文件/技能引用是行内原子：方向键跳过，Backspace/Delete 整枚删除。
 				if (UserReferenceRichText.TryHandleKey(_input!, key)) return;
 
-				// Enter 开始，Shift+Enter 换行，与会话 composer 同一套按键。
-				if (key.Key == Key.Enter && !key.ShiftKey)
+				// 起始键跟随发送快捷键：默认 Enter，Shift+Enter 等未配置组合交给文本框换行。
+				if (ShortcutMap.MatchesSend(key))
 				{
 					key.Handled = true;
 					Submit();
 				}
+				else if (key.Key == Key.V && key.PrimaryKey && !key.AltKey && StartClipboardPaste())
+				{
+					key.Handled = true;
+				}
 			})
 			.OnTextInput(input => UserReferenceRichText.TryHandleTextInput(_input!, input));
+		AutomationProperties.SetName(_input, Strings.ComposerInputName);
+		AutomationProperties.SetHelpText(_input, Strings.ComposerInputHelp);
 
 		_hint = ComposerHints.Build(HintText());
 		_inputHost = new Grid().Children(_input, _hint);
@@ -123,9 +149,11 @@ internal sealed partial class WelcomeSurface : IDisposable
 		// 草稿里的 @"path" 与 /skill:名称 与会话 composer 一样画成行内 chip；
 		// 原文保持不变，提交时仍按完整路径/命令发出。
 		UserReferenceRichText.Attach(_input, editable: true,
-			skillLocation: name => ResourceProvider?.Invoke().Skills
+			skillLocation: name => Resources().Skills
 				.FirstOrDefault(skill => string.Equals(skill.Name, name, StringComparison.Ordinal))?.FilePath,
 			cwdProvider: () => _cwd, commandNames: CommandNames);
+		_composerSuggestions = new ComposerSuggestionsController(
+			_input, _commandBar, () => _cwd, SuggestionCommandCatalog);
 		_attachmentBar.Spacing(AppTheme.Space1).IsVisible(false);
 
 		_modelPicker = new ModelPicker(() => _models, () => _model!, OnModelPicked);
@@ -142,6 +170,7 @@ internal sealed partial class WelcomeSurface : IDisposable
 				.Spacing(AppTheme.Space2)
 				.Children(
 					targetButton,
+					_commandBar.View,
 					_attachmentBar,
 					_inputHost,
 					BuildComposerToolbar()));
@@ -201,11 +230,45 @@ internal sealed partial class WelcomeSurface : IDisposable
 
 	public event Action? TargetRequested;
 
+	/// 草稿文本变化：宿主按防抖落盘。
+	internal event Action? DraftChanged;
+
+	/// 起始页当前草稿文本。
+	internal string DraftText => _input.Text;
+
+	internal bool SuggestionPanelOpen => _composerSuggestions?.IsOpen == true;
+
+	internal IReadOnlyList<ComposerSuggestion> SuggestionItemsForTests =>
+		_composerSuggestions?.Items ?? [];
+
+	internal int SuggestionSelectedIndexForTests => _composerSuggestions?.SelectedIndex ?? -1;
+
+	/// 恢复上次退出前保存的起始页草稿，只在输入框为空时写。
+	internal void RestorePersistedDraft(string text)
+	{
+		if (_disposed || text.Length == 0 || _input.Text.Length > 0)
+		{
+			return;
+		}
+
+		_suppressDraftChanged = true;
+		try
+		{
+			_input.Text = text;
+		}
+		finally
+		{
+			_suppressDraftChanged = false;
+		}
+	}
+
 	/// 显示新会话将落在哪个目录。路径放在悬停提示里，chip 上只留短名。
 	public void SetTarget(string label, string cwd)
 	{
 		_cwd = cwd;
+		_resourceCache = null;
 		_commandNames = null;
+		_suggestionCommandCache = null;
 		_targetLabel.Text(label);
 		TargetButton.HoverTip(string.IsNullOrWhiteSpace(cwd)
 			? Strings.WelcomeTargetTip
@@ -214,7 +277,16 @@ internal sealed partial class WelcomeSurface : IDisposable
 
 	public void Prefill(string text)
 	{
-		_input.Text = text;
+		if (!string.Equals(_input.Text, text, StringComparison.Ordinal))
+		{
+			_input.ReplaceRange(0, _input.Text.Length, text);
+			_input.MoveCaret(text.Length, false);
+		}
+		else
+		{
+			_input.Select(text.Length, 0);
+		}
+		_composerSuggestions?.Refresh();
 		_input.Focus();
 	}
 
@@ -224,6 +296,7 @@ internal sealed partial class WelcomeSurface : IDisposable
 		_mode = ComposerMode.Normal;
 		UpdateModeChip();
 		_input.Text = string.Empty;
+		_composerSuggestions?.Refresh();
 		_pendingImages.Clear();
 		RefreshAttachments();
 	}
@@ -271,13 +344,10 @@ internal sealed partial class WelcomeSurface : IDisposable
 			return cached;
 		}
 
-		var names = new HashSet<string>(StringComparer.Ordinal) { "plan", "goal", "reload" };
-		if (ResourceProvider?.Invoke() is { } resources)
+		HashSet<string> names = [with(StringComparer.Ordinal), "plan", "goal", "reload"];
+		foreach (var template in Resources().Templates)
 		{
-			foreach (var template in resources.Templates)
-			{
-				names.Add(template.Name);
-			}
+			names.Add(template.Name);
 		}
 
 		_commandNames = names;

@@ -24,4 +24,7 @@ public static partial class Strings
 	public const string ImageModelRequired = "当前模型不支持图片，请选择支持图片的模型后发送。";
 	public const string AttachmentReadFailed = "部分附件无法读取，或超过大小上限。";
 	public const string AttachmentLoading = "正在读取图片，请稍后发送。";
+	public const string AttachmentReading = "读取中…";
+	public const string PastedFileFailed = "长文本粘贴失败：无法写入临时文件。";
+	public static string PastedAsFile(string name) => $"长文本已保存为文件并插入引用：{name}";
 }

@@ -18,6 +18,11 @@ internal sealed class SecurityMenu : IDisposable
 
 	private readonly FadePopup _popup = new();
 
+	public SecurityMenu() => _popup.Closed += (_, _) => Closed?.Invoke();
+
+	/// 菜单收起后触发；标签借此把焦点还回输入框。
+	public event Action? Closed;
+
 	private sealed record Options(
 		bool Enabled,
 		IReadOnlyList<ToolSecurity> Levels,

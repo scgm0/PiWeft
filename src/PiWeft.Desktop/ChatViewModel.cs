@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -79,7 +80,7 @@ public sealed record ChatImage
 		{
 			try
 			{
-				bytes = Convert.FromBase64String(_data);
+				bytes = Base64.DecodeFromChars(_data.AsSpan());
 				return true;
 			}
 			catch (FormatException)
@@ -361,6 +362,12 @@ public sealed class ChatViewModel : IDisposable
 	private bool _isCompacting;
 	private string? _error;
 	private long _runStarted;
+	// 进入过 AgentStart 的轮次数。发送收口用它判断这一轮有没有被会话接受：
+	// 未接受就失败/中断时草稿还没交给模型，输入要能放回输入框。
+	private long _agentStartCount;
+	// 最近一次 RunAsync 是否进入过 AgentStart：区分「输入被会话接受」与「启动前就失败」。
+	// 每次 run 独立记，避免等待检查点期间别的后台轮次推进全局次数。
+	private bool _lastRunAccepted;
 	// 自动重试的实时状态与收口提示：重试退避没有消息事件，界面靠这两个字段显示「正在重试」。
 	// 状态覆盖退避窗口和重试请求的等待期；重试的回复一出字就交给实时阶段。
 	private ChatRetryStatus? _retry;
@@ -418,6 +425,30 @@ public sealed class ChatViewModel : IDisposable
 		}
 	}
 
+	/// 当前会话进入 AgentStart 的累计次数。
+	internal long AgentStartCount
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _agentStartCount;
+			}
+		}
+	}
+
+	/// 最近一次 <see cref="RunAsync"/> 是否真的进过 AgentStart。
+	internal bool LastRunAccepted
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _lastRunAccepted;
+			}
+		}
+	}
+
 	public string? Error
 	{
 		get
@@ -471,6 +502,26 @@ public sealed class ChatViewModel : IDisposable
 		}
 
 		Changed?.Invoke();
+		return true;
+	}
+
+	/// 改投递时机，或置顶（<paramref name="promote"/>）尚未投递的消息。
+	/// 已经不在队列里返回 false。
+	public bool ChangeQueuedDelivery(ChatQueuedMessage queued, bool steer, bool promote = false)
+	{
+		ArgumentNullException.ThrowIfNull(queued);
+		if (Session?.RequeueQueued(queued.Message, steer, promote) != true) return false;
+		Changed?.Invoke();
+		return true;
+	}
+
+	/// 空闲时立即投递排队消息：先移出队列，再作为新回合提问；队列里其余消息保留。
+	public async Task<bool> SendQueuedNowAsync(ChatQueuedMessage queued, CancellationToken cancellationToken = default)
+	{
+		ArgumentNullException.ThrowIfNull(queued);
+		var session = Session;
+		if (session is null || !session.RemoveQueued(queued.Message)) return false;
+		await RunAsync(() => session.PromptAsync(queued.Message, cancellationToken)).ConfigureAwait(false);
 		return true;
 	}
 
@@ -743,11 +794,14 @@ public sealed class ChatViewModel : IDisposable
 	/// 发送与继续共用一条收口：中断不当作错误，失败只记一条消息，结束总通知界面。
 	private async Task RunAsync(Func<Task> run)
 	{
+		long startCount;
 		lock (_gate)
 		{
 			// 上一轮被中断后留下的中止标记不能污染这一次重试收口判定。
 			_aborting = false;
 			_error = null;
+			_lastRunAccepted = false;
+			startCount = _agentStartCount;
 		}
 
 		try
@@ -781,6 +835,11 @@ public sealed class ChatViewModel : IDisposable
 				_error = ex.Message;
 				Rebuild();
 			}
+		}
+
+		lock (_gate)
+		{
+			_lastRunAccepted = _agentStartCount != startCount;
 		}
 
 		Changed?.Invoke();
@@ -832,6 +891,7 @@ public sealed class ChatViewModel : IDisposable
 				case AgentStartEvent:
 					_runStarted = System.Diagnostics.Stopwatch.GetTimestamp();
 					AppLog.For<ChatViewModel>().ZLogInformation($"Session run started: session={_session?.Session.SessionId}");
+					_agentStartCount++;
 					_isStreaming = true;
 					_error = null;
 					ResetStreaming();

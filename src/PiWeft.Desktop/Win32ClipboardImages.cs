@@ -19,6 +19,8 @@ internal sealed partial class Win32ClipboardImages : IClipboardImages
 	private const uint MaxPath = 260;
 	private const uint MaxFiles = 64;
 
+	private static readonly uint[] DibFormats = [CfDibV5, CfDib];
+
 	private readonly uint _png;
 	private readonly uint _jfif;
 
@@ -41,12 +43,17 @@ internal sealed partial class Win32ClipboardImages : IClipboardImages
 		return IsClipboardFormatAvailable(CfHDrop) && CopiedFiles().Any(IsImagePath);
 	}
 
+	public bool HasFiles() => !_disposed && IsClipboardFormatAvailable(CfHDrop);
+
+	public Task<IReadOnlyList<string>> ReadFilesAsync() =>
+		Task.FromResult<IReadOnlyList<string>>(_disposed ? [] : CopiedFiles());
+
 	public async Task<IReadOnlyList<ClipboardAttachment>> ReadAsync()
 	{
 		ClipboardPayload payload = ReadPayload();
 		if (payload.MimeType is { } mimeType && payload.Data is { } data &&
 			data.Length > 0 && data.Length <= ClipboardImages.MaxBytes && ClipboardImages.LooksLike(mimeType, data))
-			return [new ClipboardAttachment(ClipboardImages.PastedName(mimeType), ImageContent.FromBytes(data, mimeType))];
+			return [new ClipboardAttachment(ClipboardImages.PastedName(mimeType), ImageContent.FromOwnedBytes(data, mimeType))];
 
 		if (payload.Paths.Count == 0) return [];
 		List<ClipboardAttachment> attachments = [];
@@ -54,8 +61,8 @@ internal sealed partial class Win32ClipboardImages : IClipboardImages
 		{
 			try
 			{
-				var content = await Task.Run(() => ComposerDrop.ReadImageAsync(path)).ConfigureAwait(false);
-				attachments.Add(new ClipboardAttachment(Path.GetFileName(path), content));
+				var content = await ComposerDrop.ReadImageAsync(path).ConfigureAwait(false);
+				attachments.Add(new ClipboardAttachment(Path.GetFileName(path), content, path));
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
 			{
@@ -107,8 +114,9 @@ internal sealed partial class Win32ClipboardImages : IClipboardImages
 		if (!OpenClipboard(0)) return new(null, null, []);
 		try
 		{
-			if (ReadBytes(_png) is { Length: > 0 } png) return new("image/png", png, []);
-			foreach (var format in new[] { CfDibV5, CfDib })
+			if (ReadBytes(_png) is { Length: > 0 } png && ClipboardImages.LooksLike("image/png", png))
+				return new("image/png", png, []);
+			foreach (var format in DibFormats)
 			{
 				if (ReadBytes(format) is not { Length: > 0 } dib) continue;
 				if (!DibCodec.TryRead(dib, out var pixels) || pixels is null) continue;

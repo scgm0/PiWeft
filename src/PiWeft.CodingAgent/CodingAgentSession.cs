@@ -5595,6 +5595,20 @@ public sealed partial class CodingAgentSession : IDisposable
 		await PromptAsync(message, cancellationToken).ConfigureAwait(false);
 	}
 
+	/// 改变一条尚未投递排队消息的投递时机；<paramref name="promote"/> 为 true 时同时置顶。
+	/// 消息已经投递或不在队列里返回 false。
+	public bool RequeueQueued(Message message, bool steer, bool promote = false)
+	{
+		if (message is UserMessage user)
+		{
+			ForgetGoalMarked(user);
+		}
+
+		if (!_agent.Requeue(message, steer, promote)) return false;
+		EmitQueueUpdate();
+		return true;
+	}
+
 	public void Steer(Message message)
 	{
 		if (message is UserMessage user)

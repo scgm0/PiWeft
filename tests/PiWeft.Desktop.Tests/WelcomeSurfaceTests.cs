@@ -152,11 +152,7 @@ public sealed class WelcomeSurfaceTests
 			var args = Drop(surface, data);
 
 			Assert.True(args.Accepted);
-			var deadline = DateTime.UtcNow.AddSeconds(5);
-			while (surface.PendingImages.Count == 0 && DateTime.UtcNow < deadline)
-			{
-				await Task.Delay(20);
-			}
+			await surface.PendingAttachmentLoad;
 
 			Assert.Single(surface.PendingImages);
 			Assert.Equal("image/png", surface.PendingImages[0].Content.MimeType);
@@ -282,6 +278,95 @@ public sealed class WelcomeSurfaceTests
 
 		surface.SetModeForTests(ComposerMode.Plan);
 		Assert.Equal(ComposerMode.Normal, surface.Mode);
+	}
+
+	[Fact]
+	public void SlashAndAtSuggestionsWorkOnTheStartSurface()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "pi-welcome-suggest-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "readme.md"), string.Empty);
+			var surface = new WelcomeSurface
+			{
+				ResourceProvider = () => new ResourceSnapshot
+				{
+					Templates =
+					[
+						new PromptTemplate { Name = "review", Content = string.Empty, FilePath = "/tmp/review.md" },
+					],
+				},
+			};
+			surface.SetTarget(Strings.SidebarTabChats, root);
+			var submitted = new List<string>();
+			surface.Submitted += submitted.Add;
+
+			surface.Prefill("/");
+			Assert.True(surface.SuggestionPanelOpen);
+			Assert.Contains(surface.SuggestionItemsForTests, item => item.Title == "/plan");
+			Assert.Contains(surface.SuggestionItemsForTests, item => item.Title == "/review");
+
+			surface.Prefill("/rev");
+			Press(surface.Input, new KeyEventArgs(Key.Enter, 0, ModifierKeys.None));
+			Assert.Equal("/review ", surface.Input.Text);
+			Assert.False(surface.SuggestionPanelOpen);
+
+			surface.Prefill("/plan");
+			Assert.True(surface.SuggestionPanelOpen);
+			Press(surface.Input, new KeyEventArgs(Key.Enter, 0, ModifierKeys.None));
+			Assert.Equal(["/plan"], submitted);
+
+			surface.Prefill("@read");
+			Assert.True(surface.SuggestionPanelOpen);
+			Press(surface.Input, new KeyEventArgs(Key.Tab, 0, ModifierKeys.None));
+			Assert.Equal("@readme.md ", surface.Input.Text);
+			Assert.False(surface.SuggestionPanelOpen);
+		}
+		finally
+		{
+			TempDirectory.Delete(root);
+		}
+	}
+
+	[Fact]
+	public async Task AttachmentChipOpensTheImagePreview()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "pi-welcome-preview-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(root);
+		try
+		{
+			var path = Path.Combine(root, "photo.png");
+			File.WriteAllBytes(path, Convert.FromBase64String(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7XcAAAAASUVORK5CYII="));
+			var surface = new WelcomeSurface();
+			surface.SetTarget(Strings.SidebarTabChats, root);
+			var window = new Window().Content(surface.View);
+			var data = new DataObject();
+			data.SetStorageItems([path]);
+			var args = Drop(surface, data);
+			Assert.True(args.Accepted);
+			await surface.PendingAttachmentLoad;
+
+			var preview = Find<Button>(surface.View).Single(button => HoverHints.Text(button) == Strings.ImagePreviewOpen);
+			Assert.Contains(Find<Image>(preview), image => image.Source is not null);
+			ImagePreviewTests.Click(preview);
+			Assert.Equal(1, window.OverlayLayer.Count);
+		}
+		finally
+		{
+			TempDirectory.Delete(root);
+		}
+	}
+
+	[Fact]
+	public void LoadingAttachmentChipShowsTheFileNameAndReadingState()
+	{
+		var chip = ComposerAttachmentChips.Loading("/tmp/photo.png");
+
+		Assert.Contains(Find<TextBlock>(chip), text =>
+			text.Text.Contains("photo.png", StringComparison.Ordinal) &&
+			text.Text.Contains(Strings.AttachmentReading, StringComparison.Ordinal));
 	}
 
 	[Fact]

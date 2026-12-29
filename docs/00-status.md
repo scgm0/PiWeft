@@ -19,7 +19,7 @@ PiWeft 把 [pi](https://github.com/earendil-works/pi) 的核心移植为 C# / .N
 | `PiWeft.Desktop` | 多项目、多会话工作台，进程内驱动 `CodingAgentSession` |
 | `tools/` | AOT 冒烟、MCP fixture、基准、截图脚本、图标获取 |
 
-- .NET 11、`LangVersion=preview`（C# 15）、Runtime Async、制表符缩进；文档、界面文案与注释以中文为主。
+- .NET 11、`net11.0` 默认 C# 15 正式版（不设 `LangVersion=preview`）、Runtime Async、制表符缩进；文档、界面文案与注释以中文为主。
 - Runtime Async 由 `Directory.Build.props` 的 `Features=runtime-async=on` 全局开启：async 方法不再生成状态机，热执行栈只剩真实帧，CLI 的 NativeAOT 产物体积 -2.3%。少数写法（自定义 `AsyncMethodBuilder`、async 方法里的 `ref`/`unsafe` 布局）不受支持；SDK 11.0.100 不接 `UseRuntimeAsync` 开关，单个项目要退出就在它的 csproj 里覆写 `<Features></Features>`。
 - 种类固定的抽象记录标 `closed`（内容块、助手事件、会话条目、分类问题/答案、codemode 输出项）：可行类固定在程序集内，消费方的 `switch` 不写兜底分支也能通过编译，新增种类时会直接编译报错而不是静默走默认分支。
 - 会话读取管线用 C# 15 union 代替 `object`：`SessionLine` 只有头部与条目两个 case，`List<object>` 变成 `List<SessionLine>`，少了裸转型。union 是 8 字节 struct，与引用等宽，读入不装箱；`OfType<T>()` 在 union 序列上恒为空（CA2021 会拦），过滤一律用模式匹配。逐行解析走 `Utf8JsonReader`（`SessionJsonReader`），不建 `JsonNode` 树，大文本块直接接管 UTF-8 字节；写回用 `Utf8JsonWriter`，延迟存储的正文直接写 UTF-8 字节（`JsonUtf8String`），不经过 UTF-16。

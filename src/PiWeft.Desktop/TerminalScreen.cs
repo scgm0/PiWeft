@@ -101,7 +101,10 @@ internal sealed class TerminalScreen
 	private int _parameter;
 	private bool _hasParameter;
 	private char _csiMarker;
-	private string _osc = string.Empty;
+	private readonly char[] _osc = new char[512];
+	private int _oscLength;
+	private bool _oscOverflow;
+	private static readonly string[] LowSurrogateStrings = CreateLowSurrogateStrings();
 
 	private char _pendingHighSurrogate;
 
@@ -1020,9 +1023,15 @@ internal sealed class TerminalScreen
 				{
 					_state = ParseState.OscEscape;
 				}
-				else if (_osc.Length < 512)
+				else if (_oscLength < _osc.Length)
 				{
-					_osc += c;
+					// 逐字符追加进定长缓冲：OSC 最多 512 字符，字符串 += 是 O(n²) 分配。
+					_osc[_oscLength++] = c;
+				}
+				else
+				{
+					// 超长序列整条丢弃：截断后的 base64 可能仍是合法字符，会被当成坏内容执行。
+					_oscOverflow = true;
 				}
 
 				break;
@@ -1129,7 +1138,8 @@ internal sealed class TerminalScreen
 
 			case ']':
 				_state = ParseState.Osc;
-				_osc = string.Empty;
+				_oscLength = 0;
+				_oscOverflow = false;
 				return;
 
 			case '(':
@@ -1807,7 +1817,9 @@ internal sealed class TerminalScreen
 		line[_cursorColumn] = new TerminalCell
 		{
 			Text = first,
-			Trailers = second == '\0' ? null : second.ToString(),
+			Trailers = second == '\0' ? null : second is >= '\uDC00' and <= '\uDFFF'
+				? LowSurrogateStrings[second - '\uDC00']
+				: second.ToString(),
 			Foreground = _pen.Foreground,
 			Background = _pen.Background,
 			Bold = _pen.Bold,
@@ -2290,11 +2302,24 @@ internal sealed class TerminalScreen
 		Touch();
 	}
 
+	private static string[] CreateLowSurrogateStrings()
+	{
+		var values = new string[1024];
+		for (var index = 0; index < values.Length; index++)
+		{
+			values[index] = ((char)('\uDC00' + index)).ToString();
+		}
+		return values;
+	}
+
 	private void HandleOsc()
 	{
-		var osc = _osc;
+		var overflow = _oscOverflow;
+		var osc = !overflow && _oscLength > 0 ? new string(_osc, 0, _oscLength) : string.Empty;
 		_state = ParseState.Ground;
-		_osc = string.Empty;
+		_oscLength = 0;
+		_oscOverflow = false;
+		if (overflow) return;
 
 		// OSC 4;index;spec[;index;spec...]：改写调色板；spec 为 ? 时回报当前值。
 		if (osc.StartsWith("4;", StringComparison.Ordinal))

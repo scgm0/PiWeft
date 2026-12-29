@@ -75,6 +75,12 @@ public sealed partial class MainWindow
 			_sidebarClock = null;
 			foreach (var id in _detachedChildren.Keys.ToArray()) DisposeDetachedChild(id);
 			foreach (var tab in _tabEntries.OfType<SessionTab>()) tab.Dispose();
+			// 标签销毁时各自落了草稿；这里收掉未触发的防抖写入并释放计时器。
+			_composerDraftTimer?.Stop();
+			_composerDraftTimer?.Dispose();
+			_composerDraftTimer = null;
+			FlushComposerDrafts();
+			DrainComposerDrafts();
 			// 侧栏摘要平时在后台线程写，关窗时同步落一次：最后一轮的会话状态不能随进程退出丢掉。
 			_catalog.FlushSummaries();
 			CapturePanelWidth();

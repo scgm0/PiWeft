@@ -10,11 +10,12 @@ internal static partial class UserSkillReferences
 	[GeneratedRegex("""(?<![:/.\w#!~])/skill:(?<name>[\p{L}\p{N}_-]+)""", RegexOptions.CultureInvariant)]
 	private static partial Regex SkillToken();
 
-	public static IReadOnlyList<UserSkillReference> Parse(string text)
+	public static IReadOnlyList<UserSkillReference> Parse(
+		string text, IReadOnlyList<(int Start, int End)>? protectedSpans = null)
 	{
 		if (text.Length == 0 || !text.Contains("/skill:", StringComparison.Ordinal)) return [];
 
-		var protectedSpans = UserFileReferences.ProtectedSpans(text);
+		protectedSpans ??= UserFileReferences.ProtectedSpans(text);
 		var skills = new List<UserSkillReference>();
 		foreach (Match match in SkillToken().Matches(text))
 		{

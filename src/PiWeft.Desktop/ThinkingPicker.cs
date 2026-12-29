@@ -25,6 +25,9 @@ internal sealed class ThinkingPicker : IDisposable
 
 	public ThinkingPicker() => _popup.Closed += OnClosed;
 
+	/// 弹层关闭并提交结果后触发；标签借此把焦点还回输入框。
+	public event Action? Closed;
+
 	public bool IsOpen => _popup.IsOpen;
 
 	/// 打开在锚点上方，右缘与锚点对齐（PiDeck 的 side="top" align="end" 同序）。
@@ -238,7 +241,11 @@ internal sealed class ThinkingPicker : IDisposable
 		e.Handled = true;
 	}
 
-	private void OnClosed(object? sender, PopupClosedEventArgs e) => Commit();
+	private void OnClosed(object? sender, PopupClosedEventArgs e)
+	{
+		Commit();
+		Closed?.Invoke();
+	}
 
 	private void Commit()
 	{

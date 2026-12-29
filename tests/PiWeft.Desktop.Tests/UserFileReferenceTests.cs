@@ -78,4 +78,53 @@ public sealed class UserFileReferenceTests
 		Assert.Equal("/tmp/app.cs", reference.Path);
 	}
 
+	[Fact]
+	public void MissingReferencesAreFlaggedAgainstTheWorkingDirectory()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "pi-refs-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(Path.Combine(root, "docs"));
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "existing.md"), string.Empty);
+			var references = UserFileReferences.Parse(
+				"看 @existing.md、@missing.md、@docs/、@missing-dir/ 和 @existing.md:12", root);
+
+			Assert.Equal(5, references.Count);
+			Assert.False(references[0].Missing);
+			Assert.True(references[1].Missing);
+			Assert.False(references[2].Missing);
+			Assert.True(references[3].Missing);
+			// 带行号后缀的引用先去掉后缀再查磁盘。
+			Assert.False(references[4].Missing);
+			Assert.All(UserFileReferences.Parse("@missing.md"), item => Assert.False(item.Missing));
+		}
+		finally
+		{
+			TempDirectory.Delete(root);
+		}
+	}
+
+	[Fact]
+	public void MissingReferenceHintAppendsTheWarning()
+	{
+		var missing = new UserFileReference("missing.md", "missing.md", false, 0, 10) { Missing = true };
+		var hint = UserReferenceRichText.HintFor(missing, "/tmp", null);
+
+		Assert.Contains("missing.md", hint);
+		Assert.Contains(Strings.FileReferenceMissing, hint);
+		var existing = missing with { Missing = false };
+		Assert.Equal("/tmp/missing.md", UserReferenceRichText.HintFor(existing, "/tmp", null));
+	}
+
+	[Fact]
+	public void UrlProtectionStopsAtChinesePunctuation()
+	{
+		var text = "看 https://example.com，@docs/。";
+		var reference = Assert.Single(UserFileReferences.Parse(text));
+		Assert.Equal("docs/", reference.Path);
+		Assert.Equal(text.IndexOf('@'), reference.Start);
+
+		var commands = UserCommandReferences.Parse("看 https://example.com，/plan 继续", new HashSet<string> { "plan" });
+		Assert.Equal("plan", Assert.Single(commands).Name);
+	}
 }

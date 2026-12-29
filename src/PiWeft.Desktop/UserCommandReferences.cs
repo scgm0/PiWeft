@@ -10,11 +10,12 @@ internal static partial class UserCommandReferences
 	[GeneratedRegex("""(?<![:/.\w#!~])/(?<name>[\p{L}][\p{L}\p{N}_-]*)""", RegexOptions.CultureInvariant)]
 	private static partial Regex CommandToken();
 
-	public static IReadOnlyList<UserCommandReference> Parse(string text, IReadOnlySet<string>? commandNames)
+	public static IReadOnlyList<UserCommandReference> Parse(
+		string text, IReadOnlySet<string>? commandNames, IReadOnlyList<(int Start, int End)>? protectedSpans = null)
 	{
 		if (commandNames is not { Count: > 0 } || !text.Contains('/')) return [];
 
-		var protectedSpans = UserFileReferences.ProtectedSpans(text);
+		protectedSpans ??= UserFileReferences.ProtectedSpans(text);
 		var commands = new List<UserCommandReference>();
 		foreach (Match match in CommandToken().Matches(text))
 		{

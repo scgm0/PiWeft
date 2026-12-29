@@ -361,7 +361,7 @@ internal sealed partial class X11Backend : IComputerBackend
 		_ => throw new ComputerException($"不认识的鼠标键：{name}。可用 left、middle、right。"),
 	};
 
-	private static byte[] ToRgba(in XImageHeader header) =>
+	private static unsafe byte[] ToRgba(in XImageHeader header) =>
 		ToRgba(
 			new ReadOnlySpan<byte>((void*)header.Data, header.BytesPerLine * header.Height),
 			header.BytesPerLine,

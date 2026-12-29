@@ -88,6 +88,13 @@ public static partial class Strings
 	public const string NothingToCopy = "还没有可复制的回复。";
 	public const string ClipboardUnavailable = "剪贴板不可用。";
 	public const string ClipboardImageUnavailable = "剪贴板里读不到可用的图片。";
+	public const string ClipboardFileUnavailable = "剪贴板里读不到可用的文件路径。";
+	public const string ComposerSuggestHint = "上下键选择 · Tab/Enter 采纳 · Esc 关闭";
+	public const string FileReferenceMissing = "路径不存在，发送前确认一下";
+	public const string ComposerSuggestDirectory = "目录";
+	public const string ComposerSuggestFile = "文件";
+	public const string ComposerInputName = "消息输入框";
+	public const string ComposerInputHelp = "输入消息；/ 打开命令，@ 引用文件，Enter 发送，Shift+Enter 换行";
 	public const string BrokenImage = "（图片数据无法解码）";
 	public const string PaletteButton = "命令";
 
@@ -1291,6 +1298,14 @@ public static partial class Strings
 	public const string QueuedFollowUp = "下一轮";
 	public const string QueuedRetract = "撤回输入框";
 	public const string QueuedDiscard = "丢弃这条排队消息";
+	public const string QueuedSendNow = "立即发送";
+	public const string QueuedSendNowHint = "置顶并插入当前回合；空闲时直接起一轮。";
+	public const string QueuedSwitchToSteer = "改为加入当前回合";
+	public const string QueuedSwitchToFollowUp = "改为排队到下一轮";
+	public const string QueuedMovedToSteer = "已改为加入当前回合。";
+	public const string QueuedMovedToFollowUp = "已改为排队到下一轮。";
+	public const string QueuedPromoted = "已置顶，下一次模型调用前投递。";
+	public const string QueuedStarted = "已立即发送这条排队消息。";
 	public const string QueuedRetracted = "已撤回，可以继续编辑。";
 	public const string QueuedGone = "这条消息已经发出去了，撤回不了。";
 	public const string QueuedImageOnly = "图片消息";

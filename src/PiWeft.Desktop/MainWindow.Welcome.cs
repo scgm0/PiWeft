@@ -29,6 +29,7 @@ public sealed partial class MainWindow
 		surface.NotifyError += message => Toasts.Error(surface.View, message);
 		surface.QuickMessagesSettingsRequested += OpenQuickMessagesSettings;
 		surface.ResourceProvider = StartResources;
+		AttachWelcomeDraft(surface);
 		// 起始页的刷新按钮重读启动目录的 models.json；新会话接着用这份目录。
 		surface.SetModelSourceReload(() =>
 		{
@@ -152,7 +153,7 @@ public sealed partial class MainWindow
 			_startThinking = null;
 			_welcomeSurface.ClearDraft();
 			RefreshSessions(force: true);
-			_ = tab.SendAsync(text);
+			_ = tab.SendWelcomeAsync(text);
 		}
 		catch (Exception ex)
 		{

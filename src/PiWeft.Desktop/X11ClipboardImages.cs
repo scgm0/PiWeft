@@ -10,11 +10,18 @@ namespace PiWeft.Desktop;
 internal sealed class X11ClipboardImages : IClipboardImages
 {
 	private const int TimeoutMs = 1500;
+	// 一次粘贴会连续问文件/图片/读取三次目标列表；短暂缓存把 xclip 子进程从三次降到一次。
+	private const int TargetsCacheMs = 100;
 	private const string Clipboard = "clipboard";
+	private const string UriList = "text/uri-list";
+	private const string GnomeCopiedFiles = "x-special/gnome-copied-files";
 
 	private readonly string _executable;
 	private readonly Lock _gate = new();
+	private readonly Lock _targetsGate = new();
 	private Process? _owner;
+	private string[]? _targets;
+	private long _targetsAt;
 	private bool _disposed;
 
 	private X11ClipboardImages(string executable) => _executable = executable;
@@ -37,26 +44,48 @@ internal sealed class X11ClipboardImages : IClipboardImages
 	public bool HasImage()
 	{
 		if (_disposed) return false;
-		var targets = Run(ListArguments);
+		var targets = Targets();
 		return targets is not null && ClipboardImages.Mimes.Any(mime => Contains(targets, mime));
+	}
+
+	public bool HasFiles()
+	{
+		if (_disposed) return false;
+		var targets = Targets();
+		return targets is not null && (Contains(targets, UriList) || Contains(targets, GnomeCopiedFiles));
+	}
+
+	public async Task<IReadOnlyList<string>> ReadFilesAsync()
+	{
+		if (_disposed) return [];
+		var targets = Targets();
+		if (targets is null) return [];
+		var target = Contains(targets, UriList) ? UriList
+			: Contains(targets, GnomeCopiedFiles) ? GnomeCopiedFiles
+			: null;
+		if (target is null) return [];
+		var bytes = await RunAsync(ReadArguments(target)).ConfigureAwait(false);
+		if (bytes is null || bytes.Length == 0) return [];
+		return ComposerDrop.ParseFileList(System.Text.Encoding.UTF8.GetString(bytes), skipMarker: target == GnomeCopiedFiles);
 	}
 
 	public async Task<IReadOnlyList<ClipboardAttachment>> ReadAsync()
 	{
 		List<ClipboardAttachment> attachments = [];
 		if (_disposed) return attachments;
-		var targets = Run(ListArguments);
+		var targets = Targets();
 		if (targets is null) return attachments;
 
 		foreach (var mimeType in ClipboardImages.Mimes)
 		{
 			if (!Contains(targets, mimeType)) continue;
 			var bytes = await RunAsync(ReadArguments(mimeType)).ConfigureAwait(false);
-			if (bytes is null || bytes.Length == 0 || bytes.Length > ClipboardImages.MaxBytes) return attachments;
-			// owner 常常同时声明好几种类型：签名不符时继续试下一种，都不行才当作文本粘贴。
+			if (bytes is null || bytes.Length == 0 || bytes.Length > ClipboardImages.MaxBytes) continue;
+			// owner 常常同时声明好几种类型：空数据、超限或签名不符都继续试下一种，
+			// 都不行才返回空列表让调用方退回文本粘贴。
 			if (!ClipboardImages.LooksLike(mimeType, bytes)) continue;
 			attachments.Add(new ClipboardAttachment(ClipboardImages.PastedName(mimeType),
-				ImageContent.FromBytes(bytes, mimeType)));
+				ImageContent.FromOwnedBytes(bytes, mimeType)));
 			return attachments;
 		}
 
@@ -84,6 +113,7 @@ internal sealed class X11ClipboardImages : IClipboardImages
 				_owner = candidate;
 				candidate = null;
 			}
+			InvalidateTargets();
 			return true;
 		}
 		catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -91,6 +121,27 @@ internal sealed class X11ClipboardImages : IClipboardImages
 			return false;
 		}
 		finally { Stop(candidate); }
+	}
+
+	private string[]? Targets()
+	{
+		lock (_targetsGate)
+		{
+			var now = Environment.TickCount64;
+			if (_targets is not null && now - _targetsAt < TargetsCacheMs)
+			{
+				return _targets;
+			}
+
+			_targets = Run(ListArguments);
+			_targetsAt = now;
+			return _targets;
+		}
+	}
+
+	private void InvalidateTargets()
+	{
+		lock (_targetsGate) _targets = null;
 	}
 
 	private string[]? Run(IReadOnlyList<string> arguments)
@@ -201,6 +252,7 @@ internal sealed class X11ClipboardImages : IClipboardImages
 			Stop(_owner);
 			_owner = null;
 		}
+		InvalidateTargets();
 	}
 }
 #endif

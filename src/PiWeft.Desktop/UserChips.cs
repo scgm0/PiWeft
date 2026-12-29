@@ -41,12 +41,20 @@ internal sealed record UserSkillReference(string Name, int Start, int End) : IUs
 
 internal static class UserChips
 {
-	public static IReadOnlyList<IUserChip> Parse(string text, IReadOnlySet<string>? commandNames = null)
+	public static IReadOnlyList<IUserChip> Parse(string text, IReadOnlySet<string>? commandNames = null, string? cwd = null)
 	{
 		if (text.Length == 0) return [];
-		var files = UserFileReferences.Parse(text);
-		var skills = UserSkillReferences.Parse(text);
-		var commands = UserCommandReferences.Parse(text, commandNames);
+		var hasFiles = text.Contains('@');
+		var hasSkills = text.Contains("/skill:", StringComparison.Ordinal);
+		var hasCommands = commandNames is { Count: > 0 } && text.Contains('/');
+		if (!hasFiles && !hasSkills && !hasCommands) return [];
+
+		// 三个解析器共用一次 URL/代码块保护区扫描：草稿带 @ 时每键会走多遍投影与元素生成，
+		// 各扫一次全文正则和逐行 fence 在长草稿上是实打实的浪费。
+		var protectedSpans = UserFileReferences.ProtectedSpans(text);
+		var files = hasFiles ? UserFileReferences.Parse(text, cwd, protectedSpans) : [];
+		var skills = hasSkills ? UserSkillReferences.Parse(text, protectedSpans) : [];
+		var commands = hasCommands ? UserCommandReferences.Parse(text, commandNames, protectedSpans) : [];
 		var count = files.Count + skills.Count + commands.Count;
 		if (count == 0) return [];
 

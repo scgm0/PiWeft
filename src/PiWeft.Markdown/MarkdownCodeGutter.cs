@@ -62,13 +62,34 @@ internal sealed class MarkdownCodeGutter : FrameworkElement
 		Color color = Theme.Palette.WindowText.Lerp(_codeBackground(Theme), 0.55);
 		var render = context.Text;
 		double scrollY = _code.ScrollOffset.Y;
-		double textTop = _code.TextViewportBounds.Y;
+		var viewport = _code.TextViewportBounds;
+		double textTop = viewport.Y;
+		double offset = textTop - scrollY;
 		double numberRight = Bounds.Right - GapToCode;
-		for (int line = 0; line < lines; line++)
+		int first = 0;
+		// 只画视口附近的行：长代码块滚到中段时不用为整篇每行建布局、发绘制命令。
+		// GetLineY 单调递增，二分到第一行顶部进入视口，再退一行覆盖跨视口的超高行。
+		var clipped = viewport.Height > 0;
+		if (clipped)
 		{
+			int low = 0;
+			int high = lines;
+			while (low < high)
+			{
+				int mid = low + ((high - low) / 2);
+				if (offset + _code.GetLineY(mid) < viewport.Y) low = mid + 1;
+				else high = mid;
+			}
+			first = Math.Max(0, low - 1);
+		}
+
+		for (int line = first; line < lines; line++)
+		{
+			double y = offset + _code.GetLineY(line);
+			if (clipped && y > viewport.Bottom) break;
 			ITextLayout layout = GetLayout((line + 1).ToString(CultureInfo.InvariantCulture));
-			render.Draw(layout, new Point(numberRight - layout.MeasuredSize.Width,
-				textTop + _code.GetLineY(line) - scrollY), new TextDrawOptions(color, Owner: this));
+			render.Draw(layout, new Point(numberRight - layout.MeasuredSize.Width, y),
+				new TextDrawOptions(color, Owner: this));
 		}
 	}
 

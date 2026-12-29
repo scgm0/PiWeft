@@ -659,8 +659,8 @@ public sealed partial class SessionTab
 			return;
 		}
 
-		_composer.Text = QuickMessages.Append(_composer.Text, text);
-		_composer.Select(_composer.Text.Length, 0);
+		var next = QuickMessages.Append(_composer.Text, text);
+		SetComposerTextUndoable(next, next.Length);
 		_composer.Focus();
 	}
 
@@ -742,8 +742,8 @@ public sealed partial class SessionTab
 			return;
 		}
 
-		_composer.Text = ComposerPicker.AppendCommand(_composer.Text, item.Token);
-		_composer.Select(_composer.Text.Length, 0);
+		var next = ComposerPicker.AppendCommand(_composer.Text, item.Token);
+		SetComposerTextUndoable(next, next.Length);
 		_composer.Focus();
 	}
 
@@ -771,6 +771,7 @@ public sealed partial class SessionTab
 				Notify(Strings.ModeQueueCancelled);
 				UpdateModeChip();
 				Render();
+				FocusComposer();
 				return;
 			}
 
@@ -787,11 +788,13 @@ public sealed partial class SessionTab
 
 			UpdateModeChip();
 			Render();
+			FocusComposer();
 			return;
 		}
 
 		_pendingMode = null;
 		ApplyMode(mode);
+		FocusComposer();
 	}
 
 	/// 真正落模式。流式结束后的待切换也走这里，暂停目标、收执行态只有一份实现。

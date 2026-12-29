@@ -136,6 +136,10 @@ public sealed class ShortcutMap
 	/// 就由主窗口建表时挂在这里；没窗口（单测、自检）时用内置默认值。
 	internal static ShortcutMap Shared { get; set; } = new();
 
+	/// 当前按键是否触发「发送」：输入框与窗口级快捷动作共用同一份绑定，改键后两边一致。
+	internal static bool MatchesSend(KeyEventArgs key) =>
+		Shared.Get(ShortcutActions.Send)?.Matches(key) == true;
+
 	public ShortcutMap(IReadOnlyDictionary<string, string>? overrides = null)
 	{
 		foreach (var definition in Definitions)

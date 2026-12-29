@@ -1,5 +1,6 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
+using Aprillz.MewUI.Platform;
 using PiWeft.Ai;
 using PiWeft.Cli;
 using PiWeft.CodingAgent.Resources;
@@ -70,8 +71,33 @@ internal sealed partial class WelcomeSurface
 
 	private int _loadingAttachments;
 
-	/// 当前目标目录的技能与提示词快照。打开选择器时才取，换目录后自然重新解析。
-	public Func<ResourceSnapshot>? ResourceProvider { get; set; }
+	private readonly List<string> _loadingAttachmentPaths = [];
+
+	private Task _pendingAttachmentLoad = Task.CompletedTask;
+
+	/// 测试用：等待拖入或选中的附件读取完成。
+	internal Task PendingAttachmentLoad => _pendingAttachmentLoad;
+
+	private Func<ResourceSnapshot>? _resourceProvider;
+
+	private ResourceSnapshot? _resourceCache;
+
+	private IReadOnlyList<ComposerSuggestion>? _suggestionCommandCache;
+
+	/// 当前目标目录的技能与提示词快照。首次需要（选择器、候选、chips 悬停）时解析一次，换目录后失效。
+	public Func<ResourceSnapshot>? ResourceProvider
+	{
+		get => _resourceProvider;
+		set
+		{
+			_resourceProvider = value;
+			_resourceCache = null;
+			_commandNames = null;
+			_suggestionCommandCache = null;
+		}
+	}
+
+	private ResourceSnapshot Resources() => _resourceCache ??= _resourceProvider?.Invoke() ?? ResourceSnapshot.Empty;
 
 	public event Action<Model>? ModelPicked;
 
@@ -269,7 +295,7 @@ internal sealed partial class WelcomeSurface
 			return;
 		}
 
-		var skills = ResourceProvider?.Invoke().Skills ?? [];
+		var skills = Resources().Skills;
 		_composerPicker.Show(View, Strings.SkillPickerTitle, Strings.SkillPickerPlaceholder,
 			Strings.SkillPickerEmpty, Strings.SkillPickerNoMatch,
 			[.. skills.Select(static skill => new ComposerPicker.Item(
@@ -285,8 +311,10 @@ internal sealed partial class WelcomeSurface
 		}
 
 		// 清单每次打开都重取：刚新增的模板插入后要能立刻识别成 chip。
+		_resourceCache = null;
 		_commandNames = null;
-		var templates = ResourceProvider?.Invoke().Templates ?? [];
+		_suggestionCommandCache = null;
+		var templates = Resources().Templates;
 		_composerPicker.Show(View, Strings.PromptPickerTitle, Strings.PromptPickerPlaceholder,
 			Strings.PromptPickerEmpty, Strings.PromptPickerNoMatch,
 			[.. templates.Select(static template => new ComposerPicker.Item(
@@ -301,10 +329,13 @@ internal sealed partial class WelcomeSurface
 			return;
 		}
 
-		_input.Text = ComposerPicker.AppendCommand(_input.Text, item.Token);
-		_input.Select(_input.Text.Length, 0);
+		var next = ComposerPicker.AppendCommand(_input.Text, item.Token);
+		_input.ReplaceRange(0, _input.Text.Length, next);
+		_input.MoveCaret(next.Length, false);
 		_input.Focus();
 	}
+
+	internal void ShowQuickMessagesForShortcut() => ShowQuickMessages();
 
 	private void ShowQuickMessages()
 	{
@@ -335,8 +366,9 @@ internal sealed partial class WelcomeSurface
 			return;
 		}
 
-		_input.Text = QuickMessages.Append(_input.Text, text);
-		_input.Select(_input.Text.Length, 0);
+		var next = QuickMessages.Append(_input.Text, text);
+		_input.ReplaceRange(0, _input.Text.Length, next);
+		_input.MoveCaret(next.Length, false);
 		_input.Focus();
 	}
 
@@ -453,7 +485,7 @@ internal sealed partial class WelcomeSurface
 		{
 			e.Accepted = true;
 			e.Effect = DragDropEffects.Copy;
-			_ = AddFilesAsync(paths);
+			_pendingAttachmentLoad = AddFilesAsync(paths);
 			_input.Focus();
 			return;
 		}
@@ -500,7 +532,8 @@ internal sealed partial class WelcomeSurface
 			return;
 		}
 
-		await AddFilesAsync(files);
+		_pendingAttachmentLoad = AddFilesAsync(files);
+		await _pendingAttachmentLoad;
 	}
 
 	/// 与会话 composer 的拖入/附件读取同一条规则：非图片插成 @ 引用，图片进附件条。
@@ -513,35 +546,65 @@ internal sealed partial class WelcomeSurface
 			var start = Math.Clamp(_input.SelectionStart, 0, _input.Text.Length);
 			var length = Math.Clamp(_input.SelectionLength, 0, _input.Text.Length - start);
 			var insertion = " " + string.Join(" ", references) + " ";
-			_input.Text = _input.Text.Remove(start, length).Insert(start, insertion);
+			_input.ReplaceRange(start, length, insertion);
 			_input.Select(start + insertion.Length, 0);
 		}
 
+		var images = paths.Where(path => File.Exists(path) && ComposerDrop.IsImage(path)).ToArray();
 		_loadingAttachments++;
+		if (images.Length > 0)
+		{
+			_loadingAttachmentPaths.AddRange(images);
+			RefreshAttachments();
+		}
+
 		try
 		{
-			foreach (var path in paths.Where(path => File.Exists(path) && ComposerDrop.IsImage(path)))
+			foreach (var path in images)
 			{
 				try
 				{
-					var content = await Task.Run(() => ComposerDrop.ReadImageAsync(path)).ConfigureAwait(false);
-					Dispatch(() => AddPendingImage(path, content));
+					var content = await ComposerDrop.ReadImageAsync(path).ConfigureAwait(false);
+					Dispatch(() =>
+					{
+						if (_disposed) return;
+						_loadingAttachmentPaths.Remove(path);
+						AddPendingImage(path, content);
+						RefreshAttachments();
+					});
 				}
 				catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
 				{
-					Dispatch(() => { if (!_disposed) NotifyError?.Invoke(Strings.AttachmentReadFailed); });
+					Dispatch(() =>
+					{
+						if (_disposed) return;
+						_loadingAttachmentPaths.Remove(path);
+						RefreshAttachments();
+						NotifyError?.Invoke(Strings.AttachmentReadFailed);
+					});
 				}
 			}
 		}
 		finally
 		{
-			Dispatch(() => _loadingAttachments--);
+			Dispatch(() =>
+			{
+				_loadingAttachments--;
+				// 只收回本次的占位路径，别把并发加载中的另一组占位一起清掉。
+				var changed = false;
+				foreach (var path in images)
+				{
+					changed |= _loadingAttachmentPaths.Remove(path);
+				}
+				if (_disposed || !changed) return;
+				RefreshAttachments();
+			});
 		}
 	}
 
 	private void AddPendingImage(string path, ImageContent content)
 	{
-		if (_disposed || _pendingImages.Any(item => item.Path == path))
+		if (_disposed || _pendingImages.Any(item => ComposerDrop.PathComparer.Equals(item.Path, path)))
 		{
 			return;
 		}
@@ -561,43 +624,137 @@ internal sealed partial class WelcomeSurface
 	private void RefreshAttachments()
 	{
 		_attachmentBar.Clear();
-		if (_pendingImages.Count == 0)
+		if (_pendingImages.Count == 0 && _loadingAttachmentPaths.Count == 0)
 		{
 			_attachmentBar.IsVisible(false);
 			RefreshStartEnabled();
 			return;
 		}
 
-		foreach (var (path, _) in _pendingImages)
+		foreach (var (path, content) in _pendingImages)
 		{
 			var captured = path;
-			var remove = AppIcons.Button("x", Strings.RemoveAttachment, () =>
-			{
-				_pendingImages.RemoveAll(item => item.Path == captured);
-				RefreshAttachments();
-			}, size: 12);
-			var chip = new Border()
-				.CornerRadius(AppTheme.RadiusXs)
-				.Padding(new Thickness(6, 2, 2, 2))
-				.WithTheme((theme, border) => border.Background = AppTheme.For(theme).CardBackgroundAlt)
-				.Child(new StackPanel()
-					.Orientation(Orientation.Horizontal)
-					.Spacing(2)
-					.VerticalAlignment(VerticalAlignment.Center)
-					.Children(
-						new TextBlock().Text(Path.GetFileName(path))
-							.FontSize(AppTheme.FontSizeMicro).MutedText()
-							.VerticalAlignment(VerticalAlignment.Center),
-						remove));
-			_attachmentBar.Children(chip);
+			_attachmentBar.Children(ComposerAttachmentChips.Attachment(
+				Path.GetFileName(path), content, PreviewAttachment, () =>
+				{
+					_pendingImages.RemoveAll(item => ComposerDrop.PathComparer.Equals(item.Path, captured));
+					RefreshAttachments();
+				}));
+		}
+
+		var loading = new HashSet<string>(ComposerDrop.PathComparer);
+		foreach (var path in _loadingAttachmentPaths)
+		{
+			if (loading.Add(path)) _attachmentBar.Children(ComposerAttachmentChips.Loading(path));
 		}
 
 		_attachmentBar.IsVisible(true);
 		RefreshStartEnabled();
 	}
 
+	private void PreviewAttachment(ImageContent image)
+	{
+		if (ChatImages.Source(ChatImage.From(image)) is not { } source)
+		{
+			NotifyError?.Invoke(Strings.BrokenImage);
+			return;
+		}
+
+		_imagePreview.Show(View, source);
+	}
+
+	/// 起始页的 `/` 与 `@` 复用会话的候选实现；命令目录按目标目录解析一次后缓存。
+	private IReadOnlyList<ComposerSuggestion> SuggestionCommandCatalog()
+	{
+		if (_suggestionCommandCache is { } cached) return cached;
+		var resources = Resources();
+		var templates = resources.Templates;
+		var skills = resources.Skills;
+		var items = new List<ComposerSuggestion>(
+			ComposerCommandCatalog.SystemCommands.Length + templates.Count + skills.Count);
+		foreach (var (name, description) in ComposerCommandCatalog.SystemCommands)
+		{
+			items.Add(ComposerCommandCatalog.Build(name, description));
+		}
+
+		foreach (var template in templates)
+		{
+			items.Add(ComposerCommandCatalog.Build(template.Name, string.Empty));
+		}
+
+		foreach (var skill in skills)
+		{
+			items.Add(ComposerCommandCatalog.Build($"skill:{skill.Name}", skill.Description));
+		}
+
+		_suggestionCommandCache = items;
+		return items;
+	}
+
+	/// 起始页的 Ctrl+V：超长文本同样落盘成文件引用，短文本交回框架粘贴。
+	private bool StartClipboardPaste()
+	{
+		if (_disposed || _input.IsReadOnly) return false;
+		var clipboard = _input.ClipboardService ??
+			(Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null);
+		if (clipboard is null) return false;
+		_ = PasteClipboardTextAsync(clipboard);
+		return true;
+	}
+
+	private async Task PasteClipboardTextAsync(IClipboardService clipboard)
+	{
+		string? text;
+		try
+		{
+			text = await clipboard.GetTextAsync().ConfigureAwait(true);
+		}
+		catch (Exception error) when (error is IOException or InvalidOperationException or ObjectDisposedException)
+		{
+			return;
+		}
+
+		if (_disposed || string.IsNullOrEmpty(text)) return;
+		// 粘贴前把部分覆盖 chip 的选区扩成整枚，避免只替换掉引用中间几个字符。
+		UserReferenceRichText.NormalizeForEdit(_input);
+		if (text.Length < ComposerPasteFiles.MaxInlineChars)
+		{
+			await _input.PasteAsync().ConfigureAwait(true);
+			return;
+		}
+
+		string? path = null;
+		try
+		{
+			path = await Task.Run(() => ComposerPasteFiles.SaveText(text)).ConfigureAwait(true);
+		}
+		catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+		{
+			AppLog.Failure(AppLog.For<WelcomeSurface>(), "Save pasted text", error);
+		}
+
+		if (_disposed) return;
+		if (path is null)
+		{
+			NotifyError?.Invoke(Strings.PastedFileFailed);
+			return;
+		}
+
+		// 落盘期间选区可能变化，按当前选区重新对齐 chip 边界。
+		UserReferenceRichText.NormalizeForEdit(_input);
+		var current = _input.Text;
+		var start = Math.Clamp(_input.SelectionStart, 0, current.Length);
+		var length = Math.Clamp(_input.SelectionLength, 0, current.Length - start);
+		var insertion = ComposerDrop.Reference(path) + " ";
+		_input.ReplaceRange(start, length, insertion);
+		_input.MoveCaret(start + insertion.Length, false);
+		_input.Focus();
+	}
+
 	private void DisposeComposerPopups()
 	{
+		_composerSuggestions?.Dispose();
+		_imagePreview.Hide();
 		_modelPicker.CloseInstantly();
 		_thinkingPicker.Dispose();
 		_addMenu.Dispose();

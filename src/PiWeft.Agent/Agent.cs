@@ -378,6 +378,65 @@ public sealed class Agent
 		return removed;
 	}
 
+	/// <summary>移动一条尚未投递消息的队列位置：<paramref name="steer"/> 选目标队列，
+	/// <paramref name="promote"/> 为 true 时置顶。已经不在队列里返回 false。</summary>
+	public bool Requeue(Message message, bool steer, bool promote = false)
+	{
+		ArgumentNullException.ThrowIfNull(message);
+		lock (_gate)
+		{
+			var inSteering = ContainsReference(_steering, message);
+			var inFollowUp = !inSteering && ContainsReference(_followUp, message);
+			if (!inSteering && !inFollowUp) return false;
+
+			var source = inSteering ? _steering : _followUp;
+			var target = steer ? _steering : _followUp;
+			if (!ReferenceEquals(source, target))
+			{
+				Remove(source, message);
+				target.Enqueue(message);
+			}
+
+			return !promote || PromoteToFront(target, message);
+		}
+	}
+
+	private static bool ContainsReference(Queue<Message> queue, Message message)
+	{
+		foreach (var item in queue)
+		{
+			if (ReferenceEquals(item, message)) return true;
+		}
+
+		return false;
+	}
+
+	private static bool PromoteToFront(Queue<Message> queue, Message message)
+	{
+		if (queue.Count == 0) return false;
+		var remaining = new List<Message>(queue.Count);
+		var found = false;
+		while (queue.Count > 0)
+		{
+			var item = queue.Dequeue();
+			if (!found && ReferenceEquals(item, message))
+			{
+				found = true;
+				continue;
+			}
+
+			remaining.Add(item);
+		}
+
+		if (found) queue.Enqueue(message);
+		foreach (var item in remaining)
+		{
+			queue.Enqueue(item);
+		}
+
+		return found;
+	}
+
 	public void Steer(Message message)
 	{
 		lock (_gate)

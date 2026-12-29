@@ -2,6 +2,7 @@ using PiWeft.CodingAgent.Subagents;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Aprillz.MewUI;
+using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Input;
 using Aprillz.MewUI.Platform;
@@ -62,7 +63,9 @@ public sealed partial class SessionTab : IDisposable
 	private IReadOnlyList<PromptTemplate>? _referenceCommandTemplates;
 	private readonly Button _sendButton;
 	private readonly Button _sendMenuButton;
+	private readonly Button _stopButton;
 	private readonly Border _sendDivider;
+	private bool? _sendSplitVisible;
 	private readonly TextBlock _sendLabel = new();
 	private readonly Image _sendIcon = new();
 	private readonly TextBlock _noMatches = new();
@@ -161,7 +164,6 @@ public sealed partial class SessionTab : IDisposable
 	private readonly AskQuestionPanel _askPanel;
 	private Border? _askCard;
 	private Border _headerRow = null!;
-	private readonly WrapPanel _commandBar = new();
 	private readonly Border _editNotice;
 	private readonly TextBlock _editNoticeText = new();
 
@@ -451,7 +453,9 @@ public sealed partial class SessionTab : IDisposable
 			.OnMouseDown(_ => Diagnostics.NoteInput())
 			.FontSize(AppTheme.FontSizeChat)
 			.Placeholder(string.Empty)
-			.Height(AppTheme.ComposerHeight)
+			.MinHeight(AppTheme.ComposerHeight)
+			.MaxHeight(AppTheme.ComposerMaxHeight)
+			.SizeToDocument(true)
 			.CornerRadius(AppTheme.RadiusMd)
 			.StyleName(AppStyles.TextInput)
 			.BorderThickness(0)
@@ -463,6 +467,7 @@ public sealed partial class SessionTab : IDisposable
 				ShowComposerHint(value.Length == 0);
 				RefreshCommandBar();
 				RefreshPrimaryAction();
+				if (!_suppressDraftChanged) DraftChanged?.Invoke();
 			})
 			// 中文/日文输入法组合期间正文还没落到 Text。只看 Text 长度，占位会一直留在原地，
 			// 而组合串也画在同一行（「速度|消息，@ 引用文件…」），两者会叠在一起。
@@ -472,7 +477,12 @@ public sealed partial class SessionTab : IDisposable
 			.OnTextCompositionEnd(_ => ComposerCompositionEnded())
 			.OnKeyDown(key =>
 			{
-				if (key.Key == Key.Escape && _historyIndex >= 0 && !IsComposingNow())
+				// 组合输入期间所有按键归输入法：回车是选字，方向键是翻候选，
+				// 交给输入法处理后框架才会把提交文本送进文档。
+				if (IsComposingNow()) return;
+				if (_composerSuggestions.HandleKey(key)) return;
+
+				if (key.Key == Key.Escape && _historyIndex >= 0)
 				{
 					key.Handled = true;
 					RestoreHistoryDraft();
@@ -482,23 +492,28 @@ public sealed partial class SessionTab : IDisposable
 				if (UserReferenceRichText.TryHandleKey(_composer!, key)) return;
 				if (HandleComposerHistoryKey(key)) return;
 
-				// Enter 发送，Shift+Enter 换行，与占位符提示一致。
-				if (key.Key == Key.Enter && !key.ShiftKey)
+				// 发送键尊重快捷键绑定的修饰键组合；Shift+Enter 等未配置组合交给文本框换行。
+				if (TryHandleBusySendKey(key)) return;
+				if (ShortcutMap.MatchesSend(key))
 				{
 					key.Handled = true;
 					Send();
 					return;
 				}
 
-				// 命令分发在按键冒泡之后，这里能先看到 Ctrl/Cmd+V；剪贴板里是图片时就当附件，
-				// 否则交给框架做原有文本粘贴。
-				if (key.Key == Key.V && key.PrimaryKey && !key.AltKey && PasteImageFromClipboard()) key.Handled = true;
+				// 命令分发在按键冒泡之后，这里能先看到 Ctrl/Cmd+V；剪贴板里有文件路径或图片时
+				// 走统一粘贴链路，否则交给框架做原有文本粘贴。
+				if (key.Key == Key.V && key.PrimaryKey && !key.AltKey && StartClipboardPaste()) key.Handled = true;
 			})
 			.OnTextInput(input => UserReferenceRichText.TryHandleTextInput(_composer!, input));
 
 		// 草稿里的文件引用和 /skill:名称 都用行内 chip 显示；原始 @"..." / /skill:... 仍留在文档里。
 		UserReferenceRichText.Attach(_composer, editable: true, cwdProvider: () => Session.WorkingDirectory, skillLocation: SkillLocation,
 			commandNames: ReferenceCommandNames);
+		_composerSuggestions = new ComposerSuggestionsController(
+			_composer, _commandBar, () => Session.WorkingDirectory, SuggestionCommandCatalog);
+		AutomationProperties.SetName(_composer, Strings.ComposerInputName);
+		AutomationProperties.SetHelpText(_composer, Strings.ComposerInputHelp);
 
 		// 默认右键菜单的「粘贴」只看剪贴板有无文本，纯图片时菜单项是灰的。
 		// 替换同一个语义命令：菜单、快捷键与工具栏仍走 StandardCommands.Paste，
@@ -514,7 +529,6 @@ public sealed partial class SessionTab : IDisposable
 			static tab => tab.CutFromComposer(),
 			static tab => !tab._composer.IsReadOnly && tab._composer.SelectionLength > 0);
 
-		_commandBar.Spacing(AppTheme.Space2).Margin(new Thickness(0, 0, 0, 4)).IsVisible(false);
 
 		_sendIcon.Width(14).Height(14).VerticalAlignment(VerticalAlignment.Center)
 			.WithTheme((theme, image) => image.Source = AppIcons.Get(IconOf(_primaryAction), AppTheme.For(theme).TextOnAccent));
@@ -527,6 +541,7 @@ public sealed partial class SessionTab : IDisposable
 			.CornerRadius(0)
 			.Padding(new Thickness(AppTheme.Space3, 0, AppTheme.Space3, 0))
 			.VerticalAlignment(VerticalAlignment.Center);
+		AutomationProperties.SetName(_sendButton, Strings.Send);
 		_sendDivider = new Border().Width(1).Height(16).VerticalAlignment(VerticalAlignment.Center)
 			.WithTheme((theme, divider) => divider.Background = AppTheme.For(theme).TextOnAccent.WithAlpha(0x40))
 			.IsVisible(false);
@@ -546,6 +561,8 @@ public sealed partial class SessionTab : IDisposable
 				.VerticalAlignment(VerticalAlignment.Center).Children(_sendButton, _sendDivider, _sendMenuButton));
 		ApplySendGroup();
 
+		_stopButton = AppIcons.Button("x", Strings.Abort, AbortRun)
+			.StyleName(AppStyles.GhostButton).IsVisible(false);
 		_addButton = AppIcons.Button("layout-grid", Strings.ComposerAddTitle, ShowComposerAddMenu);
 		_quickMessagesButton = AppIcons.Button("message-square",
 			Strings.QuickMessagesTooltip(ShortcutMap.Shared.Describe(ShortcutActions.QuickMessages)), ShowQuickMessages);
@@ -581,7 +598,11 @@ public sealed partial class SessionTab : IDisposable
 					AppIcons.Icon("git-branch", AppStyles.RoleSubtle, 12),
 					_worktreeChipLabel))
 			.MaxWidth(180)
-			.OnClick(() => RightPanelRequested?.Invoke(this, RightPanelSection.Git))
+			.OnClick(() =>
+			{
+				RightPanelRequested?.Invoke(this, RightPanelSection.Git);
+				FocusComposer();
+			})
 			.IsVisible(false);
 		_terminalButton = AppIcons.Button("terminal", Strings.Terminal, ToggleTerminal);
 		_securityOffIcon = AppIcons.Icon("shield-off", AppStyles.RoleSubtle, 16).IsVisible(false);
@@ -592,11 +613,20 @@ public sealed partial class SessionTab : IDisposable
 			.Content(new Grid().Width(16).Children(
 				_securityOffIcon, _securityAlertIcon, _securityCheckIcon, _securityCustomIcon))
 			.OnClick(ShowSecurityMenu);
-		_testButton = AppIcons.Button("refresh-cw", Strings.TestConnection, () => _ = TestConnectionAsync());
+		_testButton = AppIcons.Button("refresh-cw", Strings.TestConnection, () =>
+		{
+			_ = TestConnectionAsync();
+			FocusComposer();
+		});
 
 		_modelPicker = new ModelPicker(availableModels ?? (() => models), () => Session.Model, SelectModel);
 		_modelPicker.Closed += FocusComposer;
 		_composerPicker.Closed += FocusComposer;
+		// 工具条上的按钮点击与弹层关闭都把焦点交给输入框，调用方继续打字不用再点一下。
+		_sendMenu.Closed += FocusComposer;
+		_composerAddMenu.Closed += FocusComposer;
+		_securityMenu.Closed += FocusComposer;
+		_thinkingPicker.Closed += FocusComposer;
 		_modelButton = new Button().Ghost().MaxWidth(248).MinHeight(AppTheme.ControlHeightMd)
 			.Padding(new Thickness(6, 0, 6, 0))
 			.Content(_modelLabel.FontSize(AppTheme.FontSizeCaption).PrimaryText())
@@ -632,7 +662,7 @@ public sealed partial class SessionTab : IDisposable
 			.Spacing(2)
 			.VerticalAlignment(VerticalAlignment.Center)
 			.HorizontalAlignment(HorizontalAlignment.Right)
-			.Children(_testButton, _sendGroup);
+			.Children(_testButton, _stopButton, _sendGroup);
 		// 左右两群按内容取宽、中间吃剩余：三列都按 1*/Auto/1* 分时，左群只拿到
 		// (总宽 − 中群)/2，400 DIP 的对话列里比它自己的自然宽还窄，最后一个图标会被挤到第二行。
 		var toolbar = new Grid().Columns("Auto,1*,Auto")
@@ -648,12 +678,7 @@ public sealed partial class SessionTab : IDisposable
 		_editNotice = new Border().StyleName(AppStyles.Panel).IsVisible(false);
 		_editNotice.Padding(new Thickness(AppTheme.Space2))
 			.Child(new DockPanel().LastChildFill().Children(
-				AppIcons.Button("x", Strings.CancelEdit, () =>
-				{
-					_pendingBranchEntryId = null;
-					_pendingAssistantEditEntryId = null;
-					_editNotice.IsVisible(false);
-				}).DockRight(),
+				AppIcons.Button("x", Strings.CancelEdit, CancelComposerEdit).DockRight(),
 				_editNoticeText.FontSize(AppTheme.FontSizeCaption)
 					.MutedText().TextWrapping(TextWrapping.Wrap)));
 
@@ -779,9 +804,14 @@ public sealed partial class SessionTab : IDisposable
 			.HorizontalAlignment(HorizontalAlignment.Center)
 			.Padding(new Thickness(AppTheme.Space3, AppTheme.Space3, AppTheme.Space3, AppTheme.Space2))
 			.Margin(new Thickness(AppTheme.Space4, AppTheme.Space2, AppTheme.Space4, AppTheme.Space3))
+			// 卡片空白处点击也回到输入框；按钮自己吃掉的事件不会冒泡到这里。
+			.OnMouseDown(e =>
+			{
+				if (e.Button == MouseButton.Left && !e.Handled) _composer.Focus();
+			})
 			.Child(new StackPanel()
 				.Spacing(AppTheme.Space2)
-				.Children(_editNotice, _commandBar, _attachmentBar,
+				.Children(_editNotice, _commandBar.View, _attachmentBar,
 					(_composerHintHost = new Grid()).Children(_composer, _composerHint), toolbar));
 
 		// The window registers with the OS; the session surface owns the target draft.
@@ -930,7 +960,8 @@ public sealed partial class SessionTab : IDisposable
 			.FlatSplitter();
 
 		View = _terminalSplit.AllowDrop().OnDragEnter(OnFilesDragOver).OnDragOver(OnFilesDragOver).OnDrop(OnFilesDropped)
-			.OnLayoutSizeChanged(args => _composer.Height = args.NewSize.Width < 640 || args.NewSize.Height < 560 ? 56 : AppTheme.ComposerHeight);
+			// 窄/矮窗口压缩的只是最小高度：多行内容仍按文档增高，最高夹在 ComposerMaxHeight。
+			.OnLayoutSizeChanged(args => _composer.MinHeight = args.NewSize.Width < 640 || args.NewSize.Height < 560 ? 56 : AppTheme.ComposerHeight);
 
 		_readingStatisticsBar = statisticsBar;
 		ReadingPreferences.Changed += ApplyReadingPreferences;
@@ -1056,7 +1087,16 @@ public sealed partial class SessionTab : IDisposable
 	{
 		RefreshQueueStrip(queued);
 		// 默认收起是产品行为；测试要量排队卡的布局，选中后再展开卡体。
-		_workbench.SelectForTests("queue");
+		// 重复调用时不能把已选中的 queue 再点一次（Select 语义是切换）。
+		if (_workbench.SelectedKeyForTests == "queue")
+		{
+			_workbench.Refresh();
+		}
+		else
+		{
+			_workbench.SelectForTests("queue");
+		}
+
 		_queueCard.IsExpanded = true;
 	}
 
@@ -1274,6 +1314,7 @@ public sealed partial class SessionTab : IDisposable
 		_composerHintTimer = null;
 		// 发送弹窗、思考强度弹层、加号菜单与选择器都是原生/窗口浮层，不随 View 释放；
 		// 标签关掉时要关窗并释放 Popup 的原生资源。选择器直接收，不留正在跑的淡出。
+		_composerSuggestions?.Dispose();
 		_sendMenu.Dispose();
 		_thinkingPicker.Dispose();
 		_composerAddMenu.Dispose();
@@ -1402,19 +1443,33 @@ public sealed partial class SessionTab : IDisposable
 	private void UpdateFrameGate()
 		=> _terminalSplit.Tag = _windowVisible && _active ? null : StreamPump.HiddenByWindow;
 
+	private bool HasComposerContent =>
+		_attachments.Count > 0 || !string.IsNullOrWhiteSpace(_composer.Text);
+
 	private void Send()
 	{
 		if (IsStreaming)
 		{
-			_compactionAbort?.Cancel();
-			CancelPendingSend();
-			_chat.Abort();
+			// 运行中空草稿才中断本轮；有内容走投递，误按发送键既不丢稿也不打断回答。
+			if (_loadingAttachments > 0)
+			{
+				Notify(Strings.AttachmentLoading);
+				FocusComposer();
+				return;
+			}
+			if (HasComposerContent)
+			{
+				QueueDraft(steer: false);
+				return;
+			}
+			AbortRun();
 			return;
 		}
 
 		if (_loadingAttachments > 0)
 		{
 			Notify(Strings.AttachmentLoading);
+			FocusComposer();
 			return;
 		}
 		var text = _composer.Text;
@@ -1423,9 +1478,23 @@ public sealed partial class SessionTab : IDisposable
 			return;
 		}
 
+		// 发送前留住快照：会话接受本轮之前丢失的输入要能放回输入框，
+		// 发送期间继续打的字在恢复时合并到后面。
+		var snapshot = CaptureComposerDraft();
 		RememberSentPrompt(text);
 		_composer.Text = string.Empty;
-		_pendingSend = SendAsync(text);
+		_pendingSend = SendComposerAsync(text, snapshot);
+		FocusComposer();
+	}
+
+	/// 停止当前回合（主按钮/Send 菜单/独立停止键共用）。不清草稿与队列。
+	private void AbortRun()
+	{
+		if (_disposed) return;
+		_compactionAbort?.Cancel();
+		CancelPendingSend();
+		_chat.Abort();
+		FocusComposer();
 	}
 
 	/// 主按钮：运行中中断，可继续时继续生成，否则发送。回车仍走 <see cref="Send"/>：
@@ -1435,6 +1504,7 @@ public sealed partial class SessionTab : IDisposable
 		if (CanContinueGeneration())
 		{
 			_pendingSend = ContinueGenerationAsync();
+			FocusComposer();
 			return;
 		}
 
@@ -1452,8 +1522,11 @@ public sealed partial class SessionTab : IDisposable
 
 	private void ApplyPrimaryAction(bool busy)
 	{
+		// 运行中且有草稿：主按钮仍是发送（投递到下一轮），把停止单独拆成一枚键；
+		// 草稿为空时主按钮才是中断，和 PiDeck / deepseek-harness 的双态一致。
+		var draft = HasComposerContent;
 		var action = busy
-			? PrimaryAction.Abort
+			? draft ? PrimaryAction.Send : PrimaryAction.Abort
 			: CanContinueGeneration() ? PrimaryAction.Continue : PrimaryAction.Send;
 		// 空草稿的「发送」按了也不发：把按钮置灰，别让人对着一个没反应的白色按钮点。
 		// 继续生成与中断仍然可用；附件也算内容，图片还没写完时保持可用，点了会提示正在读取。
@@ -1470,6 +1543,22 @@ public sealed partial class SessionTab : IDisposable
 			ApplySendGroup();
 		}
 
+		if (_sendSplitVisible != busy)
+		{
+			_sendSplitVisible = busy;
+			_sendMenuButton.IsVisible(busy);
+			_sendDivider.IsVisible(busy);
+			// 空闲时没有右段菜单，主按钮自己就是整枚圆角；运行中才削平右缘，让分隔线与
+			// 展开键接成一条。不切圆角的话，禁用态的深灰底会在强调色组底的圆角处漏一圈白边。
+			_sendButton.CornerRadius(busy ? 0 : AppTheme.RadiusMd);
+		}
+
+		var showStop = busy && draft;
+		if (_stopButton.IsVisible != showStop)
+		{
+			_stopButton.IsVisible(showStop);
+		}
+
 		if (action == _primaryAction) return;
 		_primaryAction = action;
 		_sendLabel.Text(action switch
@@ -1479,11 +1568,12 @@ public sealed partial class SessionTab : IDisposable
 			_ => Strings.Send,
 		});
 		_sendIcon.Source(AppIcons.Get(IconOf(action), AppTheme.TextOnAccent));
-		_sendMenuButton.IsVisible(busy);
-		_sendDivider.IsVisible(busy);
-		// 空闲时没有右段菜单，主按钮自己就是整枚圆角；运行中才削平右缘，让分隔线与
-		// 展开键接成一条。不切圆角的话，禁用态的深灰底会在强调色组底的圆角处漏一圈白边。
-		_sendButton.CornerRadius(busy ? 0 : AppTheme.RadiusMd);
+		AutomationProperties.SetName(_sendButton, action switch
+		{
+			PrimaryAction.Abort => Strings.Abort,
+			PrimaryAction.Continue => Strings.Continue,
+			_ => Strings.Send,
+		});
 	}
 
 	private static string IconOf(PrimaryAction action) => action switch
@@ -1567,9 +1657,10 @@ public sealed partial class SessionTab : IDisposable
 			return;
 		}
 
+		BackupComposerBeforeEdit();
 		_pendingBranchEntryId = entryId;
 		_pendingAssistantEditEntryId = null;
-		_composer.Text = text;
+		SetComposerTextUndoable(text, text.Length);
 		_attachments.Clear();
 		foreach (var image in images)
 		{
@@ -1589,9 +1680,10 @@ public sealed partial class SessionTab : IDisposable
 			return;
 		}
 
+		BackupComposerBeforeEdit();
 		_pendingBranchEntryId = null;
 		_pendingAssistantEditEntryId = entryId;
-		_composer.Text = entry.Text;
+		SetComposerTextUndoable(entry.Text, entry.Text.Length);
 		_attachments.Clear();
 		RefreshAttachments();
 		_composer.Focus();
@@ -1628,11 +1720,34 @@ public sealed partial class SessionTab : IDisposable
 	public async Task SendAsync(string text) =>
 		await DispatchTurnAsync(text, continueGeneration: false).ConfigureAwait(false);
 
+	/// 输入框发送：带上被清空的那份草稿快照，未进会话前失败就放回输入框。
+	private async Task SendComposerAsync(string text, ComposerDraftSnapshot snapshot) =>
+		await DispatchTurnAsync(text, continueGeneration: false, restoreDraft: snapshot).ConfigureAwait(false);
+
+	/// 起始页首条消息：文本还在起始页，快照按传进来的正文和已挂附件拍，失败放回会话输入框。
+	internal async Task SendWelcomeAsync(string text)
+	{
+		var snapshot = new ComposerDraftSnapshot(text, text.Length, [.. _attachments]);
+		await DispatchTurnAsync(text, continueGeneration: false, restoreDraft: snapshot).ConfigureAwait(false);
+	}
+
 	/// 继续生成：不碰草稿与附件，与发送共用同一套收口（回合时钟、中断、错误提示）。
 	private async Task ContinueGenerationAsync() =>
 		await DispatchTurnAsync(string.Empty, continueGeneration: true).ConfigureAwait(false);
 
-	private async Task DispatchTurnAsync(string text, bool continueGeneration)
+	/// <summary>已消费的斜杠命令离开编辑态：清掉待重发/待编辑标记与提示，避免下一条普通消息误走编辑分支。</summary>
+	private void ClearPendingEditState()
+	{
+		_pendingBranchEntryId = null;
+		_pendingAssistantEditEntryId = null;
+		_editDraftBackup = null;
+		Dispatch(() =>
+		{
+			if (!_disposed) _editNotice.IsVisible(false);
+		});
+	}
+
+	private async Task DispatchTurnAsync(string text, bool continueGeneration, ComposerDraftSnapshot? restoreDraft = null)
 	{
 		if (IsStreaming || _disposed)
 		{
@@ -1651,11 +1766,13 @@ public sealed partial class SessionTab : IDisposable
 					// 扩展命令先异步跑：扩展卡死时不能把 UI 线程同步等满超时。
 					if (await Session.TryExecuteExtensionCommandAsync(text).ConfigureAwait(true))
 					{
+						ClearPendingEditState();
 						return;
 					}
 
 					if (Session.TryExecuteSystemCommand(text, CancellationToken.None, out var message, out var kickGoal))
 					{
+						ClearPendingEditState();
 						if (message is { Length: > 0 })
 						{
 							Notify(message);
@@ -1679,12 +1796,13 @@ public sealed partial class SessionTab : IDisposable
 			if (_loadingAttachments > 0)
 			{
 				Notify(Strings.AttachmentLoading);
+				if (restoreDraft is not null) RestoreFailedDraft(restoreDraft);
 				return;
 			}
 			if (_attachments.Count > 0 && !Session.Model.SupportsImages)
 			{
 				NotifyError(Strings.ImageModelRequired);
-				_composer.Text = text;
+				SetComposerTextUndoable(text, text.Length);
 				return;
 			}
 		}
@@ -1699,11 +1817,14 @@ public sealed partial class SessionTab : IDisposable
 			}
 			catch (InvalidOperationException exception)
 			{
+				// 改写没落下去：保留待编辑状态，重试发送仍走同一条 context_edit。
+				_pendingAssistantEditEntryId = assistantEntryId;
 				NotifyError(exception.Message);
-				_composer.Text = text;
+				SetComposerTextUndoable(text, text.Length);
 				return;
 			}
 
+			_editDraftBackup = null;
 			_attachments.Clear();
 			Dispatch(() =>
 			{
@@ -1729,6 +1850,9 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		_sending = true;
+		// 用 AgentStart 次数判断这一轮是否真的进了会话：在这之前失败或中断，
+		// 输入还没被接受，草稿要放回输入框。
+		var startCount = _chat.AgentStartCount;
 		// 状态条要回答「已经等了多久」，需要一个属于本回合的起点。AgentStart 比这里晚到，
 		// 中间那段（检查点快照、分支切换、展开附件）也用同一个时钟。
 		_turnStarted = Stopwatch.GetTimestamp();
@@ -1740,6 +1864,8 @@ public sealed partial class SessionTab : IDisposable
 
 		var cancellationToken = sendAbort.Token;
 		string? failure = null;
+		var cancelled = false;
+		var viaChat = false;
 		Render();
 		StateChanged?.Invoke(this);
 
@@ -1764,6 +1890,8 @@ public sealed partial class SessionTab : IDisposable
 			if (_pendingBranchEntryId is { Length: > 0 } branchId)
 			{
 				_pendingBranchEntryId = null;
+				// 分支已经被截断：进入编辑前的草稿备份不能再拿来取消这次编辑。
+				_editDraftBackup = null;
 				Session.RewindForResend(branchId);
 				// 旧回答已从投影里移除：先撤掉时间线上的旧行再发新消息。
 				// 检查点快照之后的续延可能在线程池上，UI 更新统一走 Dispatch。
@@ -1791,11 +1919,13 @@ public sealed partial class SessionTab : IDisposable
 			}
 			else
 			{
+				viaChat = true;
 				await _chat.SendAsync(outgoing, cancellationToken).ConfigureAwait(false);
 			}
 		}
 		catch (OperationCanceledException)
 		{
+			cancelled = true;
 		}
 		catch (Exception ex)
 		{
@@ -1813,6 +1943,13 @@ public sealed partial class SessionTab : IDisposable
 			}
 
 			sendAbort.Dispose();
+			// 走聊天视图的发送以它自己这次 run 是否进过 AgentStart 为准；带图片直发路径
+			// 不进 RunAsync，只能看全局次数从发起到现在有没有变。
+			var accepted = viaChat ? _chat.LastRunAccepted : _chat.AgentStartCount != startCount;
+			var restoreLostDraft = restoreDraft is not null && !accepted;
+			// ChatViewModel.RunAsync 把 prompt 异常收进 Error 并正常返回；
+			// 只有没进过 AgentStart 的失败才需要弹一条并回填草稿。
+			var swallowed = restoreLostDraft && viaChat && failure is null && !cancelled ? _chat.Error : null;
 			Dispatch(() =>
 			{
 				_sending = false;
@@ -1821,10 +1958,19 @@ public sealed partial class SessionTab : IDisposable
 					return;
 				}
 
+				if (restoreLostDraft)
+				{
+					RestoreFailedDraft(restoreDraft!);
+				}
+
 				Render();
 				if (failure is not null)
 				{
 					NotifyError(continueGeneration ? Strings.ContinueFailed(failure) : Strings.SendFailed(failure));
+				}
+				else if (swallowed is { Length: > 0 } error)
+				{
+					NotifyError(Strings.SendFailed(error));
 				}
 
 				RefreshTitle();
@@ -2148,7 +2294,7 @@ public sealed partial class SessionTab : IDisposable
 
 	public void Prefill(string text)
 	{
-		_composer.Text = text;
+		SetComposerTextUndoable(text, text.Length);
 		RefreshCommandBar();
 		_composer.Focus();
 	}
@@ -2228,7 +2374,7 @@ public sealed partial class SessionTab : IDisposable
 	{
 		_attachmentBar.Clear();
 
-		if (_attachments.Count == 0)
+		if (_attachments.Count == 0 && _loadingAttachmentPaths.Count == 0)
 		{
 			_attachmentBar.IsVisible(false);
 			RefreshPrimaryAction();
@@ -2238,17 +2384,20 @@ public sealed partial class SessionTab : IDisposable
 		foreach (var (path, content) in _attachments)
 		{
 			var captured = path;
-			_attachmentBar.Children(new StackPanel().Orientation(Orientation.Horizontal).Spacing(2).Children(
-				new Button().Ghost().Content(new TextBlock()
-				.Text(path.StartsWith(EditImagePrefix, StringComparison.Ordinal)
-					? Strings.EditImageLabel
-					: Path.GetFileName(path)).FontSize(AppTheme.FontSizeMicro))
-					.HoverTip(Strings.ImagePreviewOpen).OnClick(() => PreviewAttachment(content)),
-				AppIcons.Button("x", Strings.RemoveAttachment, () =>
-				{
-					_attachments.RemoveAll(item => item.Path == captured);
-					RefreshAttachments();
-				})));
+			var displayName = path.StartsWith(EditImagePrefix, StringComparison.Ordinal)
+				? Strings.EditImageLabel
+				: Path.GetFileName(path);
+			_attachmentBar.Children(ComposerAttachmentChips.Attachment(displayName, content, PreviewAttachment, () =>
+			{
+				_attachments.RemoveAll(item => ComposerDrop.PathComparer.Equals(item.Path, captured));
+				RefreshAttachments();
+			}));
+		}
+
+		var loading = new HashSet<string>(ComposerDrop.PathComparer);
+		foreach (var path in _loadingAttachmentPaths)
+		{
+			if (loading.Add(path)) _attachmentBar.Children(ComposerAttachmentChips.Loading(path));
 		}
 
 		_attachmentBar.IsVisible(true);
@@ -2621,51 +2770,13 @@ public sealed partial class SessionTab : IDisposable
 		_composerHint = fresh;
 	}
 
-	private void RefreshCommandBar()
-	{
-		var text = _composer.Text;
-		var slash = text.StartsWith('/') ? text[1..] : null;
-
-		// 只在该输入第一个词时提示；出现空格说明已经在写参数了。
-		if (slash is null || slash.Contains(' ') || slash.Contains('\n'))
-		{
-			_commandBar.IsVisible(false);
-			return;
-		}
-
-		var matches = Commands()
-			.Where(command => command.Name.StartsWith(slash, StringComparison.OrdinalIgnoreCase))
-			.Take(8)
-			.ToList();
-
-		if (matches.Count == 0)
-		{
-			_commandBar.IsVisible(false);
-			return;
-		}
-
-		_commandBar.Clear();
-		foreach (var (name, description) in matches)
-		{
-			var label = description.Length > 0 ? $"/{name} — {description}" : $"/{name}";
-			_commandBar.Children(new Button()
-				.Content(new TextBlock().Text(label).FontSize(AppTheme.FontSizeMicro))
-				.OnClick(() =>
-				{
-					_composer.Text = $"/{name} ";
-					_composer.Focus();
-				}));
-		}
-
-		_commandBar.IsVisible(true);
-	}
-
 	private IEnumerable<(string Name, string Description)> Commands()
 	{
 		// 系统命令排前面：`/` 列表只取前 8 项，模板与技能可能把它挤掉。
-		yield return ("plan", "切换计划模式（on / off）");
-		yield return ("goal", "目标模式：<目标> / pause / resume / clear");
-		yield return ("reload", "重载技能、提示词、主题与上下文文件");
+		foreach (var command in ComposerCommandCatalog.SystemCommands)
+		{
+			yield return command;
+		}
 
 		foreach (var template in Session.PromptTemplates)
 		{
@@ -2721,7 +2832,7 @@ public sealed partial class SessionTab : IDisposable
 	private const double CompactComposerWidth = 560;
 
 	/// 工具条里除模型铭牌之外的固定宽度：左群四键、右群测试与发送、思考强度与间距。
-	private const double ToolbarModelReserve = 300;
+	private const double ToolbarModelReserve = 328;
 
 	private void UpdateComposerDensity(double width)
 	{
@@ -3309,14 +3420,21 @@ public sealed partial class SessionTab : IDisposable
 		var row = new DockPanel().LastChildFill().MinHeight(20).Children(badge);
 
 		// 注入的回报没有「撤回/丢弃」：它不是用户的草稿，撤回到输入框只会把机器文本塞进草稿。
-		// DockRight 先加的在最右：丢弃贴边，撤回在它左边。
+		// DockRight 先加的在最右：丢弃贴边，向左依次是撤回、切换投递方式、立即发送。
 		if (queued.IsUserAuthored)
 		{
 			row.Children(
 				AppIcons.Button("x", Strings.QueuedDiscard, () => DiscardQueued(queued))
 					.StyleName(AppStyles.GhostButton).DockRight(),
 				AppIcons.Button("pencil", Strings.QueuedRetract, () => RetractQueued(queued))
-					.StyleName(AppStyles.GhostButton).DockRight());
+					.StyleName(AppStyles.GhostButton).DockRight(),
+				AppIcons.Button(queued.Steer ? "list-ordered" : "arrow-up-to-line",
+					queued.Steer ? Strings.QueuedSwitchToFollowUp : Strings.QueuedSwitchToSteer,
+					() => ToggleQueuedDelivery(queued))
+					.StyleName(AppStyles.GhostButton).DockRight(),
+				AppIcons.Button("send-horizontal", Strings.QueuedSendNow, () => SendQueuedNow(queued))
+					.StyleName(AppStyles.GhostButton)
+					.HoverTip($"{Strings.QueuedSendNow}\n{Strings.QueuedSendNowHint}").DockRight());
 		}
 
 		// 正文最后加：LastChildFill 只认最后一个子级，早加会让它去填充按钮，被拉成一条长条。
@@ -3352,7 +3470,9 @@ public sealed partial class SessionTab : IDisposable
 		var restored = string.IsNullOrWhiteSpace(draft)
 			? queued.Text
 			: string.IsNullOrWhiteSpace(queued.Text) ? draft : $"{queued.Text.TrimEnd()}\n\n{draft}";
-		_composer.Text = restored;
+		// 撤回也应可撤销：整段替换走 ReplaceRange，Ctrl+Z 能回到撤回前的草稿。
+		var caret = Math.Min(restored.Length, queued.Text.TrimEnd().Length);
+		SetComposerTextUndoable(restored, caret);
 
 		if (queued.Message is UserMessage { Content.Blocks: { } blocks })
 		{
@@ -3366,31 +3486,79 @@ public sealed partial class SessionTab : IDisposable
 		_composer.CaretPosition = Math.Min(restored.Length, queued.Text.TrimEnd().Length);
 	}
 
+	internal void ToggleQueuedDelivery(ChatQueuedMessage queued)
+	{
+		if (_disposed) return;
+		var steer = !queued.Steer;
+		if (!_chat.ChangeQueuedDelivery(queued, steer))
+		{
+			Notify(Strings.QueuedGone);
+			return;
+		}
+
+		Notify(steer ? Strings.QueuedMovedToSteer : Strings.QueuedMovedToFollowUp);
+		FocusComposer();
+	}
+
+	/// 「立即发送」：运行中置顶并改成加入当前回合；空闲时直接移出队列起一轮。
+	internal void SendQueuedNow(ChatQueuedMessage queued)
+	{
+		if (_disposed) return;
+		if (_chat.IsStreaming || Session.IsRunning)
+		{
+			if (!_chat.ChangeQueuedDelivery(queued, steer: true, promote: true))
+			{
+				Notify(Strings.QueuedGone);
+				return;
+			}
+
+			Notify(Strings.QueuedPromoted);
+			FocusComposer();
+			return;
+		}
+
+		if (_sending) return;
+		_sending = true;
+		_turnStarted = Stopwatch.GetTimestamp();
+		_pendingSend = SendQueuedNowAsync(queued);
+		Notify(Strings.QueuedStarted);
+		FocusComposer();
+	}
+
+	private async Task SendQueuedNowAsync(ChatQueuedMessage queued)
+	{
+		var started = false;
+		try
+		{
+			started = await _chat.SendQueuedNowAsync(queued).ConfigureAwait(false);
+		}
+		finally
+		{
+			var error = _chat.Error;
+			Dispatch(() =>
+			{
+				_sending = false;
+				if (_disposed) return;
+				if (!started)
+				{
+					Notify(Strings.QueuedGone);
+				}
+				else if (error is { Length: > 0 })
+				{
+					NotifyError(Strings.SendFailed(error));
+				}
+
+				Render();
+			});
+		}
+	}
+
 	/// 把图片插到附件列表最前面（与 PiDeck 的 `[...prompt.images, ...current]` 一致）。
 	/// 仍走输入区的容量上限：撤回不是绕过 10 张 / 20 MiB 限制的入口。
 	private void InsertAttachmentsFirst(IReadOnlyList<ImageContent> images)
 	{
 		if (images.Count == 0) return;
-		var accepted = new List<(string Path, ImageContent Content)>(images.Count);
-		var count = _attachments.Count;
-		var total = _attachments.Sum(static item => item.Content.DataLength * 3L / 4);
-		foreach (var image in images)
-		{
-			var bytes = image.DataLength * 3L / 4;
-			if (count >= ComposerDrop.MaxImages || total + bytes > ComposerDrop.MaxTotalBytes)
-			{
-				NotifyError(Strings.AttachmentLimit);
-				break;
-			}
-
-			accepted.Add(($"queue-retract:{Guid.NewGuid():N}", image));
-			count++;
-			total += bytes;
-		}
-
-		if (accepted.Count == 0) return;
-		_attachments.InsertRange(0, accepted);
-		RefreshAttachments();
+		InsertDraftAttachmentsFirst([.. images.Select(static image => ($"queue-retract:{Guid.NewGuid():N}", image))]);
 	}
 
 	internal void DiscardQueued(ChatQueuedMessage queued)
@@ -4225,10 +4393,32 @@ public sealed partial class SessionTab : IDisposable
 	/// 运行中发送键右侧的菜单（PiDeck 的 Split Send 下拉同款）：每项是「标题 + 生效时机」
 	/// 两行。投递方式是发送前最难猜的部分，「— steer」这种尾缀说明不了它什么时候生效，
 	/// 所以协议名与时机写在第二行。
+	/// 运行中发送键：有草稿时默认排队到下一轮；Ctrl/Cmd+Enter 反向加入当前回合。
+	/// 空草稿返回 false，交回 <see cref="Send"/> 走中断。
+	private bool TryHandleBusySendKey(KeyEventArgs key)
+	{
+		if (!IsStreaming || !HasComposerContent) return false;
+		if (ShortcutMap.MatchesSend(key))
+		{
+			key.Handled = true;
+			QueueDraft(steer: false);
+			return true;
+		}
+
+		if (key.Key == Key.Enter && key.PrimaryKey && !key.ShiftKey && !key.AltKey)
+		{
+			key.Handled = true;
+			QueueDraft(steer: true);
+			return true;
+		}
+
+		return false;
+	}
+
 	private void ShowSendMenu()
 	{
 		if (_disposed) return;
-		if (!_chat.IsStreaming) return;
+		if (!IsStreaming) return;
 
 		HoverHints.Cancel(_sendMenuButton);
 		_sendMenu.Show(
@@ -4237,13 +4427,13 @@ public sealed partial class SessionTab : IDisposable
 				new SendOptionsMenu.Item("arrow-up", Strings.SteerCurrentTurn, Strings.SteerCurrentTurnHint, () => QueueDraft(steer: true)),
 				new SendOptionsMenu.Item("list-ordered", Strings.QueueNextTurn, Strings.QueueNextTurnHint, () => QueueDraft(steer: false)),
 				// 中断是破坏性动作：图标转红，并用分隔线与两种投递方式分组。
-				new SendOptionsMenu.Item("x", Strings.Abort, Strings.AbortHint, Send, AppStyles.RoleError, SeparatorBefore: true),
+				new SendOptionsMenu.Item("x", Strings.Abort, Strings.AbortHint, AbortRun, AppStyles.RoleError, SeparatorBefore: true),
 			]);
 	}
 
 	internal void QueueDraft(bool steer)
 	{
-		if (_disposed || !_chat.IsStreaming) return;
+		if (_disposed || !IsStreaming) return;
 		if (_loadingAttachments > 0)
 		{
 			Notify(Strings.AttachmentLoading);
@@ -4276,13 +4466,32 @@ public sealed partial class SessionTab : IDisposable
 		}
 	}
 
-	private ValueTask PasteFromClipboardAsync(CancellationToken cancellationToken)
+	private async ValueTask PasteFromClipboardAsync(CancellationToken cancellationToken)
 	{
-		if (_disposed) return ValueTask.CompletedTask;
-		if (PasteImageFromClipboard()) return ValueTask.CompletedTask;
+		if (_disposed) return;
+		if (ClipboardImages.Service is { } service)
+		{
+			if (service.HasFiles())
+			{
+				await PasteFilesAsync(service).ConfigureAwait(true);
+				return;
+			}
+			if (service.HasImage())
+			{
+				await PasteImageAsync(service).ConfigureAwait(true);
+				return;
+			}
+		}
+
+		if (await PasteTextFromClipboardAsync(cancellationToken).ConfigureAwait(true)) return;
+		if (_disposed) return;
 		UserReferenceRichText.NormalizeForEdit(_composer);
-		return _composer.PasteAsync(cancellationToken);
+		await _composer.PasteAsync(cancellationToken);
 	}
+
+	private IClipboardService? ClipboardTextService() =>
+		_composer.ClipboardService ??
+		(Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null);
 
 	private void CutFromComposer()
 	{
@@ -4294,17 +4503,113 @@ public sealed partial class SessionTab : IDisposable
 	private bool CanPasteFromClipboard()
 	{
 		if (_disposed || _composer.IsReadOnly) return false;
-		if (ClipboardImages.Service?.HasImage() == true) return true;
-		var clipboard = _composer.ClipboardService ??
-			(Application.IsRunning ? Application.Current.PlatformServices.Clipboard : null);
-		return clipboard?.HasText() == true;
+		if (ClipboardImages.Service is { } service && (service.HasFiles() || service.HasImage())) return true;
+		return ClipboardTextService()?.HasText() == true;
 	}
 
-	private bool PasteImageFromClipboard()
+	/// 键盘粘贴入口：路径列表优先，位图次之，文本里超长的落盘成引用，其余交给文本框。
+	/// 没有剪贴板服务时保留旧契约：不吞按键，由框架处理文本粘贴。
+	private bool StartClipboardPaste()
 	{
-		if (_disposed || ClipboardImages.Service is not { } service || !service.HasImage()) return false;
-		_pendingPaste = PasteImageAsync(service);
+		if (_disposed || _composer.IsReadOnly) return false;
+		if (ClipboardImages.Service is not { } service) return false;
+		if (service.HasFiles())
+		{
+			_pendingPaste = PasteFilesAsync(service);
+			return true;
+		}
+		if (service.HasImage())
+		{
+			_pendingPaste = PasteImageAsync(service);
+			return true;
+		}
+
+		if (ClipboardTextService() is null) return false;
+		_pendingPaste = PasteTextFromClipboardAsync();
 		return true;
+	}
+
+	/// <summary>读取文本剪贴板并粘贴；没有可粘贴的文本时返回 false，供调用方退回框架粘贴或报图片失败。</summary>
+	private async Task<bool> PasteTextFromClipboardAsync(CancellationToken cancellationToken = default)
+	{
+		var clipboard = ClipboardTextService();
+		if (clipboard is null) return false;
+		string? text;
+		try
+		{
+			text = await clipboard.GetTextAsync(cancellationToken).ConfigureAwait(true);
+		}
+		catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+		{
+			return false;
+		}
+
+		if (_disposed) return true;
+		if (string.IsNullOrEmpty(text)) return false;
+		UserReferenceRichText.NormalizeForEdit(_composer);
+		if (text.Length >= ComposerPasteFiles.MaxInlineChars)
+		{
+			await PasteLongTextAsync(text).ConfigureAwait(true);
+			return true;
+		}
+
+		await _composer.PasteAsync(cancellationToken).ConfigureAwait(true);
+		return true;
+	}
+
+	private async Task PasteLongTextAsync(string text)
+	{
+		string? path = null;
+		try
+		{
+			path = await Task.Run(() => ComposerPasteFiles.SaveText(text)).ConfigureAwait(true);
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+		{
+			AppLog.Failure(AppLog.For<SessionTab>(), "Save pasted text", ex);
+		}
+
+		if (_disposed) return;
+		if (path is null)
+		{
+			NotifyError(Strings.PastedFileFailed);
+			return;
+		}
+
+		UserReferenceRichText.NormalizeForEdit(_composer);
+		var current = _composer.Text;
+		var start = Math.Clamp(_composer.SelectionStart, 0, current.Length);
+		var length = Math.Clamp(_composer.SelectionLength, 0, current.Length - start);
+		var insertion = ComposerDrop.Reference(path) + " ";
+		SetComposerTextUndoable(current.Remove(start, length).Insert(start, insertion), start + insertion.Length);
+		FocusComposer();
+		Notify(Strings.PastedAsFile(Path.GetFileName(path)));
+	}
+
+	private async Task PasteFilesAsync(IClipboardImages service)
+	{
+		IReadOnlyList<string> paths;
+		try
+		{
+			paths = await service.ReadFilesAsync().ConfigureAwait(true);
+		}
+		catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+		{
+			AppLog.Failure(AppLog.For<SessionTab>(), "Paste clipboard files", ex);
+			Dispatch(() => { if (!_disposed) NotifyError(Strings.ClipboardFileUnavailable); });
+			return;
+		}
+
+		if (_disposed) return;
+		var existing = paths.Where(static path => File.Exists(path) || Directory.Exists(path)).ToArray();
+		if (existing.Length == 0)
+		{
+			NotifyError(Strings.ClipboardFileUnavailable);
+			return;
+		}
+
+		await AddFilesAsync(existing).ConfigureAwait(true);
+		FocusComposer();
 	}
 
 	internal Task PendingPaste => _pendingPaste;
@@ -4313,7 +4618,7 @@ public sealed partial class SessionTab : IDisposable
 
 	private async Task PasteImageAsync(IClipboardImages service)
 	{
-		IReadOnlyList<ClipboardAttachment> attachments;
+		IReadOnlyList<ClipboardAttachment> attachments = [];
 		try
 		{
 			attachments = await service.ReadAsync().ConfigureAwait(true);
@@ -4321,19 +4626,23 @@ public sealed partial class SessionTab : IDisposable
 		catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
 		{
 			AppLog.Failure(AppLog.For<SessionTab>(), "Paste clipboard image", ex);
-			Dispatch(() => { if (!_disposed) NotifyError(Strings.ClipboardImageUnavailable); });
-			return;
 		}
 
 		if (_disposed) return;
-		if (attachments.Count == 0)
+		if (attachments.Count > 0)
 		{
-			NotifyError(Strings.ClipboardImageUnavailable);
+			foreach (var attachment in attachments)
+			{
+				AddImage(attachment.Path ?? attachment.Name, attachment.Content);
+			}
+			FocusComposer();
 			return;
 		}
 
-		foreach (var attachment in attachments) AddImage(attachment.Name, attachment.Content);
-		FocusComposer();
+		// 声明了图片却没有可用数据：退回文本粘贴，别把 Ctrl+V 吞掉。
+		if (await PasteTextFromClipboardAsync().ConfigureAwait(true)) return;
+		if (_disposed) return;
+		NotifyError(Strings.ClipboardImageUnavailable);
 	}
 
 	private UIElement Card(ChatEntry entry, string label)

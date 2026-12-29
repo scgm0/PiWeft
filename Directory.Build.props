@@ -3,8 +3,7 @@
   <PropertyGroup>
 	<Product>PiWeft</Product>
 	<TargetFramework>net11.0</TargetFramework>
-	<!-- .NET 11 SDK 的 preview 对应 C# 15。 -->
-	<LangVersion>preview</LangVersion>
+	<!-- net11.0 默认 C# 15（.NET 11 正式版）；不写 preview，避免误用预览特性。 -->
 	<Features>runtime-async=on</Features>
 	<Nullable>enable</Nullable>
 	<ImplicitUsings>enable</ImplicitUsings>

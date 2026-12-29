@@ -17,7 +17,7 @@ internal static class ComposerDrop
 		("image/gif", ".gif"),
 	];
 
-	private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+	internal static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
 		? StringComparer.OrdinalIgnoreCase
 		: StringComparer.Ordinal;
 
@@ -44,8 +44,8 @@ internal static class ComposerDrop
 
 	public static IReadOnlyList<string> Paths(IDataObject data, string cwd)
 	{
-		var paths = new List<string>();
-		var seen = new HashSet<string>(PathComparer);
+		List<string> paths = [with(capacity: 8)];
+		HashSet<string> seen = [with(PathComparer)];
 		if (data.TryGetData(DataFormats.StorageItems, out IReadOnlyList<string>? items) && items.Count > 0)
 		{
 			AddPaths(items, cwd, paths, seen);
@@ -92,6 +92,58 @@ internal static class ComposerDrop
 		return null;
 	}
 
+	/// 解析剪贴板里的文件列表：每行一个 <c>file:</c> URI 或绝对路径，<c>#</c> 是注释；
+	/// <paramref name="skipMarker"/> 跳过 x-special/gnome-copied-files 首行的 copy/cut。只留仍存在的路径。
+	public static IReadOnlyList<string> ParseFileList(string text, bool skipMarker = false)
+	{
+		List<string> paths = [with(capacity: 8)];
+		HashSet<string> seen = [with(PathComparer)];
+		var lineNumber = 0;
+		// 按行枚举 span，不先 Split 出整份行数组：剪贴板文本可能有几 MB 的日志被误当成文件列表。
+		foreach (var range in text.AsSpan().SplitAny(['\r', '\n']))
+		{
+			if (paths.Count >= 100) break;
+			var (offset, length) = range.GetOffsetAndLength(text.Length);
+			var line = text.AsSpan(offset, length).Trim();
+			if (line.IsEmpty) continue;
+			var current = lineNumber++;
+			if (line[0] == '#') continue;
+			if (skipMarker && current == 0 &&
+				(line.Equals("copy", StringComparison.OrdinalIgnoreCase) || line.Equals("cut", StringComparison.OrdinalIgnoreCase)))
+			{
+				continue;
+			}
+
+			string path;
+			try
+			{
+				if (line.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+				{
+					path = new Uri(line.ToString()).LocalPath;
+				}
+				else if (Path.IsPathFullyQualified(line))
+				{
+					path = line.ToString();
+				}
+				else
+				{
+					continue;
+				}
+			}
+			catch (Exception error) when (error is UriFormatException or ArgumentException)
+			{
+				continue;
+			}
+
+			if ((File.Exists(path) || Directory.Exists(path)) && seen.Add(path))
+			{
+				paths.Add(path);
+			}
+		}
+
+		return paths;
+	}
+
 	public static string Reference(string path) => "@\"" + path.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 	public static bool IsImage(string path) => MimeType(path) is not null;
 	public static string? MimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
@@ -102,18 +154,11 @@ internal static class ComposerDrop
 
 	public static async Task<ImageContent> ReadImageAsync(string path)
 	{
-		await using var stream = File.OpenRead(path);
-		if (stream.Length > MaxImageBytes) throw new IOException(Strings.AttachmentLimit);
-		// 按已知长度预分配：大图不再按 8 KiB 分段反复扩容并整段拷贝。
-		using var buffer = new MemoryStream((int)stream.Length);
-		var chunk = new byte[8192];
-		int count;
-		while ((count = await stream.ReadAsync(chunk).ConfigureAwait(false)) > 0)
-		{
-			if (buffer.Length + count > MaxImageBytes) throw new IOException(Strings.AttachmentLimit);
-			buffer.Write(chunk, 0, count);
-		}
-		return ImageContent.FromBytes(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), MimeType(path)!);
+		// 先查文件长度避免超大文件被整份读进内存；读完后接管数组，免掉 MemoryStream 缓冲再拷贝一份。
+		if (new FileInfo(path).Length > MaxImageBytes) throw new IOException(Strings.AttachmentLimit);
+		var bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+		if (bytes.Length > MaxImageBytes) throw new IOException(Strings.AttachmentLimit);
+		return ImageContent.FromOwnedBytes(bytes, MimeType(path)!);
 	}
 
 	private static void AddPaths(IReadOnlyList<string> sources, string cwd, List<string> paths, HashSet<string> seen)

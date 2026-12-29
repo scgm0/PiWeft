@@ -143,6 +143,108 @@ public sealed class ClipboardImageTests : IDisposable
 	}
 
 	[Fact]
+	public async Task ImageReadWithNoDataFallsBackToClipboardText()
+	{
+		using var tab = Tab();
+		var composer = Find<MultiLineTextBox>(tab.View).Single();
+		composer.ClipboardService = new FakeTextClipboard("fallback");
+		ClipboardImages.Service = new FakeClipboardImages { Image = true, Result = [] };
+		Toasts.ClearRecent();
+
+		Press(composer, new KeyEventArgs(Key.V, 0, ModifierKeys.Control));
+		await tab.PendingPaste;
+
+		Assert.Equal("fallback", composer.Text);
+		Assert.DoesNotContain(Toasts.Recent, item => item.Message == Strings.ClipboardImageUnavailable);
+	}
+
+	[Fact]
+	public async Task PastingCopiedFilesInsertsReferencesAndAttachesImages()
+	{
+		using var tab = Tab();
+		var composer = Find<MultiLineTextBox>(tab.View).Single();
+		composer.Text = "看看这几个文件 ";
+		composer.Select(composer.Text.Length, 0);
+		var text = Path.Combine(_root, "notes.txt");
+		File.WriteAllText(text, "hello");
+		var photo = Path.Combine(_root, "photo.png");
+		File.WriteAllBytes(photo, Convert.FromBase64String(Png));
+		ClipboardImages.Service = new FakeClipboardImages { Image = true, Files = [text, photo] };
+
+		var key = new KeyEventArgs(Key.V, 0, ModifierKeys.Control);
+		Press(composer, key);
+		Assert.True(key.Handled);
+		await tab.PendingPaste;
+
+		Assert.Contains(ComposerDrop.Reference(text), composer.Text);
+		Assert.Contains("看看这几个文件", composer.Text);
+		Assert.Contains(Find<Button>(tab.View), button => HoverHints.Text(button) == Strings.RemoveAttachment);
+	}
+
+	[Fact]
+	public async Task ContextMenuPasteCommandPastesCopiedFiles()
+	{
+		using var tab = Tab();
+		var composer = Find<MultiLineTextBox>(tab.View).Single();
+		var window = new Window().Content(tab.View);
+		var text = Path.Combine(_root, "notes.txt");
+		File.WriteAllText(text, "hello");
+		ClipboardImages.Service = new FakeClipboardImages { Image = false, Files = [text] };
+
+		var target = CommandTarget.From(composer);
+		Assert.True(window.CommandRouter.CanExecute(StandardCommands.Paste, target));
+		Assert.True(await window.CommandRouter.ExecuteAsync(StandardCommands.Paste, target));
+		await tab.PendingPaste;
+
+		Assert.Contains(ComposerDrop.Reference(text), composer.Text);
+	}
+
+	[Fact]
+	public async Task ClipboardFilesThatDisappearedOrFailToReadReportAnError()
+	{
+		using var tab = Tab();
+		var composer = Find<MultiLineTextBox>(tab.View).Single();
+		ClipboardImages.Service = new FakeClipboardImages
+		{
+			Image = false,
+			Files = [Path.Combine(_root, "gone.txt")],
+		};
+
+		Toasts.ClearRecent();
+		Press(composer, new KeyEventArgs(Key.V, 0, ModifierKeys.Control));
+		await tab.PendingPaste;
+		Assert.Contains(Toasts.Recent, item =>
+			item.Message == Strings.ClipboardFileUnavailable && item.Kind == ToastKind.Error);
+
+		Toasts.ClearRecent();
+		ClipboardImages.Service = new FakeClipboardImages
+		{
+			Image = false,
+			Files = [Path.Combine(_root, "x.txt")],
+			FilesError = new IOException("boom"),
+		};
+		var key = new KeyEventArgs(Key.V, 0, ModifierKeys.Control);
+		Press(composer, key);
+		Assert.True(key.Handled);
+		await tab.PendingPaste;
+		Assert.Contains(Toasts.Recent, item =>
+			item.Message == Strings.ClipboardFileUnavailable && item.Kind == ToastKind.Error);
+	}
+
+	[Fact]
+	public void FileListParserSkipsCommentsMarkersAndMissingPaths()
+	{
+		var first = Path.Combine(_root, "a.txt");
+		var second = Path.Combine(_root, "b.txt");
+		File.WriteAllText(first, "a");
+		File.WriteAllText(second, "b");
+		var uriList = $"# comment\r\n{new Uri(first).AbsoluteUri}\r\n{second}\r\n{Path.Combine(_root, "missing.txt")}\r\n{new Uri(first).AbsoluteUri}\r\n";
+
+		Assert.Equal([first, second], ComposerDrop.ParseFileList(uriList));
+		Assert.Equal([first], ComposerDrop.ParseFileList($"copy\n{new Uri(first).AbsoluteUri}\n", skipMarker: true));
+	}
+
+	[Fact]
 	public async Task CopyingAPreviewedImageWritesTheOriginalBytesToTheClipboard()
 	{
 		using var tab = Tab();
@@ -239,6 +341,17 @@ public sealed class ClipboardImageTests : IDisposable
 		public bool Image { get; init; }
 
 		public IReadOnlyList<ClipboardAttachment>? Result { get; init; }
+
+		public IReadOnlyList<string>? Files { get; init; }
+
+		public Exception? FilesError { get; init; }
+
+		public bool HasFiles() => Files is { Count: > 0 };
+
+		public Task<IReadOnlyList<string>> ReadFilesAsync() =>
+			FilesError is { } error
+				? Task.FromException<IReadOnlyList<string>>(error)
+				: Task.FromResult(Files ?? (IReadOnlyList<string>)[]);
 
 		public List<(string MimeType, byte[] Data)> Written { get; } = [];
 

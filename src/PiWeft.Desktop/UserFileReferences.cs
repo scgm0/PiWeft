@@ -6,6 +6,9 @@ namespace PiWeft.Desktop;
 
 internal sealed record UserFileReference(string Path, string Label, bool IsDirectory, int Start, int End) : IUserChip
 {
+	/// 已按当前目录核对过且文件或目录不存在；没有目录上下文时保持 false。
+	public bool Missing { get; init; }
+
 	public string Display => "@" + Label;
 
 	public UserChipKind Kind => UserChipKind.File;
@@ -24,7 +27,9 @@ internal static partial class UserFileReferences
 	[GeneratedRegex("""(?<![A-Za-z0-9_:/.\\#!~"'=])@(?:"(?<quoted>(?:\\.|[^"\\])*)"|(?<plain>[^\s@"<>]+))""", RegexOptions.CultureInvariant)]
 	private static partial Regex ReferenceToken();
 
-	[GeneratedRegex("https?://\\S+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+	// 中文句读与引号/尖括号不属于 URL：\S+ 会把“https://example.com，@docs/”整段吞进保护区，
+	// 让紧跟在句读后面的 @ 引用也不再渲染成 chip。
+	[GeneratedRegex("""https?://[^\s，。；：！？、（）【】「」『』《》〈〉…—～"'<>]+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
 	private static partial Regex Url();
 
 	private static readonly char[] TrailingPunctuation =
@@ -35,11 +40,14 @@ internal static partial class UserFileReferences
 	private static readonly SearchValues<char> SentencePunctuation = SearchValues.Create(
 		"，。；：！？、（）【】「」『』《》〈〉…—～");
 
-	public static IReadOnlyList<UserFileReference> Parse(string text)
+	public static IReadOnlyList<UserFileReference> Parse(string text, string? cwd = null) =>
+		Parse(text, cwd, text.Length == 0 || !text.Contains('@') ? [] : ProtectedSpans(text));
+
+	internal static IReadOnlyList<UserFileReference> Parse(
+		string text, string? cwd, IReadOnlyList<(int Start, int End)> protectedSpans)
 	{
 		if (text.Length == 0 || !text.Contains('@')) return [];
 
-		var protectedSpans = ProtectedSpans(text);
 		var references = new List<UserFileReference>();
 		foreach (Match match in ReferenceToken().Matches(text))
 		{
@@ -65,10 +73,31 @@ internal static partial class UserFileReferences
 
 			if (path.Length == 0) continue;
 			var isDirectory = path.EndsWith('/') || path.EndsWith('\\');
-			references.Add(new UserFileReference(path, DisplayLabel(path, isDirectory), isDirectory, start, end));
+			var reference = new UserFileReference(path, DisplayLabel(path, isDirectory), isDirectory, start, end);
+			if (!string.IsNullOrEmpty(cwd) && !Exists(path, cwd))
+			{
+				reference = reference with { Missing = true };
+			}
+
+			references.Add(reference);
 		}
 
 		return references;
+	}
+
+	/// 路径按当前目录解析后再查磁盘；带行号的后缀由 MessageLinkTarget 去掉。
+	internal static bool Exists(string path, string cwd)
+	{
+		try
+		{
+			var target = MessageLinkTarget.Resolve(path, cwd)?.Target
+				?? (Path.IsPathRooted(path) ? path : Path.GetFullPath(path, cwd));
+			return File.Exists(target) || Directory.Exists(target);
+		}
+		catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+		{
+			return false;
+		}
 	}
 
 	private static string DisplayLabel(string path, bool isDirectory)

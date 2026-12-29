@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Text;
 using Aprillz.MewUI;
 using PiWeft.Markdown;
@@ -159,7 +160,7 @@ internal sealed class MarkdownImageLoader : IMarkdownImageResolver
 		{
 			return payload.Length is 0 or > (MaxBytes * 4 / 3 + 4)
 				? []
-				: Convert.FromBase64String(payload);
+				: Base64.DecodeFromChars(payload.AsSpan());
 		}
 		catch (FormatException)
 		{

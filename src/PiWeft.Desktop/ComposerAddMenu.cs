@@ -17,6 +17,11 @@ internal sealed class ComposerAddMenu : IDisposable
 
 	private readonly FadePopup _popup = new();
 
+	public ComposerAddMenu() => _popup.Closed += (_, _) => Closed?.Invoke();
+
+	/// 菜单收起后触发；标签借此把焦点还回输入框。
+	public event Action? Closed;
+
 	/// 打开菜单需要的动作与当前模式。回调在菜单关闭后执行，动作可以安全地再开别的浮层。
 	/// <param name="CanSelectMode">流式运行中计划/目标不能切换；附件与插入仍可用。</param>
 	internal sealed record Options(

@@ -2,7 +2,7 @@ using PiWeft.Ai;
 
 namespace PiWeft.Desktop;
 
-internal readonly record struct ClipboardAttachment(string Name, ImageContent Content);
+internal readonly record struct ClipboardAttachment(string Name, ImageContent Content, string? Path = null);
 
 /// 系统剪贴板的图片读写端口。MewUI 的 <c>IClipboardService</c> 只覆盖文本，图片必须走各平台原生实现；
 /// 与 PRIMARY 选区一样通过可替换的服务定位器接进界面，测试注入假实现即可覆盖交互。
@@ -13,6 +13,12 @@ internal interface IClipboardImages : IDisposable
 	Task<IReadOnlyList<ClipboardAttachment>> ReadAsync();
 
 	Task<bool> TrySetImageAsync(string mimeType, byte[] data);
+
+	/// 剪贴板里是否有文件/目录路径列表（文件管理器复制）。
+	bool HasFiles() => false;
+
+	/// 读取剪贴板里的文件/目录路径列表；没有文件时返回空列表。
+	Task<IReadOnlyList<string>> ReadFilesAsync() => Task.FromResult<IReadOnlyList<string>>([]);
 }
 
 internal static class ClipboardImages

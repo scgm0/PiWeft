@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
@@ -22,7 +23,7 @@ internal static class ChatImages
 
 			try
 			{
-				return Load(Convert.FromBase64String(data));
+				return Load(Base64.DecodeFromChars(data.AsSpan()));
 			}
 			catch (FormatException)
 			{

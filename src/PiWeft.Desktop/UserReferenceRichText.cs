@@ -35,10 +35,10 @@ internal static class UserReferenceRichText
 		Func<IReadOnlySet<string>>? commandNames = null)
 	{
 		if (Attached.TryGetValue(box, out _)) return;
-		Attached.Add(box, new Attachment(commandNames));
 		Func<string?> currentCwd = cwdProvider ?? (() => cwd);
+		Attached.Add(box, new Attachment(commandNames));
 		var projection = new ReferenceProjection(commandNames);
-		var generator = new ReferenceElementGenerator(commandNames);
+		var generator = new ReferenceElementGenerator(commandNames, currentCwd);
 		box.Extensions.Projections.Add(projection);
 		box.Extensions.ElementGenerators.Add(generator);
 		box.Extensions.Revision++;
@@ -62,7 +62,15 @@ internal static class UserReferenceRichText
 			hint = chip;
 			// 悬浮在 chip 上时把完整路径 / 技能位置交给 HoverHints，锚点就用这枚 chip 的矩形，
 			// 长消息里浮层也贴着鼠标；主题与边界翻转仍由现有 Popup 负责。
-			HoverHints.Set(box, chip is null ? null : HintFor(chip, currentCwd(), skillLocation), hit?.Bounds);
+			// 命中路径只解析文本；只有提示真正换成另一枚文件 chip 时才查一次磁盘。
+			var display = chip;
+			var cwd = currentCwd();
+			if (chip is UserFileReference file && cwd is { Length: > 0 } && !file.Missing &&
+				!UserFileReferences.Exists(file.Value, cwd))
+			{
+				display = file with { Missing = true };
+			}
+			HoverHints.Set(box, display is null ? null : HintFor(display, cwd, skillLocation), hit?.Bounds);
 		};
 		box.MouseLeave += _ =>
 		{
@@ -91,6 +99,11 @@ internal static class UserReferenceRichText
 			if (skillLocation?.Invoke(skill.Name) is { Length: > 0 } location) return location;
 			return skill.Command;
 		}
+		if (chip is UserFileReference { Missing: true })
+		{
+			return FullPath(chip.Value, cwd) + "\n" + Strings.FileReferenceMissing;
+		}
+
 		return FullPath(chip.Value, cwd);
 	}
 
@@ -106,6 +119,7 @@ internal static class UserReferenceRichText
 
 	private static IReadOnlySet<string>? CommandsFor(MultiLineTextBox box) =>
 		Attached.TryGetValue(box, out var attachment) ? attachment.CommandNames?.Invoke() : null;
+
 
 	/// 测试用：确认某个输入框已经挂上引用投影（chip 渲染与原子编辑依赖它）。
 	internal static bool IsAttached(MultiLineTextBox box) => Attached.TryGetValue(box, out _);
@@ -150,7 +164,10 @@ internal static class UserReferenceRichText
 		// 先把窗口坐标的视口原点换算到文本框局部坐标，再和文档坐标相减。
 		var content = box.TextViewportBounds;
 		var origin = new Point(content.X - box.Bounds.X, content.Y - box.Bounds.Y);
-		var local = new Point(point.X - origin.X, point.Y - origin.Y);
+		// 先把控件局部坐标换算成文档坐标（加滚动量），命中完再减回去得到 chip 的窗口矩形。
+		var scrollX = box.HorizontalOffset;
+		var scrollY = box.VerticalOffset;
+		var local = new Point(point.X - origin.X + scrollX, point.Y - origin.Y + scrollY);
 		foreach (var line in box.VisibleTextLines)
 		{
 			if (!line.VisualLines.Any(visual => visual.Bounds.Contains(local))) continue;
@@ -167,7 +184,9 @@ internal static class UserReferenceRichText
 					var document = new Rect(line.DocumentX + rect.X, line.DocumentY + rect.Y, rect.Width, rect.Height);
 					if (!document.Contains(local)) continue;
 					// chip 的窗口矩形：悬浮提示锚在它下面，不用整个文本框。
-					return new ChipHit(chip, new Rect(content.X + document.X, content.Y + document.Y, document.Width, document.Height));
+					return new ChipHit(chip, new Rect(
+						content.X + document.X - scrollX, content.Y + document.Y - scrollY,
+						document.Width, document.Height));
 				}
 			}
 		}
@@ -192,6 +211,8 @@ internal static class UserReferenceRichText
 	public static bool TryHandleKey(MultiLineTextBox box, KeyEventArgs key)
 	{
 		if (box.IsReadOnly) return false;
+		// 只有移动与删除需要知道 chip 边界；普通字符键每按一次都扫全文解析是白付的成本。
+		if (key.Key is not (Key.Left or Key.Right or Key.Backspace or Key.Delete)) return false;
 		var references = UserChips.Parse(box.Text, CommandsFor(box));
 		if (references.Count == 0) return false;
 
@@ -273,48 +294,49 @@ internal static class UserReferenceRichText
 			// GetRangeBounds 抛 ArgumentOutOfRange；此前的规避是组合期间撤掉投影，
 			// 代价是输入中文时 chip 退回原始路径。等长投影既保住 chip，又让所有
 			// 按源文偏移的绘制保持正确。
-			var projected = source.ToCharArray();
-			var sourceToProjected = new int[source.Length + 1];
-			var projectedToSource = new int[source.Length + 1];
-			for (var index = 0; index <= source.Length; index++)
+			// 偏移映射只记引用区间，不再为整篇正文分配两份 int[]：草稿带一枚引用时
+			// 过去每个键都要按正文长度分配并填满数组，长草稿下是明显的 GC 来源。
+			var map = new ReferenceOffsetMap(source.Length, references);
+			var projected = string.Create(source.Length, (Source: source, References: references), static (span, state) =>
 			{
-				sourceToProjected[index] = index;
-				projectedToSource[index] = index;
-			}
-
-			foreach (var reference in references)
-			{
-				var length = reference.End - reference.Start;
-				projected[reference.Start] = Placeholder;
-				if (length > 1)
+				state.Source.AsSpan().CopyTo(span);
+				foreach (var reference in state.References)
 				{
-					Array.Fill(projected, Filler, reference.Start + 1, length - 1);
+					var length = reference.End - reference.Start;
+					span[reference.Start] = Placeholder;
+					if (length > 1)
+					{
+						span.Slice(reference.Start + 1, length - 1).Fill(Filler);
+					}
 				}
-
-				// 引用内部的偏移贴向最近的边：点击/命中不会把光标放进 chip 的隐藏原文，
-				// 两端仍严格落在 Start/End，range 映射因此覆盖整枚 chip。
-				for (var offset = 1; offset < length; offset++)
-				{
-					var edge = offset * 2 <= length ? reference.Start : reference.End;
-					sourceToProjected[reference.Start + offset] = edge;
-					projectedToSource[reference.Start + offset] = edge;
-				}
-			}
-
-			return new ProjectedText(new string(projected).AsMemory(), new ReferenceOffsetMap(sourceToProjected, projectedToSource));
+			});
+			return new ProjectedText(projected.AsMemory(), map);
 		}
 	}
 
-	private sealed class ReferenceOffsetMap(int[] sourceToProjected, int[] projectedToSource) : ITextOffsetMap
+	private sealed class ReferenceOffsetMap(int length, IReadOnlyList<IUserChip> references) : ITextOffsetMap
 	{
-		public int MapToSource(int projectedOffset)
-			=> projectedToSource[Math.Clamp(projectedOffset, 0, projectedToSource.Length - 1)];
+		public int MapToSource(int projectedOffset) => Map(projectedOffset);
 
-		public int MapFromSource(int sourceOffset)
-			=> sourceToProjected[Math.Clamp(sourceOffset, 0, sourceToProjected.Length - 1)];
+		public int MapFromSource(int sourceOffset) => Map(sourceOffset);
+
+		// 引用内部贴向最近的边：点击/命中不会把光标放进 chip 的隐藏原文，两端保持原偏移。
+		// 引用按 Start 升序排列，通常只有几枚，线性扫比维护两张全长表更省。
+		private int Map(int offset)
+		{
+			offset = Math.Clamp(offset, 0, length);
+			foreach (var reference in references)
+			{
+				if (offset <= reference.Start) break;
+				if (offset >= reference.End) continue;
+				var relative = offset - reference.Start;
+				return relative * 2 <= reference.End - reference.Start ? reference.Start : reference.End;
+			}
+			return offset;
+		}
 	}
 
-	private sealed class ReferenceElementGenerator(Func<IReadOnlySet<string>>? commandNames) : ITextElementGenerator
+	private sealed class ReferenceElementGenerator(Func<IReadOnlySet<string>>? commandNames, Func<string?> cwd) : ITextElementGenerator
 	{
 		public int GetFirstInterestedOffset(in TextElementScanContext context, int startOffset)
 		{
@@ -335,9 +357,16 @@ internal static class UserReferenceRichText
 			var line = context.Document.GetLineByOffset(Math.Clamp(offset, 0, context.Document.TextLength));
 			var lineText = context.Document.GetText(line.Offset, line.Length);
 			if (!MayContainChip(lineText)) return null;
-			foreach (var chip in UserChips.Parse(lineText, commandNames?.Invoke()))
+			foreach (var parsed in UserChips.Parse(lineText, commandNames?.Invoke()))
 			{
-				if (line.Offset + chip.Start != offset) continue;
+				if (line.Offset + parsed.Start != offset) continue;
+				// 只在真正生成元素时核对文件存在性：投影与命中扫描不碰磁盘。
+				var chip = parsed;
+				if (chip is UserFileReference file && cwd() is { Length: > 0 } current &&
+					!UserFileReferences.Exists(file.Value, current))
+				{
+					chip = file with { Missing = true };
+				}
 				// 投影按源文等长占位，整段都要被行内对象吞掉；只给 1 列会让剩余零宽字符
 				// 继续参与布局，chip 后面凭空多出一个插入点。
 				var length = chip.End - chip.Start;
@@ -379,12 +408,16 @@ internal static class UserReferenceRichText
 		private ITextLayout? _labelLayout;
 		private ITextEngine? _labelEngine;
 
-		private Color Accent => chip.Kind switch
-		{
-			UserChipKind.Skill => AppTheme.Thinking,
-			UserChipKind.Command => AppTheme.TextPrimary,
-			_ => AppTheme.Info,
-		};
+		private bool Missing => chip is UserFileReference { Missing: true };
+
+		private Color Accent => Missing
+			? AppTheme.TextSubtle
+			: chip.Kind switch
+			{
+				UserChipKind.Skill => AppTheme.Thinking,
+				UserChipKind.Command => AppTheme.TextPrimary,
+				_ => AppTheme.Info,
+			};
 
 		public InlineMetrics Measure()
 		{
@@ -397,7 +430,8 @@ internal static class UserReferenceRichText
 			var accent = Accent;
 			var width = Measure().Width;
 			context.Graphics.FillRoundedRectangle(
-				new Rect(origin.X, origin.Y, width, ChipHeight), AppTheme.RadiusXs, AppTheme.RadiusXs, accent.WithAlpha(0x1f));
+				new Rect(origin.X, origin.Y, width, ChipHeight), AppTheme.RadiusXs, AppTheme.RadiusXs,
+				accent.WithAlpha((byte)(Missing ? 0x12 : 0x1f)));
 
 			// 图标取自内嵌 Lucide SVG（sparkles / file-text / folder-open）：自己画的四角星与
 			// 文件/文件夹轮廓和全应用其它图标笔触不一致，也跟不上 Lucide 的形状。
