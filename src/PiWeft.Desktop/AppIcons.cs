@@ -3,6 +3,7 @@ using System.Reflection;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Automation;
 using Aprillz.MewUI.Controls;
+using Aprillz.MewUI.Rendering;
 using Aprillz.MewUI.Svg;
 
 namespace PiWeft.Desktop;
@@ -18,11 +19,12 @@ public static class AppIcons
 
 	private const string BrandResource = "PiWeft.Desktop.Resources.appicon.piweft.svg";
 
-	// 品牌标是与 exe 图标同一份矢量，与主题无关，解析一次就够；资源名只在这里写。
-	private static readonly Lazy<IImageSource> BrandSource = new(() =>
-		SvgImageSource.FromResource(typeof(AppIcons).Assembly, BrandResource));
+	// 品牌标是与 exe 图标同一份矢量，与主题无关。包一层无事件通知的视图再交给 Image：
+	// Image 会强订阅 INotifyImageChanged.Changed，共享源一旦还留着订阅者，就会把已关闭标签
+	// 的控件树整棵钉在堆里；图标源本来也不改内容，换肤由 RefreshAll 重设 Image.Source。
+	private static WeakReference<IconSource>? BrandSource;
 
-	private static readonly Dictionary<(string Name, uint Tint), SvgImageSource> Cache = [];
+	private static readonly Dictionary<(string Name, uint Tint), WeakReference<IconSource>> Cache = [];
 	private static readonly Lock CacheGate = new();
 
 	private static readonly List<WeakReference<Image>> Live = [];
@@ -33,7 +35,20 @@ public static class AppIcons
 	public const double ToolbarSize = 20;
 
 	/// 品牌标：侧栏标题栏与起始页共用的应用图标矢量。
-	public static IImageSource Brand() => BrandSource.Value;
+	public static IImageSource Brand()
+	{
+		lock (CacheGate)
+		{
+			if (BrandSource?.TryGetTarget(out var existing) == true)
+			{
+				return existing;
+			}
+
+			var source = new IconSource(SvgImageSource.FromResource(typeof(AppIcons).Assembly, BrandResource));
+			BrandSource = new WeakReference<IconSource>(source);
+			return source;
+		}
+	}
 
 	public static IImageSource Get(string name, Color? tint = null)
 	{
@@ -42,17 +57,17 @@ public static class AppIcons
 
 		lock (CacheGate)
 		{
-			if (Cache.TryGetValue(key, out var cached))
+			if (Cache.TryGetValue(key, out var cached) && cached.TryGetTarget(out var existing))
 			{
-				return cached;
+				return existing;
 			}
 
 			// 24px 画布缩到 16–20px 显示时，Lucide 默认的 2 号线会显得纤细，这里略加粗。
 			var markup = ReadMarkup(name)
 				.Replace("currentColor", ToHex(color), StringComparison.Ordinal)
 				.Replace("stroke-width=\"2\"", "stroke-width=\"2.25\"", StringComparison.Ordinal);
-			var source = SvgImageSource.FromString(markup);
-			Cache[key] = source;
+			var source = new IconSource(SvgImageSource.FromString(markup));
+			Cache[key] = new WeakReference<IconSource>(source);
 			return source;
 		}
 	}
@@ -191,6 +206,17 @@ public static class AppIcons
 
 			Live.Add(new WeakReference<Image>(image));
 		}
+	}
+
+	// 只转发矢量绘制与栅格回退，不实现 INotifyImageChanged。SvgImageSource 自身实现该接口，
+	// 直接放进 Image.Source 会建立源到控件的强事件边，共享缓存时无法随控件树释放。
+	private sealed class IconSource(SvgImageSource inner) : IVectorImageSource
+	{
+		public Size IntrinsicSize => inner.IntrinsicSize;
+
+		public void Render(IGraphicsContext context, Rect destRect) => inner.Render(context, destRect);
+
+		public IImage CreateImage(IGraphicsFactory factory) => inner.CreateImage(factory);
 	}
 
 	private static string ReadMarkup(string name)

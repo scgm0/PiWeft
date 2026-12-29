@@ -23,7 +23,9 @@ public sealed partial class MainWindow
 			tab.RestorePersistedDraft(saved);
 		}
 
-		Func<(string Key, string Text)> draftState = () => (tab.DraftKey, tab.ComposerText);
+		var weakTab = new WeakReference<SessionTab>(tab);
+		Func<(string Key, string Text)?> draftState = () =>
+			weakTab.TryGetTarget(out var current) ? current.ReadDraftState() : null;
 		void OnDraftChanged() => QueueComposerDraft(draftState);
 		void OnForked(SessionTab _)
 		{
@@ -69,13 +71,13 @@ public sealed partial class MainWindow
 			surface.RestorePersistedDraft(saved);
 		}
 
-		Func<(string Key, string Text)> draftState = () => (WelcomeDraftKey, surface.DraftText);
+		Func<(string Key, string Text)?> draftState = () => (WelcomeDraftKey, surface.DraftText);
 		surface.DraftChanged += () => QueueComposerDraft(draftState);
 	}
 
 	private ComposerDraftStore EnsureComposerDraftStore() => _composerDrafts ??= ComposerDraftStore.Load();
 
-	private void QueueComposerDraft(Func<(string Key, string Text)> draftState)
+	private void QueueComposerDraft(Func<(string Key, string Text)?> draftState)
 	{
 		if (_sessionHostClosed)
 		{
@@ -87,24 +89,47 @@ public sealed partial class MainWindow
 		var dispatcher = Application.IsRunning ? Application.Current.Dispatcher : null;
 		if (dispatcher is not null && !dispatcher.IsOnUIThread)
 		{
-			dispatcher.BeginInvoke(() => QueueComposerDraft(draftState));
+			// 排队只带目标标签的弱引用：关标签后标签可回收，回调只检查存活、不再补写。
+			dispatcher.BeginInvoke(() =>
+			{
+				if (draftState() is { } state)
+				{
+					QueueComposerDraftState(state);
+				}
+			});
 			return;
 		}
 
-		var (key, text) = draftState();
-		_pendingComposerDrafts[key] = text;
-		var timer = _composerDraftTimer;
-		if (timer is null)
+		// 标签可能在异步回调落到 UI 线程前就已销毁；读不到状态就别把旧草稿写回已删会话。
+		if (draftState() is not { } state)
 		{
-			timer = _composerDraftTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(ComposerDraftSaveDelayMs));
-			timer.Tick += () =>
-			{
-				timer.Stop();
-				FlushComposerDrafts();
-			};
+			return;
 		}
+
+		QueueComposerDraftState(state);
+	}
+
+	private void QueueComposerDraftState((string Key, string Text) state)
+	{
+		_pendingComposerDrafts[state.Key] = state.Text;
+		var timer = _composerDraftTimer ??= CreateComposerDraftTimer();
 		timer.Stop();
 		timer.Start();
+	}
+
+	// 计时器回调不捕获局部队列闭包：否则 Timer.Tick 会把 draftState 连同它引用的
+	// SessionTab 一起挂到 MainWindow 生命周期里，关掉的标签永远回收不了。
+	private DispatcherTimer CreateComposerDraftTimer()
+	{
+		var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(ComposerDraftSaveDelayMs));
+		timer.Tick += OnComposerDraftTimerTick;
+		return timer;
+	}
+
+	private void OnComposerDraftTimerTick()
+	{
+		_composerDraftTimer?.Stop();
+		FlushComposerDrafts();
 	}
 
 	private void FlushComposerDrafts()

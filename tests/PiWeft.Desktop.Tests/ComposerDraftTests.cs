@@ -307,6 +307,20 @@ public sealed class ComposerDraftTests : IDisposable
 	}
 
 	[Fact]
+	public void DisposedTabReadsNoDraftState()
+	{
+		var tab = Tab();
+		tab.SetComposerTextForTests("草稿");
+		var state = tab.ReadDraftState();
+		Assert.NotNull(state);
+		Assert.Equal(("草稿".Length > 0 ? tab.DraftKey : string.Empty, "草稿"), state.Value);
+
+		tab.Dispose();
+
+		Assert.Null(tab.ReadDraftState());
+	}
+
+	[Fact]
 	public void DraftChangedFiresOnEditsAndStaysQuietForRestoredDraft()
 	{
 		using var tab = Tab();

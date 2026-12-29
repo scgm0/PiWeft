@@ -23,6 +23,12 @@ public sealed partial class SessionTab
 	/// 草稿持久化的会话键。有会话文件用文件路径，内存会话退化到 id。
 	internal string DraftKey => Session.Session.SessionFile ?? $"session:{Session.Session.SessionId}";
 
+	/// 读当前草稿状态供防抖持久化；标签已释放时返回 null，避免异步入队把旧文本写回已关会话。
+	internal (string Key, string Text)? ReadDraftState()
+	{
+		return _disposed ? null : (DraftKey, ComposerText);
+	}
+
 	private ComposerDraftSnapshot CaptureComposerDraft()
 	{
 		var text = _composer.Text;
