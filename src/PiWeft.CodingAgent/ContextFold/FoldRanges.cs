@@ -40,11 +40,25 @@ public static class FoldRanges
 			config,
 			covered,
 			FoldProtect.EffectiveNeverPreserve(config));
-		var aged = FoldProtect.CollectAgedCompressCallIds(items);
-		var failed = FoldProtect.CollectFailedCompressCallIds(items);
-		var compressCalls = FoldProtect.CollectCompressCallIds(items);
-		var protectedCalls = FoldProtect.CollectProtectedCallIds(items, config, aged, failed, compressCalls);
-		var latestCalls = FoldProtect.CollectLatestProtectedCallIds(items, config);
+		// 被折叠块覆盖的条目在视图里不存在，不再参与保护/撤回判断；
+		// 长会话里未覆盖条目通常只剩最近几十到几百条，收集与配对都只扫这一段。
+		var visible = new List<FoldItem>(items.Count);
+		foreach (var item in items)
+		{
+			if (item.IsSynthetic || item.Kind == FoldKind.System || item.IsCheckpoint ||
+				string.IsNullOrEmpty(item.Ref) || item.Ref == FoldRefs.Blocked || covered.Contains(item.Id))
+			{
+				continue;
+			}
+
+			visible.Add(item);
+		}
+
+		var aged = FoldProtect.CollectAgedCompressCallIds(visible);
+		var failed = FoldProtect.CollectFailedCompressCallIds(visible);
+		var compressCalls = FoldProtect.CollectCompressCallIds(visible);
+		var protectedCalls = FoldProtect.CollectProtectedCallIds(visible, config, aged, failed, compressCalls);
+		var latestCalls = FoldProtect.CollectLatestProtectedCallIds(visible, config);
 
 		var candidates = new List<Candidate>();
 		var protectedItems = new List<(FoldItem Item, bool GapBefore)>();
@@ -80,7 +94,7 @@ public static class FoldRanges
 			}
 
 			var protectedTool =
-				FoldProtect.IsMessageProtected(item, config, aged, failed, items, compressCalls) ||
+				FoldProtect.IsMessageProtected(item, config, aged, failed, visible, compressCalls) ||
 				FoldProtect.IsPairProtected(item, protectedCalls) ||
 				FoldProtect.IsLatestProtected(item, latestCalls);
 			if (protectedTool)
@@ -120,7 +134,7 @@ public static class FoldRanges
 				folded.Add(candidate.Item.Id);
 			}
 
-			var withdrawn = FoldIntegrity.ComputeWithdrawals(items, folded, covered);
+			var withdrawn = FoldIntegrity.ComputeWithdrawals(visible, folded, covered);
 			if (withdrawn.Count > 0)
 			{
 				var kept = new List<Candidate>(candidates.Count);

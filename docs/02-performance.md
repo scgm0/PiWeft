@@ -53,6 +53,8 @@
 | 1000 轮会话冷启动局部 | Markdown 视图 1000 → 3；累计分配 253.6 MB → 5.3 MB；4445 ms → 767 ms |
 | 10,000 条追加 2 条后投影 | 4.13 ms / 1.26 MB → 0.016 ms / 9 KB |
 | 1000 轮追加一条 user 后重建 | 2.53 ms / 1.25 MB → 0.25–0.6 ms / 36 KB |
+| 16.8 MB / 2691 条 / 17 个折叠块的实时会话追加消息 | `ChatViewModel.Entries()` 追加 user 171.9 ms / 42.9 MiB → 12.9 ms / 0.08 MiB（投影尾部每次修订都生成新的动态 system 消息，旧尾部判定恒假；改为按 `lastUser` 之前的引用前缀 + 尾部重放） |
+| 同一会话折叠热路径（Release 探针，均值） | `FoldProtect.ComputeProtectedRefs` 2.21 → 0.32 ms / 397 → 46 KiB；`FoldRanges.Build` 7.83 → 1.01 ms / 719 → 123 KiB；`Fold.Status()` 每次新修订 19.9 → 6.6 ms / 1024 → 428 KiB（被覆盖条目不再参与保护/撤回收集） |
 | 2,000 行流式过程投影 | 1.15 ms / 233 KB → 0.07–0.12 ms |
 | 40 会话侧栏冷扫 | 39–67 ms / 34.4 MB → 19–24 ms / 0.26 MB |
 | 使用统计 343 会话 / 867 MiB | 全扫 0.72–1.0 s → 按文件并行 0.28–0.42 s，新进程首扫 2.4 → 0.50 s；冷页缓存（`fadvise DONTNEED` 后）4.1 → 2.8 s，其中 867 MiB / 400 MB/s 的读盘下限约 2.2 s；分配 21.4 MiB；无变化刷新 2.2 ms；20.7 MiB 活跃会话追加一条 0.12–0.22 ms / 43.6 KiB；报告 + 文件聚合常驻 1.97 MiB |
@@ -89,7 +91,7 @@
 | 第三方包升级的产物体积代价（linux-x64，Release，NativeAOT） | ZLogger 2.6.2 / Markdig 1.6.0 / MiniPty 1.6.0 / Test.Sdk 18.12.0 / Jint 2428 / Sdcb.SimdCodecs 2.0.0：CLI +337,712 B（+1.08%），桌面 +433,544 B（+0.52%）；其中 Jint 单独占 +41,200 B |
 | 第三方包升级的产物体积代价（linux-x64，Release，NativeAOT） | Markdig 1.8.0 / MiniPty 1.7.1 / Logging 11.0.1 / Test.Sdk 18.13.0 / xunit.runner 4.0.2 / Jint 2846 / Sdcb.SimdCodecs 2.1.0：CLI 36,863,056 → 40,306,960 B（+3,443,904 B，+9.34%），桌面 90,987,936 → 94,468,800 B（+3,480,864 B，+3.83%）。Jint 2846 单独占 CLI +3,435,328 B（改回 2428、其余包不变时 36,871,632 B），其余包合计 +8,576 B。差额含本轮少量代码改动（ToHtml 池化渲染器、Jint Execute） |
 
-内存读法：工作集包含字体映射、GPU/驱动共享表面与保留合成；判断泄漏看趋势与 `runtime.window` 的 `rtext/rgeom/ratlas/rpersist/rscratch/rdecoded/rbitmap/rvector/rencoded` 台账，再用 `dotnet-counters`/`dotnet-trace` 与 `smaps_rollup` 对照。发布版已打开 NativeAOT 的 `EventSourceSupport`（实测 +1.6 MiB），`dotnet-counters collect` 已验证可附着；但 NativeAOT 仍不支持 `dotnet-gcdump` 的堆分析，托管堆趋势以自带窗口值为准。打开含大量截图的会话会一次性抬高工作集，不属于逐帧增长；图像载荷按原始字节常驻，不再乘 base64 的 8/3。
+内存读法：工作集包含字体映射、GPU/驱动共享表面与保留合成；判断泄漏看趋势与 `runtime.window` 的 `rtext/rgeom/ratlas/rpersist/rscratch/rdecoded/rbitmap/rvector/rencoded` 台账，再用 `dotnet-counters`/`dotnet-trace` 与 `smaps_rollup` 对照。 `runtime.window` 同时输出 `loop/vsync/targetfps` 循环状态；`fonts/fontmb/gpu` 为 `/proc/self/smaps` 的常驻 RSS，不再是虚拟映射长度。发布版已打开 NativeAOT 的 `EventSourceSupport`（实测 +1.6 MiB），`dotnet-counters collect` 已验证可附着；但 NativeAOT 仍不支持 `dotnet-gcdump` 的堆分析，托管堆趋势以自带窗口值为准。打开含大量截图的会话会一次性抬高工作集，不属于逐帧增长；图像载荷按原始字节常驻，不再乘 base64 的 8/3。
 
 ## 已落地的热路径
 
@@ -98,6 +100,7 @@
 - 长会话正文与思考延迟物化：`ChatViewModel` 投影对短消息即时拼字符串；用户与助手正文、助手思考超过 2 KiB 改持 `DeferredText`，阅读、搜索、预览按需物化。`ThinkingContent` 超过 2 KiB 同样只留 UTF-8，解析、写回、上下文 token 估算与 ACP 标签检查直接走字节或长度，不物化整段。折叠标签、终态标记与 DSML 残片只在出现标记提示时扫描，物化时再剥离；思考块按原双换行口径拼接，含纯空白块或引用标签时退回旧路径。95–100 MiB 真实会话探针：SessionManager 68.4 MiB，CodingAgentSession 增量 1.0 MiB，ChatViewModel 投影增量 24.7 MiB（思考延迟前 37 MiB），总稳态托管堆 94.1 MiB；2–8 KiB 正文与思考从 UTF-16 改存 UTF-8 后，SessionManager 比 8 KiB 阈值时再少 10.9 MiB。全文搜索改走 UTF-8 字节匹配，单轮全行搜索分配从 37 MiB 降到约 0.2–0.5 MiB，`error`、`TODO`、`中文` 等词实测。
 - 非活动标签冷休眠：`MainWindow.Hibernation` 每 30 秒扫描一次，热标签超过 4 个时 2 分钟未活动、其余 15 分钟未活动的标签卸载为 `DormantTab`。休眠保留标题、草稿与光标、附件、模型与思考档位、滚动锚点、分支视图、右侧面板开合与分段，释放标签视图、`ChatViewModel`、`CodingAgentSession`、`SessionManager`、终端与右侧面板。正在运行、流式、压缩、队列或待确认、子代理活动、待处理编辑或分支、搜索打开、开过终端、面板有文件编辑或 Git 草稿、带无标签子代理或关联会话的标签不参与；选中的标签与刚停用的标签不参与。切回走原会话打开路径，重载后还原状态与阅读点；`--ui-smoke hibernate` 覆盖休眠、恢复与草稿、面板还原。
 - 右侧面板视图释放：切走分段或停用标签时释放不可见分段视图，切回按原分段重建；文件浏览器正在编辑文件、Git 有草稿或在途操作时保留视图，也不参与冷休眠。休眠与关标签后后台请求一次 LOH 压缩（30 秒限流，`Forced` 非阻塞整堆回收）并清文本渲染缓存；工作集超过 900 MiB 时清理文本渲染缓存，诊断面板的手动压堆同样请求一次 LOH 压缩。
+- 后台标签与隐藏窗口不再画帧：渲染计时器、等待心跳、事件回调与 `Render()` 入口都检查 `_active && _windowVisible`，切回或恢复窗口时补一帧；非选中新挂上的关联/子代理标签与恢复的非选中休眠标签保持熄火。定位轴 `ConversationOutline.Dispose()` 释放全部刻度按钮与状态，关闭标签不再把刻度树与事件闭包留给 GC。
 - `piweft-context-fold` 快照同理：每条 `custom` 条目带一份完整状态，会话里能积累上百份。`SessionJsonReader` 读到 `customType` 后不再解析 `data`，只留与图片同一种行偏移标记；`FoldStore.LoadWithMarker` 第一次要状态时读最后一行，旧快照始终不解析。`ReadCustomData` 关掉这条捷径，写回/分叉前仍能拿回全文。269 MB / 174 份快照 / 177 次 `edit` 的实时会话：`SessionBench -- memory` 稳态堆 138.3 → 34.3 MiB，每次打开分配 159.7 → 55.8 MiB；桌面 JIT 冷开后的托管堆 390 → 100 MB、RSS 697 → 407 MB。`--ui-smoke stream` 45 s 后 RSS 427 MB、gen2 碎片 4.6 MB。
 - 工具参数从延迟节点改成读入即去重。模型偶尔写出重复键（实测 deepseek 给出 `"timeout":10,"timeout":10`），延迟建字典的 `JsonObject` 在校验或取属性时会抛 `ArgumentException`，而 `JSON.parse` 只留最后一个。`JsonRepair.ParseObject`、`SessionJsonReader` 与 `PiJsonValue.ReadBlock` 统一按这个语义收敛；`JsonSchemaValidator` 再兜一层，把重复键变成模型看得到的校验错误。同一会话参数总量 2.9 MB，稳态堆多 3.4 MiB（上面 34.3 → 37.7）。
 - `Truncate.Head`/`Tail` 改成按 span 扫行：不再 `Split` 出整份行列表，`Tail` 也从 `List.Insert(0)` 改为反向切片。3.79 MiB / 12 万行的 shell 尾部截断从 23–32 ms、12.3 MiB 分配降到 1.3–2.5 ms、100 KiB（同一进程 20 次均值，Release）。
@@ -105,6 +108,7 @@
 - 折叠搜索的命中列表只存 `FoldItem` 引用与分数，正文在前 50 条输出时才物化；此前全篇命中会把整段会话的字符串一起钉在返回列表里。工具 schema 的 JSON 文本在 `Tool.ParametersJson` / `AgentTool.ParametersJson` 首次访问后缓存（记录相等不比较该字段）；压缩保护表一次收集 `compress` 调用 id，不再对每条工具结果重扫消息表；完整性撤回按被移除条目关联的调用排队重查，级联撤回不再每轮扫全表。CJK 计量对 UTF-8 用向量化找非 ASCII 字节、对已解码文本按 64 字符小块跳过 ASCII 段。
 - 折叠请求视图的 ACP 标签副本有界缓存：首段文本超过 4096 字符的大消息不常驻带标签克隆，覆盖、隐藏、截断后释放旧副本，小消息仍每轮复用。400 条 300 字消息稳态堆 500.9 KiB、每轮分配 81.8 KB，与改前持平；200 条 8 KiB 消息稳态堆 3271.9 → 88.4 KiB、每轮分配 58.9 KB → 3.35 MB；200 条 300 字 + 20 条 16 KiB 混合稳态堆 896.9 → 266.0 KiB、每轮分配 45.8 KB → 695.3 KB。`dotnet run --project tools/PiWeft.SessionBench -c Release -- tagged` 复现。
 - 折叠的保护区、截断与 usage 校正合并到一条视图构建路径；桌面提交折叠状态后的首次统计刷新复用最近一次原始条目重算视图，缓存有效且未触发应急截断时不重建投影与完整推荐表，`SnapshotBuilds` / `StatusRecomputes` / `RecommendationBuilds` 回归测试守住这条路径。
+- 保护区、工具配对与完整性撤回只扫未被折叠块覆盖的可见条目（`FoldRanges.Build` 与 `FoldProtect.ComputeProtectedRefs` 共用一份过滤结果），长会话里被块盖住的历史不再每修订重新分类；`ContextFold.Status()` 每次新修订仍走完整快照，测试守住 `SnapshotBuilds` / `RecommendationBuilds` 的口径。
 - 会话搜索的正文扫描按 1 MB 分块扫全文，块间留关键字长度减一的重叠；比较在 UTF-8 字节上做：没有 ASCII 字母的关键字（中日韩）走向量化 `IndexOf`，带大小写的逐个 rune 折成大写，先用 `SearchValues<byte>` 筛候选首字节再比。只有命中行前后 8 KB 才解码，摘要仍从 JSON 里取字符串值。总读盘预算 512 MB，按列表顺序预先摊好每份读多少字节（额度不够的那份读尾部，再后面的整份跳过），命中范围不随线程调度变。实测 141 份会话 / 470 MB：命中 20–25 ms / 0.3 MB 分配，未命中 59 ms（无大小写、精确路径）到 80–173 ms（带大小写的折叠路径，要逐候选解 rune）/ 0.02–0.07 MB；此前的「只读尾部 512 KB」是 110–136 ms / 118 MB，覆盖范围反而只有全文的七分之一。
 - 使用统计按会话文件增量：`UsageStats.ScanState` 缓存每个文件的按日/模型聚合，只重读长度或写入时间变化的文件；追加时校验文件头 256 字节与断点前 64 字节后从断点续读；文件重写、末尾没换行或读失败就整扫，读失败时保留旧数据并把报告标成截断。价格只在对齐报告时应用一次，改模型价格不必重读文件。单行超过 256 KiB 时不复制进行缓冲，按空行交回，断点仍落在行边界。
 - 全量扫描按文件并行（上限 8 线程，大文件先开始），增量场景（≤2 个文件）仍走串行：每个文件的聚合互相独立，合并顺序不影响结果。单线程口径下 20.3 万行里 9.3 万行带 `usage`，`Utf8JsonReader` 走一遍要 650 ms（约 10 µs/行，与纯 token 前进等价，正文 token 在 `usage` 之前所以省不掉），整条链路 850 ms 中 I/O 只占 160 ms；并行后稳态 280–420 ms，新进程首扫 0.50 s。实测过的两个方案都不划算：启动预热把热路径先跑 300 次只省 10 ms；手写跳过 `message.content` 只快 1.4 倍（含 `SearchValues` 向量化估计 2 倍），却要把 JSON 逐字节走一遍。
@@ -116,7 +120,7 @@
 - 流式正文与思考用 `TextContent.FromStreaming` / `ThinkingContent.FromStreaming`：provider 每个 delta 只往 `StringBuilder` 追加，快照共享同一个实例，文本第一次被读时物化并缓存。此前每 delta 一次 `ToString()`，一条 50 KiB 回复在 2000 个 delta 下是约 50 MB 的 O(n²) 分配。`ThinkingContent` 的相等性按正文比较，不比较 buffer 引用。
 - RPC / JSON 的事件序列化复用线程静态 `ArrayBufferWriter` + `Utf8JsonWriter`（`Reset`），不再为每个流式事件新建 `MemoryStream` 与 writer。
 - 会话 JSONL 追加用 `File.AppendAllBytes` + 可复用 `ArrayBufferWriter<byte>`；SSE 每流复用 UTF-8 缓冲。
-- 分支快照用不可变列表结构共享；`BuildProjectedMessages()` 在纯追加时复用前缀；`ChatViewModel.Rebuild()` 只重算最后一个用户轮次；过程投影只重投当前轮；统计只消费新增条目。
+- 分支快照用不可变列表结构共享；`BuildProjectedMessages()` 在纯追加时复用前缀；`ChatViewModel.Rebuild()` 只重算最后一个用户轮次，投影尾部挂着动态 system 消息（章节/工具差量）时按最后一条用户消息之前的引用前缀判断，`lastUser` 之后整体重放；过程投影只重投当前轮；统计只消费新增条目。
 - 继续生成的资格查询走「投影倒扫 + 错误文本定性」：定性结果按助手消息对象缓存（`ConditionalWeakTable`），错误文本可以带整段供应商响应体。带 146 字错误的 2000 条会话，每次查询 17.7 µs → 0.24 µs、0 分配（Release，100 万次）；界面每个按键与每帧都会问一次。
 - 流式正文/思考改为追加式 `StreamedText` 快照，长度与行相等判定 O(1)，整篇物化只在复制/导出发生。
 - Markdown 解析按尾块增量，块级模型哈希做前后缀 diff；段落按已闭合行分块，只重排开放尾块；代码块 `ReplaceRange`；定稿只切 `IsStreaming`。

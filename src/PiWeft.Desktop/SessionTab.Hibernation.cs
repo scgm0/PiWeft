@@ -126,7 +126,12 @@ public sealed partial class SessionTab
 		Session.SetThinkingLevel(state.ThinkingLevel);
 		ApplyMode(state.Mode);
 		RefreshPickers();
-		Render();
+		// 非选中的休眠标签恢复时不该在后台画整帧：SetActive(true) 会补这一帧。
+		if (_active && _windowVisible)
+		{
+			Render();
+		}
+
 		if (state.BranchView)
 		{
 			ShowView(showChat: false);

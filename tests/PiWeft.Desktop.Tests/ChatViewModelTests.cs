@@ -1484,4 +1484,26 @@ public class ChatViewModelTests : IDisposable
 		Assert.True(fallback.ContainsThinking("思考", StringComparison.Ordinal));
 	}
 
+	[Fact]
+	public void AppendedUserAfterDynamicSystemTailReusesEarlierRows()
+	{
+		using var session = NewSession();
+		// 计划模式会在投影尾部生成动态 system 消息；它每次修订换新对象，
+		// 不能因此把整段历史判成「前缀变了」而走全量重建。
+		session.SetPlanMode(true);
+		using var viewModel = new ChatViewModel();
+		viewModel.Attach(session);
+
+		session.Session.AppendMessage(new UserMessage { Content = MessageContent.FromText("first") });
+		var firstRows = viewModel.Entries();
+		var firstUser = Assert.Single(firstRows, static entry => entry.Role == ChatRole.User);
+		Assert.IsType<SystemMessage>(session.Messages[^1]);
+
+		session.Session.AppendMessage(new UserMessage { Content = MessageContent.FromText("second") });
+		var secondRows = viewModel.Entries();
+		var users = secondRows.Where(static entry => entry.Role == ChatRole.User).ToArray();
+		Assert.Equal(["first", "second"], users.Select(static entry => entry.Text));
+		Assert.Same(firstUser, users[0]);
+	}
+
 }

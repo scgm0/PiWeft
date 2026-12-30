@@ -2200,6 +2200,10 @@ public sealed partial class MainWindow : Window
 			{
 				UpdateStatus();
 			}
+			else
+			{
+				tab.SetActive(false);
+			}
 
 			tab.RestoreHibernationState(resume.State);
 			if (resume.PanelOpen && _sessionPanels.TryGetValue(tab, out var restoredPanel))
@@ -2347,6 +2351,12 @@ public sealed partial class MainWindow : Window
 		{
 			_tabEntries.Add(tab);
 			AddTab(header: null!, content: tab.View, entry: tab);
+			// 不切选中的新标签（关联会话、子代理标签）先熄火：否则后台也跑状态心跳与整帧渲染。
+			if (_tabControl.SelectedIndex != _tabEntries.Count - 1)
+			{
+				tab.SetActive(false);
+			}
+
 			// 重启后已结束的子代理也要进索引：侧栏后缀与命令面板不等到下一次工具事件。
 			QueueSubagentStatusRefresh();
 		}

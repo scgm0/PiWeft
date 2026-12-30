@@ -1264,6 +1264,9 @@ public sealed class ChatViewModel : IDisposable
 			return false;
 		}
 
+		// 投影尾部可能挂着每次修订都重新生成的动态 system 消息（章节/工具差量），
+		// 它会把新消息往前挤一位；尾部重放只看 lastUser 之前的引用前缀，
+		// 尾部的 system/新消息整体重放，判定不能依赖 previous.Count。
 		if (lastUser == _rebuiltLastUserIndex)
 		{
 			if (!PrefixEquals(messages, previous, lastUser))
@@ -1278,8 +1281,11 @@ public sealed class ChatViewModel : IDisposable
 			return true;
 		}
 
-		// A new user message after the previously rebuilt history: every old row is stable.
-		if (lastUser == previous.Count && PrefixEquals(messages, previous, previous.Count))
+		// 上一轮最后一条用户消息之前的历史行全部稳定：新用户消息落在 lastUser，
+		// 从那里重放尾部即可；旧投影尾部多出的动态 system 没有对应行，不影响前缀。
+		if (lastUser > _rebuiltLastUserIndex && lastUser <= previous.Count &&
+			PrefixEquals(messages, previous, lastUser) &&
+			(lastUser == previous.Count || AllSystemMessages(previous, lastUser)))
 		{
 			_stableEntryCount = _entries.Count;
 			AppendTail(messages, lastUser);
@@ -1648,6 +1654,19 @@ public sealed class ChatViewModel : IDisposable
 		}
 
 		return -1;
+	}
+
+	private static bool AllSystemMessages(IReadOnlyList<Message> messages, int from)
+	{
+		for (var index = from; index < messages.Count; index++)
+		{
+			if (messages[index] is not SystemMessage)
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private static bool PrefixEquals(IReadOnlyList<Message> messages, IReadOnlyList<Message> previous, int count)

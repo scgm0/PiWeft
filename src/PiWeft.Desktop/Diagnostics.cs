@@ -615,6 +615,15 @@ internal sealed partial class Diagnostics
 	{
 		var started = Stopwatch.GetTimestamp();
 		var before = GC.GetTotalMemory(forceFullCollection: false);
+		CollectCompact();
+		var after = GC.GetTotalMemory(forceFullCollection: false);
+		return (before, after, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+	}
+
+	/// 请求压缩一次大对象堆并做一个阻塞式全回收。返回后预算出 LOH 空洞，
+	/// 空间还给堆但 Linux 的 GC 仍可能把大段留作空闲区域，由后台归还逻辑处理。
+	private static void CollectCompact()
+	{
 		try
 		{
 			GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
@@ -624,8 +633,7 @@ internal sealed partial class Diagnostics
 			// 运行环境不支持显式 LOH 压缩模式时退回普通整堆回收。
 		}
 
-		var after = GC.GetTotalMemory(forceFullCollection: true);
-		return (before, after, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+		GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
 	}
 
 	/// 会话卸载后的后台回收：释放出来的大段字符串/字节数组多在 LOH，
@@ -651,17 +659,8 @@ internal sealed partial class Diagnostics
 			{
 				// 让 UI 先完成这一轮页面收尾与渲染，再压掉刚释放的大对象。
 				await Task.Delay(1200).ConfigureAwait(false);
-				try
-				{
-					GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-				}
-				catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException)
-				{
-					// 不支持显式模式时只做普通回收。
-				}
-
 				// CompactOnce 只在下一次完整阻塞 GC 时落实；后台回收不保证执行 LOH 压缩。
-				GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+				CollectCompact();
 			}
 			catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException or ArgumentException)
 			{
@@ -1089,24 +1088,39 @@ internal sealed partial class Diagnostics
 			Interlocked.Exchange(ref _rssFileBytes, file * 1024);
 			Interlocked.Exchange(ref _rssShmemBytes, shmem * 1024);
 
+			// /proc/self/maps 的 size 是虚拟映射长度，字体文件重复 mmap 时会报出几百 MiB 的假象；
+			// 改为在 smaps_rollup 不可分映射时逐段读 smaps 的 Rss，拿到真实常驻。
 			var fonts = 0;
-			long fontBytes = 0, gpuBytes = 0;
-			foreach (var line in File.ReadLines("/proc/self/maps"))
+			var fontRss = 0L;
+			var gpuRss = 0L;
+			var inFont = false;
+			var inGpu = false;
+			foreach (var line in File.ReadLines("/proc/self/smaps"))
 			{
-				if (line.Contains("MewUI/FontCache", StringComparison.Ordinal))
+				if (line.Length > 0 && line[0] != ' ' && line.Contains("-", StringComparison.Ordinal))
 				{
-					fonts++;
-					fontBytes += MapBytes(line);
+					inFont = line.Contains("MewUI/FontCache", StringComparison.Ordinal);
+					inGpu = !inFont && (line.Contains("/dev/nvidiactl", StringComparison.Ordinal) ||
+						line.Contains("/dev/dri/", StringComparison.Ordinal));
+					if (inFont) fonts++;
+					continue;
 				}
-				else if (line.Contains("/dev/nvidiactl", StringComparison.Ordinal) ||
-					line.Contains("/dev/dri/", StringComparison.Ordinal))
+
+				if (!inFont && !inGpu)
 				{
-					gpuBytes += MapBytes(line);
+					continue;
+				}
+
+				if (line.StartsWith("Rss:", StringComparison.Ordinal))
+				{
+					if (inFont) fontRss += Kb(line);
+					else gpuRss += Kb(line);
 				}
 			}
+
 			Volatile.Write(ref _fontMapCount, fonts);
-			Interlocked.Exchange(ref _fontMapBytes, fontBytes);
-			Interlocked.Exchange(ref _gpuMapBytes, gpuBytes);
+			Interlocked.Exchange(ref _fontMapBytes, fontRss * 1024);
+			Interlocked.Exchange(ref _gpuMapBytes, gpuRss * 1024);
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 		{
@@ -1118,16 +1132,6 @@ internal sealed partial class Diagnostics
 	{
 		var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 		return parts.Length > 1 && long.TryParse(parts[1], out var value) ? value : 0;
-	}
-
-	private static long MapBytes(string line)
-	{
-		var dash = line.IndexOf('-');
-		var space = line.IndexOf(' ', dash + 1);
-		if (dash <= 0 || space <= dash) return 0;
-		return long.TryParse(line.AsSpan(0, dash), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var start) &&
-			long.TryParse(line.AsSpan(dash + 1, space - dash - 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var end) &&
-			end > start ? end - start : 0;
 	}
 
 	/// 工作集偏高时释放可清理的渲染缓存。超过 900 MiB 才触发，
@@ -1198,6 +1202,7 @@ internal sealed partial class Diagnostics
 			$"file={Interlocked.Read(ref _rssFileBytes) / (1024 * 1024)}MiB " +
 			$"shmem={Interlocked.Read(ref _rssShmemBytes) / (1024 * 1024)}MiB fonts={Volatile.Read(ref _fontMapCount)} " +
 			$"fontmb={Interlocked.Read(ref _fontMapBytes) / (1024 * 1024)}MiB gpu={Interlocked.Read(ref _gpuMapBytes) / (1024 * 1024)}MiB " +
+			$"loop={Volatile.Read(ref _loopContinuous)} vsync={Volatile.Read(ref _loopVSync)} targetfps={Volatile.Read(ref _loopTargetFps)} " +
 			$"draw={frame.DrawCalls} cull={frame.CulledCalls} text={frame.TextDraws} " +
 			$"input/p95={frame.InputP95Ms:0.0} lag={BitsToDouble(Volatile.Read(ref _queueLagBits)):0.0} " +
 			$"cpu={BitsToDouble(Volatile.Read(ref _cpuPercentBits)):0.#}% " +

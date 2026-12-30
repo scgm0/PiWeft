@@ -80,6 +80,9 @@ public sealed partial class SessionTab : IDisposable
 	private readonly ProviderUsageSummary _usageSummary;
 	private bool _returnToStatistics;
 	private SessionStatisticsDisplay? _renderedStatistics;
+	private string _renderedStatisticsSummary = string.Empty;
+	private string _renderedContextLabel = string.Empty;
+	private double _renderedContextValue = double.NaN;
 	// 发送/复制按钮可用性的缓存：随投影结果更新，不必每帧整表扫描。
 	private int _chromeRowCount = -1;
 	private string _chromeFilter = string.Empty;
@@ -980,7 +983,7 @@ public sealed partial class SessionTab : IDisposable
 			_renderTimer.Stop();
 			Interlocked.Exchange(ref _renderPending, 0);
 			// 隐藏路径可能还有一个已排队的启动回调先到；这里再挡一次，隐藏后一帧都不画。
-			if (!_disposed && _windowVisible)
+			if (!_disposed && _windowVisible && _active)
 			{
 				Render();
 			}
@@ -989,7 +992,7 @@ public sealed partial class SessionTab : IDisposable
 		{
 			// 等待期没有任何消息事件，这一拍就是唯一的推进：状态条的呼吸点、轮播、
 			// 已等待时长与退避倒计时全部跟着它走。整帧 Render 在这一拍里几乎全是缓存命中。
-			if (!_disposed && _windowVisible) Render();
+			if (!_disposed && _windowVisible && _active) Render();
 		};
 		_imagePreview.Status = (message, ok) =>
 		{
@@ -1381,8 +1384,8 @@ public sealed partial class SessionTab : IDisposable
 		{
 			Dispatch(() =>
 			{
-				// 排队到这里时窗口可能已经隐藏：不能再把帧泵点着。
-				if (!_disposed && _windowVisible)
+				// 排队到这里时窗口可能已经隐藏或标签切走：不能再把帧泵点着。
+				if (!_disposed && _windowVisible && _active)
 				{
 					_renderTimer.Start();
 				}
@@ -1609,7 +1612,10 @@ public sealed partial class SessionTab : IDisposable
 		}
 		_composer.FontSize(AppTheme.FontSizeChat);
 		_composerHint.FontSize(AppTheme.FontSizeChat);
-		Render(force: true);
+		if (_windowVisible && _active)
+		{
+			Render(force: true);
+		}
 	}
 
 	public void ApplyTheme()
@@ -3022,7 +3028,9 @@ public sealed partial class SessionTab : IDisposable
 
 	private void Render(bool force = false)
 	{
-		if (_disposed)
+		// 后台标签与隐藏窗口不画帧：切回/恢复时 SetActive/SetWindowVisible 会补一帧，
+		// 事件回调里的直接 Render() 也不该在后台把整条时间线重新投影一遍。
+		if (_disposed || !_active || !_windowVisible)
 		{
 			return;
 		}
@@ -3064,11 +3072,19 @@ public sealed partial class SessionTab : IDisposable
 
 			var project = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 			_projectedRows = _projector.Project(matched, IsStreaming);
+			// 尾投每帧都发生，常态只计数；只有全量重投或慢帧才落明细，否则诊断自己就是垃圾源。
 			if (project is not null)
 			{
-				Diagnostics.Record("timeline.project", project,
-					$"rows={_projectedRows.Count}, mode={(_projector.LastPrefixReused ? "tail" : "full")}, " +
-					$"tail={_projector.TailPasses}, full={_projector.FullPasses}");
+				if (!_projector.LastPrefixReused)
+				{
+					Diagnostics.Record("timeline.project", project,
+						$"rows={_projectedRows.Count}, mode=full, tail={_projector.TailPasses}, full={_projector.FullPasses}");
+				}
+				else
+				{
+					Diagnostics.Slow("timeline.project", project, 4,
+						static rows => $"rows={rows}, mode=tail", _projectedRows.Count);
+				}
 			}
 
 			_projectedSource = all;
@@ -3108,10 +3124,28 @@ public sealed partial class SessionTab : IDisposable
 		var display = StatisticsDisplay();
 		if (!ReferenceEquals(_renderedStatistics, display))
 		{
+			// 每次修订都是新 record 实例：文本没变就别重写三个控件，否则流式期每帧都触发文本重排与进度条失效。
 			var summary = display.Summary();
-			_statisticsLine.Text(summary).HoverTip(summary);
-			_contextLabel.Text(display.ContextLabel);
-			_contextBar.Value(Math.Clamp(display.ContextPercent ?? 0, 0, 100));
+			if (!string.Equals(summary, _renderedStatisticsSummary, StringComparison.Ordinal))
+			{
+				_statisticsLine.Text(summary).HoverTip(summary);
+				_renderedStatisticsSummary = summary;
+			}
+
+			var contextLabel = display.ContextLabel;
+			if (!string.Equals(contextLabel, _renderedContextLabel, StringComparison.Ordinal))
+			{
+				_contextLabel.Text(contextLabel);
+				_renderedContextLabel = contextLabel;
+			}
+
+			var percent = Math.Clamp(display.ContextPercent ?? 0, 0, 100);
+			if (Math.Abs(percent - _renderedContextValue) >= 0.01 || double.IsNaN(_renderedContextValue))
+			{
+				_contextBar.Value(percent);
+				_renderedContextValue = percent;
+			}
+
 			_renderedStatistics = display;
 		}
 		var todo = Session.CurrentTodo();
@@ -3184,7 +3218,7 @@ public sealed partial class SessionTab : IDisposable
 
 		// 心跳只在跑回合的时候开：推流期数据帧自己会把帧打进来，但模型一旦卡顿、工具一旦跑久，
 		// 屏幕就不再有事件。没有这一拍，呼吸点会停在半道上，看起来像卡死了。
-		if (busy && _windowVisible)
+		if (busy && _windowVisible && _active)
 		{
 			if (!_busyTimer.IsEnabled) _busyTimer.Start();
 		}
@@ -3264,11 +3298,16 @@ public sealed partial class SessionTab : IDisposable
 		var timelineRows = pending ? AppendPending(entries) : entries;
 		var realize = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 		_timeline.SetEntries(timelineRows, force, _projector.LastStablePrefix, prefixReused);
+		var setElapsed = realize?.Elapsed ?? TimeSpan.Zero;
 		if (_filter.Length > 0) UpdateSearchNavigation();
+		var searchElapsed = (realize?.Elapsed ?? TimeSpan.Zero) - setElapsed;
 		SyncOutline(entries, _projector.LastStablePrefix, prefixReused);
 		if (realize is not null)
 		{
-			Diagnostics.Slow("timeline.realize", realize, 8, static rows => $"rows={rows}", timelineRows.Count);
+			var outlineElapsed = realize.Elapsed - setElapsed - searchElapsed;
+			Diagnostics.Slow("timeline.realize", realize, 8,
+				static state => $"rows={state.Rows}, set={state.Set.TotalMilliseconds:0.0}ms, search={state.Search.TotalMilliseconds:0.0}ms, outline={state.Outline.TotalMilliseconds:0.0}ms",
+				(Rows: timelineRows.Count, Set: setElapsed, Search: searchElapsed, Outline: outlineElapsed));
 		}
 		SetEmptyState(all.Count == 0 && _messages.IsVisible);
 		_noMatches.IsVisible(all.Count > 0 && entries.Count == 0 && _messages.IsVisible);

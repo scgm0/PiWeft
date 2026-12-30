@@ -393,9 +393,12 @@ public static class FoldProtect
 
 		var patterns = neverPreserve ?? EffectiveNeverPreserve(config);
 		var visible = new List<FoldItem>();
+		// 已覆盖条目不再进视图、也不参与配对闭包；后续只扫未覆盖的这一小段，
+		// 长会话里被折叠块盖住的历史仍占投影条目的大头。
+		List<FoldItem>? exposed = null;
 		foreach (var item in items)
 		{
-			if (item.IsSynthetic || item.Kind == FoldKind.System || item.IsCheckpoint || covered.Contains(item.Id))
+			if (covered.Contains(item.Id))
 			{
 				continue;
 			}
@@ -405,6 +408,12 @@ public static class FoldProtect
 				continue;
 			}
 
+			if (item.IsSynthetic || item.Kind == FoldKind.System || item.IsCheckpoint)
+			{
+				continue;
+			}
+
+			(exposed ??= new List<FoldItem>()).Add(item);
 			if (IsNeverPreserveRecent(item, patterns))
 			{
 				continue;
@@ -442,19 +451,19 @@ public static class FoldProtect
 		// 配对对称：调用或结果任一半被保护，两半都留，避免跨范围切开工具交换。
 		// 先只扫结果与引用是否相交；没有交叉时连 toolItems 列表和三份字典都不建。
 		var crossesPair = false;
-		foreach (var item in items)
+		if (exposed is null)
 		{
-			if (string.IsNullOrEmpty(item.Ref) || item.Ref == FoldRefs.Blocked)
-			{
-				continue;
-			}
+			return result;
+		}
 
+		foreach (var item in exposed)
+		{
 			if (item.ToolCallIds.Count == 0 && item.ToolCallId is not { Length: > 0 })
 			{
 				continue;
 			}
 
-			if (result.Contains(item.Ref))
+			if (result.Contains(item.Ref!))
 			{
 				crossesPair = true;
 				break;
@@ -467,13 +476,8 @@ public static class FoldProtect
 		}
 
 		var toolItems = new List<FoldItem>();
-		foreach (var item in items)
+		foreach (var item in exposed)
 		{
-			if (string.IsNullOrEmpty(item.Ref) || item.Ref == FoldRefs.Blocked)
-			{
-				continue;
-			}
-
 			if (item.ToolCallIds.Count == 0 && item.ToolCallId is not { Length: > 0 })
 			{
 				continue;

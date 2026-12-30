@@ -232,6 +232,22 @@ internal sealed class ConversationOutline : IDisposable
 		HidePreview();
 		_hoverDelay.Dispose();
 		if (_window is not null) _window.Deactivated -= HidePreview;
+		// 关闭旧标签时这里曾整批漏掉：刻度行不在 _card 的子树里，释放 _card 带不走它们，
+		// 每个 Button 还挂着 5 个事件闭包，长会话关掉的标签会拖住整张时间线。
+		foreach (var row in _rows)
+		{
+			_tracks.Remove(row);
+			UiLifetime.Release(row);
+		}
+		_rows.Clear();
+		_bars.Clear();
+		_rendered = [];
+		_renderedRows = [];
+		_items = [];
+		_availableHeight = 0;
+		_pitch = 0;
+		_activeSource = -1;
+		_activeRail = -1;
 		UiLifetime.Release(_card);
 		_popup?.Dispose();
 		_popup = null;

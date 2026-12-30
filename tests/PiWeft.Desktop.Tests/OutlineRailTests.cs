@@ -104,6 +104,17 @@ public sealed class OutlineRailTests
 	}
 
 	[Fact]
+	public void DisposingOutlineReleasesItsTicks()
+	{
+		var outline = new ConversationOutline();
+		outline.SetItems([new(0, "第一条", "10:00"), new(1, "第二条", "10:05")]);
+		Assert.Equal(2, outline.TickCount);
+		outline.Dispose();
+		Assert.Equal(0, outline.TickCount);
+		Assert.Empty(outline.RenderedRows);
+	}
+
+	[Fact]
 	public void PreviewAndClickUseTheSampledMessageRatherThanTheTickOrdinal()
 	{
 		using var outline = new ConversationOutline();

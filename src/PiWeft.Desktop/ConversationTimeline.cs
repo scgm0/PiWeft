@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
@@ -110,7 +111,13 @@ internal sealed class ConversationTimeline : IDisposable
 		var oldEntries = structural ? _rows.Snapshot() : default;
 		// 迁移/重排会把行整体平移：先按顶部行记住阅读位置，布局前后补偿同样的量。
 		var anchor = structural ? _list.CaptureShiftAnchor() : default;
+		var updateWatch = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
 		_rows.Update(entries, stablePrefix, prefixReused, _inPlaceUpdates, _keptUpdates, structural, out var rowsReplaced);
+		if (updateWatch is not null)
+		{
+			// 每帧都会走这一趟；常态只计数，超过阈值再落明细，避免诊断自己写爆日志。
+			Diagnostics.Slow("timeline.rows", updateWatch, 4, $"rows={entries.Count}, structural={structural}, changed={rowsReplaced}");
+		}
 		// 行被移除或替换时，离开的元素里溢出的绘制（正文越过自己排布矩形的那部分）不属于任何
 		// 场景节点：部分重绘只覆盖行矩形与新露出的带，滚动也不会带走这些像素，于是留下贴在旧屏幕
 		// 位置、滚动不变的残影，直到下一块更大的重绘盖上去。这里整视口重画一次清掉它们；
@@ -124,7 +131,15 @@ internal sealed class ConversationTimeline : IDisposable
 		if (_inPlaceUpdates.Count > 0) Diagnostics.Count("row.inplace", _inPlaceUpdates.Count);
 		// 行数/顺序没变时不用碰高度缓存：流式行的增长由 Arrange 重测，再经「总高度变化」发布 extent。
 		// 顺手省掉一条每帧都会作废测量的路径（否则流式期每帧多跑一整轮 measure）。
-		if (structural) _list.ApplyRows(oldEntries, entries.Count, _keptUpdates, anchor);
+		if (structural)
+		{
+			var applyWatch = Diagnostics.Enabled ? Stopwatch.StartNew() : null;
+			_list.ApplyRows(oldEntries, entries.Count, _keptUpdates, anchor);
+			if (applyWatch is not null)
+			{
+				Diagnostics.Record("timeline.apply", applyWatch, $"rows={entries.Count}, kept={_keptUpdates.Count}");
+			}
+		}
 		// A streaming tail changes on every frame. Rebinding its visible host keeps the panel's
 		// measured height (and therefore the published extent) instead of resetting the row to the
 		// coarse estimate, which made the viewport clamp short of the real bottom. Rows inside the
