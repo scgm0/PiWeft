@@ -11,6 +11,7 @@ using PiWeft.CodingAgent;
 using PiWeft.CodingAgent.ContextFold;
 using PiWeft.CodingAgent.Prompts;
 using PiWeft.CodingAgent.Security;
+using PiWeft.CodingAgent.Settings;
 using PiWeft.CodingAgent.Tools;
 using PiWeft.Cli;
 using PiWeft.Markdown;
@@ -547,7 +548,8 @@ public sealed partial class SessionTab : IDisposable
 			.OnMouseDown(_ => Diagnostics.NoteInput())
 			.Send().Height(AppTheme.ControlHeightMd)
 			.CornerRadius(0)
-			.Padding(new Thickness(AppTheme.Space3, 0, AppTheme.Space3, 0))
+			// 图标 SVG 的 24 画布笔画端点离边还有 2–3 px，左缘少留 2 抵消，字形到左右缘才看起来一样宽。
+			.Padding(new Thickness(AppTheme.Space3 - 2, 0, AppTheme.Space3, 0))
 			.VerticalAlignment(VerticalAlignment.Center);
 		AutomationProperties.SetName(_sendButton, Strings.Send);
 		_sendDivider = new Border().Width(1).Height(16).VerticalAlignment(VerticalAlignment.Center)
@@ -559,8 +561,9 @@ public sealed partial class SessionTab : IDisposable
 				.VerticalAlignment(VerticalAlignment.Center)))
 			.OnClick(ShowSendMenu)
 			.StyleName(AppStyles.SendSegmentButton)
-			.Height(AppTheme.ControlHeightMd).MinWidth(28)
-			.CornerRadius(0).Padding(new Thickness(5, 0, 7, 0))
+			// 6 px 的箭头两侧各留 13 px，与左侧主键的光学留白对齐；窄了就会显得右缘贴边。
+			.Height(AppTheme.ControlHeightMd).MinWidth(32)
+			.CornerRadius(0).Padding(0)
 			.VerticalAlignment(VerticalAlignment.Center).IsVisible(false)
 			.HoverTip(Strings.SendOptions);
 		_sendGroup = new Border().CornerRadius(AppTheme.RadiusMd).ClipToBounds(true)
@@ -2467,7 +2470,7 @@ public sealed partial class SessionTab : IDisposable
 		}
 
 		Session.SetModel(model);
-		Session.SetThinkingLevel(ThinkingLevelResolver.Clamp(model, Session.ThinkingLevel));
+		Session.SetThinkingLevel(ThinkingDefaults.OnModelSwitch(model, Session.Settings, Session.ThinkingLevel));
 		try
 		{
 			DesktopPreference.Load().RememberModel(model.Provider, model.Id).Save();
@@ -2787,7 +2790,7 @@ public sealed partial class SessionTab : IDisposable
 
 	private IEnumerable<(string Name, string Description)> Commands()
 	{
-		// 系统命令排前面：`/` 列表只取前 8 项，模板与技能可能把它挤掉。
+		// 系统命令排前面，候选面板可滚动，不再截断模板与技能。
 		foreach (var command in ComposerCommandCatalog.SystemCommands)
 		{
 			yield return command;
@@ -3872,6 +3875,53 @@ public sealed partial class SessionTab : IDisposable
 
 	/// 选择器的刷新按钮要真重读 models.json：宿主丢掉这个 cwd 的环境缓存后重建。
 	public void SetModelSourceReload(Func<IReadOnlyList<Model>?> reload) => _modelPicker.SetReloadSource(reload);
+
+	/// 休眠快照里的模型是旧环境实例；恢复前经这个解析器换成当前 registry 的同 id 模型，
+	/// 否则设置里改过的 thinkingLevelMap 不会生效。
+	internal Func<Model, Model>? ModelResolver { get; set; }
+
+	/// 配置保存后宿主推来新的默认思考档：未被用户显式选过的会话按新默认重解析，
+	/// 主输入框立即跟随设置变化，不用重开会话。
+	internal void ApplyThinkingDefault(CodingAgentSettings settings)
+	{
+		if (_disposed)
+		{
+			return;
+		}
+
+		Session.SetThinkingLevel(ThinkingDefaults.Resolve(Session.Model, settings));
+		RefreshPickers();
+	}
+
+	/// 模型目录重建后把会话的模型引用换到新 registry 的同 id 模型（带最新 thinkingLevelMap），
+	/// 再按新档位表收敛思考强度。只有改了思考默认的配置才重解析默认档，
+	/// 认证或目录刷新不能覆盖会话已有的档位。
+	internal void SyncModelFromRegistry(ModelRegistry registry, CodingAgentSettings settings, bool followDefault)
+	{
+		if (_disposed)
+		{
+			return;
+		}
+
+		var current = Session.Model;
+		if (registry.Get(current.Provider, current.Id) is { } fresh && !ReferenceEquals(fresh, current))
+		{
+			Session.SetModel(fresh);
+		}
+
+		if (followDefault)
+		{
+			ApplyThinkingDefault(settings);
+		}
+		else
+		{
+			Session.SetThinkingLevel(ThinkingLevelResolver.Clamp(Session.Model, Session.ThinkingLevel));
+			RefreshPickers();
+		}
+
+		Render();
+	}
+
 	public void ShowStatisticsDetails()
 	{
 		ShowStatistics();

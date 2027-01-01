@@ -45,8 +45,13 @@ if ($Rid.StartsWith('osx-')) {
     New-Item -ItemType Directory -Path $macos -Force | Out-Null
     New-Item -ItemType Directory -Path $resources -Force | Out-Null
     Move-Item (Join-Path $stage 'PiWeft') (Join-Path $macos 'PiWeft')
+    # MiniPty 从可执行文件同目录 dladdr 找 spawn helper，不在包内会直接 PTY spawn failed (errno 2)。
+    $ptyHelper = Join-Path $stage 'minipty_spawn_helper'
+    if (-not (Test-Path $ptyHelper)) { throw "Missing published macOS PTY helper: $ptyHelper" }
+    Move-Item $ptyHelper (Join-Path $macos 'minipty_spawn_helper')
 
     # .icns 只在 macOS 上能生成（iconutil），所以不进仓库：用 sips 从 1024 缩放拼出 iconset。
+    # macOS 图标按 Big Sur 规范留透明边距（主体 824/1024 居中），不能用满画布的 Windows 源。
     $iconset = Join-Path $stage 'PiWeft.iconset'
     New-Item -ItemType Directory -Path $iconset -Force | Out-Null
     $iconFiles = @{
@@ -56,7 +61,7 @@ if ($Rid.StartsWith('osx-')) {
         'icon_256x256.png' = 256; 'icon_256x256@2x.png' = 512;
         'icon_512x512.png' = 512; 'icon_512x512@2x.png' = 1024
     }
-    $iconSource = Join-Path $repo 'src/PiWeft.Desktop/Resources/appicon/png/piweft-1024.png'
+    $iconSource = Join-Path $repo 'src/PiWeft.Desktop/Resources/appicon/png/piweft-mac-1024.png'
     foreach ($name in $iconFiles.Keys) {
         & sips -z $iconFiles[$name] $iconFiles[$name] $iconSource --out (Join-Path $iconset $name) | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "sips failed for $name" }
@@ -82,7 +87,7 @@ if ($Rid.StartsWith('osx-')) {
 </dict></plist>
 "@
     [IO.File]::WriteAllText((Join-Path $bundle 'Info.plist'), $plist, [Text.UTF8Encoding]::new($false))
-    & chmod +x (Join-Path $macos 'PiWeft') (Join-Path $stage 'pi')
+    & chmod +x (Join-Path $macos 'PiWeft') (Join-Path $macos 'minipty_spawn_helper') (Join-Path $stage 'pi')
     if ($LASTEXITCODE -ne 0) { throw 'chmod failed' }
     & codesign --force --deep --sign - (Join-Path $stage 'PiWeft Desktop.app')
     if ($LASTEXITCODE -ne 0) { throw 'codesign failed' }

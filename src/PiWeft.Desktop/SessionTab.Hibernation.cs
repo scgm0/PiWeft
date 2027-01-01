@@ -118,12 +118,13 @@ public sealed partial class SessionTab
 			RefreshAttachments();
 		}
 
-		if (!SameModel(Session.Model, state.Model))
+		var restoredModel = ModelResolver?.Invoke(state.Model) ?? state.Model;
+		if (!SameModel(Session.Model, restoredModel))
 		{
-			Session.SetModel(state.Model);
+			Session.SetModel(restoredModel);
 		}
 
-		Session.SetThinkingLevel(state.ThinkingLevel);
+		Session.SetThinkingLevel(ThinkingLevelResolver.Clamp(Session.Model, state.ThinkingLevel));
 		ApplyMode(state.Mode);
 		RefreshPickers();
 		// 非选中的休眠标签恢复时不该在后台画整帧：SetActive(true) 会补这一帧。

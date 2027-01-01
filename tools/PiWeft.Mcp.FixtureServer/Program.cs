@@ -12,7 +12,8 @@ using System.Text.Json.Nodes;
 
 if (args.Length >= 2 && args[0] == "--http" && int.TryParse(args[1], out var port))
 {
-	return await RunHttpAsync(port);
+	// 第三个参数是可选的 bearer token：要求请求带 Authorization: Bearer <token>，否则回 401。
+	return await RunHttpAsync(port, args.Length >= 3 ? args[2] : null);
 }
 
 if (args.Length >= 2 && args[0] == "--llm" && int.TryParse(args[1], out var llmPort))
@@ -108,7 +109,7 @@ async Task<int> RunStdioAsync()
 
 // ---------------------------------------------------------------- HTTP mode
 
-async Task<int> RunHttpAsync(int httpPort)
+async Task<int> RunHttpAsync(int httpPort, string? requiredToken)
 {
 	using var listener = new HttpListener();
 	listener.Prefixes.Add($"http://127.0.0.1:{httpPort}/mcp/");
@@ -132,7 +133,7 @@ async Task<int> RunHttpAsync(int httpPort)
 
 		try
 		{
-			await HandleHttpAsync(context);
+			await HandleHttpAsync(context, requiredToken);
 		}
 		catch (Exception)
 		{
@@ -153,8 +154,24 @@ async Task<int> RunHttpAsync(int httpPort)
 	return 0;
 }
 
-async Task HandleHttpAsync(HttpListenerContext context)
+async Task HandleHttpAsync(HttpListenerContext context, string? requiredToken)
 {
+	if (requiredToken is { Length: > 0 })
+	{
+		var authorization = context.Request.Headers["Authorization"];
+		if (!string.Equals(authorization, $"Bearer {requiredToken}", StringComparison.Ordinal))
+		{
+			var denied = Encoding.UTF8.GetBytes("{\"error\":\"missing bearer token\"}");
+			context.Response.Headers["WWW-Authenticate"] = "Bearer realm=\"fixture\"";
+			context.Response.ContentType = "application/json";
+			context.Response.ContentLength64 = denied.Length;
+			context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+			await context.Response.OutputStream.WriteAsync(denied);
+			context.Response.Close();
+			return;
+		}
+	}
+
 	// 独立通知流走 GET：这个 fixture 模拟**不支持**该流的服务器，客户端应静默降级。
 	// 不处理 GET 的话会去 parse 空 body 并抛异常，把整个 fixture 带下线。
 	if (!string.Equals(context.Request.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))

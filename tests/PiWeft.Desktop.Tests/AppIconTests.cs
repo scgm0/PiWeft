@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
+using Aprillz.MewUI.Resources;
 using Aprillz.MewUI.Svg;
 using PiWeft.Ai;
 using PiWeft.CodingAgent;
@@ -33,6 +34,41 @@ public sealed class AppIconTests
 
 		Assert.Equal(1024, source.IntrinsicSize.Width, 1);
 		Assert.Equal(1024, source.IntrinsicSize.Height, 1);
+	}
+
+	// macOS 图标按 Big Sur 规范要求四周透明边距（主体 824 居中于 1024），满画布会在 Dock 里显得过大。
+	[Fact]
+	public void MacIconKeepsTheBigSurSafeAreaMargin()
+	{
+		var project = FindDesktopProject();
+		var path = Path.Combine(project, "Resources", "appicon", "png", "piweft-mac-1024.png");
+		Assert.True(File.Exists(path), $"缺少 macOS 图标源：{path}");
+
+		Assert.True(ImageDecoders.TryDecode(File.ReadAllBytes(path), out var decoded));
+		Assert.Equal(1024, decoded.WidthPx);
+		Assert.Equal(1024, decoded.HeightPx);
+
+		var minX = decoded.WidthPx;
+		var minY = decoded.HeightPx;
+		var maxX = -1;
+		var maxY = -1;
+		for (var y = 0; y < decoded.HeightPx; y++)
+			for (var x = 0; x < decoded.WidthPx; x++)
+			{
+				if (decoded.Data[(y * decoded.WidthPx + x) * 4 + 3] == 0) continue;
+				minX = Math.Min(minX, x);
+				minY = Math.Min(minY, y);
+				maxX = Math.Max(maxX, x);
+				maxY = Math.Max(maxY, y);
+			}
+
+		// 四角与四边都透明，非透明主体落在 100..923 之间（约 824 像素）。
+		Assert.InRange(minX, 98, 102);
+		Assert.InRange(minY, 98, 102);
+		Assert.InRange(maxX, 921, 925);
+		Assert.InRange(maxY, 921, 925);
+		Assert.Equal(0, decoded.Data[3]);
+		Assert.Equal(0, decoded.Data[((512 * decoded.WidthPx) + 0) * 4 + 3]);
 	}
 
 	// 共享图标源不能暴露 Changed：Image 会强订阅它，并因此在关闭会话标签后把控件树留在堆里。
@@ -97,5 +133,23 @@ public sealed class AppIconTests
 				Directory.Delete(root, recursive: true);
 			}
 		}
+	}
+
+	private static string FindDesktopProject()
+	{
+		var directory = new DirectoryInfo(AppContext.BaseDirectory);
+
+		while (directory is not null)
+		{
+			var candidate = Path.Combine(directory.FullName, "src", "PiWeft.Desktop");
+			if (Directory.Exists(Path.Combine(candidate, "Resources", "icons")))
+			{
+				return candidate;
+			}
+
+			directory = directory.Parent;
+		}
+
+		throw new DirectoryNotFoundException("没有找到 src/PiWeft.Desktop");
 	}
 }

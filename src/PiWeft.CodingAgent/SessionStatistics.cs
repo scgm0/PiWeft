@@ -30,28 +30,49 @@ public sealed record SessionStatistics
 
 	public long SessionStreamingOutput { get; init; }
 
+	/// 进入 <see cref="SessionDurationMs"/> 活跃区间的助手回复输出 token 之和。
+	public long SessionEndToEndOutput { get; init; }
+
 	/// 会话均速（流式口径）：输出 token / 首 delta 到回复结束的活跃时长并集，
 	/// 与 PiDeck 的「均速」同口径，不含工具执行与排队等待。
 	public double? SessionStreamingTokensPerSecond => Rate(SessionStreamingOutput, SessionStreamingMs);
 
-	public double? SessionEndToEndTokensPerSecond => Rate(Output, SessionDurationMs);
+	public double? SessionEndToEndTokensPerSecond => Rate(SessionEndToEndOutput, SessionDurationMs);
 
 	private static double? Rate(long tokens, double milliseconds) =>
-		tokens > 0 && milliseconds > 0 && double.IsFinite(milliseconds)
+		tokens >= 0 && milliseconds > 0 && double.IsFinite(milliseconds)
 			? tokens * 1000.0 / milliseconds : null;
 
 	public double? WeightedCacheHitPercent => Input + CacheRead + CacheWrite > 0
 		? 100.0 * CacheRead / (Input + CacheRead + CacheWrite) : null;
 }
 
-public sealed record ReplyPerformance(double? FirstTokenMs, double? DurationMs, double? StreamingDurationMs, long Output)
+public sealed record ReplyPerformance(
+	double? FirstTokenMs, double? DurationMs, double? StreamingDurationMs, long Output, int? DeltaCount = null)
 {
-	public double? TokensPerSecond => Rate(Output, StreamingDurationMs);
+	public double? TokensPerSecond => StreamingDurationMs is { } streaming && SessionRates.IsMeasurableWindow(streaming) &&
+		SessionRates.IsIncrementalStream(Output, DeltaCount)
+			? Rate(Output, streaming) : null;
+
 	public double? EndToEndTokensPerSecond => Rate(Output, DurationMs);
 
 	private static double? Rate(long tokens, double? milliseconds) =>
-		tokens > 0 && milliseconds is > 0 && double.IsFinite(milliseconds.Value)
+		tokens >= 0 && milliseconds is > 0 && double.IsFinite(milliseconds.Value)
 			? tokens * 1000.0 / milliseconds.Value : null;
+}
+
+/// 速度口径护栏（与 PiDeck tps.ts 同值）：短窗口与整段送达的回复算不出可信的生成速度。
+internal static class SessionRates
+{
+	internal const double MinStreamingWindowMs = 200;
+	internal const double MaxTokensPerDelta = 50;
+
+	internal static bool IsMeasurableWindow(double streamingDurationMs) =>
+		streamingDurationMs >= MinStreamingWindowMs && double.IsFinite(streamingDurationMs);
+
+	// 旧记录没有 delta 计数，只能按窗口判据放行。
+	internal static bool IsIncrementalStream(long outputTokens, int? deltaCount) =>
+		deltaCount is not > 0 || outputTokens <= 0 || outputTokens <= deltaCount.Value * MaxTokensPerDelta;
 }
 
 /// 区间并集：会话活跃墙钟只算一次，重叠/乱序都不重复、不遗漏。
@@ -207,6 +228,8 @@ internal sealed class StatisticsAccumulator
 
 	public long SessionStreamingOutput { get; private set; }
 
+	public long SessionEndToEndOutput { get; private set; }
+
 	public void Add(SessionEntry entry)
 	{
 		Usage? usage = null;
@@ -229,8 +252,11 @@ internal sealed class StatisticsAccumulator
 				var duration = Valid(assistant.DurationMs);
 				var first = Valid(assistant.FirstTokenMs);
 				var streaming = Valid(assistant.StreamingDurationMs);
+				// 失败、中止、空回复与纯工具调用的中间响应不能代表「上次模型回复」，
+				// 也不进首 token 样本；它们的耗时只留在累计计时与端到端墙钟里。
+				var finalReply = IsFinalReply(assistant);
 				LlmDurationMs += duration ?? 0;
-				if (first is { } ttft)
+				if (finalReply && first is { } ttft)
 				{
 					_firstTokenSum += ttft;
 					FirstTokenSamples++;
@@ -238,18 +264,24 @@ internal sealed class StatisticsAccumulator
 
 				// 会话均速的分子分母：消息时间戳就是请求发起时刻。旧记录可能没有
 				// 时间戳（0），那种样本不参与均值，否则区间会从 1970 开始、把均速压成 0。
-				// 重试等待算在端到端区间里（那就是真实的墙钟），重叠部分只计一次。
+				// 重试等待算在端到端区间里（那就是真实的墙钟），重叠部分只计一次；
+				// 分子只算真正进了墙钟的助手输出，不含会话级 usage 条目。
 				if (duration is { } total && assistant.Timestamp > 0)
 				{
 					_wallClock.Add(assistant.Timestamp, assistant.Timestamp + total);
-					if (first is { } lead)
+					SessionEndToEndOutput += usage.Output;
+					if (finalReply && first is { } lead && streaming is { } window &&
+						SessionRates.IsMeasurableWindow(window) && SessionRates.IsIncrementalStream(usage.Output, assistant.DeltaCount))
 					{
 						_decoding.Add(assistant.Timestamp + lead, assistant.Timestamp + total);
 						SessionStreamingOutput += usage.Output;
 					}
 				}
 
-				LatestReply = new(first, duration, streaming, usage.Output);
+				if (finalReply)
+				{
+					LatestReply = new(first, duration, streaming, usage.Output, assistant.DeltaCount);
+				}
 				break;
 			case SessionMessageEntry { Message: ToolResultMessage tool }:
 				ToolResults++;
@@ -297,7 +329,31 @@ internal sealed class StatisticsAccumulator
 		SessionDurationMs = _wallClock.TotalMs,
 		SessionStreamingMs = _decoding.TotalMs,
 		SessionStreamingOutput = SessionStreamingOutput,
+		SessionEndToEndOutput = SessionEndToEndOutput,
 	};
+
+	private static bool IsFinalReply(AssistantMessage assistant)
+	{
+		if (assistant.StopReason is not (StopReason.Stop or StopReason.Length))
+		{
+			return false;
+		}
+
+		// 只在有可见输出时算最终回复：纯工具调用的中间消息（toolUse）没有正文，
+		// 但带工具调用块、不带正文的逐条异常也要挡住。读长度不物化延迟/流式正文。
+		foreach (var block in assistant.Content)
+		{
+			switch (block)
+			{
+				case TextContent { TextLength: > 0 }:
+				case ThinkingContent { ThinkingLength: > 0 }:
+				case ImageContent { DataLength: > 0 }:
+					return true;
+			}
+		}
+
+		return false;
+	}
 
 	private static double? Valid(double? value) => value is >= 0 && double.IsFinite(value.Value) ? value : null;
 }

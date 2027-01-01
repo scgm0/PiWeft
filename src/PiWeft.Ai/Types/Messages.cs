@@ -152,6 +152,9 @@ public sealed record AssistantMessage : Message
 	public double? FirstTokenMs { get; set; }
 
 	public double? StreamingDurationMs { get; set; }
+
+	/// 有效正文与思考 delta 的个数；旧记录没有该字段，只按流式窗口判定。
+	public int? DeltaCount { get; set; }
 }
 
 /// 角色不属于 LLM 标准角色的消息（编码代理产生的 <c>bashExecution</c>、

@@ -209,13 +209,8 @@ public sealed partial class MainWindow
 			: ResolveInitialThinkingLevel(model, _environment.Settings);
 
 	/// 起始页与新建会话共用 pi 的默认思考级别 medium，再按模型档位收敛。
-	internal static string ResolveInitialThinkingLevel(Model model, CodingAgentSettings settings)
-	{
-		var level = settings.ModelThinkingLevels.GetValueOrDefault($"{model.Provider}/{model.Id}")
-			?? settings.DefaultThinkingLevel
-			?? ThinkingLevels.Medium;
-		return ThinkingLevelResolver.Clamp(model, level);
-	}
+	internal static string ResolveInitialThinkingLevel(Model model, CodingAgentSettings settings) =>
+		ThinkingDefaults.Resolve(model, settings);
 
 	private void OnWelcomeModelPicked(Model model)
 	{
@@ -234,8 +229,8 @@ public sealed partial class MainWindow
 			AppLog.Failure(AppLog.For<MainWindow>(), "Save start surface model", ex);
 		}
 
-		// 切模型保留当前强度，能用的档位夹紧；新会话会显式收到这一档。
-		var thinking = ThinkingLevelResolver.Clamp(model, _welcomeSurface.ThinkingLevel);
+		// 与新会话切模型同一条解析：每模型默认 > 全局默认 > 当前档位，避免设置与起始页各说各话。
+		var thinking = ThinkingDefaults.OnModelSwitch(model, _environment?.Settings ?? new CodingAgentSettings(), _welcomeSurface.ThinkingLevel);
 		_startModel = model;
 		_startThinking = thinking;
 		_welcomeSurface.SetModel(model, thinking);

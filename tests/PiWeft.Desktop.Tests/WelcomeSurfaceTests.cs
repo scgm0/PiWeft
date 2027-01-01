@@ -228,6 +228,64 @@ public sealed class WelcomeSurfaceTests
 			MainWindow.ResolveInitialThinkingLevel(model with { Reasoning = false }, new CodingAgentSettings()));
 	}
 
+	// 用户拍过板的问题：模型表单只留了 4 档（off/low/high/max），启动弹层却显示所有档位；
+	// 解析必须按模型自己的 thinkingLevelMap 夹紧，不能拿全局默认去假定所有档位都可用。
+	[Fact]
+	public void ThinkingDefaultsClampToTheModelMapOnStartAndModelSwitch()
+	{
+		var model = new Model
+		{
+			Id = "deepseek-v4.1-flash-eco-1214",
+			Provider = "OpenDesign",
+			Reasoning = true,
+			ThinkingLevelMap = new Dictionary<string, string?> { ["minimal"] = null, ["medium"] = null, ["max"] = "max" },
+		};
+		var settings = new CodingAgentSettings
+		{
+			DefaultThinkingLevel = ThinkingLevels.Max,
+			ModelThinkingLevels = new Dictionary<string, string> { ["OpenDesign/deepseek-v4.1-flash-eco-1214"] = ThinkingLevels.Max },
+		};
+
+		Assert.Equal(["off", "low", "high", "max"], ThinkingLevelResolver.GetSupported(model).ToArray());
+		Assert.Equal(ThinkingLevels.Max, ThinkingDefaults.Resolve(model, settings));
+		// 全局默认若落在被禁用的档位上，仍要夹到可用档。
+		Assert.Equal(
+			ThinkingLevels.Max,
+			ThinkingDefaults.Resolve(model, settings with { DefaultThinkingLevel = ThinkingLevels.Max, ModelThinkingLevels = new Dictionary<string, string>() }));
+		Assert.Equal(
+			ThinkingLevels.Off,
+			ThinkingDefaults.Resolve(model with { Reasoning = false }, settings));
+	}
+
+	[Fact]
+	public void ThinkingDefaultsPreferPerModelThenGlobalThenCurrentOnModelSwitch()
+	{
+		var target = new Model
+		{
+			Id = "m",
+			Provider = "p",
+			Reasoning = true,
+			ThinkingLevelMap = new Dictionary<string, string?> { ["max"] = "max" },
+		};
+
+		// 每模型默认优先。
+		var settings = new CodingAgentSettings
+		{
+			DefaultThinkingLevel = ThinkingLevels.High,
+			ModelThinkingLevels = new Dictionary<string, string> { ["p/m"] = ThinkingLevels.Max },
+		};
+		Assert.Equal(ThinkingLevels.Max, ThinkingDefaults.OnModelSwitch(target, settings, ThinkingLevels.Low));
+
+		// 没有每模型默认时走全局默认。
+		settings = settings with { ModelThinkingLevels = new Dictionary<string, string>() };
+		Assert.Equal(ThinkingLevels.High, ThinkingDefaults.OnModelSwitch(target, settings, ThinkingLevels.Low));
+
+		// 也没有全局默认时保留当前值（夹紧到目标可用档）。
+		settings = new CodingAgentSettings();
+		Assert.Equal(ThinkingLevels.Low, ThinkingDefaults.OnModelSwitch(target, settings, ThinkingLevels.Low));
+		Assert.Equal(ThinkingLevels.Max, ThinkingDefaults.OnModelSwitch(target, settings, ThinkingLevels.XHigh));
+	}
+
 	[Fact]
 	public void ToolbarShowsTheModelAndThinkingLikeTheSessionComposer()
 	{
@@ -327,6 +385,61 @@ public sealed class WelcomeSurfaceTests
 		{
 			TempDirectory.Delete(root);
 		}
+	}
+
+	[Fact]
+	public void LongSkillDescriptionsKeepTheCommandTitleVisible()
+	{
+		var surface = new WelcomeSurface
+		{
+			ResourceProvider = () => new ResourceSnapshot
+			{
+				Skills =
+				[
+					new CodingAgent.Skills.Skill
+					{
+						Name = "mcp-setup",
+						Description = "帮用户接入/配置 MCP（Model Context Protocol）服务。当用户说「帮我接 MCP」「连上某个服务的 MCP」「配置 Model Context Protocol」「加个工具服务器」「为什么 MCP 连不上」等时使用。按服务官方文档把配置写进 pi 的 mcp.json，并用 pi mcp list 验证连接，全程不破坏用户已有配置。",
+						FilePath = "/tmp/mcp-setup/SKILL.md",
+						BaseDirectory = "/tmp/mcp-setup",
+					},
+				],
+			},
+		};
+		surface.SetTarget(Strings.SidebarTabChats, "/tmp");
+		surface.Prefill("/skill");
+		ConversationPerformanceTests.Layout(surface.View, 960, 720);
+
+		var title = Find<TextBlock>(surface.View).Single(block => block.Text == "/skill:mcp-setup");
+		var detail = Find<TextBlock>(surface.View).Single(block => block.Text.StartsWith("帮用户接入", StringComparison.Ordinal));
+
+		Assert.True(title.Bounds.Width > 40, $"title width {title.Bounds.Width} collapsed under the long detail");
+		Assert.True(detail.Bounds.Width <= title.Bounds.Width + 1,
+			$"detail {detail.Bounds.Width} should not exceed the title width {title.Bounds.Width}");
+		Assert.True(title.Bounds.Right <= detail.Bounds.Left + 1, "title and detail overlap");
+	}
+
+	[Fact]
+	public void SkillSuggestionsAreNotCappedAtEight()
+	{
+		var skills = Enumerable.Range(1, 10)
+			.Select(index => new CodingAgent.Skills.Skill
+			{
+				Name = $"skill-{index}",
+				Description = $"description {index}",
+				FilePath = $"/tmp/skill-{index}/SKILL.md",
+				BaseDirectory = $"/tmp/skill-{index}",
+			})
+			.ToArray();
+		var surface = new WelcomeSurface
+		{
+			ResourceProvider = () => new ResourceSnapshot { Skills = skills },
+		};
+		surface.SetTarget(Strings.SidebarTabChats, "/tmp");
+		surface.Prefill("/skill");
+
+		Assert.True(surface.SuggestionPanelOpen);
+		Assert.Equal(10, surface.SuggestionItemsForTests.Count(item => item.Title.StartsWith("/skill:", StringComparison.Ordinal)));
 	}
 
 	[Fact]

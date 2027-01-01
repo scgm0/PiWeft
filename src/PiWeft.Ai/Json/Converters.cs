@@ -631,7 +631,7 @@ internal sealed class MessageJsonConverter : JsonConverter<Message>
 	[
 		"role", "content", "api", "provider", "model", "responseModel", "responseId",
 		"providerThinkingLevel", "thinkingLevel", "usage", "stopReason", "errorMessage",
-		"rawStopReason", "endTurn", "durationMs", "firstTokenMs", "streamingDurationMs", "timestamp", "diagnostics",
+		"rawStopReason", "endTurn", "durationMs", "firstTokenMs", "streamingDurationMs", "deltaCount", "timestamp", "diagnostics",
 	];
 
 	private static readonly string[] ToolResultKeys =
@@ -720,6 +720,7 @@ internal sealed class MessageJsonConverter : JsonConverter<Message>
 		DurationMs = PiJsonValue.Double(obj, "durationMs"),
 		FirstTokenMs = PiJsonValue.Double(obj, "firstTokenMs"),
 		StreamingDurationMs = PiJsonValue.Double(obj, "streamingDurationMs"),
+		DeltaCount = PiJsonValue.Long(obj, "deltaCount") is { } deltaCount ? (int)deltaCount : null,
 		Diagnostics = PiJsonValue.ReadDiagnostics(obj.TryGetPropertyValue("diagnostics", out var diagnostics) ? diagnostics : null),
 		Extra = PiJsonValue.ReadExtras(obj, AssistantKeys),
 	};
@@ -844,6 +845,11 @@ internal sealed class MessageJsonConverter : JsonConverter<Message>
 				if (assistant.StreamingDurationMs is { } streamingDurationMs)
 				{
 					writer.WriteNumber("streamingDurationMs", streamingDurationMs);
+				}
+
+				if (assistant.DeltaCount is { } deltaCount)
+				{
+					writer.WriteNumber("deltaCount", deltaCount);
 				}
 
 				PiJsonValue.WriteDiagnostics(writer, assistant.Diagnostics);

@@ -329,7 +329,7 @@ internal sealed class ProviderLoginPanel
 	private void OpenBrowser()
 	{
 		if (_authUrl.Text is not { Length: > 0 } url) return;
-		if (!Shell.Open(url)) Toasts.Error(View, Strings.AuthOpenBrowserFailed);
+		if (!Shell.OpenUrl(url)) Toasts.Error(View, Strings.AuthOpenBrowserFailed);
 	}
 
 	private void SetStatus(string text, bool success = false, bool error = false)

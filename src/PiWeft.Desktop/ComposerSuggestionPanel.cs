@@ -183,8 +183,7 @@ internal sealed class ComposerSuggestionPanel
 			.FontSize(AppTheme.FontSizeMicro)
 			.MutedText()
 			.TextTrimming(TextTrimming.CharacterEllipsis)
-			.VerticalAlignment(VerticalAlignment.Center)
-			.Margin(new Thickness(AppTheme.Space3, 0, 0, 0));
+			.VerticalAlignment(VerticalAlignment.Center);
 		detail.IsVisible(item.Detail.Length > 0);
 
 		return new Button()
@@ -193,9 +192,64 @@ internal sealed class ComposerSuggestionPanel
 			.Padding(new Thickness(AppTheme.Space2, 0, AppTheme.Space2, 0))
 			.HorizontalAlignment(HorizontalAlignment.Stretch)
 			.HoverTip(item.Detail.Length > 0 ? $"{item.Title}\n{item.Detail}" : item.Title)
-			.Content(new Grid()
-				.Columns(GridLength.Pixels(22), GridLength.Stars(1), GridLength.Auto)
-				.Children(icon.Column(0), title.Column(1), detail.Column(2)))
+			.Content(new SuggestionRowContent(icon, title, detail))
 			.OnClick(() => Choose(item));
+	}
+
+	/// 候选行的三列布局：图标固定、标题优先吃剩余宽度，说明最多占 40% 行宽。
+	/// 不用 Grid：MewUI 的 Auto 列按文字自然宽测量，长说明会把标题列压到 0。
+	private sealed class SuggestionRowContent : Panel
+	{
+		private const double IconWidth = 22;
+		private const double DetailFraction = 0.4;
+
+		private readonly UIElement _icon;
+		private readonly TextBlock _title;
+		private readonly TextBlock _detail;
+
+		public SuggestionRowContent(UIElement icon, TextBlock title, TextBlock detail)
+		{
+			_icon = icon;
+			_title = title;
+			_detail = detail;
+			Add(icon);
+			Add(title);
+			Add(detail);
+		}
+
+		protected override Size MeasureContent(Size availableSize)
+		{
+			_icon.Measure(new Size(IconWidth, availableSize.Height));
+			_title.Measure(new Size(double.PositiveInfinity, availableSize.Height));
+			_detail.Measure(new Size(double.PositiveInfinity, availableSize.Height));
+
+			var height = Math.Max(_icon.DesiredSize.Height, Math.Max(_title.DesiredSize.Height,
+				_detail.IsVisible ? _detail.DesiredSize.Height : 0));
+			var detailWidth = _detail.IsVisible ? _detail.DesiredSize.Width : 0;
+			var width = IconWidth + _title.DesiredSize.Width + (detailWidth > 0 ? AppTheme.Space3 + detailWidth : 0);
+			if (double.IsFinite(availableSize.Width)) width = Math.Min(width, availableSize.Width);
+			return new Size(width, height);
+		}
+
+		protected override void ArrangeContent(Rect bounds)
+		{
+			var width = bounds.Width;
+			var detailWidth = _detail.IsVisible
+				? Math.Min(_detail.DesiredSize.Width, Math.Max(0, width * DetailFraction))
+				: 0;
+			var titleWidth = Math.Max(0, width - IconWidth - (detailWidth > 0 ? AppTheme.Space3 + detailWidth : 0));
+
+			_icon.Arrange(new Rect(bounds.X, bounds.Y, IconWidth, bounds.Height));
+			_title.Arrange(new Rect(bounds.X + IconWidth, bounds.Y, titleWidth, bounds.Height));
+			if (_detail.IsVisible)
+			{
+				var detailX = bounds.X + width - detailWidth;
+				_detail.Arrange(new Rect(detailX, bounds.Y, detailWidth, bounds.Height));
+			}
+			else
+			{
+				_detail.Arrange(new Rect(bounds.X, bounds.Y, 0, bounds.Height));
+			}
+		}
 	}
 }

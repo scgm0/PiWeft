@@ -75,6 +75,13 @@ jobs:
           if (-not (Test-Path (Join-Path $staged.FullName "pi$extension"))) { throw "staged CLI binary is not named pi$extension" }
           $desktopRelative = if ($IsMacOS) { 'PiWeft Desktop.app/Contents/MacOS/PiWeft' } else { "PiWeft$extension" }
           if (-not (Test-Path (Join-Path $staged.FullName $desktopRelative))) { throw "staged desktop binary is missing: $desktopRelative" }
+          if ($IsMacOS) {
+            $helperRelative = 'PiWeft Desktop.app/Contents/MacOS/minipty_spawn_helper'
+            $helperPath = Join-Path $staged.FullName $helperRelative
+            if (-not (Test-Path $helperPath)) { throw "staged macOS PTY helper is missing: $helperRelative" }
+            $execute = [System.IO.File]::GetUnixFileMode($helperPath) -band [System.IO.UnixFileMode]::UserExecute
+            if (-not $execute) { throw "staged macOS PTY helper is not executable: $helperRelative" }
+          }
       - name: Verify published desktop
         shell: pwsh
         run: |

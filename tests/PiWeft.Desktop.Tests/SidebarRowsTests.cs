@@ -265,6 +265,51 @@ public sealed class SidebarRowsTests
 		Assert.Contains("2 分钟", tooltip, StringComparison.Ordinal);
 	}
 
+	[Fact]
+	public void RoleTextReColorsWhenItsElementMissedTheThemeBroadcast()
+	{
+		// 虚拟化行容器回收进池后脱离视觉树，收不到窗口的主题广播；重挂载时 MewUI 只会调元素自己的主题回调。
+		// 这里直接模拟那次回调，确认角色文本会按传入的主题重新取色，而不是停在构造时的旧值。
+		var text = new TextBlock().Text("标题").PrimaryText();
+		Assert.Equal(AppTheme.For(TestTheme(dark: true)).TextPrimary, text.Foreground);
+
+		NotifyThemeChanged(text, TestTheme(dark: true), TestTheme(dark: false));
+
+		Assert.Equal(AppPalette.Light.TextPrimary, text.Foreground);
+	}
+
+	[Fact]
+	public void RecycledSidebarRowTitleAndMetaFollowTheNewThemeOnReattach()
+	{
+		var view = NewView();
+		view.Bind(Session("会话", status: "运行中", role: AppStyles.RoleInfo));
+		var title = (TextBlock)typeof(SidebarRowView)
+			.GetField("_title", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.GetValue(view)!;
+		var meta = (TextBlock)typeof(SidebarRowView)
+			.GetField("_meta", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.GetValue(view)!;
+		Assert.Equal(AppPalette.Dark.TextPrimary, title.Foreground);
+		Assert.Equal(AppPalette.Dark.TextSubtle, meta.Foreground);
+
+		NotifyThemeChanged(title, TestTheme(dark: true), TestTheme(dark: false));
+		NotifyThemeChanged(meta, TestTheme(dark: true), TestTheme(dark: false));
+
+		Assert.Equal(AppPalette.Light.TextPrimary, title.Foreground);
+		Assert.Equal(AppPalette.Light.TextSubtle, meta.Foreground);
+	}
+
+	private static Theme TestTheme(bool dark) => new()
+	{
+		Name = dark ? "Dark" : "Light",
+		Palette = new Palette(dark ? ThemeSeed.DefaultDark : ThemeSeed.DefaultLight, Color.FromRgb(128, 128, 128)),
+		Metrics = ThemeMetrics.Default,
+	};
+
+	private static void NotifyThemeChanged(FrameworkElement element, Theme oldTheme, Theme newTheme) =>
+		typeof(FrameworkElement).GetMethod("NotifyThemeChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(element, [oldTheme, newTheme]);
+
 	private static SidebarRowView NewView(Action<SidebarProjectRow>? projectClick = null) =>
 		new((_, _) => { }, (_, _) => { }, projectClick);
 

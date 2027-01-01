@@ -284,11 +284,11 @@ public class DesktopPreferenceTests : IDisposable
 	}
 
 	[Fact]
-	public void SidebarIsCollapsedByDefault()
+	public void SidebarIsExpandedByDefault()
 	{
-		// 默认收起：启动时不扫会话摘要，展开或搜索时才加载。
-		Assert.True(new DesktopPreference().SidebarCollapsed);
-		Assert.True(DesktopPreference.Load(_agentDir).SidebarCollapsed);
+		// 默认展开；显式收起后启动不扫会话摘要。
+		Assert.False(new DesktopPreference().SidebarCollapsed);
+		Assert.False(DesktopPreference.Load(_agentDir).SidebarCollapsed);
 	}
 
 	[Fact]
@@ -298,10 +298,10 @@ public class DesktopPreferenceTests : IDisposable
 		var preference = DesktopPreference.Load(_agentDir);
 		Assert.True(preference.SidebarCollapsed);
 		Assert.Equal(336, preference.SidebarWidth);
-		// 非布尔的脏值按「没写」处理，回落到默认的收起状态。
+		// 非布尔的脏值按「没写」处理，回落到默认的展开状态。
 		File.WriteAllText(DesktopPreference.Path(_agentDir), "{\"sidebarWidth\":99999,\"sidebarCollapsed\":42}");
 		preference = DesktopPreference.Load(_agentDir);
-		Assert.True(preference.SidebarCollapsed);
+		Assert.False(preference.SidebarCollapsed);
 		Assert.Equal(480, preference.SidebarWidth);
 	}
 
@@ -505,6 +505,8 @@ public class ShortcutMapTests
 	[InlineData("Ctrl+1", "Ctrl+1")]
 	[InlineData("Ctrl+0", "Ctrl+0")]
 	[InlineData("Alt+Enter", "Alt+Enter")]
+	[InlineData("Cmd+Q", "Cmd+Q")]
+	[InlineData("meta+shift+p", "Shift+Cmd+P")]
 	public void ParsesAndFormatsRoundTrip(string text, string expected)
 	{
 		var binding = ShortcutBinding.TryParse(text);
@@ -519,6 +521,21 @@ public class ShortcutMapTests
 	[InlineData("Kp")]
 	[InlineData("Ctrl+P+Q")]
 	public void RejectsInvalidInput(string text) => Assert.Null(ShortcutBinding.TryParse(text));
+
+	[Fact]
+	public void MetaBindingsMatchCommandKeysOnMacOS()
+	{
+		var binding = ShortcutBinding.TryParse("Cmd+Q");
+		Assert.NotNull(binding);
+		Assert.True(binding!.Matches(new KeyEventArgs(Key.Q, 0, ModifierKeys.Meta)));
+		Assert.False(binding.Matches(new KeyEventArgs(Key.Q, 0, ModifierKeys.Meta | ModifierKeys.Shift)));
+		Assert.False(binding.Matches(new KeyEventArgs(Key.Q, 0, ModifierKeys.Control)));
+
+		// 旧绑定不受 Meta 影响：Ctrl+P 不能把 Cmd+P 也算进去。
+		var ctrl = ShortcutBinding.TryParse("Ctrl+P");
+		Assert.True(ctrl!.Matches(new KeyEventArgs(Key.P, 0, ModifierKeys.Control)));
+		Assert.False(ctrl.Matches(new KeyEventArgs(Key.P, 0, ModifierKeys.Control | ModifierKeys.Meta)));
+	}
 
 	[Fact]
 	public void DefaultsComeFromTheTableAndOverridesWin()

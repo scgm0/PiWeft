@@ -171,6 +171,106 @@ public sealed class SessionStatisticsTests
 		Assert.Equal(1000, session.Statistics().CacheHitSamples);
 	}
 
+	[Fact]
+	public void FailedAbortedEmptyAndToolOnlyRepliesDoNotOverwriteTheLatestReplyOrTtlSamples()
+	{
+		var manager = SessionManager.InMemory(Environment.CurrentDirectory);
+		manager.AppendMessage(new UserMessage());
+		manager.AppendMessage(Assistant(100, 800, 100, 1100) with { Timestamp = 1_000 });
+		// 失败回复：模型请求确实跑了 3 秒，但不能冒充「上次模型回复」，首 token 也不算样本。
+		manager.AppendMessage(new AssistantMessage
+		{
+			StopReason = StopReason.Error, ErrorMessage = "boom", Timestamp = 5_000,
+			DurationMs = 3000, FirstTokenMs = 1200, StreamingDurationMs = 1800,
+			Usage = new Usage { Output = 7 },
+		});
+		// 空回复与纯工具调用的中间消息同理。
+		manager.AppendMessage(new AssistantMessage { StopReason = StopReason.Stop, Timestamp = 9_000, DurationMs = 500 });
+		manager.AppendMessage(new AssistantMessage
+		{
+			StopReason = StopReason.ToolUse, Content = [new ToolCall { Id = "c1", Name = "read", Arguments = new System.Text.Json.Nodes.JsonObject() }],
+			Timestamp = 10_000, DurationMs = 700, FirstTokenMs = 80, StreamingDurationMs = 600,
+			Usage = new Usage { Output = 9 },
+		});
+		using var session = Create(manager);
+		var stats = session.Statistics();
+
+		Assert.Equal(4, stats.AssistantMessages);
+		Assert.Equal(5300, stats.LlmDurationMs);
+		Assert.Equal(1, stats.FirstTokenSamples);
+		Assert.Equal(100, stats.AverageFirstTokenMs);
+		Assert.Equal(20, stats.LatestReply!.Output);
+		Assert.Equal(100, stats.LatestReply.FirstTokenMs);
+		Assert.Equal(20, stats.LatestReply.TokensPerSecond);
+	}
+
+	[Fact]
+	public void ShortStreamingWindowsAndWholeBurstRepliesAreNotCountedAsGenerationSpeed()
+	{
+		// 窗口不足 200ms：无论增量多少都不算生成速度，但端到端仍然有效。
+		var shortWindow = new ReplyPerformance(100, 500, 120, 200, DeltaCount: 100);
+		Assert.Null(shortWindow.TokensPerSecond);
+		Assert.NotNull(shortWindow.EndToEndTokensPerSecond);
+		// 整段送达：输出 ÷ delta 数超过 50 tok/delta。
+		var burst = new ReplyPerformance(100, 2000, 1900, 1000, DeltaCount: 2);
+		Assert.Null(burst.TokensPerSecond);
+		Assert.NotNull(burst.EndToEndTokensPerSecond);
+		// 真实增量：25 tok/delta。
+		Assert.Equal(1000.0 / 1.9, new ReplyPerformance(100, 2000, 1900, 1000, DeltaCount: 40).TokensPerSecond!.Value, 6);
+		// 旧记录缺 deltaCount 只按窗口判据。
+		Assert.Equal(1000.0 / 1.9, new ReplyPerformance(100, 2000, 1900, 1000).TokensPerSecond!.Value, 6);
+		// 有效时长内 0 输出记 0 tok/s，而不是缺数据。
+		Assert.Equal(0, new ReplyPerformance(100, 2000, 1900, 0, DeltaCount: 10).TokensPerSecond);
+		Assert.Equal(0, new ReplyPerformance(100, 2000, 1900, 0, DeltaCount: 10).EndToEndTokensPerSecond);
+	}
+
+	[Fact]
+	public void SessionAveragesDropShortOrBurstSamplesFromStreamingButKeepEndToEnd()
+	{
+		var manager = SessionManager.InMemory(Environment.CurrentDirectory);
+		manager.AppendMessage(new UserMessage());
+		// 短窗口：流式窗口 100ms，端到端 500ms。
+		var shortWindow = Assistant(0, 0, 0, duration: 500) with
+		{
+			Timestamp = 1_000, Usage = OutputOnly(100), FirstTokenMs = 100, StreamingDurationMs = 100,
+		};
+		manager.AppendMessage(shortWindow);
+		// 整段送达：窗口 1000ms，但 1000 输出只分 2 个 delta。
+		var burst = Assistant(0, 0, 0, duration: 1200) with
+		{
+			Timestamp = 2_000, Usage = OutputOnly(1000), FirstTokenMs = 200, StreamingDurationMs = 1000, DeltaCount = 2,
+		};
+		manager.AppendMessage(burst);
+		using var session = Create(manager);
+		var stats = session.Statistics();
+
+		// [1000,1500] + [2000,3200] → 1700ms 活跃墙钟；流式窗口都没过护栏。
+		Assert.Equal(1700, stats.SessionDurationMs);
+		Assert.Equal(0, stats.SessionStreamingMs);
+		Assert.Equal(0, stats.SessionStreamingOutput);
+		Assert.Null(stats.SessionStreamingTokensPerSecond);
+		Assert.Equal(1100 * 1000.0 / 1700, stats.SessionEndToEndTokensPerSecond!.Value, 6);
+		// 最近一条是整段送达：流式速度为 null，端到端有值。
+		Assert.Null(stats.LatestReply!.TokensPerSecond);
+		Assert.NotNull(stats.LatestReply.EndToEndTokensPerSecond);
+	}
+
+	[Fact]
+	public void SessionEndToEndSpeedCountsOnlyAssistantOutputInsideTheWallClockIntervals()
+	{
+		var manager = SessionManager.InMemory(Environment.CurrentDirectory);
+		manager.AppendMessage(Assistant(0, 0, 0, duration: 1000) with { Timestamp = 1_000, Usage = OutputOnly(100) });
+		// 压缩等会话级 usage 只进累计用量，不进端到端速度分子。
+		manager.AppendUsage("compaction", "test", "test", new Usage { Output = 9000, TotalTokens = 9000 });
+		using var session = Create(manager);
+		var stats = session.Statistics();
+
+		Assert.Equal(9100, stats.Output);
+		Assert.Equal(100, stats.SessionEndToEndOutput);
+		Assert.Equal(1000, stats.SessionDurationMs);
+		Assert.Equal(100, stats.SessionEndToEndTokensPerSecond);
+	}
+
 	[Theory]
 	[InlineData(0)]
 	[InlineData(-1)]

@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
 	private McpConnection? _mcp;
 	private IReadOnlyList<AgentTool> _mcpTools = [];
 	private readonly SemaphoreSlim _mcpReconnectGate = new(1, 1);
+	private int _mcpGeneration;
 	private SettingsView? _settingsView;
 
 	private SettingsDialog? _settingsDialog;
@@ -231,6 +232,15 @@ public sealed partial class MainWindow : Window
 					key.Handled = true;
 					return;
 				}
+			}
+
+			// macOS 的全局退出：MewUI 没有独立菜单栏，Cmd+Q 只能靠窗口层拦截；
+			// 设置弹窗开着时同样生效，否则用户会以为快捷键失效。
+			if (key.MetaKey && key.Key == Key.Q && !key.ControlKey && !key.AltKey && !key.ShiftKey)
+			{
+				key.Handled = true;
+				ExitFromTray();
+				return;
 			}
 
 			// 设置弹窗是窗口级模态：不允许窗口快捷键再开别的 TransientOverlay，
@@ -2257,6 +2267,8 @@ public sealed partial class MainWindow : Window
 			() => EnvironmentFor(session.Cwd).ListAvailableModels(_arguments.ApiKey), chat, statistics);
 		// 选择器的刷新按钮重读 models.json：重建这个会话 cwd 的环境缓存。
 		tab.SetModelSourceReload(() => ReloadModelsFor(session.Cwd));
+		// 休眠恢复时把旧快照里的模型换到当前 registry 实例，拿到最新 thinkingLevelMap。
+		tab.ModelResolver = model => EnvironmentFor(session.Cwd).Registry.Get(model.Provider, model.Id) ?? model;
 		tab.TitleChanged += _ => UpdateTabHeaders();
 		// 首轮发送前等 MCP direct 工具连上（pi 的 10 秒上限）；服务器在后台连接。
 		tab.AwaitDirectMcpTools = async token =>
@@ -3070,7 +3082,8 @@ public sealed partial class MainWindow : Window
 					if (_settingsView is { } toolsView) _ = toolsView.OpenToolMenuSmokeAsync();
 					break;
 				case "sidebar":
-					ToggleSidebar();
+					// 侧栏默认展开：这里只负责确保可见，不再切走它。
+					if (!_sidebarPreferred) ToggleSidebar();
 					break;
 				case "settings":
 					OpenSettingsDialog();
@@ -3818,7 +3831,14 @@ public sealed partial class MainWindow : Window
 			_settingsDialog.Closed += () =>
 			{
 				FocusActiveEntry();
-				// Git 提交摘要的默认模型/思考级别可能在设置里刚改过；打开着的面板重读一次。
+				// 模型/思考默认在配置页里可能刚改过：重置起始页草稿，已开标签与面板都重读一次。
+				if (_environment is not null)
+				{
+					_startThinking = null;
+					_startModel = null;
+					RefreshWelcomeModel();
+					RefreshSessionDefaults(followDefault: true);
+				}
 				foreach (var panel in _sessionPanels.Values)
 				{
 					panel.Refresh();
@@ -3857,6 +3877,9 @@ public sealed partial class MainWindow : Window
 			_environments[Path.GetFullPath(_cwd)] = environment;
 			_models = environment.ListAvailableModels(_arguments.ApiKey);
 			UpdateSessionModelSources();
+			// 目录刷新只换模型引用与按新档位表夹紧，不把认证或目录变化当成用户改了默认思考档。
+			RefreshSessionDefaults(followDefault: false);
+			RefreshWelcomeModel();
 			AppLog.For<MainWindow>().ZLogInformation($"Model environment reloaded: models={_models.Count}");
 			if (banner is not null) _banner.Text(banner);
 		}
@@ -3937,6 +3960,17 @@ public sealed partial class MainWindow : Window
 			tab.SetAvailableModels(() => EnvironmentFor(tab.Session.Cwd).ListAvailableModels(_arguments.ApiKey));
 	}
 
+	/// 读取配置或模型文件后刷新已开会话的模型引用与思考档，主输入框不再等下一会话才跟设置
+	/// 变化。只有 settings.json 改了才按新默认重解析；认证或目录刷新只收敛到新模型的档位表。
+	private void RefreshSessionDefaults(bool followDefault)
+	{
+		foreach (var tab in _tabEntries.OfType<SessionTab>().ToArray())
+		{
+			var environment = EnvironmentFor(tab.Session.Cwd);
+			tab.SyncModelFromRegistry(environment.Registry, environment.Settings, followDefault);
+		}
+	}
+
 	/// 选择器的刷新按钮走这里：丢掉该 cwd 的环境缓存后重建，重读盘上的 models.json。
 	/// 启动目录同时换掉窗口级目录，新会话不再拿旧列表；读不出来时返回 null，弹层保留旧快照。
 	private IReadOnlyList<Model>? ReloadModelsFor(string cwd)
@@ -3953,6 +3987,8 @@ public sealed partial class MainWindow : Window
 				_models = models;
 			}
 
+			RefreshSessionDefaults(followDefault: false);
+			RefreshWelcomeModel();
 			return models;
 		}
 		catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
@@ -3985,9 +4021,11 @@ public sealed partial class MainWindow : Window
 			_environments.Clear();
 			_environments[Path.GetFullPath(_cwd)] = environment;
 			_models = environment.ListAvailableModels(_arguments.ApiKey);
-			// models.json 与 auth.json 都改可用模型集合：已打开的标签页也要换模型源，
-			// 其它配置仍只影响新会话。
-			if (file is ConfigFile.Models or ConfigFile.Auth) UpdateSessionModelSources();
+			// models.json、auth.json 与 settings.json 都可能改可用的模型或默认思考档：
+			// 已打开的标签页和起始页在不重开会话的情况下也得看到新值。
+			UpdateSessionModelSources();
+			RefreshSessionDefaults(followDefault: file == ConfigFile.Settings);
+			RefreshWelcomeModel();
 			_banner.Text(proxyWarning ?? file switch
 			{
 				ConfigFile.Auth => Strings.AuthModelsRefreshed,
@@ -4630,6 +4668,7 @@ public sealed partial class MainWindow : Window
 
 	private async Task ConnectMcpAsync()
 	{
+		var generation = Interlocked.Increment(ref _mcpGeneration);
 		if (!McpBuiltinEnabled)
 		{
 			var disabled = _mcp;
@@ -4675,7 +4714,7 @@ public sealed partial class MainWindow : Window
 			// 后台连接：立刻拿到连接对象，服务器连上后就地填充工具并通知会话。
 			var connection = await McpServers.ConnectConfiguredInBackgroundAsync(
 				_cwd,
-				onError: message => Dispatch(() => _banner.Text($"MCP：{message}")),
+				onError: message => ReportMcpError(generation, message),
 				includeProject: _environment?.ProjectTrusted ?? true).ConfigureAwait(false);
 
 			// 连接期间开关可能被关掉：不要在设置已经生效后把连接装回去。
@@ -4693,18 +4732,19 @@ public sealed partial class MainWindow : Window
 				return;
 			}
 
-			if (mcpWatch is not null)
-			{
-				Diagnostics.Record("mcp.connect", mcpWatch, $"servers={connection.Servers.Count}, errors={connection.Errors.Count}");
-			}
-
 			// 工具定义跨刷新复用，避免每次 tools/list_changed 都重新克隆参数 schema。
 			var resourceTools = McpResourceTools.Create(() => connection.ResourceServers);
 
 			Dispatch(() =>
 			{
+				// 连接期间又发起了重连：旧连接已经过时，不要再装回去。
+				if (generation != Volatile.Read(ref _mcpGeneration))
+				{
+					_ = DisposeMcpAsync(connection);
+					return;
+				}
+
 				_mcp = connection;
-				AppLog.For<MainWindow>().ZLogInformation($"MCP connections ready: servers={connection.Servers.Count}, errors={connection.Errors.Count}");
 
 				// 服务器在运行中添加/移除工具时，同步到已打开的会话。
 				connection.ToolsChanged += changed =>
@@ -4712,6 +4752,7 @@ public sealed partial class MainWindow : Window
 					var tools = ToolSetFor(changed, resourceTools);
 					Dispatch(() =>
 					{
+						if (generation != Volatile.Read(ref _mcpGeneration) || !ReferenceEquals(_mcp, changed)) return;
 						_mcpTools = tools;
 						// 新连接可能一个工具也没有：也要进循环，把上一次连接留下的旧 MCP 工具摘掉。
 						foreach (var tab in _tabEntries.OfType<SessionTab>().Where(tab => McpBuiltinEnabled && IsWithinWorkspace(_cwd, tab.Session.Cwd)))
@@ -4732,13 +4773,11 @@ public sealed partial class MainWindow : Window
 					ApplyPendingNamespaces(tab.Session);
 				}
 
-				if (connection.Errors.Count == 0 && connection.Servers.Count > 0)
-				{
-					_banner.Text(Strings.McpConnected(connection.Servers.Count, _mcpTools.Count));
-				}
-
 				_settingsView?.Refresh();
 			});
+
+			// 后台填充完成前 Servers/Errors 都是空的；等它收尾后再写横幅，避免把旧错误留在侧栏。
+			_ = ReportMcpResultAsync(connection, generation, mcpWatch);
 		}
 		catch (Exception ex)
 		{
@@ -4746,6 +4785,51 @@ public sealed partial class MainWindow : Window
 			Dispatch(() => _banner.Text($"MCP：{ex.Message}"));
 		}
 	}
+
+	// 重连会 dispose 上一代连接；它迟到的 onError 不能覆盖新一代的状态。
+	private void ReportMcpError(int generation, string message)
+	{
+		Dispatch(() =>
+		{
+			if (generation != Volatile.Read(ref _mcpGeneration)) return;
+			_banner.Text($"MCP：{message}");
+		});
+	}
+
+	private async Task ReportMcpResultAsync(McpConnection connection, int generation, Stopwatch? watch)
+	{
+		try
+		{
+			await connection.WaitForAllAsync(Timeout.InfiniteTimeSpan).ConfigureAwait(false);
+		}
+		catch (Exception ex)
+		{
+			AppLog.Failure(AppLog.For<MainWindow>(), "Wait for MCP connections", ex);
+		}
+
+		Dispatch(() =>
+		{
+			if (generation != Volatile.Read(ref _mcpGeneration) || !ReferenceEquals(_mcp, connection)) return;
+			var errors = connection.Errors;
+			if (watch is not null)
+			{
+				Diagnostics.Record("mcp.connect", watch, $"servers={connection.Servers.Count}, errors={errors.Count}");
+			}
+			AppLog.For<MainWindow>().ZLogInformation($"MCP connections ready: servers={connection.Servers.Count}, errors={errors.Count}");
+			// 没连到任何服务器时保持别处写入的提示（例如刚保存的配置提示），不要把它抹掉。
+			if (McpBannerText(errors, connection.Servers.Count, _mcpTools.Count) is { } banner)
+			{
+				_banner.Text(banner);
+			}
+			_settingsView?.Refresh();
+		});
+	}
+
+	// 横幅只有一行：有错误报第一条，全部连上报汇总；没有服务器时不动别的提示。
+	internal static string? McpBannerText(IReadOnlyList<string> errors, int servers, int tools) =>
+		errors.Count > 0 ? $"MCP：{errors[0]}"
+			: servers > 0 ? Strings.McpConnected(servers, tools)
+			: null;
 
 	internal async Task ReconnectMcpAsync()
 	{
@@ -4757,6 +4841,9 @@ public sealed partial class MainWindow : Window
 
 		try
 		{
+			// 先作废旧连接的代次：清理期间迟到的错误也不能写回横幅。
+			Interlocked.Increment(ref _mcpGeneration);
+			Dispatch(_banner.Clear);
 			var previous = _mcp;
 			_mcp = null;
 			_mcpTools = [];

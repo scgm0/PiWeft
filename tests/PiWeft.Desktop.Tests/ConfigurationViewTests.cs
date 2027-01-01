@@ -925,6 +925,102 @@ public sealed class ConfigurationViewTests : IDisposable
 		Assert.True(Find<Button>(view.View).Single(button => AutomationProperties.GetName(button) == Strings.ConfigFetchSaveSelected).IsEnabled);
 	}
 
+	[Fact]
+	public async Task FileBarCopyButtonSitsInTheRightToolRow()
+	{
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		ConversationPerformanceTests.Layout(view.View, 960, 720);
+
+		Button FindButton(string tip) =>
+			Find<Button>(view.View).Single(button => HoverHints.Text(button) == tip);
+		var copy = FindButton(Strings.SettingsCopyValue);
+		var reload = FindButton(Strings.ConfigReload);
+		var open = FindButton(Strings.ConfigOpenFile);
+
+		// 复制键属于右侧工具组：和刷新/打开同一水平中心，不再单独悬在路径行里错开半行。
+		var copyCenter = CenterY(BoundsInRoot(copy));
+		Assert.InRange(Math.Abs(copyCenter - CenterY(BoundsInRoot(reload))), 0, 0.5);
+		Assert.InRange(Math.Abs(copyCenter - CenterY(BoundsInRoot(open))), 0, 0.5);
+		Assert.True(BoundsInRoot(copy).Left > BoundsInRoot(open).Left,
+			"复制键应排在刷新/打开之后的工具组末尾");
+		Assert.InRange(copy.Bounds.Width, 28, 36);
+		Assert.InRange(copy.Bounds.Height, 28, 36);
+	}
+
+	private static Rect BoundsInRoot(UIElement element) =>
+		(Rect)typeof(UIElement).GetMethod("GetBoundsInRoot", BindingFlags.Instance | BindingFlags.NonPublic)!
+			.Invoke(element, null)!;
+
+	private static double CenterY(Rect bounds) => bounds.Y + bounds.Height / 2;
+
+	[Fact]
+	public async Task NestedConfigFormsKeepTheBackActionAtTheTopOfTheScrollArea()
+	{
+		Store.Save(Store.Read(ConfigFile.Models), """
+			{"providers":{"local":{"baseUrl":"https://api.example.com","api":"openai-completions","models":[{"id":"m"}]}}}
+			""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		Button? BackButton() => Find<Button>(view.View)
+			.Where(button => AutomationProperties.GetName(button) == Strings.ConfigBack)
+			.SingleOrDefault(button => IsEffectivelyVisible(button));
+		Assert.Null(BackButton());
+
+		foreach (var open in new Action[]
+			{
+				() => view.EditProvider("local"),
+				() => view.EditModel("local", 0),
+				() => view.OpenFormForSmoke("mcp"),
+			})
+		{
+			open();
+			ConversationPerformanceTests.Layout(view.View, 640, 720);
+			var back = BackButton();
+			Assert.NotNull(back);
+			var backBounds = BoundsInRoot(back);
+			var scrollTop = BoundsInRoot(Find<ScrollViewer>(view.View).First()).Y;
+			// 返回键固定在滚动区上方的顶部栏，内容再长也不用滚到底。
+			Assert.True(backBounds.Bottom <= scrollTop + 1,
+				$"返回键底边 {backBounds.Bottom} 应在滚动区顶 {scrollTop} 上方");
+			Assert.True(backBounds.Top < scrollTop);
+			// 表单页不显示文件条（范围下拉与刷新键不在表单里切换）。
+			Assert.DoesNotContain(Find<Button>(view.View), button => IsEffectivelyVisible(button)
+				&& HoverHints.Text(button) == Strings.ConfigReload);
+
+			ImagePreviewTests.Click(back);
+			Assert.Null(BackButton());
+			Assert.Contains(Find<Button>(view.View), button => IsEffectivelyVisible(button)
+				&& HoverHints.Text(button) == Strings.ConfigReload);
+		}
+	}
+
+	[Fact]
+	public async Task ConfigFormsPutBackButtonAboveTheListAndSaveReturnsToIt()
+	{
+		Store.Save(Store.Read(ConfigFile.Models), """
+			{"providers":{"local":{"baseUrl":"https://api.example.com","api":"openai-completions","models":[{"id":"m"}]}}}
+			""");
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { });
+		await view.OpenAsync(ConfigFile.Models);
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		view.EditProvider("local");
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+		ImagePreviewTests.Click(Find<Button>(view.View)
+			.Single(button => IsEffectivelyVisible(button) && AutomationProperties.GetName(button) == Strings.ConfigBack));
+		ConversationPerformanceTests.Layout(view.View, 640, 720);
+
+		// 回到列表后文件条与供应商卡片都回来，表单内容消失。
+		Assert.DoesNotContain(Find<Button>(view.View), button => IsEffectivelyVisible(button)
+			&& AutomationProperties.GetName(button) == Strings.ConfigBack);
+		Assert.Contains(Find<Button>(view.View), button => IsEffectivelyVisible(button)
+			&& HoverHints.Text(button) == Strings.ConfigReload);
+		Assert.Contains(Find<TextBlock>(view.View), block => block.Text == Strings.ConfigProviderCount(1));
+	}
+
 	private static bool IsEffectivelyVisible(Element element)
 	{
 		for (var current = element; current is not null; current = current.Parent)
@@ -972,6 +1068,55 @@ public sealed class ConfigurationViewTests : IDisposable
 
 		Assert.False(IsEffectivelyVisible(command));
 		Assert.True(IsEffectivelyVisible(url));
+	}
+
+	[Fact]
+	public async Task AuthorizingAnMcpServerReconnectsAndLogoutReconnectsToo()
+	{
+		Directory.CreateDirectory(AgentDir);
+		File.WriteAllText(Path.Combine(AgentDir, "mcp.json"),
+			"""{"mcpServers":{"remote":{"url":"https://mcp.example/mcp","enabled":true}}}""");
+		var reconnects = 0;
+		var view = new ConfigurationView(AgentDir, Cwd, _ => { },
+			reconnectMcp: () =>
+			{
+				reconnects++;
+				return Task.CompletedTask;
+			});
+		Toasts.ClearRecent();
+		// 授权成功：旧连接还拿着授权前的 401 令牌，必须触发重连并给出成功提示。
+		view.LoginForTests = (_, _) => Task.FromResult(new PiWeft.Mcp.McpLogin.Outcome(true, "ok", false));
+		await view.OpenAsync(ConfigFile.Mcp);
+
+		ImagePreviewTests.Click(ButtonsLabeled(view, Strings.McpAuthorize).Single());
+		await WaitForAsync(() => reconnects == 1);
+		Assert.Equal(1, reconnects);
+		Assert.Contains(Toasts.Recent, item => item.Message == Strings.McpAuthorizedDone("remote") && item.Kind == ToastKind.Success);
+
+		// 授权失败不改动现有连接。
+		view.LoginForTests = (_, _) => Task.FromResult(PiWeft.Mcp.McpLogin.Outcome.Failure("denied"));
+		Toasts.ClearRecent();
+		ImagePreviewTests.Click(ButtonsLabeled(view, Strings.McpAuthorize).Single());
+		await WaitForAsync(() => Toasts.Recent.Any(item => item.Message.Contains("denied", StringComparison.Ordinal)));
+		Assert.Equal(1, reconnects);
+
+		// 清除凭据后也要重连：旧连接不该继续带着刚删掉的令牌跑。
+		PiWeft.Mcp.McpOAuthStore.Save("remote", "https://mcp.example/mcp", new PiWeft.Mcp.McpOAuthToken
+		{
+			Access = "live",
+			ExpiresAt = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
+		}, AgentDir);
+		view.Discard();
+		ImagePreviewTests.Click(ButtonsLabeled(view, Strings.McpSignout).Single());
+		await WaitForAsync(() => reconnects == 2);
+		Assert.Equal(2, reconnects);
+		Assert.Contains(Toasts.Recent, item => item.Message == Strings.McpSignedOut("remote") && item.Kind == ToastKind.Success);
+	}
+
+	private static async Task WaitForAsync(Func<bool> condition)
+	{
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+		while (!condition()) await Task.Delay(20, timeout.Token);
 	}
 
 	[Fact]

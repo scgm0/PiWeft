@@ -35,7 +35,7 @@ public static class Shell
 		if (target is null) { notice?.Invoke(Strings.LinkUnsupported); return false; }
 		if (!target.IsWeb && !File.Exists(target.Target) && !Directory.Exists(target.Target))
 		{ notice?.Invoke(Strings.FileMissing(target.Target)); return false; }
-		var started = target.IsWeb || Directory.Exists(target.Target) ? Open(target.Target) : OpenInEditor(target.Target, target.Line, target.Column);
+		var started = target.IsWeb ? OpenUrl(target.Target) : Directory.Exists(target.Target) ? Open(target.Target) : OpenInEditor(target.Target, target.Line, target.Column);
 		if (!started) notice?.Invoke(Strings.OpenFailed(target.Target));
 		return started;
 	}
@@ -50,6 +50,31 @@ public static class Shell
 
 		return Start(command, [argument]);
 	}
+
+	/// 用系统默认浏览器打开 http(s) 链接。
+	/// Windows 上 explorer 只认文件路径，传 URL 会弹文件资源管理器；UseShellExecute 才交给 URL 协议关联。
+	public static bool OpenUrl(string url)
+	{
+		if (!IsWebUrl(url)) return false;
+		if (OperatingSystem.IsWindows())
+		{
+			try
+			{
+				return Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }) is not null;
+			}
+			catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+			{
+				AppLog.Failure(AppLog.For<MainWindow>(), "Open URL", ex);
+				return false;
+			}
+		}
+
+		return Start(OperatingSystem.IsMacOS() ? "open" : "xdg-open", [url]);
+	}
+
+	/// 只放行 http(s)：file:// 与浏览器脚本协议不能经系统外壳拉起。
+	internal static bool IsWebUrl(string url) =>
+		Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
 
 	private static bool Start(string command, string[] arguments)
 	{

@@ -182,6 +182,44 @@ public class ShellTests : IDisposable
 	}
 
 	[Fact]
+	public async Task WebLinksOpenThroughTheBrowserCommandInsteadOfExplorer()
+	{
+		// Windows 上曾用 explorer 打开 http 链接，结果弹出文件资源管理器；
+		// 这里钉住非 Windows 的命令路径，并要求非 http(s) 协议在拉起进程前就被拒绝。
+		Assert.True(Shell.IsWebUrl("https://example.com/a?b=1#c"));
+		Assert.True(Shell.IsWebUrl("http://localhost:8000"));
+		Assert.False(Shell.IsWebUrl("file:///tmp/a"));
+		Assert.False(Shell.IsWebUrl("javascript:alert(1)"));
+		Assert.False(Shell.IsWebUrl("not a url"));
+		Assert.False(Shell.OpenUrl("file:///tmp/a"));
+		Assert.False(Shell.OpenUrl("javascript:alert(1)"));
+		if (!OperatingSystem.IsLinux()) return;
+
+		var bin = Path.Combine(_root, "bin");
+		Directory.CreateDirectory(bin);
+		var capture = Path.Combine(_root, "browser-arguments.txt");
+		var browser = Path.Combine(bin, "xdg-open");
+		File.WriteAllText(browser, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PIWEFT_OPEN_CAPTURE\"\n");
+		File.SetUnixFileMode(browser, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+		var path = Environment.GetEnvironmentVariable("PATH");
+		var previousCapture = Environment.GetEnvironmentVariable("PIWEFT_OPEN_CAPTURE");
+		try
+		{
+			Environment.SetEnvironmentVariable("PATH", bin + Path.PathSeparator + path);
+			Environment.SetEnvironmentVariable("PIWEFT_OPEN_CAPTURE", capture);
+			Assert.True(Shell.OpenUrl("https://example.com/a?b=1#c"));
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+			while (!File.Exists(capture)) await Task.Delay(10, timeout.Token);
+			Assert.Equal(new[] { "https://example.com/a?b=1#c" }, File.ReadAllLines(capture));
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("PATH", path);
+			Environment.SetEnvironmentVariable("PIWEFT_OPEN_CAPTURE", previousCapture);
+		}
+	}
+
+	[Fact]
 	public void OnlyTheFirstInstanceHoldsTheKey()
 	{
 		var key = "test-" + Guid.NewGuid().ToString("N")[..8];

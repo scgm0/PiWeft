@@ -101,9 +101,12 @@ public static partial class Strings
 	public const string StatisticsSpeedHintLabel = "生成速度";
 	public const string StatisticsSessionSpeed = "会话均速";
 	public const string StatisticsSessionEndToEndSpeed = "端到端均速";
-	public const string StatisticsSessionSpeedHint = "各次回复的输出 token ÷ 首 token 到回复结束的活跃时长（重叠只算一次），不含工具执行与排队。";
+	public const string StatisticsSessionSpeedHint = "各次有效回复的输出 token ÷ 首 token 到回复结束的活跃时长并集（重叠只算一次），不含工具执行与排队；不足 200 毫秒或整段送达的回复不入样本。";
+	public const string StatisticsSessionEndToEndHint = "各次有效回复的输出 token ÷ 从请求发出到结束的活跃时长并集（重叠只算一次），含首 token 等待与重试；不含会话级 usage 条目。";
 	public const string StatisticsEndToEndSpeed = "端到端速度";
 	public const string StatisticsLlmDuration = "模型回复累计耗时";
+	public const string StatisticsLlmDurationHint = "各次模型回复从请求到结束的耗时之和；含失败、中止与重试。";
+	public const string StatisticsReplyDurationHint = "最近一条有效最终回复从请求发出到结束的墙钟耗时，含等待首 token、思考与工具执行。";
 	public const string StatisticsToolDuration = "工具累计执行耗时";
 	public const string StatisticsFirstTokenAverage = "平均首 token 延迟";
 	public const string StatisticsMissing = "-";
@@ -113,9 +116,9 @@ public static partial class Strings
 	public const string StatisticsUsageHint = "整个会话文件累计，包含其它分支及摘要用量；不因压缩或导航清零。";
 	public const string StatisticsHitHint = "缓存读取 ÷（输入 + 缓存读取 + 缓存写入），只统计有效的助手用量。";
 	public const string StatisticsAverageHint = "每条有效助手消息命中率的算术平均。";
-	public const string StatisticsFirstTokenHint = "模型请求到正文首个 delta；纯思考回复回退到首个思考 delta，旧记录不估算。";
-	public const string StatisticsSpeedHint = "输出 token ÷ 首个非空 delta 到回复结束的时间，不含工具耗时。";
-	public const string StatisticsEndToEndHint = "输出 token ÷ 整次模型回复耗时，含等首 token。";
+	public const string StatisticsFirstTokenHint = "模型请求发出到正文首个 delta；纯思考回复回退到首个思考 delta，旧记录不估算；失败、中止与空回复不计样本。";
+	public const string StatisticsSpeedHint = "输出 token ÷ 首个非空 delta 到回复结束的时间，不含工具耗时；不足 200 毫秒或整段送达（每 delta 超过 50 token）不估算。";
+	public const string StatisticsEndToEndHint = "最近一条有效最终回复的输出 token ÷ 本次模型请求从发出到结束的耗时；含首 token 等待，自动重试只计最后一次。";
 	public const string StatisticsCnyHint = "按 1 USD = 7.2 CNY 估算，与 PiDeck 一致；不是实时汇率。";
 	public const string StatisticsToolTimingHint = "各工具执行耗时之和；并行工具会重叠，不代表墙钟耗时。";
 	public static string StatisticsSamples(int count) => $"{count} 条样本";

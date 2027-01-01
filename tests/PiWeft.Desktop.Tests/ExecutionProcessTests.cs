@@ -19,6 +19,32 @@ public sealed class ExecutionProcessTests
 	private static ChatEntry Tool(string id, string text, bool pending = false) =>
 		new() { Role = ChatRole.Tool, EntryId = $"{id}/{(pending ? "call" : "result")}", ToolCallId = id, ToolName = "read", Text = text, IsStreaming = pending };
 
+	[Fact]
+	public void ProcessGroupTotalIsTurnWallClockMinusUserAnswerWait()
+	{
+		var user = User("u") with { Timestamp = 1_000 };
+		// a1 生成 1s（1_000→2_000），read 0.5s（2_000→2_500），ask_question 耗时 7.5s
+		// （全是等用户作答，2_500→10_000），a2 生成 2s（10_000→12_000）。
+		// 墙钟 11s 刨掉作答等待 7.5s，总耗时 3.5s。
+		var first = Answer("a1", "", "plan") with { Timestamp = 1_000, DurationMs = 1_000, ThinkingStartedAt = 1_000, ThinkingEndedAt = 1_300, IsStreaming = false };
+		var read = Tool("read-1", "output") with { Timestamp = 2_500, DurationMs = 500 };
+		var ask = Tool("ask-1", "answer") with { ToolName = "ask_question", Timestamp = 10_000, DurationMs = 7_500 };
+		var final = Answer("a2", "done") with { Timestamp = 10_000, DurationMs = 2_000 };
+
+		var group = ExecutionProcess.Project([user, first, read, ask, final], false)[1];
+		Assert.Equal(ChatRole.Process, group.Role);
+		Assert.Equal(3_500, group.DurationMs);
+	}
+
+	[Fact]
+	public void ProcessGroupTotalFallsBackToTheAnswerDurationWhenTimestampsAreMissing()
+	{
+		// 无时间戳的旧记录（或合成 fixture）：没有整轮墙钟可算，退回最终回复耗时。
+		var rows = ExecutionProcess.Project([User("u"), Tool("call", "output"), Answer("a", "done") with { DurationMs = 14_000 }], false);
+		Assert.Equal(14_000, rows[1].DurationMs);
+	}
+
+
 	private static ChatEntry Receipt(string id) =>
 		new() { Role = ChatRole.Notice, EntryId = id, Text = Strings.ContinueRequested, Compact = true };
 

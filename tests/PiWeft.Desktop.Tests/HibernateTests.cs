@@ -90,6 +90,62 @@ public sealed class HibernateTests : IDisposable
 	}
 
 	[Fact]
+	public void HibernationRestoreResolvesTheSnapshotModelThroughTheCurrentRegistry()
+	{
+		using var tab = Tab();
+		var frozen = FakeStreams.Model("other-model") with { ThinkingLevelMap = new Dictionary<string, string?> { ["max"] = "max" } };
+		tab.Session.SetModel(frozen);
+		tab.Session.SetThinkingLevel("max");
+		var state = tab.CaptureHibernationState();
+
+		// 休眠期间设置里把该模型的档位表改了：恢复时应拿到新的 map，而不是快照里的旧实例。
+		var refreshed = frozen with { ThinkingLevelMap = new Dictionary<string, string?> { ["minimal"] = null, ["medium"] = null, ["max"] = "max" } };
+		var registry = new ModelRegistry();
+		registry.Add(refreshed);
+
+		using var restored = Tab();
+		restored.ModelResolver = model => registry.Get(model.Provider, model.Id) ?? model;
+		restored.RestoreHibernationState(state);
+		Assert.Same(refreshed, restored.Session.Model);
+		Assert.Equal(["off", "low", "high", "max"], ThinkingLevelResolver.GetSupported(restored.Session.Model).ToArray());
+		Assert.Equal("max", restored.Session.ThinkingLevel);
+	}
+
+	[Fact]
+	public void ApplyThinkingDefaultFollowsTheSavedSettings()
+	{
+		using var tab = Tab();
+		tab.ApplyThinkingDefault(new PiWeft.CodingAgent.Settings.CodingAgentSettings { DefaultThinkingLevel = ThinkingLevels.High });
+		Assert.Equal(ThinkingLevels.High, tab.Session.ThinkingLevel);
+
+		// 思考档没有每模型默认且全局也没设时回到 Medium，而不是留住上一次的值。
+		tab.ApplyThinkingDefault(new PiWeft.CodingAgent.Settings.CodingAgentSettings());
+		Assert.Equal(ThinkingLevels.Medium, tab.Session.ThinkingLevel);
+	}
+
+	[Fact]
+	public void ModelRegistryRefreshUpdatesTheModelButKeepsTheChosenLevelUnlessSettingsChanged()
+	{
+		using var tab = Tab();
+		tab.Session.SetThinkingLevel(ThinkingLevels.Low);
+		var registry = new ModelRegistry();
+		var updated = FakeStreams.Model("test-model") with
+		{
+			ThinkingLevelMap = new Dictionary<string, string?> { ["max"] = "max" },
+		};
+		registry.Add(updated);
+
+		// 认证或目录刷新（followDefault: false）：换模型引用、按新档位表夹紧，不按默认档位覆盖。
+		tab.SyncModelFromRegistry(registry, new PiWeft.CodingAgent.Settings.CodingAgentSettings { DefaultThinkingLevel = ThinkingLevels.Max }, followDefault: false);
+		Assert.Same(updated, tab.Session.Model);
+		Assert.Equal(ThinkingLevels.Low, tab.Session.ThinkingLevel);
+
+		// settings.json 改了（followDefault: true）：按新默认重解析。
+		tab.SyncModelFromRegistry(registry, new PiWeft.CodingAgent.Settings.CodingAgentSettings { DefaultThinkingLevel = ThinkingLevels.Max }, followDefault: true);
+		Assert.Equal(ThinkingLevels.Max, tab.Session.ThinkingLevel);
+	}
+
+	[Fact]
 	public void HibernationStateRestoresPlanAndGoalModes()
 	{
 		using var planTab = Tab();

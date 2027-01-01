@@ -12,7 +12,7 @@ public sealed record ShortcutDefinition(string Id, string Category, string Descr
 /// <param name="Modifiers">修饰键。</param>
 public sealed record ShortcutBinding(Key Key, ModifierKeys Modifiers)
 {
-	/// 解析组合串。接受 <c>Ctrl</c>/<c>Control</c>、<c>Shift</c>、<c>Alt</c>/<c>Option</c> 与
+	/// 解析组合串。接受 <c>Ctrl</c>/<c>Control</c>、<c>Shift</c>、<c>Alt</c>/<c>Option</c>、<c>Cmd</c>/<c>Meta</c> 与
 	/// 字母、数字、<c>F1</c>–<c>F24</c>、<c>Enter</c>、<c>Space</c>、方向键等 <see cref="Key"/> 名称。
 	/// 非法输入返回 null，由调用方决定是退回默认值还是提示用户。
 	public static ShortcutBinding? TryParse(string? text)
@@ -39,6 +39,10 @@ public sealed record ShortcutBinding(Key Key, ModifierKeys Modifiers)
 
 				case "alt" or "option":
 					modifiers |= ModifierKeys.Alt;
+					continue;
+
+				case "meta" or "cmd" or "command" or "win" or "super" or "primary":
+					modifiers |= ModifierKeys.Meta;
 					continue;
 			}
 
@@ -87,6 +91,11 @@ public sealed record ShortcutBinding(Key Key, ModifierKeys Modifiers)
 			parts.Add("Alt");
 		}
 
+		if (Modifiers.HasFlag(ModifierKeys.Meta))
+		{
+			parts.Add("Cmd");
+		}
+
 		parts.Add(KeyName(Key));
 
 		return string.Join('+', parts);
@@ -98,7 +107,7 @@ public sealed record ShortcutBinding(Key Key, ModifierKeys Modifiers)
 	public bool Matches(KeyEventArgs args) => args.Key == Key && Normalize(args.Modifiers) == Normalize(Modifiers);
 
 	private static ModifierKeys Normalize(ModifierKeys modifiers) =>
-		modifiers & (ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt);
+		modifiers & (ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt | ModifierKeys.Meta);
 }
 
 /// 快捷键表：内置默认值 + 用户在 <c>desktop.json</c> 里的覆盖。无法解析或未知标识的覆盖会被忽略并记入

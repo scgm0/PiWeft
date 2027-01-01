@@ -97,6 +97,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 	private readonly long _startedAtMonotonic = Stopwatch.GetTimestamp();
 	private long _firstDelta;
 	private long _firstText;
+	private int _deltaCount;
 	private readonly AcpTagStreamFilter _textTags = new();
 	private readonly AcpTagStreamFilter _thinkingTags = new();
 	private readonly DsmlTagStreamFilter _dsmlTags = new();
@@ -169,6 +170,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 
 				_firstText = _firstText == 0 ? Stopwatch.GetTimestamp() : _firstText;
 				_firstDelta = _firstDelta == 0 ? _firstText : _firstDelta;
+				_deltaCount++;
 				break;
 			}
 			case TextEndEvent end:
@@ -225,6 +227,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 				}
 
 				_firstDelta = _firstDelta == 0 ? Stopwatch.GetTimestamp() : _firstDelta;
+				_deltaCount++;
 				break;
 			}
 			case ThinkingEndEvent thinkingEnd:
@@ -328,6 +331,7 @@ public sealed class AssistantMessageEventStream : EventStream<AssistantMessageEv
 		{
 			message.FirstTokenMs ??= Stopwatch.GetElapsedTime(_startedAtMonotonic, firstContent).TotalMilliseconds;
 			message.StreamingDurationMs ??= Stopwatch.GetElapsedTime(_firstDelta, ended).TotalMilliseconds;
+			message.DeltaCount ??= _deltaCount > 0 ? _deltaCount : null;
 		}
 	}
 }

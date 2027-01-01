@@ -118,6 +118,42 @@ public class McpProcessTests
 		Assert.Contains(connection.Tools, static tool => tool.Name == "mcp__remote_fixture__echo");
 	}
 
+	// 没有 auth 字段的 HTTP 服务器，只要本地存了授权令牌，连接时就该带上；
+	// 没存令牌时保持普通请求把 401 报出来，不能悄悄弹浏览器。
+	[Fact]
+	public async Task PlainHttpServerUsesStoredOAuthTokenAndReports401WithoutOne()
+	{
+		var agentDir = Path.Combine(Path.GetTempPath(), "piweft-mcp-oauth-" + Guid.NewGuid().ToString("N")[..8]);
+		Directory.CreateDirectory(agentDir);
+		try
+		{
+			await using var fixture = await HttpFixture.StartAsync(requiredToken: "secret-token");
+			var config = new McpServerConfig { Name = "secure-fixture", Url = fixture.Url, Timeout = 20 };
+
+			await using (var denied = await McpServers.ConnectAllAsync([config], agentDir: agentDir))
+			{
+				Assert.Empty(denied.Tools);
+				Assert.StartsWith("secure-fixture: MCP server returned 401", Assert.Single(denied.Errors), StringComparison.Ordinal);
+				Assert.Contains("missing bearer token", denied.Errors[0], StringComparison.Ordinal);
+			}
+
+			McpOAuthStore.Save("secure-fixture", fixture.Url, new McpOAuthToken
+			{
+				Access = "secret-token",
+				ExpiresAt = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
+			}, agentDir);
+
+			await using var connected = await McpServers.ConnectAllAsync([config], agentDir: agentDir);
+			Assert.Empty(connected.Errors);
+			Assert.Equal(3, connected.Tools.Count);
+			Assert.Contains(connected.Tools, static tool => tool.Name == "mcp__secure_fixture__echo");
+		}
+		finally
+		{
+			if (Directory.Exists(agentDir)) Directory.Delete(agentDir, recursive: true);
+		}
+	}
+
 	[Fact]
 	public async Task StartupCrashSurfacesExitCodeAndStderrInsteadOfBareConnectionClosed()
 	{
@@ -150,7 +186,7 @@ public class McpProcessTests
 	{
 		public string Url => $"http://127.0.0.1:{port}/mcp/";
 
-		public static async Task<HttpFixture> StartAsync()
+		public static async Task<HttpFixture> StartAsync(string? requiredToken = null)
 		{
 			var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
 			listener.Start();
@@ -161,6 +197,7 @@ public class McpProcessTests
 				RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,
 			};
 			foreach (var argument in new[] { FixtureAssembly(), "--http", port.ToString() }) info.ArgumentList.Add(argument);
+			if (requiredToken is not null) info.ArgumentList.Add(requiredToken);
 			var process = Process.Start(info)!;
 			var fixture = new HttpFixture(process, port);
 			_ = process.StandardError.ReadToEndAsync();

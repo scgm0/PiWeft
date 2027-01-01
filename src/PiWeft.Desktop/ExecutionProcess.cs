@@ -14,6 +14,14 @@ internal static class ExecutionProcess
 	public static IReadOnlyList<ChatEntry> Project(IReadOnlyList<ChatEntry> entries, bool busy) =>
 		ProjectRange(entries, 0, busy, out _);
 
+	private static double? TurnDuration(double start, double end, double askWait)
+	{
+		if (!double.IsFinite(start) || !double.IsFinite(end) || end <= start)
+			return null;
+		var total = end - start - askWait;
+		return total >= 0 && double.IsFinite(total) ? total : null;
+	}
+
 	/// Projects from <paramref name="start"/> and reports where the last user turn begins in the result.
 	/// Turn boundaries are independent, so a streaming tail can be re-projected without rebuilding the
 	/// historical prefix.
@@ -100,9 +108,56 @@ internal static class ExecutionProcess
 			var thinkingSequence = 0;
 			var process = new List<ChatEntry>(unique.Count);
 			double? answerDuration = null;
+			var turnStart = double.PositiveInfinity;
+			var turnEnd = double.NegativeInfinity;
+			var askWait = 0.0;
 			foreach (var entry in unique)
 			{
-				if (entry.Role == ChatRole.Assistant) answerDuration = entry.DurationMs;
+				if (entry.Role == ChatRole.Assistant)
+				{
+					answerDuration = entry.DurationMs;
+					if (entry.Timestamp > 0)
+					{
+						turnStart = Math.Min(turnStart, entry.Timestamp);
+						if (entry.DurationMs is > 0 and { } replyMs && double.IsFinite(replyMs))
+							turnEnd = Math.Max(turnEnd, entry.Timestamp + replyMs);
+					}
+					else if (entry.ThinkingStartedAt is > 0 and { } assistantThinkingStart)
+					{
+						turnStart = Math.Min(turnStart, assistantThinkingStart);
+						if (entry.ThinkingEndedAt is > 0 and { } assistantThinkingEnd)
+							turnEnd = Math.Max(turnEnd, assistantThinkingEnd);
+					}
+				}
+				if (entry.Role == ChatRole.Tool && entry.Timestamp > 0)
+				{
+					if (entry.IsStreaming && entry.ToolStartedAt is > 0 and { } toolStarted)
+					{
+						turnStart = Math.Min(turnStart, toolStarted);
+					}
+					else if (entry.DurationMs is >= 0 and { } toolMs && double.IsFinite(toolMs))
+					{
+						turnStart = Math.Min(turnStart, entry.Timestamp - toolMs);
+					}
+					else
+					{
+						turnStart = Math.Min(turnStart, entry.Timestamp);
+					}
+
+					if (!entry.IsStreaming)
+					{
+						turnEnd = Math.Max(turnEnd, entry.Timestamp);
+						// AgentLoop 把 ask_question 等用户作答的时间算进了工具耗时，整轮墙钟不能把它算成执行时间。
+						if (entry.ToolName is "ask_question" && entry.DurationMs is > 0 and { } waitMs && double.IsFinite(waitMs))
+							askWait += waitMs;
+					}
+				}
+				if (entry.ThinkingStartedAt is > 0 and { } thinkingStart)
+				{
+					turnStart = Math.Min(turnStart, thinkingStart);
+					if (entry.ThinkingEndedAt is > 0 and { } thinkingEnd)
+						turnEnd = Math.Max(turnEnd, thinkingEnd);
+				}
 				// 会话先落盘、视图模型的流式行还没收口时，同一条助手消息会同时以落盘行与流式行
 				// 出现（时间戳相同）。只留流式那一行：落盘的那份否则会被当成中间回复折进过程组，
 				// 同一段正文出现在组里和助手消息行两处，思考也会多出一步。
@@ -152,8 +207,9 @@ internal static class ExecutionProcess
 					Role = ChatRole.Process, Text = string.Empty,
 					EntryId = $"process/{turnKey}",
 					Timestamp = unique[0].Timestamp, ProcessEntries = process, IsStreaming = live,
-					// 总耗时取自本轮最终回复；思考/工具行本身没有独立的墙钟时间。
-					DurationMs = answerDuration,
+					// 总耗时 = 整轮墙钟（首个过程条目的起点到最后一个条目的结束），扣除 ask_question 用户等待；
+					// 无时间戳的旧记录退回最终回复的 DurationMs。
+					DurationMs = TurnDuration(turnStart, turnEnd, askWait) ?? answerDuration,
 				});
 			if (answer is not null)
 			{

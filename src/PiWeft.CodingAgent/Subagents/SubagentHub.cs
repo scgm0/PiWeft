@@ -5820,6 +5820,7 @@ public sealed class SubagentHub : IDisposable
 					DurationMs = null,
 					FirstTokenMs = null,
 					StreamingDurationMs = null,
+					DeltaCount = null,
 				}
 				: messages[index];
 		}

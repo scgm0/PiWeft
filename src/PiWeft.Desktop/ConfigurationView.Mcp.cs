@@ -8,6 +8,9 @@ namespace PiWeft.Desktop;
 
 internal sealed partial class ConfigurationView
 {
+	/// 测试用：替换真实授权流程（真实流程会起回环服务并对外发 HTTP）。
+	internal Func<McpServerConfig, Action<string>, Task<McpLogin.Outcome>>? LoginForTests { get; set; }
+
 	private void BuildMcp()
 	{
 		_saveForm = () => Save(_root);
@@ -81,8 +84,12 @@ internal sealed partial class ConfigurationView
 		// 只有已有凭据时才给「清除凭据」：没登录过时放一个禁用按钮只是噪声。
 		var logout = AppIcons.TextButton("trash", Strings.McpSignout, () =>
 		{
-			if (McpLogin.Logout(config, _store.AgentDir)) Toasts.Success(View, Strings.McpSignedOut(name));
-			Build();
+			if (McpLogin.Logout(config, _store.AgentDir))
+			{
+				Toasts.Success(View, Strings.McpSignedOut(name));
+				Build();
+				_ = ReconnectAfterAuthorizationAsync();
+			}
 		});
 		logout.IsVisible(McpLogin.SignedIn(config, _store.AgentDir));
 
@@ -110,23 +117,52 @@ internal sealed partial class ConfigurationView
 	{
 		var config = new McpServerConfig { Name = name, Url = url };
 		Toasts.Show(View, Strings.McpAuthorizing(name));
-		var outcome = await McpLogin.RunAsync(
-			new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
-			config,
-			_store.AgentDir,
-			// 授权链接交给系统浏览器；打不开时提示用户手动访问（CLI 走的是同一条回调）。
-			url => { if (!Shell.Open(url)) Toasts.Error(View, Strings.McpBrowserFailed(url)); },
-			CancellationToken.None).ConfigureAwait(true);
+		// 授权链接交给系统浏览器；打不开时提示用户手动访问（CLI 走的是同一条回调）。
+		void OpenAuthorizeUrl(string authorizeUrl)
+		{
+			if (!Shell.OpenUrl(authorizeUrl)) Toasts.Error(View, Strings.McpBrowserFailed(authorizeUrl));
+		}
 
-		if (outcome.Ok) Toasts.Success(View, Strings.McpAuthorizedDone(name));
-		else Toasts.Error(View, $"{name}: {outcome.Message}");
+		var outcome = await (LoginForTests is { } login
+			? login(config, OpenAuthorizeUrl)
+			: McpLogin.RunAsync(
+				new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
+				config,
+				_store.AgentDir,
+				OpenAuthorizeUrl,
+				CancellationToken.None,
+				// 浏览器只由上面的回调打开一次：McpOAuth 自己再拉一次会在 macOS 上出现两个相同标签页。
+				openBrowser: false)).ConfigureAwait(true);
 
+		if (outcome.Ok)
+		{
+			Toasts.Success(View, Strings.McpAuthorizedDone(name));
+			Build();
+			await ReconnectAfterAuthorizationAsync().ConfigureAwait(true);
+			return;
+		}
+
+		Toasts.Error(View, $"{name}: {outcome.Message}");
 		Build();
+	}
+
+	// 旧连接还拿着授权前的 401 令牌；不重连侧栏横幅会一直挂着未授权的报错。
+	private async Task ReconnectAfterAuthorizationAsync()
+	{
+		if (_reconnectMcp is not { } reconnect) return;
+		try
+		{
+			await reconnect().ConfigureAwait(true);
+		}
+		catch (Exception ex)
+		{
+			Toasts.Error(View, $"{Strings.SettingsMcpReconnect}：{ex.Message}");
+		}
 	}
 
 	private void EditMcp(string? oldName)
 	{
-		_formOpen = true;
+		BeginForm(oldName is null ? Strings.ConfigAddMcp : Strings.ConfigEditMcp);
 		var server = oldName is not null ? _root["mcpServers"]?[oldName] : null;
 		var name = Input(oldName ?? "").Width(360).Placeholder(Strings.ConfigMcpNamePlaceholder);
 		var transport = new ComboBox().ItemsSource(ItemsView.Create(new[] { "stdio", "HTTP" })).Width(180)
@@ -175,8 +211,7 @@ internal sealed partial class ConfigurationView
 			]), description: oldName is null ? Strings.ConfigAddMcp : Strings.ConfigEditMcp),
 			SettingsUi.Group("braces", Strings.ConfigMcpConnection,
 				new StackPanel().Children(stdioRows, httpRows),
-				description: Strings.ConfigMcpConnectionHint),
-			FormFooter());
+				description: Strings.ConfigMcpConnectionHint));
 		_saveForm = () =>
 		{
 			var id = name.Text.Trim();

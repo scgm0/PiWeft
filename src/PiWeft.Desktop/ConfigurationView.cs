@@ -12,6 +12,7 @@ internal sealed partial class ConfigurationView
 	private readonly Action<ConfigFile> _saved;
 	private readonly Func<IReadOnlyList<Model>>? _models;
 	private readonly Func<IReadOnlyList<Model>>? _catalog;
+	private readonly Func<Task>? _reconnectMcp;
 	private readonly bool _projectTrusted;
 	private readonly StackPanel _body = new();
 	private readonly ScrollViewer _scroll = new();
@@ -20,6 +21,9 @@ internal sealed partial class ConfigurationView
 	private readonly TextBlock _path = new();
 	private readonly TextBlock _dirtyLabel = new TextBlock();
 	private readonly ComboBox _scope = new();
+	private readonly Border _fileBar = new();
+	private readonly Border _formBar = new();
+	private readonly TextBlock _formTitle = new();
 	private ConfigurationDocument? _document;
 	private JsonObject _root = new();
 	private ConfigFile _file = ConfigFile.Models;
@@ -91,13 +95,14 @@ internal sealed partial class ConfigurationView
 
 	public ConfigurationView(string agentDir, string cwd, Action<ConfigFile> saved,
 		Func<IReadOnlyList<Model>>? models = null, bool projectTrusted = true,
-		Func<IReadOnlyList<Model>>? catalog = null)
+		Func<IReadOnlyList<Model>>? catalog = null, Func<Task>? reconnectMcp = null)
 	{
 		_store = new(agentDir, cwd);
 		_focusGuard = new TextFocusScrollGuard(_scroll);
 		_saved = saved;
 		_models = models;
 		_catalog = catalog;
+		_reconnectMcp = reconnectMcp;
 		_projectTrusted = projectTrusted;
 		_scope.ItemsSource(ItemsView.Create(new[] { Strings.ConfigGlobal, Strings.ConfigProject })).Width(150).SelectedIndex(0);
 		_scope.SelectionChanged += _ =>
@@ -117,7 +122,6 @@ internal sealed partial class ConfigurationView
 			.TextTrimming(TextTrimming.CharacterEllipsis).VerticalAlignment(VerticalAlignment.Center);
 		var pathRow = new DockPanel().LastChildFill().Children(
 			AppIcons.Icon("file-code", AppStyles.RoleSubtle, 13).DockLeft().Margin(new Thickness(0, 0, AppTheme.Space2, 0)),
-			copyButton.DockRight(),
 			_path);
 		var scopeLabel = new TextBlock().Text(Strings.ConfigScope).FontSize(AppTheme.FontSizeMicro)
 			.SubtleText().VerticalAlignment(VerticalAlignment.Center);
@@ -125,8 +129,11 @@ internal sealed partial class ConfigurationView
 			.VerticalAlignment(VerticalAlignment.Center)
 			.Children(scopeLabel, _scope,
 				AppIcons.Button("refresh-cw", Strings.ConfigReload, () => _ = ReloadAsync()),
-				AppIcons.Button("folder-open", Strings.ConfigOpenFile, OpenFile));
-		var fileBar = new Border().StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
+				AppIcons.Button("folder-open", Strings.ConfigOpenFile, OpenFile),
+				// 复制的是路径，但动作与刷新/打开同属一行工具：贴在路径行右侧会与右列工具错开半行，
+				// 挤在「保存到」左边像悬空图标。统一进右列工具排，垂直中心与其余按钮一致。
+				copyButton);
+		var fileBar = _fileBar.StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
 			.Padding(new Thickness(AppTheme.Space3, AppTheme.Space2, AppTheme.Space3, AppTheme.Space2))
 			.Child(new DockPanel().LastChildFill()
 				.Children(scopeBar.DockRight(),
@@ -135,10 +142,23 @@ internal sealed partial class ConfigurationView
 							.VerticalAlignment(VerticalAlignment.Center).Children(pathLabel, _dirtyLabel),
 						pathRow)));
 
+		// 二级表单的顶部导航：返回键原先生在最下方，长表单得滚到底才够得着；
+		// 打开表单时替换文件条，固定在滚动区外面。
+		_formTitle.FontSize(AppTheme.FontSizeCaption).FontWeight(FontWeight.SemiBold)
+			.PrimaryText().VerticalAlignment(VerticalAlignment.Center);
+		var back = AppIcons.TextButton("arrow-left", Strings.ConfigBack, () => _ = CancelFormAsync());
+		Aprillz.MewUI.Automation.AutomationProperties.SetName(back, Strings.ConfigBack);
+		var formBar = _formBar.StyleName(AppStyles.CardMuted).CornerRadius(AppTheme.RadiusSm)
+			.Padding(new Thickness(AppTheme.Space2, AppTheme.Space2, AppTheme.Space3, AppTheme.Space2))
+			.Child(new StackPanel().Orientation(Orientation.Horizontal).Spacing(AppTheme.Space2)
+				.VerticalAlignment(VerticalAlignment.Center)
+				.Children(back, _formTitle));
+		formBar.IsVisible(false);
+
 		var header = new StackPanel().Spacing(AppTheme.Space2)
 			.Padding(new Thickness(0, 0, AppTheme.Space4, 0))
 			.Margin(new Thickness(0, 0, 0, AppTheme.Space3))
-			.Children(fileBar, _notice);
+			.Children(formBar, fileBar, _notice);
 		_notice.FontSize(AppTheme.FontSizeMicro).ErrorText().TextWrapping(TextWrapping.Wrap).IsVisible(false);
 
 		View = new DockPanel().LastChildFill().Children(
@@ -347,6 +367,7 @@ internal sealed partial class ConfigurationView
 
 	private void Build(bool preserveScroll = true)
 	{
+		EndForm();
 		// 新一次重建会让旧锚点失效，先取消尚未执行的恢复。
 		_scrollRestoreGeneration++;
 		_pendingScrollRestore = null;
@@ -561,7 +582,7 @@ internal sealed partial class ConfigurationView
 
 	private void BuildSource()
 	{
-		_formOpen = false;
+		EndForm();
 		_saveForm = null;
 		var files = new[] { ConfigFile.Models, ConfigFile.Auth, ConfigFile.Settings, ConfigFile.Mcp, ConfigFile.Usage };
 		var selector = new ComboBox().ItemsSource(ItemsView.Create(new[] { "models.json", "auth.json", "settings.json", "mcp.json", "usage-probes.json" }))

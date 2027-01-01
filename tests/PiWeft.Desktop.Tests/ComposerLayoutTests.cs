@@ -88,4 +88,47 @@ public sealed class ComposerLayoutTests
 		Assert.True(composer.Bounds.Height > 56, $"height={composer.Bounds.Height}");
 		Assert.True(composer.Bounds.Height <= AppTheme.ComposerMaxHeight + 1);
 	}
+
+	[Fact]
+	public async Task BusySendGroupKeepsItsGlyphsInsideTheCapsuleWithEvenMargins()
+	{
+		var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var manager = SessionManager.InMemory(Environment.CurrentDirectory);
+		var model = FakeStreams.Model();
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = manager.Cwd, Session = manager, Model = model, Tools = [], Skills = [], PromptTemplates = [], Persist = false,
+			StreamFn = (streamModel, _, _) => FakeStreams.Text(streamModel, "final", gate.Task),
+		});
+		using var tab = new SessionTab(session, [model], "send-margins");
+		tab.SetExtensionText("first");
+		tab.SendFromShortcut();
+		await WaitForAsync(() => tab.ChatStreaming && session.IsRunning);
+		ConversationPerformanceTests.Layout(tab.View, 960, 720);
+
+		var send = tab.SendButtonForTests;
+		var menu = Find<Button>(tab.View).Single(button => HoverHints.Text(button) == Strings.SendOptions);
+		Assert.True(send.Bounds.Width > 0);
+		Assert.True(menu.Bounds.Width > 0);
+		// 两段拼成一块：中间只隔 1px 分隔线，整组在胶囊内不溢出。
+		Assert.InRange(menu.Bounds.Left - send.Bounds.Right, 0, 1.5);
+		// 菜单键内容（6px 箭头）水平居中，两侧留白相等，不再左 5 右 7。
+		var glyph = Assert.IsType<Grid>(menu.Content).Children.OfType<GlyphElement>().Single();
+		var menuCenter = menu.Bounds.X + menu.Bounds.Width / 2;
+		var glyphCenter = glyph.Bounds.X + glyph.Bounds.Width / 2;
+		Assert.InRange(Math.Abs(menuCenter - glyphCenter), 0, 1);
+		Assert.True(Math.Abs(menu.Padding.Left - menu.Padding.Right) <= 0.01,
+			$"menu padding={menu.Padding.Left}/{menu.Padding.Right}");
+		// 菜单键比主键光靠左内边距时略宽，箭头不贴右缘。
+		Assert.True(menu.Bounds.Width >= 28);
+
+		gate.SetResult();
+		await tab.PendingSend.WaitAsync(TimeSpan.FromSeconds(5));
+	}
+
+	private static async Task WaitForAsync(Func<bool> condition)
+	{
+		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+		while (!condition()) await Task.Delay(20, timeout.Token);
+	}
 }

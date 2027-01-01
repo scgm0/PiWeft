@@ -146,7 +146,8 @@ public sealed class SettingsView
 		_configuration = new(() =>
 		{
 			var view = new ConfigurationView(
-				initial.AgentDir, initial.Cwd, _saved, () => _models, initial.ProjectTrusted, () => _catalog);
+				initial.AgentDir, initial.Cwd, _saved, () => _models, initial.ProjectTrusted, () => _catalog,
+				_reconnectMcp);
 			view.StateChanged += () =>
 			{
 				UpdateDirtyIndicator();
@@ -2468,7 +2469,7 @@ public sealed class SettingsView
 		}
 
 		// 至少要带一个修饰键，或者是功能键，否则会和普通打字冲突。
-		var usable = key is >= Key.F1 and <= Key.F24 || (modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != 0;
+		var usable = key is >= Key.F1 and <= Key.F24 || (modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Meta)) != 0;
 		if (!usable)
 		{
 			Toast(Strings.ShortcutsNeedsModifier, ToastKind.Error);
@@ -2712,7 +2713,7 @@ public sealed class SettingsView
 
 	private void OpenLink(string url)
 	{
-		if (!Shell.Open(url)) Toast(Strings.OpenLinkFailed(url), ToastKind.Error);
+		if (!Shell.OpenUrl(url)) Toast(Strings.OpenLinkFailed(url), ToastKind.Error);
 	}
 
 }

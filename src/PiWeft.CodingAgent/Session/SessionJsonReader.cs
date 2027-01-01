@@ -414,6 +414,7 @@ internal static class SessionJsonReader
 		double? durationMs = null;
 		double? firstTokenMs = null;
 		double? streamingDurationMs = null;
+		long? deltaCount = null;
 		string? toolCallId = null;
 		string? toolName = null;
 		var hasToolName = false;
@@ -479,6 +480,7 @@ internal static class SessionJsonReader
 				case "durationMs": durationMs = Double(ref reader); break;
 				case "firstTokenMs": firstTokenMs = Double(ref reader); break;
 				case "streamingDurationMs": streamingDurationMs = Double(ref reader); break;
+				case "deltaCount": deltaCount = Long(ref reader); break;
 				case "toolCallId": toolCallId = Str(ref reader); break;
 				case "toolName": toolName = Str(ref reader); hasToolName = true; break;
 				case "details": details = JsonNode.Parse(ref reader); break;
@@ -529,6 +531,7 @@ internal static class SessionJsonReader
 				DurationMs = durationMs,
 				FirstTokenMs = firstTokenMs,
 				StreamingDurationMs = streamingDurationMs,
+				DeltaCount = deltaCount is { } count ? (int)count : null,
 				Diagnostics = diagnostics,
 				Extra = extra,
 			},
@@ -598,7 +601,7 @@ internal static class SessionJsonReader
 	[
 		"role", "content", "api", "provider", "model", "responseModel", "responseId",
 		"providerThinkingLevel", "thinkingLevel", "usage", "stopReason", "errorMessage",
-		"rawStopReason", "endTurn", "durationMs", "firstTokenMs", "streamingDurationMs", "timestamp", "diagnostics",
+		"rawStopReason", "endTurn", "durationMs", "firstTokenMs", "streamingDurationMs", "deltaCount", "timestamp", "diagnostics",
 	];
 
 	private static readonly string[] ToolResultKeys =

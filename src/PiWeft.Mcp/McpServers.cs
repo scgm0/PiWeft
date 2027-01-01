@@ -1233,7 +1233,9 @@ public static class McpServers
 			{
 				// 声明 auth: oauth 的服务器用存储里的访问令牌（必要时自动刷新）；
 				// 配置了 clientId+clientSecret 时可静默走客户端凭据授权。
-				IMcpAccessTokenProvider? tokens = config.UsesOAuth
+				// 没写 auth、也没带静态 Authorization 头的 HTTP 服务器同样检查已存令牌：
+				// 用户在配置页授权后，下一次连接就能带上令牌，不必再配 auth 字段。
+				IMcpAccessTokenProvider? tokens = config.UsesOAuthOrStoredToken
 					? new McpOAuthTokenProvider(config.Url!, agentDir, config: config, serverName: config.Name)
 					: null;
 

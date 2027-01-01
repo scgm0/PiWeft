@@ -492,6 +492,27 @@ public class McpExposureTests
 	}
 
 	[Fact]
+	public void HttpServersWithoutAuthOrStaticAuthorizationUseStoredTokens()
+	{
+		// pi 规则：没写 auth、也没配静态 Authorization 头的 HTTP 服务器按 OAuth 处理，
+		// 服务器 401 后由宿主引导登录；这里只决定连接时要不要检查已存令牌。
+		Assert.True(new McpServerConfig { Name = "plain", Url = "https://mcp.example/mcp" }.UsesOAuthOrStoredToken);
+		Assert.False(new McpServerConfig { Name = "plain", Url = "https://mcp.example/mcp" }.UsesOAuth);
+
+		Assert.True(new McpServerConfig { Name = "explicit", Url = "https://mcp.example/mcp", Auth = "oauth" }.UsesOAuthOrStoredToken);
+		Assert.False(new McpServerConfig
+		{
+			Name = "static", Url = "https://mcp.example/mcp",
+			Headers = new Dictionary<string, string> { ["authorization"] = "Bearer fixed" },
+		}.UsesOAuthOrStoredToken);
+		Assert.False(new McpServerConfig
+		{
+			Name = "provider", Url = "https://mcp.example/mcp", Auth = "openai",
+		}.UsesOAuthOrStoredToken);
+		Assert.False(new McpServerConfig { Name = "stdio", Command = "srv" }.UsesOAuthOrStoredToken);
+	}
+
+	[Fact]
 	public void Merge_ReadsProtocolAndSkipsUnknownVersions()
 	{
 		var file = new McpConfigFile

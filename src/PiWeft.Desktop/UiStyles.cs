@@ -64,7 +64,14 @@ public static class UiStyles
 	internal static TextBlock Role(this TextBlock block, string role)
 	{
 		block.Tag = role;
-		return block.Foreground(AppStyles.ColorForRole(role));
+		block.Foreground(AppStyles.ColorForRole(role));
+		// 虚拟化行的容器回收进池后会脱离视觉树，收不到窗口的主题广播。
+		// 重挂载时 MewUI 按元素记住的主题与当前主题比较，不同才调用主题回调；
+		// 所以这里必须注册回调，让池里带旧主题色的行复用时重新上色。
+		return block.WithTheme(static (theme, text) =>
+		{
+			if (text.Tag is string name) text.Foreground = AppStyles.ColorForRole(theme, name);
+		});
 	}
 
 	public static TextBlock Muted(this TextBlock block) => block

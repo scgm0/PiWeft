@@ -64,9 +64,8 @@ public sealed record DesktopPreference
 
 	public double? WindowTop { get; init; }
 
-	/// 工作区侧栏状态与拖拽宽度（DIP）。默认收起：展开要扫全部会话摘要
-	/// （几百份时是上百 MB 读盘），收着就不付这笔钱。
-	public bool SidebarCollapsed { get; init; } = true;
+	/// 工作区侧栏状态与拖拽宽度（DIP）。默认展开；显式收起后启动不再扫会话摘要。
+	public bool SidebarCollapsed { get; init; }
 	public double SidebarWidth { get; init; } = AppTheme.SidebarWidth;
 
 	public bool SidebarProjects { get; init; }
@@ -213,7 +212,7 @@ public sealed record DesktopPreference
 			{
 				// 取值可以是内建名，也可以是自定义 pi 主题名；解析失败时由 DesktopTheme 回退。
 				Theme = string.IsNullOrWhiteSpace(theme) ? DarkTheme : theme,
-				// 键缺失时保留默认值（收起），不能因为「读不到」就当成展开。
+				// 键缺失时保留默认值（展开），只有显式写 true 才收起。
 				SidebarCollapsed = root?["sidebarCollapsed"] is JsonValue collapsed && collapsed.TryGetValue<bool>(out var hidden)
 					? hidden
 					: new DesktopPreference().SidebarCollapsed,

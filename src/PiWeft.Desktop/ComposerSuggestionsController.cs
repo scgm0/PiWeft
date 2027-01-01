@@ -6,7 +6,7 @@ namespace PiWeft.Desktop;
 /// 系统斜杠命令与候选条目的统一构造：会话与起始页共用同一份名称、描述与图标。
 internal static class ComposerCommandCatalog
 {
-	/// 系统命令排前面：`/` 列表只取前 8 项，模板与技能可能把它挤掉。
+	/// 系统命令排前面：不截断，面板可滚动；`/` 列表要能看全模板与技能。
 	public static readonly (string Name, string Description)[] SystemCommands =
 	[
 		("plan", "切换计划模式（on / off）"),
@@ -37,7 +37,6 @@ internal static class ComposerCommandCatalog
 /// 会话页与起始页共用同一套行为，宿主只提供命令目录与当前工作目录。
 internal sealed class ComposerSuggestionsController : IDisposable
 {
-	private const int CommandSuggestionLimit = 8;
 	private const int FileSuggestionLimit = 15;
 	private const int DirectoryCacheMs = 1000;
 
@@ -314,12 +313,11 @@ internal sealed class ComposerSuggestionsController : IDisposable
 	private IReadOnlyList<ComposerSuggestion> CommandSuggestions(string query)
 	{
 		var words = SearchText.Words(query);
-		List<ComposerSuggestion> results = [with(capacity: CommandSuggestionLimit)];
+		List<ComposerSuggestion> results = [];
 		foreach (var item in _commandCatalog())
 		{
 			if (words.Length > 0 && !SearchText.ContainsAll(item.Search, words)) continue;
 			results.Add(item);
-			if (results.Count >= CommandSuggestionLimit) break;
 		}
 
 		return results;

@@ -55,6 +55,15 @@ public sealed record McpServerConfig
 
 	public const string OAuthAuthValue = "oauth";
 
+	/// 连接时按令牌提供者处理的 HTTP 服务器：显式声明 OAuth 的，以及没写 <c>auth</c>、
+	/// 也没配静态 <c>Authorization</c> 头的（pi 规则：这类服务器收到 401 后再去登录）。
+	/// 后者没有存储令牌时保持普通请求，401 由 connecting 层上报，不会主动弹浏览器。
+	public bool UsesOAuthOrStoredToken => UsesOAuth || (IsHttp && Auth is not { Length: > 0 } && !HasStaticAuthorization);
+
+	/// 配置里是否带静态 Authorization 头（忽略大小写）；配置了就不走自动 OAuth，否则会覆盖用户的凭据。
+	public bool HasStaticAuthorization => Headers?.Keys.Any(static name =>
+		string.Equals(name, "Authorization", StringComparison.OrdinalIgnoreCase)) == true;
+
 	public TimeSpan TimeoutSpan => TimeSpan.FromSeconds(Timeout is > 0 ? Timeout.Value : 60);
 
 	public bool IsStdio => Command is { Length: > 0 };

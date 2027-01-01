@@ -111,20 +111,25 @@ public static class AppStyles
 	public const string RoleSuccess = "success";
 	public const string RoleWarning = "warning";
 
-	public static Color ColorForRole(string role) => role switch
+	public static Color ColorForRole(string role) => ColorForRole(AppTheme.Current, role);
+
+	/// 按回调传入的主题解析角色颜色；主题回调里不能用当前全局主题取色。
+	public static Color ColorForRole(Theme theme, string role) => ColorForRole(AppTheme.For(theme), role);
+
+	private static Color ColorForRole(AppPalette palette, string role) => role switch
 	{
-		RolePrimary => AppTheme.TextPrimary,
-		RoleMuted => AppTheme.TextMuted,
-		RoleSubtle => AppTheme.TextSubtle,
-		RoleFaint => AppTheme.TextFaint,
-		RoleAccent => AppTheme.Accent,
-		RoleOnAccent => AppTheme.TextOnAccent,
-		RoleInfo => AppTheme.Info,
-		RoleThinking => AppTheme.Thinking,
-		RoleError => AppTheme.Error,
-		RoleSuccess => AppTheme.Success,
-		RoleWarning => AppTheme.Warning,
-		_ => AppTheme.TextPrimary,
+		RolePrimary => palette.TextPrimary,
+		RoleMuted => palette.TextMuted,
+		RoleSubtle => palette.TextSubtle,
+		RoleFaint => palette.TextFaint,
+		RoleAccent => palette.Accent,
+		RoleOnAccent => palette.TextOnAccent,
+		RoleInfo => palette.Info,
+		RoleThinking => palette.Thinking,
+		RoleError => palette.Error,
+		RoleSuccess => palette.Success,
+		RoleWarning => palette.Warning,
+		_ => palette.TextPrimary,
 	};
 
 	/// 换肤后重建文本视图，并显式失效排布。

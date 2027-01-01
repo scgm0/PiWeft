@@ -258,6 +258,13 @@ public static partial class Skills
 			return;
 		}
 
+		// 根目录直接放 .md 的裸技能（pi 的 loadSkillsFromDir 与 PiDeck 的 collectMarkdown
+		// 都收集；只扫 SKILL.md 会把 ~/.pi/agent/skills/ponytail.md 这类整批漏掉）。
+		foreach (var file in RootMarkdownFiles(root))
+		{
+			Add(file, origin, found, seenNames, seenPaths);
+		}
+
 		foreach (var file in EnumerateSkillFiles(root))
 		{
 			Add(file, origin, found, seenNames, seenPaths);
@@ -292,6 +299,27 @@ public static partial class Skills
 		found.Add(skill with { Origin = origin });
 	}
 
+	private static IEnumerable<string> RootMarkdownFiles(string root)
+	{
+		string[] files;
+		try
+		{
+			files = [.. Directory.EnumerateFiles(root, "*.md", SearchOption.TopDirectoryOnly)
+				.Where(static file => !IsHidden(Path.GetFileName(file)))];
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			yield break;
+		}
+
+		foreach (var file in files.OrderBy(static f => f, StringComparer.Ordinal))
+		{
+			yield return file;
+		}
+	}
+
+	private static bool IsHidden(string name) => name.StartsWith('.');
+
 	private static IEnumerable<string> EnumerateSkillFiles(string root)
 	{
 		string[] children;
@@ -307,6 +335,11 @@ public static partial class Skills
 
 		foreach (var child in children.OrderBy(static d => d, StringComparer.Ordinal))
 		{
+			if (IsHidden(Path.GetFileName(child)) || string.Equals(Path.GetFileName(child), "node_modules", StringComparison.Ordinal))
+			{
+				continue;
+			}
+
 			var skillFile = Path.Combine(child, "SKILL.md");
 			if (File.Exists(skillFile))
 			{

@@ -18,7 +18,7 @@ internal sealed partial class ConfigurationView
 		_scrollRestoreGeneration++;
 		_pendingScrollRestore = null;
 		if (captureAnchor) anchor ??= CaptureScrollAnchor();
-		_formOpen = false;
+		EndForm();
 		_body.Clear();
 		_providerAnchors.Clear();
 		_saveForm = () => Save(_root);
@@ -319,7 +319,7 @@ internal sealed partial class ConfigurationView
 
 	internal void EditProvider(string? oldName)
 	{
-		_formOpen = true;
+		BeginForm(oldName is null ? Strings.ConfigAddProvider : Strings.ConfigEditProvider);
 		CancelProbe();
 		var provider = oldName is not null ? _root["providers"]?[oldName] as JsonObject : null;
 		var name = Input(oldName ?? "").IsReadOnly(oldName is not null).Width(360)
@@ -543,7 +543,6 @@ internal sealed partial class ConfigurationView
 		}
 		body.Add(SettingsUi.Group("sliders-horizontal", Strings.ConfigCompat, SettingsUi.Rows(compatRows),
 			description: Strings.ConfigCompatHint));
-		body.Add(FormFooter());
 		_body.Children(body.ToArray());
 
 		_saveForm = () =>
@@ -790,10 +789,22 @@ internal sealed partial class ConfigurationView
 	private static string FormatElapsed(long ms) =>
 		ms < 1000 ? $"{ms} ms" : string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:F1} s");
 
-	/// <summary>表单底部的返回动作：保存仍在弹窗标题栏，取消只负责回到列表。</summary>
-	private UIElement FormFooter() =>
-		new Grid().Columns("*,auto").Children(
-			AppIcons.TextButton("arrow-left", Strings.Cancel, () => _ = CancelFormAsync()).Column(1));
+	/// <summary>进入二级表单：顶部换成返回栏，文件条暂隐；返回/保存后由 <see cref="EndForm"/> 还原。</summary>
+	private void BeginForm(string title)
+	{
+		_formOpen = true;
+		_formTitle.Text(title);
+		_fileBar.IsVisible(false);
+		_formBar.IsVisible(true);
+		_scroll.SetScrollOffsets(0, 0);
+	}
+
+	private void EndForm()
+	{
+		_formOpen = false;
+		_formBar.IsVisible(false);
+		_fileBar.IsVisible(true);
+	}
 
 	private async Task CancelFormAsync()
 	{
@@ -802,7 +813,7 @@ internal sealed partial class ConfigurationView
 
 	internal void EditModel(string providerName, int? index)
 	{
-		_formOpen = true;
+		BeginForm(index is null ? Strings.ConfigAddModel : Strings.ConfigEditModel);
 		CancelProbe();
 		var providerEntry = _root["providers"]?[providerName] as JsonObject;
 		var model = index is { } at ? _root["providers"]?[providerName]?["models"]?[at] : null;
@@ -945,7 +956,6 @@ internal sealed partial class ConfigurationView
 		{
 			groups.Insert(1, SettingsUi.Alert($"{Strings.ConfigAdvancedPreserved} {string.Join(", ", preservedModel)}", AppStyles.RoleInfo));
 		}
-		groups.Add(FormFooter());
 		_body.Children(groups.ToArray());
 		_saveForm = () =>
 		{
@@ -1594,7 +1604,7 @@ internal sealed partial class ConfigurationView
 		}
 		if (status.DocsUrl.Length > 0)
 		{
-			actions.Children(AppIcons.Button("external-link", Strings.AuthDocs, () => Shell.Open(status.DocsUrl)));
+			actions.Children(AppIcons.Button("external-link", Strings.AuthDocs, () => Shell.OpenUrl(status.DocsUrl)));
 		}
 
 		return new Border().Padding(new Thickness(0, AppTheme.Space2)).Child(

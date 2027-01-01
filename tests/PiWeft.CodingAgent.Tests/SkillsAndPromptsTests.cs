@@ -107,6 +107,40 @@ public class SkillsTests : IDisposable
 	}
 
 	[Fact]
+	public void Discover_ReadsRootPlainMarkdownSkillsAndSkipsHiddenAndNodeModules()
+	{
+		var rootSkill = Path.Combine(_root, ".pi", "skills", "ponytail.md");
+		Directory.CreateDirectory(Path.GetDirectoryName(rootSkill)!);
+		File.WriteAllText(rootSkill, """
+			---
+			name: ponytail
+			description: Lazy senior dev mode.
+			---
+			body
+			""");
+		// pi 只收顶层目录的裸 .md；子目录里没有 SKILL.md 时不会把其它 .md 当技能。
+		var nested = Path.Combine(_root, ".pi", "skills", "deep", "guide.md");
+		Directory.CreateDirectory(Path.GetDirectoryName(nested)!);
+		File.WriteAllText(nested, """
+			---
+			name: deep-guide
+			description: Lives beside a folder without SKILL.md.
+			---
+			body
+			""");
+		WriteSkill(".pi/skills/.hidden", "secret", PdfSkill);
+		WriteSkill(".pi/skills/node_modules/pkg", "vendored", PdfSkill);
+
+		var skills = CodingAgent.Skills.Skills.Discover(_root, _agentDir);
+		var names = skills.Select(static s => s.Name).ToList();
+
+		Assert.Contains("ponytail", names);
+		Assert.DoesNotContain("deep-guide", names);
+		Assert.DoesNotContain("secret", names);
+		Assert.DoesNotContain("pdf-tools", names);
+	}
+
+	[Fact]
 	public void FormatForPrompt_MatchesPiShapeAndHidesExplicitOnlySkills()
 	{
 		var skills = new List<CodingAgent.Skills.Skill>

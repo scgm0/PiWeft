@@ -416,6 +416,8 @@ public sealed class CliEnvironment
 			Id = modelId,
 			Name = modelId,
 			Reasoning = template.Reasoning || !string.IsNullOrEmpty(thinkingLevel) && thinkingLevel != ThinkingLevels.Off,
+			// 模板的档位表属于模板模型，套到临时 id 上会给出错误的可用档位。
+			ThinkingLevelMap = null,
 		};
 		return true;
 	}
