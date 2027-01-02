@@ -970,8 +970,13 @@ public class AnthropicProviderTests
 			event: message_start
 			data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":10}}}
 
+			event: content_block_start
+			data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
 			event: content_block_delta
 			data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}
+
+
 
 			""";
 
@@ -1019,6 +1024,10 @@ public class AnthropicProviderTests
 			Assert.Equal(StopReason.Aborted, message.StopReason);
 			Assert.Contains("abort", message.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 			Assert.False(RetryClassifier.IsRetryable(message));
+			// 与 pi 对齐：中止时保留已经流式收到的部分内容与用量。
+			Assert.Equal("half", Assert.IsType<TextContent>(Assert.Single(message.Content)).Text);
+			Assert.Equal(10, message.Usage.Input);
+			Assert.Equal("msg_1", message.ResponseId);
 		}
 
 		[Fact]
@@ -1039,6 +1048,33 @@ public class AnthropicProviderTests
 			Assert.Equal(StopReason.Error, message.StopReason);
 			Assert.Contains("idle timeout", message.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 			Assert.True(RetryClassifier.IsRetryable(message));
+			Assert.Equal("half", Assert.IsType<TextContent>(Assert.Single(message.Content)).Text);
+			Assert.Equal(10, message.Usage.Input);
+		}
+
+		[Fact]
+		public async Task ProviderActivityFiresWhenHeadersArriveAndStreamIsRead()
+		{
+			// 界面靠这个回调判断「上游还活着」：发请求、收到响应头、流内每段字节都要刷新。
+			var notifications = 0;
+			using var source = new CancellationTokenSource();
+			var provider = StalledProvider(source.Cancel);
+			var stream = provider.Stream(
+				Sonnet(),
+				new Context { Messages = [new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 }] },
+				new StreamOptions
+				{
+					ApiKey = "test-key",
+					CancellationToken = source.Token,
+					OnProviderActivity = () => Interlocked.Increment(ref notifications),
+				});
+
+			await foreach (var _ in stream)
+			{
+			}
+
+			// 发请求 1 次 + 响应头 1 次 + 读到首批字节至少 1 次。
+			Assert.True(Volatile.Read(ref notifications) >= 3, $"notifications={notifications}");
 		}
 	}
 	[Fact]

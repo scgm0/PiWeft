@@ -606,27 +606,27 @@ internal static class AnthropicWire
 					if (hasSignature)
 					{
 						writer.WriteString("type", "thinking");
-						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+						JsonUtf8String.WriteThinkingProperty(writer, "thinking", thinking);
 						JsonUtf8String.WriteSignatureProperty(writer, "signature", thinking);
 					}
 					else if (deepSeek)
 					{
 						// DeepSeek 的 thinking 历史没有签名，省略字段即可；不能降级成 text。
 						writer.WriteString("type", "thinking");
-						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+						JsonUtf8String.WriteThinkingProperty(writer, "thinking", thinking);
 					}
 					else if (model is not null && ModelCompat.FlagOr(model, "allowEmptySignature", false))
 					{
 						// 有的兼容端点照样接受空签名：保留 thinking 块，别降级成纯文本。
 						writer.WriteString("type", "thinking");
-						writer.WriteString("thinking", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+						JsonUtf8String.WriteThinkingProperty(writer, "thinking", thinking);
 						writer.WriteString("signature", string.Empty);
 					}
 					else
 					{
 						// 被中断的流可能留下没有签名的 thinking 块，此时按纯文本发送。
 						writer.WriteString("type", "text");
-						writer.WriteString("text", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+						JsonUtf8String.WriteThinkingProperty(writer, "text", thinking);
 					}
 
 					writer.WriteEndObject();

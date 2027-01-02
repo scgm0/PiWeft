@@ -38,6 +38,25 @@ public class IdleTimeoutStreamTests
 		Assert.False(scope.Token.IsCancellationRequested);
 	}
 
+	[Fact]
+	public async Task ProviderActivityFiresForHeadersSentAndEachBodyRead()
+	{
+		// 发出请求、响应头到达、响应体每读到一段数据都让界面知道上游还活着；
+		// 重试等待或文件里没有字节的 EOF 不算活动。
+		var activity = 0;
+		await using var stream = new IdleTimeoutStream(
+			new TrickleStream(2, TimeSpan.FromMilliseconds(20)),
+			TimeSpan.FromSeconds(5),
+			CancellationToken.None,
+			() => Interlocked.Increment(ref activity));
+		var buffer = new byte[16];
+		while (await stream.ReadAsync(buffer, CancellationToken.None) > 0)
+		{
+		}
+
+		Assert.Equal(2, Volatile.Read(ref activity));
+	}
+
 	private sealed class SilentStream : Stream
 	{
 		public override bool CanRead => true;

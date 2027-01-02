@@ -81,6 +81,10 @@ public record ProviderRequestOptions
 
 	public Action<ProviderResponse, Model>? OnResponse { get; init; }
 
+	/// 上游通道有数据流过时回调（发出请求、收到响应头、读到响应体字节），供界面判断上游静默。
+	/// 无参回调，不解析负载；为 null 时没有开销。
+	public Action? OnProviderActivity { get; init; }
+
 	public Action<JsonNode, Model>? OnProviderStreamEvent { get; init; }
 
 	/// 请求体在发出前回调一次（模型请求快照用）。只在观察者存在时解析，正常路径不付代价。
@@ -95,6 +99,8 @@ public record ProviderRequestOptions
 	/// must not be evaluated unconditionally: parsing a JsonNode for every streamed delta is one of
 	/// the largest avoidable allocations in a normal request.
 	/// 用请求体字节直接回调，避免为观察者再分配一份 UTF-16 字符串。
+	internal void NotifyActivity() => OnProviderActivity?.Invoke();
+
 	internal void NotifyStreamEvent(ReadOnlySpan<byte> payload, Model model)
 	{
 		if (OnProviderStreamEvent is { } callback)

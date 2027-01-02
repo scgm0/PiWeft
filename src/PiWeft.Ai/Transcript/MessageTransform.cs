@@ -17,7 +17,8 @@ public static class MessageTransform
 		ArgumentNullException.ThrowIfNull(messages);
 		ArgumentNullException.ThrowIfNull(model);
 
-		var toolCallIds = new Dictionary<string, string>(StringComparer.Ordinal);
+		// 多数请求同模型、id 也合法：表只在真的要归一化时才建，省掉每轮一份哈希表。
+		Dictionary<string, string>? toolCallIds = null;
 		var transformed = new List<Message>(messages.Count);
 
 		foreach (var message in messages)
@@ -33,7 +34,7 @@ public static class MessageTransform
 					break;
 
 				case AssistantMessage assistant:
-					transformed.Add(TransformAssistant(assistant, model, toolCallIds));
+					transformed.Add(TransformAssistant(assistant, model, ref toolCallIds));
 					break;
 
 				default:
@@ -48,7 +49,7 @@ public static class MessageTransform
 	private static AssistantMessage TransformAssistant(
 		AssistantMessage message,
 		Model model,
-		Dictionary<string, string> toolCallIds)
+		ref Dictionary<string, string>? toolCallIds)
 	{
 		// 旧会话/手写消息可能没有 provider/api/model 元数据；此时按当前模型处理，
 		// 否则升级后所有历史 thinking 都会被当成“别的模型”丢掉。
@@ -105,7 +106,7 @@ public static class MessageTransform
 						var normalizedId = NormalizeToolCallId(transformed.Id);
 						if (!string.Equals(normalizedId, transformed.Id, StringComparison.Ordinal))
 						{
-							toolCallIds[transformed.Id] = normalizedId;
+							(toolCallIds ??= new Dictionary<string, string>(StringComparer.Ordinal))[transformed.Id] = normalizedId;
 							transformed = transformed with { Id = normalizedId };
 						}
 					}
@@ -156,7 +157,7 @@ public static class MessageTransform
 	private static ToolResultMessage DowngradeToolImages(
 		ToolResultMessage message,
 		Model model,
-		Dictionary<string, string> toolCallIds)
+		Dictionary<string, string>? toolCallIds)
 	{
 		var result = message;
 		if (!model.SupportsImages && ContainsImage(result.Content))
@@ -164,7 +165,7 @@ public static class MessageTransform
 			result = result with { Content = ReplaceImages(result.Content, ToolImagePlaceholder) };
 		}
 
-		if (toolCallIds.TryGetValue(result.ToolCallId, out var normalizedId))
+		if (toolCallIds is not null && toolCallIds.TryGetValue(result.ToolCallId, out var normalizedId))
 		{
 			result = result with { ToolCallId = normalizedId };
 		}
@@ -249,14 +250,20 @@ public static class MessageTransform
 	{
 		var result = new List<Message>(messages.Count);
 		var pendingCalls = new List<ToolCall>();
-		var existingResults = new HashSet<string>(StringComparer.Ordinal);
-		var heldSystem = new List<Message>();
+		// 纯文本回合不碰工具配对：结果集与暂存系统消息按需建。
+		HashSet<string>? existingResults = null;
+		List<Message>? heldSystem = null;
 
 		void ClosePending()
 		{
+			if (pendingCalls.Count == 0 && heldSystem is not { Count: > 0 })
+			{
+				return;
+			}
+
 			foreach (var call in pendingCalls)
 			{
-				if (existingResults.Contains(call.Id))
+				if (existingResults is not null && existingResults.Contains(call.Id))
 				{
 					continue;
 				}
@@ -272,9 +279,9 @@ public static class MessageTransform
 			}
 
 			pendingCalls.Clear();
-			existingResults.Clear();
+			existingResults?.Clear();
 
-			if (heldSystem.Count > 0)
+			if (heldSystem is { Count: > 0 })
 			{
 				result.AddRange(heldSystem);
 				heldSystem.Clear();
@@ -325,14 +332,19 @@ public static class MessageTransform
 					break;
 
 				case ToolResultMessage toolResult:
-					existingResults.Add(toolResult.ToolCallId);
+					// 没有待配对的调用时这份 id 不会被任何 ClosePending 查到。
+					if (pendingCalls.Count > 0)
+					{
+						(existingResults ??= new HashSet<string>(StringComparer.Ordinal)).Add(toolResult.ToolCallId);
+					}
+
 					result.Add(toolResult);
 					break;
 
 				case SystemMessage system:
 					if (pendingCalls.Count > 0)
 					{
-						heldSystem.Add(system);
+						(heldSystem ??= new List<Message>()).Add(system);
 					}
 					else
 					{

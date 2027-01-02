@@ -22,6 +22,9 @@ public static partial class Strings
 	public const string RespondingGenerating = "正在生成回复";
 	public const string RespondingCompacting = "正在压缩上下文";
 
+	/// 上游一段时间没有新数据时的提醒；N 是已经静默的整秒数。
+	public static string RespondingUpstreamSilent(long seconds) => $"上游已静默 {seconds} 秒，等待超时重试";
+
 	/// 本轮已用时长：静默期唯一能证明「没有卡死」的量。秒为单位，整分才带秒位。
 	public static string RespondingElapsed(double milliseconds)
 	{

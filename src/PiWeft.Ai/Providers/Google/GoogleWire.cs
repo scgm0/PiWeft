@@ -411,7 +411,7 @@ internal static class GoogleWire
 						writer.WriteBoolean("thought", true);
 					}
 
-					writer.WriteString("text", TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+					JsonUtf8String.WriteThinkingProperty(writer, "text", thinking);
 					if (isSameModel && thinking.HasSignature)
 					{
 						JsonUtf8String.WriteSignatureProperty(writer, "thoughtSignature", thinking);

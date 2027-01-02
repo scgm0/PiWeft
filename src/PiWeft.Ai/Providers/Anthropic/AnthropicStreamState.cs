@@ -146,6 +146,32 @@ internal sealed class AnthropicStreamState
 		Finish();
 	}
 
+	/// 上游流在收尾前中断（取消、空闲超时、网络异常）：保留已收到的内容与用量，生成错误事件的 partial。
+	internal AssistantMessage FailureMessage(string message, StopReason reason)
+	{
+		CloseAllBlocks(emitEndEvents: false);
+		_stopReason = reason;
+		_partial = _partial with { ErrorMessage = message };
+		_finished = true;
+		return FinalMessage();
+	}
+
+	private void CloseAllBlocks(bool emitEndEvents)
+	{
+		if (_blocks.Count == 0)
+		{
+			return;
+		}
+
+		var pending = new List<Block>(_blocks.Values);
+		pending.Sort(static (left, right) => left.ContentIndex.CompareTo(right.ContentIndex));
+		_blocks.Clear();
+		foreach (var block in pending)
+		{
+			MaterializeBlock(block, emitEndEvents);
+		}
+	}
+
 	public void Finish()
 	{
 		if (_finished)
@@ -157,16 +183,7 @@ internal sealed class AnthropicStreamState
 
 		// 服务端若在 content_block_stop 之前就结束（代理截断 / TCP 干净关闭），
 		// 在途的工具参数还没解析成 ToolCallEndEvent，会丢参数；这里补齐所有在途块的收尾。
-		if (_blocks.Count > 0)
-		{
-			var pending = new List<Block>(_blocks.Values);
-			pending.Sort(static (left, right) => left.ContentIndex.CompareTo(right.ContentIndex));
-			_blocks.Clear();
-			foreach (var block in pending)
-			{
-				CloseBlock(block);
-			}
-		}
+		CloseAllBlocks(emitEndEvents: true);
 
 		if (_stopReason is StopReason.Error or StopReason.Aborted)
 		{
@@ -393,7 +410,10 @@ internal sealed class AnthropicStreamState
 		return _lastWireIndex;
 	}
 
-	private void CloseBlock(Block block)
+	private void CloseBlock(Block block) => MaterializeBlock(block, emitEndEvent: true);
+
+	/// 把在途块物化成最终内容；失败路径不需要把结束事件推给界面。
+	private void MaterializeBlock(Block block, bool emitEndEvent)
 	{
 		var index = block.ContentIndex;
 		if (index < 0 || index >= _content.Count)
@@ -407,7 +427,11 @@ internal sealed class AnthropicStreamState
 			{
 				var text = block.Buffer.ToString();
 				_content[index] = new TextContent { Text = text };
-				Push(new TextEndEvent { ContentIndex = index, Content = text, Partial = Snapshot() });
+				if (emitEndEvent)
+				{
+					Push(new TextEndEvent { ContentIndex = index, Content = text, Partial = Snapshot() });
+				}
+
 				break;
 			}
 
@@ -416,12 +440,20 @@ internal sealed class AnthropicStreamState
 				var thinking = block.Buffer.ToString();
 				var signature = block.Signature!.ToString();
 				_content[index] = new ThinkingContent { Thinking = thinking, ThinkingSignature = signature };
-				Push(new ThinkingEndEvent { ContentIndex = index, Content = thinking, Partial = Snapshot() });
+				if (emitEndEvent)
+				{
+					Push(new ThinkingEndEvent { ContentIndex = index, Content = thinking, Partial = Snapshot() });
+				}
+
 				break;
 			}
 
 			case "redacted":
-				Push(new ThinkingEndEvent { ContentIndex = index, Content = string.Empty, Partial = Snapshot() });
+				if (emitEndEvent)
+				{
+					Push(new ThinkingEndEvent { ContentIndex = index, Content = string.Empty, Partial = Snapshot() });
+				}
+
 				break;
 
 			case "tool":
@@ -438,8 +470,12 @@ internal sealed class AnthropicStreamState
 					_content[index] = call;
 				}
 
-				// 没有 input_json_delta 时保留 content_block_start 里的初始 input（DeepSeek 可能直接给完整参数）。
-				Push(new ToolCallEndEvent { ContentIndex = index, ToolCall = call, Partial = Snapshot() });
+				if (emitEndEvent)
+				{
+					// 没有 input_json_delta 时保留 content_block_start 里的初始 input（DeepSeek 可能直接给完整参数）。
+					Push(new ToolCallEndEvent { ContentIndex = index, ToolCall = call, Partial = Snapshot() });
+				}
+
 				break;
 			}
 		}

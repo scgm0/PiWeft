@@ -18,16 +18,18 @@ internal sealed class IdleTimeoutStream : Stream
 	private readonly CancellationToken _requestToken;
 	private readonly CancellationTokenSource _idle;
 	private readonly CancellationTokenSource _linked;
+	private readonly Action? _onActivity;
 	private long _lastRenew;
 	private bool _disposed;
 
-	public IdleTimeoutStream(Stream inner, TimeSpan timeout, CancellationToken requestToken)
+	public IdleTimeoutStream(Stream inner, TimeSpan timeout, CancellationToken requestToken, Action? onActivity = null)
 	{
 		ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
 
 		_inner = inner;
 		_timeout = timeout;
 		_requestToken = requestToken;
+		_onActivity = onActivity;
 		_idle = new CancellationTokenSource();
 		_linked = CancellationTokenSource.CreateLinkedTokenSource(requestToken, _idle.Token);
 		_lastRenew = Stopwatch.GetTimestamp();
@@ -69,6 +71,12 @@ internal sealed class IdleTimeoutStream : Stream
 		try
 		{
 			var read = await _inner.ReadAsync(buffer, token).ConfigureAwait(false);
+			if (read > 0)
+			{
+				// 活动通知不被 Renew 的 50ms 节流挡住：界面要按真实字节时刻算静默秒数。
+				_onActivity?.Invoke();
+			}
+
 			Renew();
 			return read;
 		}

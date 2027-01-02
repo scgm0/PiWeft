@@ -82,6 +82,88 @@ public sealed class DeferredWireTests
 			});
 	}
 
+	[Fact]
+	public async Task AnthropicDeferredThinkingMatchesInlineThinking()
+	{
+		await AssertSameThinkingPayloadAsync(
+			http => new AnthropicProvider(http),
+			() => new Model
+			{
+				Id = "claude-sonnet-4-5",
+				Provider = "anthropic",
+				Api = AnthropicProvider.ApiId,
+				BaseUrl = "https://api.anthropic.com",
+				Reasoning = true,
+				ContextWindow = 200_000,
+				MaxTokens = 8192,
+			});
+	}
+
+	[Fact]
+	public async Task GoogleDeferredThinkingMatchesInlineThinking()
+	{
+		await AssertSameThinkingPayloadAsync(
+			http => new GoogleGenerativeAiProvider(http),
+			() => new Model
+			{
+				Id = "gemini-2.5-flash",
+				Provider = "google",
+				Api = GoogleGenerativeAiProvider.ApiId,
+				BaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning = true,
+				ContextWindow = 1_048_576,
+				MaxTokens = 65_536,
+			});
+	}
+
+	private static async Task AssertSameThinkingPayloadAsync(
+		Func<HttpClient, IApiProvider> createProvider,
+		Func<Model> createModel)
+	{
+		var inline = await RunThinkingAsync(createProvider, createModel, deferred: false);
+		var deferred = await RunThinkingAsync(createProvider, createModel, deferred: true);
+		Assert.Equal(inline, deferred);
+	}
+
+	private static async Task<string> RunThinkingAsync(
+		Func<HttpClient, IApiProvider> createProvider,
+		Func<Model> createModel,
+		bool deferred)
+	{
+		var handler = new FakeHttpHandler
+		{
+			Responder = _ => new HttpResponseMessage(HttpStatusCode.InternalServerError)
+			{
+				Content = new StringContent("err"),
+			},
+		};
+		var provider = createProvider(new HttpClient(handler));
+		var thinking = "思考 path /tmp/文件\nline\t\"quoted\" \\ 全角！©\n" + new string('思', Threshold + 16);
+		var block = deferred
+			? ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(thinking), thinking.Length)
+			: new ThinkingContent { Thinking = thinking };
+		var messages = new List<Message>
+		{
+			new UserMessage { Content = MessageContent.FromText("hi"), Timestamp = 1 },
+			new AssistantMessage
+			{
+				Content = [block, new TextContent { Text = "answer" }],
+				Timestamp = 2,
+			},
+			new UserMessage { Content = MessageContent.FromText("next"), Timestamp = 3 },
+		};
+
+		var stream = provider.Stream(createModel(), new Context { SystemPrompt = "system", Messages = messages }, new StreamOptions
+		{
+			ApiKey = "test-key",
+		});
+		await foreach (var _ in stream)
+		{
+		}
+
+		return handler.LastBody!;
+	}
+
 	private static async Task AssertSamePayloadAsync(
 		Func<HttpClient, IApiProvider> createProvider,
 		Func<Model> createModel)

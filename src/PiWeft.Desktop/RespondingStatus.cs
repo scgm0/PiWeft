@@ -26,6 +26,7 @@ internal enum RespondingKind
 /// 时间线尾部的等待占位行是否正在显示。它自己报「本轮已 N 秒」，状态条就不再重复同一个数字
 /// （与「一轮里只有一个实时耗时」的既有约定一致）。
 /// </param>
+/// <param name="ProviderSilentMs">上游已经多久没有新数据了（毫秒）；不在等上游时为 0。</param>
 internal readonly record struct RespondingInput(
 	double ElapsedMs,
 	bool TurnHasOutput,
@@ -37,7 +38,8 @@ internal readonly record struct RespondingInput(
 	bool Retrying,
 	int RetryAttempt,
 	int RetryMaxAttempts,
-	int RetrySecondsLeft);
+	int RetrySecondsLeft,
+	double ProviderSilentMs = 0);
 
 /// 状态条一帧要显示的内容。<param name="ElapsedMs">本回合已用时长，呼吸点与短语轮播都按它取帧。</param>
 /// <param name="ShowElapsed">是否在短语后附上「本轮已 N 秒」。延后到 <see cref="Suffix"/> 计算，
@@ -74,6 +76,9 @@ internal static class RespondingStatusPolicy
 
 	public const double ElapsedFromMs = 2000;
 
+	/// 上游超过这么久没有新数据就明说，别让人看着秒表以为卡死。
+	public const double SilenceThresholdMs = 30_000;
+
 	private static readonly string[] PulseFrames = ["·", "··", "···", "··"];
 
 	/// 优先级：退避 → 压缩 → 工具 → 正文 → 思考 → 预热/空窗。
@@ -101,6 +106,15 @@ internal static class RespondingStatusPolicy
 	public static RespondingStatus Compose(in RespondingInput input)
 	{
 		var kind = KindOf(input);
+		// 只有等上游的阶段会静默：工具执行、压缩、退避各有自己的话说。
+		if (kind is RespondingKind.Starting or RespondingKind.Thinking or RespondingKind.Responding or RespondingKind.Waiting &&
+			input.ProviderSilentMs >= SilenceThresholdMs)
+		{
+			var seconds = (long)(input.ProviderSilentMs / 1000);
+			return new RespondingStatus(kind, "triangle-alert", AppStyles.RoleWarning,
+				Strings.RespondingUpstreamSilent(seconds), ShowElapsed: false, input.ElapsedMs);
+		}
+
 		var (icon, role, phrase) = kind switch
 		{
 			RespondingKind.Retrying => ("rotate-ccw", AppStyles.RoleInfo,

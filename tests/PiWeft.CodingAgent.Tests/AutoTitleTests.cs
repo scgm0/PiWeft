@@ -290,6 +290,38 @@ public sealed class AutoTitleTests : IDisposable
 		Assert.Null(session.SessionName);
 	}
 
+	[Fact]
+	public async Task TitleRequestDoesNotReportProviderActivity()
+	{
+		Environment.SetEnvironmentVariable(CodingAgentSession.AutoTitleVariable, "1");
+		var script = new ScriptedStreamFn();
+		script.EnqueueText("已经改好了。");
+		script.EnqueueText("修复登录流程");
+		var callbacks = new List<bool>();
+		AssistantMessageEventStream Invoke(Model model, IReadOnlyList<Message> messages, StreamOptions options)
+		{
+			callbacks.Add(options.OnProviderActivity is not null);
+			return script.Invoke(model, messages, options);
+		}
+
+		using var session = new CodingAgentSession(new CodingAgentSessionOptions
+		{
+			Cwd = _root,
+			Model = ScriptedSessions.Model(),
+			StreamFn = Invoke,
+			Session = SessionManager.InMemory(_root),
+			Skills = [],
+			Settings = new CodingAgentSettings(),
+		});
+
+		await session.PromptAsync("帮我修一下登录流程");
+		await WaitForNameAsync(session);
+
+		Assert.Equal(2, callbacks.Count);
+		Assert.True(callbacks[0]);
+		Assert.False(callbacks[1]);
+	}
+
 	private static async Task WaitForNameAsync(CodingAgentSession session, string? expected = null)
 	{
 		for (var attempt = 0; attempt < 100 && (expected is null ? session.SessionName is null : session.SessionName != expected); attempt++)

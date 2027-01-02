@@ -370,6 +370,8 @@ public sealed partial class CodingAgentSession : IDisposable
 	private readonly Func<JsonNode, Model, JsonNode?>? _userOnPayload;
 	private readonly Action<ProviderResponse, Model>? _userOnResponse;
 	private readonly Action<JsonNode, Model>? _userOnProviderStreamEvent;
+	// 上游最近一次有数据流过的时间（Stopwatch 刻度）：请求发出、响应头、读到响应体字节都会刷新。
+	private long _lastProviderActivity;
 
 	/// 取走尚未上报的扩展诊断：加载期没有客户端订阅，只能在会话启动或替换后补发一次。
 	public IReadOnlyList<ExtensionDiagnostic> TakeUnreportedExtensionDiagnostics()
@@ -837,6 +839,7 @@ public sealed partial class CodingAgentSession : IDisposable
 			OnPayload = _userOnPayload is null && !extensionPayloadEvents ? null : OnProviderPayload,
 			// 计费追踪依赖每个 2xx 响应头，因此即使没有宿主动手或扩展监听也要挂回调。
 			OnResponse = OnProviderResponse,
+			OnProviderActivity = RecordProviderActivity,
 			OnProviderStreamEvent = _userOnProviderStreamEvent is null && !extensionStreamEvents
 				? null
 				: (data, model) =>
@@ -963,9 +966,15 @@ public sealed partial class CodingAgentSession : IDisposable
 		{
 			OnPayload = _userOnPayload is null && !extensionPayloadEvents ? null : OnProviderPayload,
 			OnResponse = OnProviderResponse,
+			OnProviderActivity = RecordProviderActivity,
 		};
 		_agent.SetStreamOptions(_streamOptions);
 	}
+
+	/// 上游最近一次有数据流过的单调时间戳（Stopwatch 刻度），0 表示还没发出过请求。
+	internal long LastProviderActivity => Volatile.Read(ref _lastProviderActivity);
+
+	private void RecordProviderActivity() => Interlocked.Exchange(ref _lastProviderActivity, Stopwatch.GetTimestamp());
 
 	public string Cwd { get; }
 
@@ -4469,7 +4478,18 @@ public sealed partial class CodingAgentSession : IDisposable
 	{
 		// 会话身份每次请求现取：fork / switch_session 后 Session 已换，不能沿用构造时的 ID。
 		// 宿主显式传入的 SessionId 优先（跨会话缓存等场景）。
-		options = options with { SessionId = options.SessionId ?? Session.SessionId };
+		// 旁路请求（缓存保温、压缩、摘要、模型探测）不算主流程上游活动，否则会掩盖静默警告。
+		// 主流程的回调随 requests 传入；调用方显式置空（自动标题）的也保持为空。
+		options = options with
+		{
+			SessionId = options.SessionId ?? Session.SessionId,
+			OnProviderActivity = direct ? null : options.OnProviderActivity,
+		};
+		if (!direct && options.OnProviderActivity is not null)
+		{
+			// 发请求也算一次活动：等响应头那段时间界面才不会误判成上游静默。
+			RecordProviderActivity();
+		}
 		var definition = VirtualModels.IsVirtual(model) && _registry is not null
 			? _registry.Virtual(model.Provider, model.Id)
 			: null;

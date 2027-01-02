@@ -169,6 +169,25 @@ internal static class JsonUtf8String
 		WriteTextValue(writer, text);
 	}
 
+	/// <summary>写一个思考块的 JSON 字符串值（不含属性名）：延迟 UTF-8 直接写，其余解码并去除落单代理项后再写。</summary>
+	public static void WriteThinkingValue(Utf8JsonWriter writer, ThinkingContent thinking)
+	{
+		if (thinking.TryGetUtf8(out var utf8) && !NeedsStringPath(utf8))
+		{
+			Write(writer, utf8);
+			return;
+		}
+
+		writer.WriteStringValue(TextSanitizer.SanitizeSurrogates(thinking.Thinking));
+	}
+
+	/// <summary>写 <c>"propertyName": 思考块正文</c>。</summary>
+	public static void WriteThinkingProperty(Utf8JsonWriter writer, string propertyName, ThinkingContent thinking)
+	{
+		writer.WritePropertyName(propertyName);
+		WriteThinkingValue(writer, thinking);
+	}
+
 	/// <summary>直接写路径的输出字节数（含两侧引号）。调用前须确认 <see cref="NeedsStringPath"/> 为 false。</summary>
 	public static int DirectEncodedLength(ReadOnlySpan<byte> utf8)
 	{

@@ -710,6 +710,37 @@ public class DeferredTextTests
 		Assert.Equal(SerializeJsonString(signature), buffer.WrittenSpan.ToArray());
 	}
 
+	[Theory]
+	[InlineData("plain ascii and 中文")]
+	[InlineData("quote \" slash \\ newline \n control \u0001")]
+	[InlineData("emoji 🚀 and cjk 中文")]
+	[InlineData("c1 \u0085\u009F and separators \u2028\u2029")]
+	public void DeferredThinkingJson_MatchesInlineWriter(string value)
+	{
+		var thinkingValue = value + new string('x', Threshold);
+		var inlineBlock = new ThinkingContent { Thinking = thinkingValue };
+		var deferredBlock = ThinkingContent.FromUtf8(Encoding.UTF8.GetBytes(thinkingValue), thinkingValue.Length);
+		Assert.True(deferredBlock.IsThinkingDeferred);
+		Assert.Equal(SerializeThinkingProperty(inlineBlock), SerializeThinkingProperty(deferredBlock));
+	}
+
+	private static byte[] SerializeThinkingProperty(ThinkingContent block)
+	{
+		var buffer = new ArrayBufferWriter<byte>();
+		using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+		{
+			Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+		}))
+		{
+			writer.WriteStartObject();
+			JsonUtf8String.WriteThinkingProperty(writer, "thinking", block);
+			writer.WriteEndObject();
+			writer.Flush();
+		}
+
+		return buffer.WrittenSpan.ToArray();
+	}
+
 	private static byte[] SerializeJsonString(string value)
 	{
 		var buffer = new ArrayBufferWriter<byte>();

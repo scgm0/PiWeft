@@ -28,8 +28,29 @@ public sealed class RespondingStatusTests : IDisposable
 		int attempt = 0,
 		int max = 0,
 		int seconds = 0,
-		bool pendingRow = false) =>
-		new(elapsed, output, pendingRow, body, thinking, tool, compacting, retrying, attempt, max, seconds);
+		bool pendingRow = false,
+		double silentMs = 0) =>
+		new(elapsed, output, pendingRow, body, thinking, tool, compacting, retrying, attempt, max, seconds, silentMs);
+
+	[Fact]
+	public void UpstreamSilenceShowsTheWarningInsteadOfAGuessingPhrase()
+	{
+		var status = RespondingStatusPolicy.Compose(Input(thinking: true, elapsed: 45_000, silentMs: 32_000));
+		Assert.Equal(RespondingKind.Thinking, status.Kind);
+		Assert.Equal("triangle-alert", status.Icon);
+		Assert.Equal(AppStyles.RoleWarning, status.Role);
+		Assert.Equal("上游已静默 32 秒，等待超时重试", status.Phrase);
+		Assert.Equal(string.Empty, status.Suffix);
+
+		// 静默还没到阈值时保持原来的措辞；正在执行工具或退避时也不冒充上游静默。
+		Assert.Equal(Strings.RespondingThinking,
+			RespondingStatusPolicy.Compose(Input(thinking: true, silentMs: 29_900)).Phrase);
+		Assert.Equal(Strings.RespondingExecuting,
+			RespondingStatusPolicy.Compose(Input(tool: true, silentMs: 32_000)).Phrase);
+		Assert.Contains("正在自动重试",
+			RespondingStatusPolicy.Compose(Input(retrying: true, attempt: 1, max: 3, seconds: 4, silentMs: 32_000)).Phrase,
+			StringComparison.Ordinal);
+	}
 
 	[Fact]
 	public void BackoffBeatsEverythingElseBecauseThatSilenceLooksLikeFailure() =>

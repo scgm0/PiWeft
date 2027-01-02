@@ -227,8 +227,9 @@ public sealed partial class CodingAgentSession
 				{
 					MaxTokens = maxTokens,
 					CancellationToken = budget.Token,
-					// 标题请求不进会话的 prompt cache / 亲和链路。
+					// 标题请求不进会话的 prompt cache / 亲和链路，也不算主流程上游活动。
 					SessionId = null,
+					OnProviderActivity = null,
 				};
 
 				var stream = _routedStreamFn(model, messages, options);

@@ -117,6 +117,9 @@ public class ProviderProbeTests
 			Assert.NotNull(result.Usage);
 			Assert.Equal(1, script.LastOptions!.MaxTokens);
 			Assert.Equal(session.Session.SessionId, script.LastOptions.SessionId);
+			// 旁路探测不刷新主流程的上游活动时间，否则会掩盖静默警告。
+			Assert.Null(script.LastOptions.OnProviderActivity);
+			Assert.Equal(0, session.LastProviderActivity);
 		}
 		finally
 		{

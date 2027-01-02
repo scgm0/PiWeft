@@ -47,6 +47,7 @@ public sealed class AnthropicProvider : IApiProvider
 		var startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 		// 超时只覆盖「等响应头」：正文长流（长时间思考、慢生成）不能被固定时限切断。
 		HeaderTimeoutScope? headerTimeout = null;
+		AnthropicStreamState? activeState = null;
 		var cancellationToken = options.CancellationToken;
 
 		try
@@ -78,6 +79,7 @@ public sealed class AnthropicProvider : IApiProvider
 				// 上一次尝试可能已经把响应头等到了（严限重试）：先收掉它的计时器。
 				headerTimeout?.Dispose();
 				headerTimeout = ProviderHttp.BeginHeaderTimeout(options);
+				activeState = null;
 				var hasPreferredStrictTools = !disablePreferredStrictTools && HasPreferredStrictTools(model, tools);
 				var bytes = BuildPayload(model, messages, tools, options, thinking, maxTokens, disablePreferredStrictTools, isAnthropicOAuth, claudeCodeToolNames);
 				JsonObject? fullBody = null;
@@ -96,10 +98,13 @@ public sealed class AnthropicProvider : IApiProvider
 				// 这是请求体（模型请求快照的观测点），不是流式事件。
 				options.NotifyRequestPayload(bytes.Span, model);
 
+				// 请求发出即算一次上游活动：响应头到达之前的静默从这一刻起算。
+				options.NotifyActivity();
 				using var response = await _http
 					.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token)
 					.ConfigureAwait(false);
 				headerTimeout.Stop();
+				options.NotifyActivity();
 
 				options.OnResponse?.Invoke(ProviderHttp.FromResponse(response), model);
 
@@ -109,7 +114,7 @@ public sealed class AnthropicProvider : IApiProvider
 						.ReadBodyAsync(response, options, options.CancellationToken)
 						.ConfigureAwait(false);
 
-					await ParseAsync(bodyStream, model, options, stream, startedAt, tools, claudeCodeToolNames, hasPreferredStrictTools, diagnostics, options.CancellationToken)
+					await ParseAsync(bodyStream, model, options, stream, startedAt, tools, claudeCodeToolNames, hasPreferredStrictTools, diagnostics, options.CancellationToken, state => activeState = state)
 						.ConfigureAwait(false);
 					if (threadSessionId is { } recordSession && fullBody is not null)
 					{
@@ -165,16 +170,18 @@ public sealed class AnthropicProvider : IApiProvider
 		}
 		catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
 		{
-			Fail(stream, model, startedAt, "Request aborted", StopReason.Aborted);
+			const string message = "Request aborted";
+			Fail(stream, model, startedAt, message, StopReason.Aborted, activeState?.FailureMessage(message, StopReason.Aborted));
 		}
 		catch (OperationCanceledException)
 		{
-			Fail(stream, model, startedAt,
-				headerTimeout is { } timeout ? ProviderHttp.TimeoutMessage(timeout) : "Request timed out");
+			var message = headerTimeout is { } timeout ? ProviderHttp.TimeoutMessage(timeout) : "Request timed out";
+			Fail(stream, model, startedAt, message, StopReason.Error, activeState?.FailureMessage(message, StopReason.Error));
 		}
 		catch (Exception ex)
 		{
-			Fail(stream, model, startedAt, ProviderHttp.DescribeError(ex));
+			var message = ProviderHttp.DescribeError(ex);
+			Fail(stream, model, startedAt, message, StopReason.Error, activeState?.FailureMessage(message, StopReason.Error));
 		}
 		finally
 		{
@@ -397,9 +404,11 @@ public sealed class AnthropicProvider : IApiProvider
 		bool claudeCodeToolNames,
 		bool hasPreferredStrictTools,
 		IReadOnlyList<AssistantDiagnostic> diagnostics,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		Action<AnthropicStreamState>? onState = null)
 	{
 		var state = new AnthropicStreamState(model, stream, startedAt, tools, claudeCodeToolNames);
+		onState?.Invoke(state);
 		foreach (var diagnostic in diagnostics)
 		{
 			state.AddDiagnostic(diagnostic);
@@ -560,17 +569,22 @@ public sealed class AnthropicProvider : IApiProvider
 		Model model,
 		long startedAt,
 		string message,
-		StopReason reason = StopReason.Error)
+		StopReason reason = StopReason.Error,
+		AssistantMessage? partial = null)
 	{
-		var error = new AssistantMessage
-		{
-			Api = ApiId,
-			Provider = model.Provider,
-			Model = model.Id,
-			Timestamp = startedAt,
-			StopReason = reason,
-			ErrorMessage = message,
-		};
+		// 流已经开始后出错（取消、空闲超时、网络断开）时保留已收到的内容与用量，
+		// 与 pi 一致；还没开始解析（缺 key、HTTP 错误）才落回空消息。
+		var error = partial is null
+			? new AssistantMessage
+			{
+				Api = ApiId,
+				Provider = model.Provider,
+				Model = model.Id,
+				Timestamp = startedAt,
+				StopReason = reason,
+				ErrorMessage = message,
+			}
+			: partial with { StopReason = reason, ErrorMessage = message };
 
 		stream.Push(new ErrorEvent { Reason = reason, Partial = error });
 	}

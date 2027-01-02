@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Globalization;
 using Sdcb.SimdCodecs.Abstractions;
 using Sdcb.SimdCodecs.Jpeg;
@@ -100,7 +101,7 @@ public static class ImagePipeline
 		return new ImageProcessResult
 		{
 			Ok = result.Ok,
-			Data = result.Ok ? Convert.ToBase64String(result.Bytes) : string.Empty,
+			Data = result.Ok ? Base64.EncodeToString(result.Bytes) : string.Empty,
 			MimeType = result.MimeType,
 			Hints = result.Hints,
 			WasResized = result.WasResized,

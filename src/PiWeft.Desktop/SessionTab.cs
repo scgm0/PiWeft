@@ -262,7 +262,7 @@ public sealed partial class SessionTab : IDisposable
 	private readonly TextBlock _busyText = new();
 	private readonly Border _busyDivider;
 	private readonly TextBlock _busyTip = new();
-	private RespondingKind? _busyKind;
+	private (string Icon, string Role)? _busyVisualKey;
 	private RespondingStatus? _busyStatus;
 	// 状态条文案按「种类 + 短语 + 秒」去重：Compose 每帧都跑，不缓存的话
 	// 长工具执行期间每帧都会生成一份「本轮已 N 秒」并拼出完整句子。
@@ -1640,8 +1640,8 @@ public sealed partial class SessionTab : IDisposable
 		AppStyles.ApplyTextColors(_imagePreview.View);
 		_fileDiffPreview.ApplyTheme();
 		// 进行态条的图标是直接取色的（没进 AppIcons 的角色跟踪表），换肤后要重新取一次；
-		// 清掉 kind 就是让它下一帧按新主题重新上色，而文字那几段已经由角色重上色。
-		_busyKind = null;
+		// 清掉视觉键就是让它下一帧按新主题重新上色，而文字那几段已经由角色重上色。
+		_busyVisualKey = null;
 		ApplySendGroup();
 		_terminal?.ApplyTheme();
 	}
@@ -2892,7 +2892,20 @@ public sealed partial class SessionTab : IDisposable
 			retry is { Running: true },
 			retry?.Attempt ?? 0,
 			retry?.MaxAttempts ?? 0,
-			retry is { } scheduled ? RetrySecondsRemaining(scheduled.RetryAtUnixMs) : 0);
+			retry is { } scheduled ? RetrySecondsRemaining(scheduled.RetryAtUnixMs) : 0,
+			ProviderSilenceMs());
+	}
+
+	/// 上游已经多久没有新数据：从会话记录的最近一次上游活动（发请求、响应头、流内字节）算起。
+	/// 本回合还没发过请求时返回 0：发送前的检查点与 MCP 等待不能冒充上游静默。
+	private double ProviderSilenceMs()
+	{
+		var onProvider = Session.LastProviderActivity;
+		var started = _turnStarted;
+		var agent = _chat.TurnStarted;
+		if (agent != 0 && (started == 0 || agent > started)) started = agent;
+		var last = started != 0 && onProvider >= started ? onProvider : 0;
+		return last == 0 ? 0 : Stopwatch.GetElapsedTime(last).TotalMilliseconds;
 	}
 
 	/// 预热期要不要在时间线尾部补一行「在等回复」的占位。判定在
@@ -3188,8 +3201,6 @@ public sealed partial class SessionTab : IDisposable
 			responding = RespondingStatusPolicy.Compose(pending ? state with { PendingRowVisible = true } : state);
 		}
 		_busyStatus = responding;
-		var kindChanged = responding?.Kind != _busyKind;
-		_busyKind = responding?.Kind;
 		var busyVisible = responding is not null;
 		if (_busyColumn.IsVisible != busyVisible)
 		{
@@ -3198,8 +3209,11 @@ public sealed partial class SessionTab : IDisposable
 		}
 		if (responding is { } active)
 		{
-			if (kindChanged)
+			// 静默警告与普通思考的 Kind 相同、图标与角色不同：按视觉键判断，不能只看 Kind。
+			var visualKey = (active.Icon, active.Role);
+			if (visualKey != _busyVisualKey)
 			{
+				_busyVisualKey = visualKey;
 				_busyIcon.Source(AppIcons.Get(active.Icon, AppStyles.ColorForRole(active.Role)));
 				// 文案与呼吸点同色：状态本身就是这一个语义（思考紫、工具蓝、空窗弱色）。
 				_busyText.Role(active.Role);
